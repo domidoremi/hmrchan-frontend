@@ -30,7 +30,7 @@
       @platform="change('platform', $event)"
       @sort="change('sort', $event)"
       @more="load(true)"
-      @retry="load()"
+      @retry="retryHome"
     />
     <JournalBrowse
       v-else-if="page === 'explore' || page === 'favorites'"
@@ -177,6 +177,7 @@ const {
   error,
   hasMore,
   load,
+  retryHome,
   fixture,
   month,
 } = useJournalData(page)
@@ -193,7 +194,9 @@ watch(hasMore, (available) => {
   if (!available) browseContinuationStarted.value = false
 })
 async function retryBrowse() {
-  await load(posts.value.length > 0 && hasMore.value)
+  const more = posts.value.length > 0 && hasMore.value
+  if (!more && page.value === 'home') await retryHome('posts')
+  else await load(more)
 }
 async function loadBrowseMore() {
   const path = route.path

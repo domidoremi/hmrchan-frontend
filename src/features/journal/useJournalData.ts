@@ -52,8 +52,13 @@ export function useJournalData(page: Ref<string>) {
     discussions: 'idle',
   })
   const requestLoading = ref(false),
-    error = ref(''),
+    requestFailed = ref(false),
     feedCursor = ref<string | null>(null)
+  const error = computed(() =>
+    requestFailed.value || Object.values(resourceStates.value).includes('error')
+      ? '暂时无法加载，请重试'
+      : ''
+  )
   let controller: AbortController | undefined
   const feedCursors = new Set<string>()
   const fixture = computed(
@@ -80,12 +85,22 @@ export function useJournalData(page: Ref<string>) {
     if (next) feedCursors.add(next)
     feedCursor.value = next
   }
-  async function load(more = false) {
+  function load(more = false) {
+    return request(more)
+  }
+  async function retryHome(resource: JournalResource) {
+    if (page.value !== 'home' || resourceStates.value[resource] !== 'error') return
+    await request(resource === 'posts' && hasMore.value, resource)
+  }
+  async function request(more: boolean, only?: JournalResource) {
     const feedBusy =
       page.value === 'home' ? resourceStates.value.posts === 'loading' : loading.value
     if (more && (feedBusy || !hasMore.value)) return
-    // A home continuation can overlap the original calendar and discussion requests.
-    if (!more || !loading.value || !controller) {
+    const refresh = !more && !only
+    const homeSection = (resource: JournalResource) =>
+      page.value === 'home' && (!only || only === resource)
+    // Home retries and pagination share the current page's cancellation signal.
+    if (refresh || !loading.value || !controller) {
       controller?.abort()
       controller = new AbortController()
     }
@@ -97,14 +112,13 @@ export function useJournalData(page: Ref<string>) {
       try {
         await task()
         if (valid()) resourceStates.value[resource] = 'ready'
-      } catch (cause) {
+      } catch {
         if (valid()) resourceStates.value[resource] = 'error'
-        throw cause
       }
     }
     requestLoading.value = true
-    error.value = ''
-    if (!more) {
+    requestFailed.value = false
+    if (refresh) {
       feedCursors.clear()
       feedCursor.value = null
       posts.value = []
@@ -137,7 +151,7 @@ export function useJournalData(page: Ref<string>) {
         return
       }
       const jobs: Promise<void>[] = []
-      if (page.value === 'home' || page.value === 'explore')
+      if (homeSection('posts') || page.value === 'explore')
         jobs.push(
           track('posts', async () => {
             const cursor = feedCursor.value
@@ -159,7 +173,7 @@ export function useJournalData(page: Ref<string>) {
             posts.value = favoritePosts.value
           })
         )
-      if (!more && (page.value === 'schedule' || page.value === 'home'))
+      if (!more && (page.value === 'schedule' || homeSection('events')))
         jobs.push(
           track('events', async () => {
             const selectedMonth = month.value
@@ -224,7 +238,7 @@ export function useJournalData(page: Ref<string>) {
             events.value = mergeById([], collected)
           })
         )
-      if (page.value === 'community' || (page.value === 'home' && !more))
+      if (page.value === 'community' || (homeSection('discussions') && !more))
         jobs.push(
           track('discussions', async () => {
             const cursor = feedCursor.value
@@ -242,11 +256,9 @@ export function useJournalData(page: Ref<string>) {
             if (paginated) applyFeedCursor(next)
           })
         )
-      const results = await Promise.allSettled(jobs)
-      if (valid() && results.some((result) => result.status === 'rejected'))
-        error.value = '暂时无法加载，请重试'
+      await Promise.all(jobs)
     } catch {
-      if (valid()) error.value = '暂时无法加载，请重试'
+      if (valid()) requestFailed.value = true
     } finally {
       if (valid()) requestLoading.value = Object.values(resourceStates.value).includes('loading')
     }
@@ -278,6 +290,7 @@ export function useJournalData(page: Ref<string>) {
     error,
     hasMore,
     load,
+    retryHome,
     fixture,
     month,
   }
