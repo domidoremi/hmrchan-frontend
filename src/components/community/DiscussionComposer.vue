@@ -648,8 +648,12 @@ async function handleSubmit() {
     emit('created', discussion)
   } catch (err) {
     if (!isCurrentSubmission()) return
-    const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
-    const canRetry = status === 422 && (payload.tags?.length || payload.referenced_post_id)
+    let publishError = err
+    const canRetry =
+      err instanceof Error &&
+      'status' in err &&
+      err.status === 422 &&
+      (payload.tags?.length || payload.referenced_post_id)
     if (canRetry) {
       try {
         const fallbackPayload: CreateDiscussionRequest = {
@@ -666,14 +670,16 @@ async function handleSubmit() {
         toastStore.success(t('community.publishSuccess'))
         emit('created', discussion)
         return
-      } catch {
+      } catch (fallbackError) {
         if (!isCurrentSubmission()) return
-        // fall through to error handling
+        publishError = fallbackError
       }
     }
 
+    const status =
+      publishError instanceof Error && 'status' in publishError ? publishError.status : 0
     if (status === 422) {
-      const apiErr = err as { details?: { detail?: string }; message?: string }
+      const apiErr = publishError as { details?: { detail?: string }; message?: string }
       const errorMsg = apiErr.details?.detail || apiErr.message || t('error.validationError')
       toastStore.error(errorMsg)
     } else {

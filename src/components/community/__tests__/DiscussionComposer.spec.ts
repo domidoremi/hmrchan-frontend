@@ -204,6 +204,53 @@ describe('discussion publishing with a saved draft', () => {
     expect(mocks.error).toHaveBeenCalled()
   })
 
+  it.each([
+    { name: 'network failure', error: new Error('offline'), expected: 'community.publishFailed' },
+    {
+      name: 'server failure',
+      error: Object.assign(new Error('unavailable'), { status: 503 }),
+      expected: 'community.publishFailed',
+    },
+    {
+      name: 'validation detail',
+      error: Object.assign(new Error('invalid body'), {
+        status: 422,
+        details: { detail: 'The discussion body was rejected' },
+      }),
+      expected: 'The discussion body was rejected',
+    },
+    {
+      name: 'validation message',
+      error: Object.assign(new Error('The title was rejected'), { status: 422 }),
+      expected: 'The title was rejected',
+    },
+  ])('reports the fallback $name and preserves the draft', async ({ error, expected }) => {
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('unsupported tags'), { status: 422 }))
+      .mockRejectedValueOnce(error)
+    const wrapper = makeWrapper()
+    const title = 'Ready to publish'
+    const content = 'A complete discussion body. #topic'
+    await wrapper.get('input').setValue(title)
+    await wrapper.get('textarea').setValue(content)
+    vi.advanceTimersByTime(350)
+    const key = 'momichan:discussion-draft:v1:alice'
+    const saved = localStorage.getItem(key)
+    expect(decodeDiscussionDraft(saved)).toMatchObject({ title, content })
+
+    await wrapper.get('.submit-draft').trigger('click')
+    await flushPromises()
+
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith(expected)
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(wrapper.emitted('created')).toBeUndefined()
+    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe(title)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+    expect(localStorage.getItem(key)).toBe(saved)
+    expect(wrapper.get<HTMLButtonElement>('.submit-draft').element.disabled).toBe(false)
+  })
+
   it('clears the submitted draft when the fallback publish succeeds', async () => {
     mocks.create
       .mockRejectedValueOnce(Object.assign(new Error('unsupported tags'), { status: 422 }))
