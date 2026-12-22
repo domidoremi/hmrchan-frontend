@@ -71,6 +71,58 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('keeps a pending home continuation busy when discussions finish first', async () => {
+    const discussions = Promise.withResolvers<ReturnType<typeof response>>()
+    const continuation = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.discussions.mockReturnValueOnce(discussions.promise)
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(continuation.promise)
+    const data = start('home')
+    await flushPromises()
+
+    const pending = data.load(true)
+    discussions.resolve(response('discussion'))
+    await flushPromises()
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['discussion'])
+    expect(data.loading.value).toBe(true)
+    expect(data.resourceStates.value.posts).toBe('loading')
+    await data.load(true)
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+
+    continuation.resolve(response('second'))
+    await pending
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.loading.value).toBe(false)
+  })
+
+  it('discards both pending home requests when the search changes', async () => {
+    const discussions = Promise.withResolvers<ReturnType<typeof response>>()
+    const continuation = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.route.query['q'] = 'first query'
+    mocks.discussions.mockReturnValueOnce(discussions.promise)
+    mocks.search
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(continuation.promise)
+    const data = start('home')
+    await flushPromises()
+    const pending = data.load(true)
+    expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(false)
+
+    mocks.route.query['q'] = 'new query'
+    await flushPromises()
+    expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    continuation.resolve(response('stale post'))
+    discussions.reject(new Error('stale error'))
+    await pending
+    await flushPromises()
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['search'])
+    expect(data.resourceStates.value.discussions).toBe('ready')
+    expect(data.error.value).toBe('')
+  })
+
   it('preserves home sections when a post continuation fails and is retried', async () => {
     mocks.route.query['month'] = '2026-11'
     mocks.posts

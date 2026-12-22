@@ -422,6 +422,42 @@ describe('JournalPage → archive Home search pagination', () => {
     ).toBe(true)
   })
 
+  it('paginates search results while the home calendar is still loading', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const calendar = Promise.withResolvers<ScheduleListResponse>()
+    const schedules = vi.spyOn(scheduleService, 'list').mockReturnValueOnce(calendar.promise)
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockResolvedValueOnce(searchPage(['second']))
+    const { wrapper } = await renderPage('archive', '/', null)
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(true)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, cursor])
+    expect(schedules.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    expect(
+      wrapper.findAll('.next-gallery-card').map((card) => card.attributes('data-post'))
+    ).toEqual(['first', 'second'])
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+    expect(document.activeElement?.getAttribute('data-open')).toBe('second')
+
+    calendar.resolve({ calendar_month: '2026-11', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(schedules).toHaveBeenCalledOnce()
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(false)
+    expect(wrapper.findAll('.next-gallery-card')).toHaveLength(2)
+  })
+
   it.each(['empty', 'error'])(
     'drops stale spotlight links when clearing search (%s)',
     async (outcome) => {
