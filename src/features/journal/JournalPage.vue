@@ -119,6 +119,7 @@ import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { useJournalData } from './useJournalData'
+import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
@@ -272,7 +273,10 @@ const queryDefaults: Readonly<Record<string, string>> = {
   day: 'all',
   calendar: 'week',
 }
-let pendingQueryUpdate: { path: string; hash: string; query: LocationQueryRaw } | undefined
+let pendingQueryUpdate:
+  | { path: string; hash: string; query: LocationQueryRaw; search: PendingSearch | undefined }
+  | undefined
+provide(pendingSearchKey, () => pendingQueryUpdate?.search)
 watch(
   () => [route.path, route.hash],
   () => {
@@ -287,7 +291,11 @@ function replaceQuery(update: (query: LocationQueryRaw) => void) {
   const base = previous?.path === path && previous.hash === hash ? previous.query : route.query
   const query: LocationQueryRaw = { ...base }
   update(query)
-  const pending = { path, hash, query }
+  // A second filter can carry the same search through a superseding navigation.
+  const term = query['q']
+  const search: PendingSearch | undefined =
+    term === base['q'] ? previous?.search : { value: typeof term === 'string' ? term : '' }
+  const pending = { path, hash, query, search }
   pendingQueryUpdate = pending
   void Promise.resolve(
     router.replace({
@@ -296,7 +304,8 @@ function replaceQuery(update: (query: LocationQueryRaw) => void) {
       ...(hash ? { hash } : {}),
     })
   ).then(
-    () => {
+    (failure) => {
+      if (search && (!failure || pendingQueryUpdate === pending)) search.applied = !failure
       if (pendingQueryUpdate === pending) pendingQueryUpdate = undefined
     },
     (error: unknown) => {
