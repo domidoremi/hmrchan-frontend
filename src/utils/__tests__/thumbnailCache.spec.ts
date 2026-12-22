@@ -1,7 +1,10 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stopThumbnailCacheCleanup, thumbnailCache } from '../thumbnailCache'
 
-afterEach(() => thumbnailCache.clear())
+afterEach(() => {
+  thumbnailCache.clear()
+  vi.restoreAllMocks()
+})
 afterAll(() => stopThumbnailCacheCleanup())
 
 describe('thumbnail cache capacity', () => {
@@ -34,5 +37,76 @@ describe('thumbnail cache capacity', () => {
     expect(thumbnailCache.get('1')).toBeNull()
     expect(thumbnailCache.get('2')).toBe('/thumbnail/2.webp')
     expect(thumbnailCache.get('another')).toBe('/thumbnail/another.webp')
+  })
+})
+
+describe('thumbnail cache expiry and retry', () => {
+  let now: number
+
+  beforeEach(() => {
+    now = Date.UTC(2026, 0, 1)
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+
+  it.each(['small', 'medium', 'large'] as const)(
+    'expires a cached URL after thirty minutes (%s)',
+    (size) => {
+      thumbnailCache.set('media', '/thumbnail/cached.webp', size)
+
+      now += 30 * 60 * 1000
+      expect(thumbnailCache.get('media', size)).toBe('/thumbnail/cached.webp')
+
+      now += 1
+      expect(thumbnailCache.get('media', size)).toBeNull()
+    }
+  )
+
+  it('invalidates a failed URL and permits retry after five minutes', () => {
+    thumbnailCache.set('media', '/thumbnail/failed.webp')
+    thumbnailCache.set('media', '/thumbnail/small.webp', 'small')
+    thumbnailCache.markFailure('media')
+
+    expect(thumbnailCache.get('media')).toBeNull()
+    expect(thumbnailCache.isFailed('media')).toBe(true)
+    expect(thumbnailCache.isFailed('media', 'small')).toBe(false)
+    expect(thumbnailCache.get('media', 'small')).toBe('/thumbnail/small.webp')
+
+    now += 5 * 60 * 1000
+    expect(thumbnailCache.isFailed('media')).toBe(true)
+
+    now += 1
+    expect(thumbnailCache.isFailed('media')).toBe(false)
+    expect(thumbnailCache.get('media')).toBeNull()
+  })
+
+  it('restarts the retry wait when the same thumbnail fails again', () => {
+    thumbnailCache.markFailure('media')
+    now += 4 * 60 * 1000
+    thumbnailCache.markFailure('media')
+
+    now += 60 * 1000 + 1
+    expect(thumbnailCache.isFailed('media')).toBe(true)
+
+    now += 4 * 60 * 1000
+    expect(thumbnailCache.isFailed('media')).toBe(false)
+  })
+
+  it('clears only the successful size failure and starts a fresh cache lifetime', () => {
+    thumbnailCache.set('media', '/thumbnail/old.webp')
+    thumbnailCache.markFailure('media')
+    thumbnailCache.markFailure('media', 'small')
+    now += 4 * 60 * 1000
+
+    thumbnailCache.set('media', '/thumbnail/recovered.webp')
+
+    expect(thumbnailCache.isFailed('media')).toBe(false)
+    expect(thumbnailCache.isFailed('media', 'small')).toBe(true)
+    expect(thumbnailCache.get('media')).toBe('/thumbnail/recovered.webp')
+
+    now += 30 * 60 * 1000
+    expect(thumbnailCache.get('media')).toBe('/thumbnail/recovered.webp')
+
+    now += 1
+    expect(thumbnailCache.get('media')).toBeNull()
   })
 })
