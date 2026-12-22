@@ -453,6 +453,23 @@ describe('SettingsPanel', () => {
     }
   })
 
+  it.each(['/about', '/contact'])('only closes on plain activation of %s', async (path) => {
+    const wrapper = createWrapper({ allowedCategories: ['system'] })
+    const link = wrapper.get(`a[href="${path}"]`)
+    wrapper.element.addEventListener('click', (event) => event.preventDefault())
+
+    await link.trigger('click', { ctrlKey: true })
+    await link.trigger('click', { metaKey: true })
+    await link.trigger('click', { shiftKey: true })
+    await link.trigger('click', { altKey: true })
+    await link.trigger('click', { button: 1 })
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await link.trigger('click', { button: 0 })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('emits close and wires user actions to stores and sync helpers', async () => {
     const wrapper = createWrapper({
       embedded: true,

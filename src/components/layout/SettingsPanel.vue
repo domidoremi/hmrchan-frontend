@@ -434,7 +434,7 @@
           <span class="settings-label">{{ $t('settings.links') }}</span>
         </div>
         <div class="link-list">
-          <RouterLink to="/about" class="link-btn" @click="$emit('close')">
+          <RouterLink to="/about" class="link-btn" @click.left.exact="$emit('close')">
             <div class="link-btn-icon">
               <AnimatedIcon name="explore" :fallback-icon="Info" size="sm" />
             </div>
@@ -446,7 +446,7 @@
               class="link-btn-arrow"
             />
           </RouterLink>
-          <RouterLink to="/contact" class="link-btn" @click="$emit('close')">
+          <RouterLink to="/contact" class="link-btn" @click.left.exact="$emit('close')">
             <div class="link-btn-icon">
               <AnimatedIcon name="sparkle" :fallback-icon="Mail" size="sm" />
             </div>

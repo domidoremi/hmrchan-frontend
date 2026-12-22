@@ -736,6 +736,30 @@ describe('AppNavbar', () => {
     expect(navbarMocks.idleTasks[0]?.cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the user menu open when opening profile links outside the current tab', async () => {
+    authStoreState.isAuthenticated = true
+    authStoreState.user = { username: 'momo', email: 'momo@example.com' }
+    const { wrapper, router } = await createWrapper('/search?q=anime')
+    await wrapper.get('.nav-user-btn').trigger('click')
+    await nextTick()
+
+    const links = wrapper.findAll('#navbar-user-menu .user-menu-card')
+    expect(links).toHaveLength(4)
+    for (const link of links) {
+      // Suppress jsdom navigation only after RouterLink and the menu have handled the click.
+      link.element.addEventListener('click', (event) => event.preventDefault(), { once: true })
+      await link.trigger('click', { metaKey: true })
+      expect(wrapper.find('#navbar-user-menu').exists()).toBe(true)
+    }
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/search?q=anime')
+
+    wrapper.get<HTMLAnchorElement>('#navbar-user-menu a[href="/profile"]').element.click()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/profile')
+    expect(wrapper.find('#navbar-user-menu').exists()).toBe(false)
+  })
+
   it('uses deterministic profile return links inside the authenticated user menu', async () => {
     authStoreState.isAuthenticated = true
     authStoreState.user = { username: 'momo', email: 'momo@example.com' }

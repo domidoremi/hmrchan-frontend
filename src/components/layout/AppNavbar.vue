@@ -215,7 +215,7 @@
               to="/profile"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="user" :fallback-icon="User" size="sm" />
@@ -232,7 +232,7 @@
               :to="profileSettingsLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
               @mouseenter="prefetchProfileSettingsPage"
               @focus="prefetchProfileSettingsPage"
             >
@@ -251,7 +251,7 @@
               :to="profileNotificationsLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="Bell" size="sm" />
@@ -268,7 +268,7 @@
               :to="profileSecurityLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="explore" :fallback-icon="Shield" size="sm" />
