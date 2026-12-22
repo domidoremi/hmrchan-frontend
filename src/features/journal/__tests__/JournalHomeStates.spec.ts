@@ -107,6 +107,7 @@ describe.each([
     expect(wrapper.text()).not.toMatch(/暂无|0 条动态/)
     expect(wrapper.text()).toContain('正在加载日程')
     expect(wrapper.text()).toContain('正在加载讨论')
+    expect(wrapper.find('.home-resource-state button').exists()).toBe(false)
     expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(false)
     expect(
       wrapper.findAll('.next-collection-heading .meta-count').map((node) => node.text())
@@ -133,6 +134,26 @@ describe.each([
     expect(wrapper.text()).toContain('本月暂无日程')
     expect(wrapper.text()).toContain('暂无讨论')
     wrapper.unmount()
+  })
+  it('does not take focus back after the user leaves a pending discussion retry', async () => {
+    const states = { posts: 'ready', events: 'error', discussions: 'error' } as const
+    const wrapper = mount(component, { attachTo: document.body, props: props(states), global })
+    try {
+      const retry = wrapper.get<HTMLButtonElement>('button[aria-label="重新加载讨论"]')
+      retry.element.focus()
+      retry.element.click()
+      await wrapper.setProps({ states: { ...states, discussions: 'loading' } })
+      expect(document.activeElement).toBe(retry.element)
+      await retry.trigger('click')
+      expect(wrapper.emitted('retry')).toEqual([['discussions']])
+      const other = wrapper.get<HTMLButtonElement>('button[aria-label="重新加载日程"]')
+      other.element.focus()
+      await wrapper.setProps({ states: { ...states, discussions: 'ready' } })
+      expect(document.activeElement).toBe(other.element)
+      expect(wrapper.text()).toContain('暂无讨论')
+    } finally {
+      wrapper.unmount()
+    }
   })
 })
 

@@ -24,6 +24,7 @@
       <SpatialCover :posts="allPosts" />
       <JournalResourceState
         :state="states.posts"
+        result-selector=".cover-story:not([inert]) button[data-open]"
         label="动态"
         label-key="journal.nav.posts"
         :empty="!allPosts.length"
@@ -120,6 +121,7 @@
             />
             <JournalResourceState
               :state="states.events"
+              result-selector="button[data-event]"
               label="日程"
               label-key="nav.schedule"
               :empty="!events.length"
@@ -165,6 +167,7 @@
           </article>
           <JournalResourceState
             :state="states.discussions"
+            result-selector="button[data-discussion]"
             label="讨论"
             label-key="journal.nav.discussions"
             :empty="!discussions.length"

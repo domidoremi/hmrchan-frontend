@@ -480,7 +480,9 @@ describe('JournalPage → archive Home search pagination', () => {
     const second = wrapper.get('.next-gallery-card[data-post="second"]').element
     expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
 
-    await wrapper.get('.archive-agenda .home-resource-state button').trigger('click')
+    const retry = wrapper.get<HTMLButtonElement>('.archive-agenda .home-resource-state button')
+    retry.element.focus()
+    await retry.trigger('click')
     await flushPromises()
     expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
       'loading'
@@ -493,6 +495,7 @@ describe('JournalPage → archive Home search pagination', () => {
     expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
       'ready'
     )
+    expect(document.activeElement).toBe(wrapper.get('.archive-agenda [role="status"]').element)
     expect(schedules).toHaveBeenCalledTimes(2)
     expect(discussions).toHaveBeenCalledOnce()
     expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, cursor])
@@ -644,6 +647,47 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
       created_at: `${date}T00:00:00Z`,
     }
   }
+
+  it('keeps focus through a failed home retry and focuses the recovered event in the same panel', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(postService, 'listPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    const list = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({
+        ...empty,
+        calendar_month: '2026-11',
+        items: [scheduleEvent('2026-11-14')],
+      })
+    const { wrapper, i18n } = await renderPage(edition, '/', null)
+    const panel = wrapper.get(
+      edition === 'archive' ? '.archive-agenda' : '.editorial-calendar-body'
+    )
+    const button = panel.get<HTMLButtonElement>('.home-resource-state button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.text()).toBe(i18n.global.t('journal.browse.retrying'))
+    expect(wrapper.findAll('.home-resource-state button')).toHaveLength(1)
+    await button.trigger('click')
+    expect(list).toHaveBeenCalledTimes(2)
+
+    retry.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).not.toBe('true')
+    expect(button.text()).toBe(i18n.global.t('common.retry'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(panel.get('[data-event]').element)
+    expect(list).toHaveBeenCalledTimes(3)
+  })
 
   it.each([
     ['2026-02', '01', '1'],
