@@ -236,6 +236,7 @@ export function useDiscussionDraft(
   }
   const unregister = registerPrivateSessionReset(() => {
     save()
+    invalidateComposingDraft?.()
     // The scope changes before the store, and a renewed account ID won't retrigger the watcher.
     if (owner && owner === captureAuthSessionSnapshot().principalId) return
     owner = undefined

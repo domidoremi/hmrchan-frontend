@@ -8,9 +8,10 @@
       <label class="field compose-title"
         ><span>标题</span
         ><input
+          :key="titleInput.key.value"
           ref="journalTitle"
-          v-model="title"
-          v-on="titleInput.events"
+          :value="titleInput.read()"
+          v-on="titleInput.events.value"
           class="composer-title-input"
           name="title"
           placeholder="聊点什么？"
@@ -36,9 +37,10 @@
       <label class="field compose-body"
         ><span>正文</span
         ><textarea
+          :key="bodyInput.key.value"
           ref="journalBody"
-          v-model="content"
-          v-on="bodyInput.events"
+          :value="bodyInput.read()"
+          v-on="bodyInput.events.value"
           class="composer-textarea"
           name="body"
           placeholder="写在这里"
@@ -336,40 +338,53 @@ const contentErrorId = `${composerId}-content-error`
 const titleTooLong = computed(() => title.value.length > TITLE_MAX)
 const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
 
-let compositionGeneration = 0
-function journalInput(field: Ref<string>) {
+function journalInput(
+  field: Ref<string>,
+  editor: Readonly<Ref<HTMLInputElement | HTMLTextAreaElement | null>>
+) {
+  const key = ref(0)
   const composing = ref(false)
   let session: ReturnType<typeof captureAuthSessionSnapshot> | undefined
-  let owner: string | undefined
-  let generation: number | undefined
-  const { handle } = createTextComposition(
-    () => {
-      composing.value = true
-      session = captureAuthSessionSnapshot()
-      owner = authStore.user?.id
-      generation = compositionGeneration
-    },
-    (value, resumed) => {
-      if (!resumed) return
-      field.value = value
-      composing.value = false
-      session = undefined
-      owner = undefined
-      generation = undefined
-    }
-  )
-  return {
-    composing,
-    events: { compositionstart: handle, input: handle, compositionend: handle, change: handle },
-    isCurrent: () =>
-      generation === compositionGeneration &&
-      owner === authStore.user?.id &&
-      session !== undefined &&
-      isAuthSessionSnapshotCurrent(session),
+  let owner = authStore.user?.id
+  const isCurrent = () =>
+    owner === authStore.user?.id && session !== undefined && isAuthSessionSnapshotCurrent(session)
+
+  function invalidate() {
+    // An IME can send a trailing input after compositionend on the previous account's node.
+    if (!composing.value && owner === authStore.user?.id) return
+    owner = authStore.user?.id
+    composing.value = false
+    key.value += 1
   }
+
+  const events = computed(() => {
+    // Retire both the native IME target and its handlers, including before Vue patches the DOM.
+    const generation = key.value
+    const composition = createTextComposition(
+      () => {
+        if (composing.value) return
+        session = captureAuthSessionSnapshot()
+        composing.value = true
+      },
+      (value) => {
+        composing.value = false
+        field.value = value
+      }
+    )
+    function handle(event: Event) {
+      if (generation !== key.value || event.currentTarget !== editor.value) return
+      if (composing.value && !isCurrent()) return invalidate()
+      composition.handle(event)
+    }
+    return { compositionstart: handle, input: handle, compositionend: handle, change: handle }
+  })
+
+  // Do not overwrite preedit text on an unrelated render or commit it via native v-model.
+  const read = () => (composing.value && editor.value ? editor.value.value : field.value)
+  return { key, composing, events, isCurrent, invalidate, read }
 }
-const titleInput = journalInput(title)
-const bodyInput = journalInput(content)
+const titleInput = journalInput(title, journalTitle)
+const bodyInput = journalInput(content, journalBody)
 onDeactivated(preserveComposingDraft)
 onBeforeUnmount(preserveComposingDraft)
 const draft = useDiscussionDraft(
@@ -384,7 +399,8 @@ const draft = useDiscussionDraft(
   },
   preserveComposingDraft,
   () => {
-    compositionGeneration += 1
+    titleInput.invalidate()
+    bodyInput.invalidate()
   }
 )
 const canSubmit = computed(

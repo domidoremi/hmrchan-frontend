@@ -268,6 +268,98 @@ describe('discussion publishing with a saved draft', () => {
     expect(restored.get<HTMLInputElement>('input').element.value).toBe('Bob saved title')
   })
 
+  it.each([
+    { field: 'input', end: 'compositionend', beforeRender: true },
+    { field: 'textarea', end: 'change', beforeRender: false },
+    { field: 'input', end: 'input', beforeRender: false },
+  ])(
+    'ignores a late $field $end after switching accounts',
+    async ({ field, end, beforeRender }) => {
+      const bob = { title: 'Bob title', content: 'Bob discussion body.' }
+      const raw = JSON.stringify({ ...bob, version: 1, savedAt: Date.now() })
+      const key = 'momichan:discussion-draft:v1:bob'
+      localStorage.setItem(key, raw)
+      const composer = makeWrapper(true)
+      const old = composer.get<HTMLInputElement | HTMLTextAreaElement>(field).element
+      if (end !== 'input') old.dispatchEvent(new Event('compositionstart'))
+      old.value = 'Alice unfinished'
+      old.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      transitionAuthSessionScope('bob')
+      auth.user = { id: 'bob' }
+      if (!beforeRender) await nextTick()
+
+      old.value = 'Alice confirmed'
+      old.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      old.dispatchEvent(new Event(end))
+      old.dispatchEvent(new Event('input'))
+      await nextTick()
+      vi.advanceTimersByTime(350)
+
+      expect(localStorage.getItem(key)).toBe(raw)
+      expect(composer.get<HTMLInputElement>('input').element.value).toBe(bob.title)
+      expect(composer.get<HTMLTextAreaElement>('textarea').element.value).toBe(bob.content)
+      expect(composer.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
+    }
+  )
+
+  it('ignores a trailing input if the account changes after compositionend', async () => {
+    const composer = makeWrapper(true)
+    const title = composer.get<HTMLInputElement>('input').element
+    title.dispatchEvent(new Event('compositionstart'))
+    title.value = 'Alice title'
+    title.dispatchEvent(new Event('compositionend'))
+    transitionAuthSessionScope('bob')
+    resetPrivateSessionState()
+    auth.user = { id: 'bob' }
+    title.dispatchEvent(new Event('input'))
+    await nextTick()
+    vi.advanceTimersByTime(350)
+
+    expect(composer.get<HTMLInputElement>('input').element.value).toBe('')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBeNull()
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.title
+    ).toBe('Alice title')
+  })
+
+  it.each(['clear', 'undo', 'renew'] as const)(
+    'accepts new edits without waiting for the old composition after %s',
+    async (action) => {
+      const composer = makeWrapper(true)
+      await composer.get('input').setValue('Saved title')
+      await composer.get('textarea').setValue('Saved body text')
+      const old = composer.get<HTMLTextAreaElement>('textarea').element
+      old.dispatchEvent(new Event('compositionstart'))
+      old.value = 'Unfinished body'
+      old.dispatchEvent(new InputEvent('input', { isComposing: true }))
+
+      if (action === 'renew') {
+        transitionAuthSessionScope('alice')
+        resetPrivateSessionState()
+        await nextTick()
+      } else {
+        await composer.get('[data-draft-clear]').trigger('click')
+        if (action === 'undo') await composer.get('[data-draft-undo]').trigger('click')
+      }
+
+      const body = composer.get<HTMLTextAreaElement>('textarea')
+      expect(body.element.value).toBe(action === 'clear' ? '' : 'Saved body text')
+      await body.setValue('Replacement body')
+      old.value = 'Late confirmation'
+      old.dispatchEvent(new Event('compositionend'))
+      old.dispatchEvent(new Event('input'))
+      await nextTick()
+      vi.advanceTimersByTime(350)
+      expect(body.element.value).toBe('Replacement body')
+      expect(
+        decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+      ).toMatchObject({
+        title: action === 'clear' ? '' : 'Saved title',
+        content: 'Replacement body',
+      })
+    }
+  )
+
   it('does not recreate a published draft from a composition after success', async () => {
     const request = Promise.withResolvers<{ id: string }>()
     mocks.create.mockReturnValueOnce(request.promise)
