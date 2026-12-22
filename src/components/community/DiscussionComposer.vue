@@ -477,10 +477,13 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 
 function selectMention(post: PostReference) {
   const textarea = textareaRef.value?.el
+  let caretPosition = textarea?.selectionStart
   if (textarea && mentionStart.value >= 0) {
     const before = content.value.slice(0, mentionStart.value)
     const after = content.value.slice(textarea.selectionStart)
-    if (!setInsertedContent(before + `@${post.title} ` + after)) return
+    const insertion = before + `@${post.title} `
+    if (!setInsertedContent(insertion + after)) return
+    caretPosition = insertion.length
   }
 
   cancelMentionSearch()
@@ -489,7 +492,11 @@ function selectMention(post: PostReference) {
   }
 
   selectedIndex.value = 0
-  textareaRef.value?.el?.focus()
+  nextTick(() => {
+    const input = textareaRef.value?.el
+    input?.focus()
+    if (caretPosition !== undefined) input?.setSelectionRange(caretPosition, caretPosition)
+  })
 }
 
 function removePost(postId: string) {

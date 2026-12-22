@@ -593,6 +593,38 @@ describe('discussion tag keyboard input', () => {
 })
 
 describe('discussion post mentions', () => {
+  it.each(['click', 'Enter'])(
+    'keeps the caret after a mention selected with %s in the middle of the draft',
+    async (selection) => {
+      mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+      const wrapper = makeWrapper()
+      const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+      textarea.element.value = 'Before @alphaexisting tail'
+      textarea.element.setSelectionRange(13, 13)
+      await textarea.trigger('input')
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+
+      if (selection === 'click') {
+        await wrapper.get('.mention-item').trigger('click')
+      } else {
+        await textarea.trigger('keydown', { key: selection })
+      }
+
+      expect(textarea.element.value).toBe('Before @Alpha post existing tail')
+      expect(wrapper.get('.selected-post-tag').text()).toContain('@Alpha post')
+      expect([textarea.element.selectionStart, textarea.element.selectionEnd]).toEqual([19, 19])
+      textarea.element.setRangeText(
+        'continued ',
+        textarea.element.selectionStart,
+        textarea.element.selectionEnd,
+        'end'
+      )
+      await textarea.trigger('input')
+      expect(textarea.element.value).toBe('Before @Alpha post continued existing tail')
+    }
+  )
+
   it.each(['ArrowDown', 'ArrowUp'])(
     'leaves %s for caret movement while mention results are loading',
     async (key) => {
