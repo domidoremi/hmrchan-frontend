@@ -70,6 +70,9 @@ beforeEach(() => {
     class {
       observe() {}
       unobserve() {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return []
+      }
       disconnect() {}
     }
   )

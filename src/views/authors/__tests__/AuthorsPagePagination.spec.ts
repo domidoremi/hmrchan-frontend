@@ -58,6 +58,9 @@ beforeEach(() => {
       unobserve(element: Element) {
         intersections.delete(element)
       }
+      takeRecords(): IntersectionObserverEntry[] {
+        return []
+      }
       disconnect() {
         intersections.clear()
       }
