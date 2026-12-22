@@ -593,6 +593,87 @@ describe('discussion tag keyboard input', () => {
 })
 
 describe('discussion post mentions', () => {
+  it.each(['keyup', 'click', 'select'])(
+    'cancels a pending mention search when %s moves the selection',
+    async (eventType) => {
+      const wrapper = makeWrapper()
+      const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+      await textarea.setValue('Before @alpha')
+      vi.advanceTimersByTime(100)
+
+      textarea.element.setSelectionRange(0, eventType === 'select' ? 2 : 0)
+      await textarea.trigger(eventType, { key: 'Home' })
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+      expect(textarea.element.value).toBe('Before @alpha')
+      expect(wrapper.find('.selected-post-tag').exists()).toBe(false)
+    }
+  )
+
+  it('aborts an in-flight mention search when the caret moves and ignores its late result', async () => {
+    const request = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(request.promise)
+    const wrapper = makeWrapper()
+    const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+    await textarea.setValue('Before @alpha')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    const signal = mocks.searchPosts.mock.calls[0]?.[1].signal as AbortSignal
+
+    textarea.element.setSelectionRange(0, 0)
+    await textarea.trigger('keyup', { key: 'Home' })
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    request.resolve({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+    await flushPromises()
+
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(textarea.element.value).toBe('Before @alpha')
+    expect(wrapper.find('.selected-post-tag').exists()).toBe(false)
+  })
+
+  it.each([
+    { start: 0, end: 0, selection: 'Enter' },
+    { start: 0, end: 0, selection: 'click' },
+    { start: 26, end: 26, selection: 'Enter' },
+    { start: 26, end: 26, selection: 'click' },
+    { start: 13, end: 26, selection: 'Enter' },
+    { start: 13, end: 26, selection: 'click' },
+  ])(
+    'discards a stale mention selected with $selection after the caret moves to $start:$end',
+    async ({ start, end, selection }) => {
+      mocks.searchPosts.mockResolvedValue({ items: [{ id: 'alpha-post', title: 'Alpha post' }] })
+      const wrapper = makeWrapper()
+      const textarea = wrapper.get<HTMLTextAreaElement>('textarea')
+      const original = 'Before @alphaexisting tail'
+      textarea.element.value = original
+      textarea.element.setSelectionRange(13, 13)
+      await textarea.trigger('input')
+      await textarea.trigger('keyup', { key: 'a' })
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(wrapper.get('.mention-item').text()).toContain('Alpha post')
+
+      textarea.element.setSelectionRange(start, end)
+      const event =
+        selection === 'click'
+          ? new MouseEvent('click', { bubbles: true, cancelable: true })
+          : new KeyboardEvent('keydown', { key: selection, bubbles: true, cancelable: true })
+      const target = selection === 'click' ? wrapper.get('.mention-item').element : textarea.element
+      target.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(textarea.element.value).toBe(original)
+      expect(wrapper.find('.selected-post-tag').exists()).toBe(false)
+      expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+      expect([textarea.element.selectionStart, textarea.element.selectionEnd]).toEqual([start, end])
+    }
+  )
+
   it.each(['click', 'Enter'])(
     'keeps the caret after a mention selected with %s in the middle of the draft',
     async (selection) => {

@@ -142,6 +142,9 @@
         rows="4"
         @update:modelValue="handleInput"
         @keydown="handleKeydown"
+        @keyup="handleMentionSelectionChange"
+        @click="handleMentionSelectionChange"
+        @select="handleMentionSelectionChange"
       />
 
       <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
@@ -298,6 +301,7 @@ const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
+const mentionEnd = ref(-1)
 const submission = useAuthEntryAttempt()
 const isSubmitting = submission.busy
 let mentionSearchController: AbortController | null = null
@@ -392,6 +396,8 @@ function cancelMentionSearch() {
   isSearching.value = false
   searchResults.value = []
   showMentions.value = false
+  mentionStart.value = -1
+  mentionEnd.value = -1
 }
 
 watch(content, cancelMentionSearch, { flush: 'sync' })
@@ -419,6 +425,7 @@ function handleInput() {
 
   if (atMatch && atMatch[1] !== undefined) {
     mentionStart.value = cursorPos - atMatch[0].length
+    mentionEnd.value = cursorPos
     const query = atMatch[1]
 
     if (query.length > 0) {
@@ -432,8 +439,24 @@ function handleInput() {
   }
 }
 
+function isCurrentMentionRange(textarea: HTMLTextAreaElement | null | undefined): boolean {
+  return Boolean(
+    textarea &&
+    mentionStart.value >= 0 &&
+    textarea.selectionStart === mentionEnd.value &&
+    textarea.selectionEnd === mentionEnd.value
+  )
+}
+
+function handleMentionSelectionChange() {
+  if (showMentions.value && !isCurrentMentionRange(textareaRef.value?.el)) {
+    cancelMentionSearch()
+  }
+}
+
 function handleKeydown(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return
+  handleMentionSelectionChange()
   if (!showMentions.value) return
 
   if (e.key === 'ArrowDown' && searchResults.value.length > 0) {
@@ -477,14 +500,15 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 
 function selectMention(post: PostReference) {
   const textarea = textareaRef.value?.el
-  let caretPosition = textarea?.selectionStart
-  if (textarea && mentionStart.value >= 0) {
-    const before = content.value.slice(0, mentionStart.value)
-    const after = content.value.slice(textarea.selectionStart)
-    const insertion = before + `@${post.title} `
-    if (!setInsertedContent(insertion + after)) return
-    caretPosition = insertion.length
+  if (!textarea || !isCurrentMentionRange(textarea)) {
+    cancelMentionSearch()
+    return
   }
+  const before = content.value.slice(0, mentionStart.value)
+  const after = content.value.slice(mentionEnd.value)
+  const insertion = before + `@${post.title} `
+  if (!setInsertedContent(insertion + after)) return
+  const caretPosition = insertion.length
 
   cancelMentionSearch()
   if (!selectedPosts.value.some((p) => p.id === post.id)) {
@@ -495,7 +519,7 @@ function selectMention(post: PostReference) {
   nextTick(() => {
     const input = textareaRef.value?.el
     input?.focus()
-    if (caretPosition !== undefined) input?.setSelectionRange(caretPosition, caretPosition)
+    input?.setSelectionRange(caretPosition, caretPosition)
   })
 }
 
