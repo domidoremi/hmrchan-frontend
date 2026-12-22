@@ -22,6 +22,19 @@ function createWrapper(
   })
 }
 
+function pointerTrack(wrapper: ReturnType<typeof createWrapper>) {
+  const track = wrapper.get<HTMLElement>('.theme-mode-switch__track').element
+  vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 76))
+  track.setPointerCapture = vi.fn()
+  track.hasPointerCapture = vi.fn(() => true)
+  track.releasePointerCapture = vi.fn()
+  return track
+}
+
+function pointer(target: Element, type: string, pointerId: number, clientX: number) {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, clientX, button: 0 }))
+}
+
 describe('ThemeModeSwitch', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -113,27 +126,92 @@ describe('ThemeModeSwitch', () => {
     }
   })
 
+  it.each(['pointerup', 'pointercancel', 'lostpointercapture'])(
+    'ignores another pointer ending with %s and keeps the original drag',
+    async (end) => {
+      const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
+      try {
+        const root = wrapper.get('.theme-mode-switch')
+        const track = pointerTrack(wrapper)
+        const light = wrapper.get('[data-theme-value="light"]').element
+        const dark = wrapper.get('[data-theme-value="dark"]').element
+        pointer(light, 'pointerdown', 1, 34)
+        pointer(track, 'pointermove', 1, 150)
+        pointer(light, 'lostpointercapture', 1, 150)
+        pointer(dark, 'pointerdown', 2, 266)
+        pointer(track, 'pointermove', 2, 280)
+        pointer(track, end, 2, 280)
+        if (end === 'pointerup') {
+          dark.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        }
+        await wrapper.vm.$nextTick()
+        expect(root.attributes('data-dragging')).toBe('true')
+        expect(root.attributes('data-auto')).toBe('true')
+        expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+        expect(track.setPointerCapture).toHaveBeenCalledExactlyOnceWith(1)
+        expect(track.releasePointerCapture).not.toHaveBeenCalled()
+
+        pointer(track, 'pointerup', 1, 150)
+        pointer(track, 'lostpointercapture', 1, 150)
+        expect(track.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1)
+        expect(wrapper.emitted('update:modelValue')).toEqual([['auto']])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['pointercancel', 'lostpointercapture'])(
+    'cancels the preview on %s without accepting a late release',
+    async (end) => {
+      const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
+      try {
+        const root = wrapper.get('.theme-mode-switch')
+        const track = pointerTrack(wrapper)
+        pointer(track, 'pointerdown', 1, 34)
+        pointer(track, 'pointermove', 1, 266)
+        await wrapper.vm.$nextTick()
+        expect(root.attributes('data-mode')).toBe('dark')
+        track.hasPointerCapture = vi.fn(() => false)
+        pointer(track, end, 1, 266)
+        await wrapper.vm.$nextTick()
+        expect(root.attributes('data-dragging')).toBe('false')
+        expect(root.attributes('data-mode')).toBe('light')
+        pointer(track, 'pointerup', 1, 266)
+        expect(track.releasePointerCapture).not.toHaveBeenCalled()
+        expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+        pointer(track, 'pointerdown', 2, 34)
+        pointer(track, 'pointerup', 2, 266)
+        expect(wrapper.emitted('update:modelValue')).toEqual([['dark']])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('allows keyboard activation immediately after a captured pointer release', () => {
+    const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
+    try {
+      const track = pointerTrack(wrapper)
+      const dark = wrapper.get('[data-theme-value="dark"]').element
+      pointer(dark, 'pointerdown', 1, 266)
+      pointer(track, 'pointerup', 1, 266)
+      pointer(track, 'lostpointercapture', 1, 266)
+      dark.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+      expect(wrapper.emitted('update:modelValue')).toEqual([['dark'], ['auto']])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('commits a pointer click once when the follow-up click event reaches the choice', async () => {
     const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
-    const track = wrapper.get('.theme-mode-switch__track')
+    pointerTrack(wrapper)
     const darkChoice = wrapper.get('[data-theme-value="dark"]')
 
-    vi.spyOn(track.element, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 300,
-      bottom: 76,
-      width: 300,
-      height: 76,
-      toJSON: () => ({}),
-    })
-
-    darkChoice.element.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 266 })
-    )
-    darkChoice.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 266 }))
+    pointer(darkChoice.element, 'pointerdown', 1, 266)
+    pointer(darkChoice.element, 'pointerup', 1, 266)
     darkChoice.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await wrapper.vm.$nextTick()
 
@@ -144,27 +222,10 @@ describe('ThemeModeSwitch', () => {
 
   it('snaps a drag gesture to the nearest theme stop', async () => {
     const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
-    const track = wrapper.get('.theme-mode-switch__track')
-
-    vi.spyOn(track.element, 'getBoundingClientRect').mockReturnValue({
-      x: 0,
-      y: 0,
-      left: 0,
-      top: 0,
-      right: 300,
-      bottom: 76,
-      width: 300,
-      height: 76,
-      toJSON: () => ({}),
-    })
-
-    wrapper
-      .get('[data-theme-value="light"]')
-      .element.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 34 })
-      )
-    track.element.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 150 }))
-    track.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 150 }))
+    const track = pointerTrack(wrapper)
+    pointer(wrapper.get('[data-theme-value="light"]').element, 'pointerdown', 1, 34)
+    pointer(track, 'pointermove', 1, 150)
+    pointer(track, 'pointerup', 1, 150)
     await wrapper.vm.$nextTick()
 
     expect(wrapper.emitted('update:modelValue')).toEqual([['auto']])
@@ -180,26 +241,12 @@ describe('ThemeModeSwitch', () => {
     async ({ theme, clientX }) => {
       const wrapper = createWrapper()
       try {
-        const track = wrapper.get('.theme-mode-switch__track')
+        const track = pointerTrack(wrapper)
         const label = wrapper.get(`[data-theme-value="${theme}"] span`)
 
-        vi.spyOn(track.element, 'getBoundingClientRect').mockReturnValue({
-          x: 0,
-          y: 0,
-          left: 0,
-          top: 0,
-          right: 300,
-          bottom: 76,
-          width: 300,
-          height: 76,
-          toJSON: () => ({}),
-        })
-
-        label.element.dispatchEvent(
-          new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX })
-        )
-        track.element.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX }))
-        track.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        pointer(label.element, 'pointerdown', 1, clientX)
+        pointer(track, 'pointerup', 1, clientX)
+        track.dispatchEvent(new MouseEvent('click', { bubbles: true }))
         await wrapper.vm.$nextTick()
 
         expect(wrapper.emitted('update:modelValue')).toEqual([[theme]])

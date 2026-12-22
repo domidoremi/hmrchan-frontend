@@ -29,6 +29,7 @@
         @pointermove="handlePointerMove"
         @pointerup="handlePointerUp"
         @pointercancel="handlePointerCancel"
+        @lostpointercapture.self="handlePointerCancel"
       >
         <span class="theme-mode-switch__sky" aria-hidden="true">
           <span class="theme-mode-switch__stars">
@@ -92,7 +93,7 @@
             :aria-checked="modelValue === option.value"
             :tabindex="modelValue === option.value ? 0 : -1"
             :aria-label="option.label"
-            @click="handleChoiceClick(option.value)"
+            @click="handleChoiceClick(option.value, $event)"
           >
             <span>{{ option.label }}</span>
           </button>
@@ -103,7 +104,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, type CSSProperties } from 'vue'
+import { computed, ref, shallowRef, type CSSProperties } from 'vue'
 import { domAnimation, LazyMotion, m, useReducedMotion } from 'motion-v'
 import type { Theme } from '@/types'
 import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
@@ -125,13 +126,13 @@ const reducedMotion = useReducedMotion()
 const pageWashSequence = ref(0)
 const pageWashMode = ref<'light' | 'dark'>(props.resolvedTheme)
 const trackElement = ref<HTMLElement | null>(null)
-const isDragging = ref(false)
+const activePointer = shallowRef<{ id: number; startX: number; choice: Theme | undefined } | null>(
+  null
+)
+const isDragging = computed(() => activePointer.value !== null)
 const dragLeft = ref<number | null>(null)
 const dragTheme = ref<Theme | null>(null)
-const pointerStartX = ref(0)
-const pointerStartTheme = ref<Theme | null>(null)
-const hasDragged = ref(false)
-const suppressNextClick = ref(false)
+let pendingPointerChoice: Theme | null = null
 const ORB_CENTER_INSET_REM = 1.85
 
 const themeOptions = computed<{ value: Theme; label: string }[]>(() => [
@@ -275,53 +276,50 @@ function resolveThemeFromPointer(event: PointerEvent): Theme {
 }
 
 function handlePointerDown(event: PointerEvent) {
-  if (event.button !== 0) return
+  if (event.button !== 0 || activePointer.value) return
   const choice =
     event.target instanceof Element ? event.target.closest('.theme-mode-switch__choice') : null
   const choiceValue = choice?.getAttribute('data-theme-value')
-  pointerStartTheme.value =
-    themeOptions.value.find((option) => option.value === choiceValue)?.value ?? null
-  isDragging.value = true
-  pointerStartX.value = event.clientX
-  hasDragged.value = false
+  activePointer.value = {
+    id: event.pointerId,
+    startX: event.clientX,
+    choice: themeOptions.value.find((option) => option.value === choiceValue)?.value,
+  }
   trackElement.value?.setPointerCapture?.(event.pointerId)
 }
 
 function handlePointerMove(event: PointerEvent) {
-  if (!isDragging.value) return
-  if (Math.abs(event.clientX - pointerStartX.value) > 4) hasDragged.value = true
-  if (!hasDragged.value) return
+  const pointer = activePointer.value
+  if (!pointer || pointer.id !== event.pointerId) return
+  if (!dragTheme.value && Math.abs(event.clientX - pointer.startX) <= 4) return
   dragTheme.value = resolveThemeFromPointer(event)
 }
 
 function finishPointerInteraction(event: PointerEvent, commit: boolean) {
-  if (!isDragging.value) return
+  const pointer = activePointer.value
+  if (!pointer || pointer.id !== event.pointerId) return
 
-  const nextTheme =
-    !hasDragged.value && pointerStartTheme.value
-      ? pointerStartTheme.value
-      : resolveThemeFromPointer(event)
-  trackElement.value?.releasePointerCapture?.(event.pointerId)
-  isDragging.value = false
+  const clickedChoice = dragTheme.value ? undefined : pointer.choice
+  const nextTheme = commit ? (clickedChoice ?? resolveThemeFromPointer(event)) : null
+  activePointer.value = null
   dragLeft.value = null
   dragTheme.value = null
-  pointerStartTheme.value = null
-  hasDragged.value = false
+  const track = trackElement.value
+  if (track?.hasPointerCapture?.(pointer.id)) track.releasePointerCapture(pointer.id)
 
-  if (commit) {
-    suppressNextClick.value = true
+  if (nextTheme) {
+    pendingPointerChoice = nextTheme
     selectTheme(nextTheme)
-    window.setTimeout(() => {
-      suppressNextClick.value = false
-    }, 0)
+    queueMicrotask(() => {
+      pendingPointerChoice = null
+    })
   }
 }
 
-function handleChoiceClick(value: Theme) {
-  if (suppressNextClick.value) {
-    suppressNextClick.value = false
-    return
-  }
+function handleChoiceClick(value: Theme, event: MouseEvent) {
+  // Pointer releases are handled above. Keyboard and assistive clicks have zero detail.
+  if (event.detail > 0 && 'PointerEvent' in window) return
+  if (pendingPointerChoice === value) return
   selectTheme(value)
 }
 
