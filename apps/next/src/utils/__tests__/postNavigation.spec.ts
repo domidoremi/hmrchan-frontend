@@ -62,10 +62,12 @@ describe('post navigation hints', () => {
       index: 1,
       source: 'search',
     })
-    expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
-    expect(getPostNavigationSummary('post-2')).toMatchObject(posts[1])
+    for (const post of posts) {
+      expect(getPostNavigationSummary(post.id)).toMatchObject(post)
+    }
 
-    storePostNavigationContext([{ id: 'post-3', title: 'Third post' }], 'post-3', 'author')
+    const nextPosts = [{ id: 'post-3', title: 'Third post' }]
+    storePostNavigationContext(nextPosts, 'post-3', 'author')
 
     expect(getPostNavigationContext()).toMatchObject({
       ids: ['post-3'],
