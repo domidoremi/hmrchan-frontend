@@ -324,6 +324,64 @@ describe('discussion dialog language', () => {
     expect(mocks.addComment).not.toHaveBeenCalled()
   })
 
+  it('keeps a reply selectable when the first page reveals a closed discussion', async () => {
+    const page = Promise.withResolvers<unknown>()
+    mocks.get.mockResolvedValueOnce({ ...item(), is_closed: true })
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    discussion.open(item())
+    await flushPromises()
+    const draft = '  先写草稿 <&>  '
+    const field = await setReplyDraft(draft)
+    field.focus()
+    field.setSelectionRange(2, 5, 'backward')
+
+    page.resolve({ items: [], has_more: false })
+    await flushPromises()
+    const preserved = host.content.querySelector<HTMLInputElement>('input[name=comment]')!
+    expect(preserved?.value).toBe(draft)
+    expect(preserved.readOnly).toBe(true)
+    expect(preserved.form).toBeNull()
+    expect(document.activeElement).toBe(preserved)
+    expect([
+      preserved.selectionStart,
+      preserved.selectionEnd,
+      preserved.selectionDirection,
+    ]).toEqual([2, 5, 'backward'])
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(preserved.getAttribute('aria-label')).toBe(i18n.global.t('journal.community.replyLabel'))
+    expect(preserved.value).toBe(draft)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    runtime.UI.closeDialog(true)
+    await nextTick()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('restores the read-only reply on back without copying it into another discussion', async () => {
+    const detail = Promise.withResolvers<unknown>()
+    mocks.get.mockReturnValueOnce(detail.promise)
+    discussion.open(item())
+    await setReplyDraft('未发送草稿')
+    const close = host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
+    close.focus()
+    detail.resolve({ ...item(), is_closed: true })
+    await flushPromises()
+    expect(document.activeElement).toBe(close)
+
+    discussion.open({ ...item('Second discussion'), id: '019ab001-0000-7000-8000-000000000002' })
+    await flushPromises()
+    expect(host.content.querySelector<HTMLInputElement>('#comment-form input')!.value).toBe('')
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await nextTick()
+    expect(host.content.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe(
+      '未发送草稿'
+    )
+    expect(host.content.querySelector('#comment-form')).toBeNull()
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+  })
+
   it('resumes an interrupted discussion load on back and ignores the earlier result', async () => {
     const first = Promise.withResolvers<unknown>()
     mocks.get.mockReturnValueOnce(first.promise).mockResolvedValueOnce(item('刷新后的讨论'))
@@ -496,6 +554,7 @@ describe('discussion dialog language', () => {
     )
     expect(more.textContent).toBe(i18n.global.t('comment.loadMoreReplies'))
     expect(document.querySelector('#comment-form')).toBeNull()
+    expect(host.content.querySelector('input[name=comment]')).toBeNull()
     expect(mocks.get).toHaveBeenCalledOnce()
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
