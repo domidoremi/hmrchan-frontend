@@ -223,6 +223,53 @@ describe.each([false, true])('EditorialFilm pointer gestures (chapter %s)', (cha
     return event
   }
 
+  it.each([
+    ['mouse', false],
+    ['mouse', true],
+    ['pen', false],
+    ['pen', true],
+  ] as const)(
+    'keeps the original %s pointer in charge (dragging %s)',
+    async (pointerType, started) => {
+      const { track, chapter, capture, release } = await renderPointerFilm()
+      const originalPointer = { pointerType, isPrimary: true }
+      pointer(track, 'pointerdown', originalPointer)
+      pointer(track, 'pointermove', { ...originalPointer, clientX: started ? 260 : 305 })
+      await nextTick()
+
+      const otherPointer = {
+        pointerId: 2,
+        pointerType: pointerType === 'pen' ? 'mouse' : 'pen',
+        isPrimary: true,
+      }
+      pointer(track, 'pointerdown', { ...otherPointer, clientX: 400 })
+      const otherMove = pointer(track, 'pointermove', { ...otherPointer, clientX: 350 })
+      pointer(track, 'pointerup', { ...otherPointer, clientX: 350, buttons: 0 })
+      await nextTick()
+
+      expect.soft(track.scrollLeft).toBe(started ? 200 : 160)
+      expect.soft(track.classList.contains('is-dragging')).toBe(started)
+      expect.soft(otherMove.defaultPrevented).toBe(false)
+      expect.soft(capture).toHaveBeenCalledTimes(started ? 1 : 0)
+      expect.soft(release).not.toHaveBeenCalled()
+
+      const move = pointer(track, 'pointermove', { ...originalPointer, clientX: 200 })
+      await nextTick()
+      expect.soft(track.scrollLeft).toBe(260)
+      expect.soft(track.classList.contains('is-dragging')).toBe(true)
+      expect.soft(move.defaultPrevented).toBe(true)
+      expect.soft(capture).toHaveBeenCalledExactlyOnceWith(1)
+      expect
+        .soft(vi.mocked(chapter.seek).mock.calls)
+        .toEqual(chapterEnabled ? (started ? [[200 / 472], [260 / 472]] : [[260 / 472]]) : [])
+
+      pointer(track, 'pointerup', { ...originalPointer, clientX: 200, buttons: 0 })
+      await nextTick()
+      expect(track.classList.contains('is-dragging')).toBe(false)
+      expect(release).toHaveBeenCalledExactlyOnceWith(1)
+    }
+  )
+
   it('discards a pending press after leaving before a later outside press returns', async () => {
     const { track, chapter, capture } = await renderPointerFilm()
     pointer(track, 'pointerdown')

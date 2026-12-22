@@ -122,6 +122,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   }
   function pointerdown(event: PointerEvent) {
     if (event.pointerType === 'touch' || event.button !== 0 || !track.value) return
+    if (pointer) return
     pointer = {
       id: event.pointerId,
       x: event.clientX,
