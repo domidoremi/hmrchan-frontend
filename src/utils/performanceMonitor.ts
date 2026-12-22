@@ -98,15 +98,13 @@ function observeFCP(): void {
 
   try {
     const observer = new PerformanceObserver((list) => {
-      const entries = list.getEntries()
-      const firstEntry = entries[0]
+      const firstEntry = list.getEntriesByName('first-contentful-paint')[0]
+      if (!firstEntry) return
 
-      if (firstEntry) {
-        metrics.fcp = firstEntry.startTime
+      metrics.fcp = firstEntry.startTime
 
-        if (import.meta.env.DEV) {
-          console.log('FCP:', metrics.fcp, 'ms')
-        }
+      if (import.meta.env.DEV) {
+        console.log('FCP:', metrics.fcp, 'ms')
       }
 
       observer.disconnect()

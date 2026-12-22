@@ -61,6 +61,27 @@ function lcpEntry(startTime: number, renderTime = startTime) {
   }
 }
 
+function getFcpObserver() {
+  const observer = TestPerformanceObserver.instances.find(
+    (instance) => instance.options?.type === 'paint'
+  )
+  if (!observer) throw new Error('FCP observer was not registered')
+  return observer
+}
+
+function paintEntry(
+  name: 'first-paint' | 'first-contentful-paint',
+  startTime: number
+): PerformanceEntry {
+  return {
+    name,
+    entryType: 'paint',
+    startTime,
+    duration: 0,
+    toJSON: () => ({}),
+  }
+}
+
 async function startMonitoring() {
   monitor = await import('../performanceMonitor')
   monitor.initPerformanceMonitoring()
@@ -170,6 +191,40 @@ describe('performance monitoring LCP lifecycle', () => {
     previousObserver.deliver([lcpEntry(4100)])
     expect(monitoring.getMetrics().lcp).toBe(2200)
     expect(previousObserver.disconnect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('performance monitoring FCP selection', () => {
+  it('selects contentful paint from a mixed batch for metrics, scoring, and the final report', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getFcpObserver()
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith({ type: 'paint', buffered: true })
+
+    observer.deliver([paintEntry('first-paint', 800), paintEntry('first-contentful-paint', 3200)])
+
+    expect(monitoring.getMetrics().fcp).toBe(3200)
+    expect(monitoring.getPerformanceScore().details['fcp']).toMatchObject({ value: 3200, score: 0 })
+    expect(observer.disconnect).toHaveBeenCalledTimes(1)
+
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    window.dispatchEvent(new Event('visibilitychange'))
+    expect(reportPerformance).toHaveBeenCalledExactlyOnceWith(
+      'web-vitals.final',
+      expect.objectContaining({ fcp: 3200, score: 80, grade: 'B' })
+    )
+  })
+
+  it('keeps observing after first paint until a contentful paint entry arrives', async () => {
+    const monitoring = await startMonitoring()
+    const observer = getFcpObserver()
+
+    observer.deliver([paintEntry('first-paint', 800)])
+    expect(monitoring.getMetrics().fcp).toBeUndefined()
+    expect(observer.disconnect).not.toHaveBeenCalled()
+
+    observer.deliver([paintEntry('first-contentful-paint', 3200)])
+    expect(monitoring.getMetrics().fcp).toBe(3200)
+    expect(observer.disconnect).toHaveBeenCalledTimes(1)
   })
 })
 
