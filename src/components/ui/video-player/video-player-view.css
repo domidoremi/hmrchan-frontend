@@ -105,7 +105,6 @@
   pointer-events: auto;
 }
 
-.vp:hover .vp__controls,
 .vp:focus-visible .vp__controls,
 .vp__controls:focus-within {
   opacity: 1;
