@@ -4,11 +4,12 @@ import EmailCodeInput from '../EmailCodeInput.vue'
 
 let wrapper: VueWrapper | undefined
 
-function render(code = '') {
+function render(code = '', length = 6) {
   wrapper = mount(EmailCodeInput, {
     attachTo: document.body,
     props: {
       modelValue: code,
+      length,
       'onUpdate:modelValue': (value: string) => {
         void wrapper?.setProps({ modelValue: value })
       },
@@ -25,6 +26,71 @@ afterEach(() => {
 })
 
 describe('EmailCodeInput', () => {
+  it('adds digit fields when the configured length grows and accepts the rest of the code', async () => {
+    const input = render('1234', 4)
+    await input.setProps({ length: 6 })
+
+    const digits = input.findAll('input')
+    expect(digits.map((digit) => digit.element.value)).toEqual(['1', '2', '3', '4', '', ''])
+    expect(input.emitted('update:modelValue')).toBeUndefined()
+    expect(input.emitted('complete')).toBeUndefined()
+    expect(document.activeElement).toBe(document.body)
+
+    await digits[4]!.setValue('5')
+    expect(input.emitted('complete')).toBeUndefined()
+    await digits[5]!.setValue('6')
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['123456'])
+    expect(input.emitted('complete')).toEqual([['123456']])
+  })
+
+  it('truncates the fields and form value when the configured length shrinks', async () => {
+    const input = render('123456')
+    await input.setProps({ length: 4 })
+
+    expect(input.findAll('input').map((digit) => digit.element.value)).toEqual(['1', '2', '3', '4'])
+    expect(input.emitted('update:modelValue')).toEqual([['1234']])
+    expect(input.emitted('complete')).toBeUndefined()
+
+    await input.findAll('input')[3]!.setValue('9')
+    expect(input.emitted('complete')).toEqual([['1239']])
+    await input.setProps({ length: 6 })
+    expect(input.findAll('input').map((digit) => digit.element.value)).toEqual([
+      '1',
+      '2',
+      '3',
+      '9',
+      '',
+      '',
+    ])
+    expect(input.emitted('update:modelValue')).toEqual([['1234'], ['1239']])
+  })
+
+  it.each([
+    { length: 4, expected: ['1', '', '3', '4'], code: '134' },
+    { length: 8, expected: ['1', '', '3', '4', '5', '6', '', ''], code: '13456' },
+  ])('preserves empty middle digits when resizing to $length fields', async (options) => {
+    const input = render('123456')
+    await input.findAll('input')[1]!.setValue('')
+    await input.setProps({ length: options.length })
+
+    expect(input.findAll('input').map((digit) => digit.element.value)).toEqual(options.expected)
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual([options.code])
+    expect(input.emitted('complete')).toBeUndefined()
+  })
+
+  it.each([
+    { length: 4, expected: ['9', '8', '7', '6'], code: '9876' },
+    { length: 8, expected: ['9', '8', '7', '6', '5', '4', '', ''], code: '987654' },
+  ])('uses an external model received together with length=$length', async (options) => {
+    const input = render('123456')
+    await input.setProps({ length: options.length, modelValue: '98 76-54' })
+
+    expect(input.findAll('input').map((digit) => digit.element.value)).toEqual(options.expected)
+    expect(input.emitted('update:modelValue')).toEqual([[options.code]])
+    expect(input.emitted('complete')).toBeUndefined()
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('associates the current description with every digit and removes stale references', async () => {
     const input = render()
     await input.setProps({ describedBy: 'verification-error' })

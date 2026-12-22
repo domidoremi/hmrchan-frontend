@@ -210,15 +210,22 @@ watch(
   }
 )
 
-watch(
-  () => modelValue.value,
-  (code) => {
-    const nextDigits = createDigitsFromCode(code)
-    if (nextDigits.join('') !== digits.value.join('')) {
-      digits.value = nextDigits
-    }
+watch([() => modelValue.value, () => props.length], ([code, length], [, previousLength]) => {
+  const lengthChanged = length !== previousLength
+  const currentCode = getCode()
+  const nextDigits =
+    lengthChanged && code === currentCode
+      ? Array.from({ length }, (_, i) => digits.value[i] || '')
+      : createDigitsFromCode(code)
+
+  if (lengthChanged || nextDigits.join('') !== currentCode) {
+    digits.value = nextDigits
   }
-)
+
+  if (lengthChanged) {
+    modelValue.value = getCode()
+  }
+})
 
 // Watch for external error to shake
 watch(
