@@ -137,9 +137,9 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink } from 'vue-router'
+import { matchedRouteKey, onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
@@ -195,12 +195,15 @@ const rememberFilterFocus = useBrowseFilterFocus(
   searchInput
 )
 let timer: ReturnType<typeof setTimeout> | undefined
-function commitSearch() {
+function cancelSearch() {
   clearTimeout(timer)
+}
+function commitSearch() {
+  cancelSearch()
   if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
 }
 function scheduleSearch(event: Event) {
-  clearTimeout(timer)
+  cancelSearch()
   if (event instanceof InputEvent && event.isComposing) return
   timer = setTimeout(commitSearch, 300)
 }
@@ -211,14 +214,14 @@ function change(key: string, value: string, event?: MouseEvent) {
   else emit('change', key, value)
 }
 function resetFilters(event?: MouseEvent) {
-  clearTimeout(timer)
+  cancelSearch()
   if (event) rememberFilterFocus(event)
   emit('reset')
 }
 watch(
   () => props.query,
   async (value, previous) => {
-    clearTimeout(timer)
+    cancelSearch()
     search.value = value
     if (Boolean(value.trim()) === Boolean(previous.trim())) return
     await nextTick()
@@ -226,7 +229,9 @@ watch(
       searchInput.value?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
   }
 )
-onBeforeUnmount(() => clearTimeout(timer))
+// A lazy destination can take longer to load than the search debounce.
+if (inject(matchedRouteKey, null)) onBeforeRouteLeave(cancelSearch)
+onBeforeUnmount(cancelSearch)
 const monthName = computed(() =>
   new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
     new Date(props.month + '-01T04:00:00Z')

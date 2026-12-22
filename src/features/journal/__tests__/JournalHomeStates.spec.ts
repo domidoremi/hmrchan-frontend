@@ -1,6 +1,6 @@
 import { createJournalTestI18n } from './journalTestI18n'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
@@ -162,6 +162,53 @@ it('offers search adjustment and the full collection when the home feed is empty
     expect(router.currentRoute.value.path).toBe('/explore')
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('does not submit a home search draft while the destination is still loading', async () => {
+  const destination = Promise.withResolvers<void>()
+  const change = vi.fn()
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        path: '/',
+        component: ArchiveHome,
+        props: {
+          ...props({ posts: 'ready', events: 'ready', discussions: 'ready' }),
+          onChange: change,
+        },
+      },
+      {
+        path: '/community',
+        component: async () => {
+          await destination.promise
+          return { template: '<div />' }
+        },
+      },
+    ],
+  })
+  await router.push('/')
+  const wrapper = mount(RouterView, {
+    global: { ...global, plugins: [...global.plugins, router] },
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const input = wrapper.get<HTMLInputElement>('.idol-feed-search input')
+    await input.setValue('leaving')
+    const navigation = router.push('/community')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(input.element.value).toBe('leaving')
+    expect(change).not.toHaveBeenCalled()
+
+    destination.resolve()
+    await navigation
+    expect(router.currentRoute.value.path).toBe('/community')
+  } finally {
+    destination.resolve()
+    wrapper.unmount()
+    vi.useRealTimers()
   }
 })
 
