@@ -28,6 +28,17 @@ beforeEach(() => {
         menu = useJournalDirectory()
         return () =>
           h('div', [
+            h('header', { ref: 'desktopHeader' }, [
+              h('a', { id: 'brand', href: '/' }, 'Home'),
+              h('div', { class: 'desktop-navigation' }, [
+                h('a', { id: 'desktop-content', href: '#content' }, 'Content'),
+                h('a', { id: 'current', href: '#current', 'aria-current': 'page' }, 'Current'),
+              ]),
+              h('div', { class: 'header-actions' }, [
+                h('button', { id: 'search', 'data-action': 'search' }, 'Search'),
+                h('button', { id: 'appearance', class: 'appearance-trigger' }, 'Appearance'),
+              ]),
+            ]),
             h(
               'button',
               {
@@ -40,7 +51,12 @@ beforeEach(() => {
               'Menu'
             ),
             menu.menuOpen.value
-              ? h('nav', { ref: menu.directory }, [h('a', { href: '#content' }, 'Content')])
+              ? h('nav', { ref: menu.directory }, [
+                  h('a', { href: '#content' }, 'Content'),
+                  h('a', { href: '#mobile-only' }, 'Mobile only'),
+                  h('button', { 'data-action': 'search' }, 'Search'),
+                  h('button', { class: 'appearance-trigger' }, 'Appearance'),
+                ])
               : null,
             h('button', { id: 'content' }, 'Outside'),
           ])
@@ -95,11 +111,51 @@ describe('mobile directory', () => {
     resize()
     await nextTick()
     expect(menu.menuOpen.value).toBe(false)
+    expect(document.activeElement?.id).toBe('desktop-content')
+    Object.assign(desktop, { matches: false })
     await openMenu()
     wrapper.unmount()
     expect(document.body.classList.contains('journal-directory-open')).toBe(false)
     expect(document.documentElement.style.overflow).toBe('')
     expect(desktop.removeEventListener).toHaveBeenCalledWith('change', resize)
+  })
+  it.each([
+    ['nav [data-action="search"]', 'search'],
+    ['nav .appearance-trigger', 'appearance'],
+    ['#trigger', 'current'],
+    ['nav a[href="#mobile-only"]', 'current'],
+  ] as const)(
+    'moves focus from %s even if CSS hides it before the media event',
+    async (selector, destination) => {
+      await openMenu()
+      const source = wrapper.get<HTMLElement>(selector).element
+      source.focus()
+      Object.assign(desktop, { matches: true })
+      source.blur()
+      resize()
+      await nextTick()
+      expect(menu.menuOpen.value).toBe(false)
+      expect(document.activeElement?.id).toBe(destination)
+      expect(document.documentElement.style.overflow).toBe('')
+    }
+  )
+  it('does not take focus back when the user blurred the menu before resizing', async () => {
+    await openMenu()
+    wrapper.get<HTMLElement>('nav a').element.blur()
+    Object.assign(desktop, { matches: true })
+    resize()
+    await nextTick()
+    expect(menu.menuOpen.value).toBe(false)
+    expect(document.activeElement).toBe(document.body)
+  })
+  it('respects an explicit focus destination during the breakpoint change', async () => {
+    await openMenu()
+    Object.assign(desktop, { matches: true })
+    wrapper.get<HTMLElement>('#content').element.focus()
+    resize()
+    await nextTick()
+    expect(menu.menuOpen.value).toBe(false)
+    expect(document.activeElement?.id).toBe('content')
   })
   it.each(['before-open', 'while-open'] as const)(
     'preserves another overlay lock acquired %s when closed and unmounted',
