@@ -1,25 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { defineComponent, h, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-vi.mock('motion-v', () => {
-  const createMotionStub = (tag: 'div' | 'span') =>
-    defineComponent({
-      inheritAttrs: false,
-      setup(_, { attrs, slots }) {
-        return () => h(tag, attrs, slots['default']?.())
-      },
-    })
-
-  return {
-    motion: {
-      div: createMotionStub('div'),
-      span: createMotionStub('span'),
-    },
-    useReducedMotion: () => ref(false),
-  }
-})
-
 import ThemeModeSwitch from '../ThemeModeSwitch.vue'
 
 function createWrapper(
@@ -63,8 +43,8 @@ describe('ThemeModeSwitch', () => {
     expect(choices[1]?.attributes('aria-checked')).toBe('true')
     expect(wrapper.find('.theme-mode-switch__auto').exists()).toBe(false)
     expect(wrapper.findAll('.theme-mode-switch__star')).toHaveLength(6)
-    expect(wrapper.find('.theme-mode-switch__moon').exists()).toBe(true)
-    expect(wrapper.find('.theme-mode-switch__sun').exists()).toBe(true)
+    expect(wrapper.get<HTMLElement>('.theme-mode-switch__moon').element.style.opacity).toBe('1')
+    expect(wrapper.get<HTMLElement>('.theme-mode-switch__sun').element.style.opacity).toBe('0')
 
     wrapper.unmount()
   })
@@ -78,6 +58,16 @@ describe('ThemeModeSwitch', () => {
     expect(document.body.querySelector('.theme-mode-switch__page-wash--light')).not.toBeNull()
 
     wrapper.unmount()
+  })
+
+  it('renders the light theme before the first animation frame', () => {
+    const wrapper = createWrapper({ modelValue: 'light', resolvedTheme: 'light' })
+    try {
+      expect(wrapper.get<HTMLElement>('.theme-mode-switch__sun').element.style.opacity).toBe('1')
+      expect(wrapper.get<HTMLElement>('.theme-mode-switch__moon').element.style.opacity).toBe('0')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('restores automatic theme selection from an explicit mode', async () => {

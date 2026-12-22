@@ -1,105 +1,110 @@
 <template>
-  <Teleport to="body">
-    <motion.div
-      v-if="pageWashSequence > 0"
-      :key="pageWashSequence"
-      class="theme-mode-switch__page-wash"
-      :class="`theme-mode-switch__page-wash--${pageWashMode}`"
-      :initial="pageWashInitial"
-      :animate="pageWashAnimate"
-      :transition="pageWashTransition"
-      aria-hidden="true"
-    />
-  </Teleport>
+  <LazyMotion :features="domAnimation" strict>
+    <Teleport to="body">
+      <m.div
+        v-if="pageWashSequence > 0"
+        :key="pageWashSequence"
+        class="theme-mode-switch__page-wash"
+        :class="`theme-mode-switch__page-wash--${pageWashMode}`"
+        :initial="pageWashInitial"
+        :animate="pageWashAnimate"
+        :transition="pageWashTransition"
+        aria-hidden="true"
+      />
+    </Teleport>
 
-  <div
-    class="theme-mode-switch"
-    :data-mode="visualResolvedTheme"
-    :data-auto="displayedTheme === 'auto'"
-    :data-dragging="isDragging"
-  >
     <div
-      ref="trackElement"
-      class="theme-mode-switch__track"
-      role="radiogroup"
-      :aria-label="label"
-      @keydown="handleRadioGroupKeydown"
-      @pointerdown="handlePointerDown"
-      @pointermove="handlePointerMove"
-      @pointerup="handlePointerUp"
-      @pointercancel="handlePointerCancel"
+      class="theme-mode-switch"
+      :data-mode="visualResolvedTheme"
+      :data-auto="displayedTheme === 'auto'"
+      :data-dragging="isDragging"
     >
-      <span class="theme-mode-switch__sky" aria-hidden="true">
-        <span class="theme-mode-switch__stars">
-          <motion.span
-            v-for="(star, index) in stars"
-            :key="index"
-            class="theme-mode-switch__star"
-            :style="star"
-            :animate="getStarAnimate(index)"
-            :transition="getStarTransition(index)"
+      <div
+        ref="trackElement"
+        class="theme-mode-switch__track"
+        role="radiogroup"
+        :aria-label="label"
+        @keydown="handleRadioGroupKeydown"
+        @pointerdown="handlePointerDown"
+        @pointermove="handlePointerMove"
+        @pointerup="handlePointerUp"
+        @pointercancel="handlePointerCancel"
+      >
+        <span class="theme-mode-switch__sky" aria-hidden="true">
+          <span class="theme-mode-switch__stars">
+            <m.span
+              v-for="(star, index) in stars"
+              :key="index"
+              class="theme-mode-switch__star"
+              :style="star"
+              :animate="getStarAnimate(index)"
+              :transition="getStarTransition(index)"
+            />
+          </span>
+
+          <m.span
+            class="theme-mode-switch__cloud theme-mode-switch__cloud--back"
+            :animate="backCloudAnimate"
+            :transition="cloudTransition"
           />
+          <m.span
+            class="theme-mode-switch__cloud theme-mode-switch__cloud--front"
+            :animate="frontCloudAnimate"
+            :transition="cloudTransition"
+          />
+
+          <m.span
+            class="theme-mode-switch__orb"
+            :initial="false"
+            :animate="orbAnimate"
+            :transition="orbTransition"
+          >
+            <m.span
+              class="theme-mode-switch__sun"
+              :initial="false"
+              :animate="sunAnimate"
+              :transition="celestialTransition"
+            />
+            <m.span
+              class="theme-mode-switch__moon"
+              :initial="false"
+              :animate="moonAnimate"
+              :transition="celestialTransition"
+            >
+              <span class="theme-mode-switch__crater theme-mode-switch__crater--one" />
+              <span class="theme-mode-switch__crater theme-mode-switch__crater--two" />
+              <span class="theme-mode-switch__crater theme-mode-switch__crater--three" />
+            </m.span>
+          </m.span>
         </span>
 
-        <motion.span
-          class="theme-mode-switch__cloud theme-mode-switch__cloud--back"
-          :animate="backCloudAnimate"
-          :transition="cloudTransition"
-        />
-        <motion.span
-          class="theme-mode-switch__cloud theme-mode-switch__cloud--front"
-          :animate="frontCloudAnimate"
-          :transition="cloudTransition"
-        />
-
-        <motion.span
-          class="theme-mode-switch__orb"
-          :animate="orbAnimate"
-          :transition="orbTransition"
-        >
-          <motion.span
-            class="theme-mode-switch__sun"
-            :animate="sunAnimate"
-            :transition="celestialTransition"
-          />
-          <motion.span
-            class="theme-mode-switch__moon"
-            :animate="moonAnimate"
-            :transition="celestialTransition"
+        <div class="theme-mode-switch__choices">
+          <button
+            v-for="option in themeOptions"
+            :key="option.value"
+            type="button"
+            class="theme-mode-switch__choice"
+            :class="{
+              'theme-mode-switch__choice--active': displayedTheme === option.value,
+            }"
+            :data-theme-value="option.value"
+            role="radio"
+            :aria-checked="modelValue === option.value"
+            :tabindex="modelValue === option.value ? 0 : -1"
+            :aria-label="option.label"
+            @click="handleChoiceClick(option.value)"
           >
-            <span class="theme-mode-switch__crater theme-mode-switch__crater--one" />
-            <span class="theme-mode-switch__crater theme-mode-switch__crater--two" />
-            <span class="theme-mode-switch__crater theme-mode-switch__crater--three" />
-          </motion.span>
-        </motion.span>
-      </span>
-
-      <div class="theme-mode-switch__choices">
-        <button
-          v-for="option in themeOptions"
-          :key="option.value"
-          type="button"
-          class="theme-mode-switch__choice"
-          :class="{
-            'theme-mode-switch__choice--active': displayedTheme === option.value,
-          }"
-          :data-theme-value="option.value"
-          role="radio"
-          :aria-checked="modelValue === option.value"
-          :tabindex="modelValue === option.value ? 0 : -1"
-          :aria-label="option.label"
-          @click="handleChoiceClick(option.value)"
-        >
-          <span>{{ option.label }}</span>
-        </button>
+            <span>{{ option.label }}</span>
+          </button>
+        </div>
       </div>
     </div>
-  </div>
+  </LazyMotion>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, type CSSProperties } from 'vue'
-import { motion, useReducedMotion } from 'motion-v'
+import { domAnimation, LazyMotion, m, useReducedMotion } from 'motion-v'
 import type { Theme } from '@/types'
 import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
 
