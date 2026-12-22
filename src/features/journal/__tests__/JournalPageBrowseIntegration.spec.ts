@@ -1375,6 +1375,99 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   })
 
+  async function startRemoval(count: number, index: number, hasMore = false) {
+    const ids = Array.from(
+      { length: count },
+      (_, i) => '019ab001-0000-7000-8000-00000000000' + (i + 1)
+    )
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.favorites.items = ids.map((post_id) => ({ post_id }))
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    data.posts.value = ids.map(post)
+    data.hasMore.value = hasMore
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    const buttons = wrapper.findAll<HTMLButtonElement>('.post-save').map((item) => item.element)
+    const source = buttons[index]
+    if (!source) throw new Error('Expected a saved card at index ' + index)
+    const removal = deferred()
+    mocks.favorites.removeFavoriteByPostId.mockImplementationOnce(async (id: string) => {
+      await removal.promise
+      mocks.favorites.items = mocks.favorites.items.filter((item) => item.post_id !== id)
+      data.posts.value = data.posts.value.filter((item) => item.id !== id)
+      return { success: true }
+    })
+    source.focus()
+    source.click()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(source)
+    async function finish() {
+      removal.complete()
+      await flushPromises()
+      expect(source.isConnected).toBe(false)
+    }
+    return { wrapper, buttons, source, finish }
+  }
+
+  it.each([
+    [1, 2],
+    [2, 1],
+  ])('moves focus from removed favorite %i to neighboring favorite %i', async (index, neighbor) => {
+    const { buttons, finish } = await startRemoval(3, index)
+    await finish()
+    expect(document.activeElement).toBe(buttons[neighbor])
+  })
+
+  it.each([
+    [true, '.load-more button'],
+    [false, '.browse-state-action'],
+  ] as const)(
+    'focuses the remaining action after the last card is removed (more: %s)',
+    async (more, selector) => {
+      const { wrapper, finish } = await startRemoval(1, 0, more)
+      await finish()
+      expect(document.activeElement).toBe(wrapper.get(selector).element)
+    }
+  )
+
+  it('requires a fresh Enter press to activate the newly focused favorite', async () => {
+    const { finish } = await startRemoval(3, 0)
+    await finish()
+    const target = document.activeElement
+    if (!target) throw new Error('Missing focused favorite')
+    const enter = (repeat: boolean) =>
+      new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+    expect(target.dispatchEvent(enter(true))).toBe(false)
+    expect(target.dispatchEvent(enter(false))).toBe(true)
+  })
+
+  it('preserves a focus change while a favorite is being removed', async () => {
+    const { wrapper, finish } = await startRemoval(3, 1)
+    const input = wrapper.get<HTMLInputElement>('#explore-input').element
+    input.focus()
+    await finish()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not reclaim focus after the user blurs the pending favorite button', async () => {
+    const { source, finish } = await startRemoval(3, 1)
+    source.blur()
+    await finish()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('does not restore focus in a different sort order after removing a favorite', async () => {
+    const { finish } = await startRemoval(3, 1)
+    mocks.route.query = { view: 'grid', sort: 'popular' }
+    await nextTick()
+    await finish()
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('adds and removes a favorite from the same card', async () => {
     const id = '019ab001-0000-7000-8000-000000000001'
     mocks.auth.user = { id: 'reader' }
