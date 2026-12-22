@@ -11,6 +11,7 @@ export function useAtmosphereScroll(host: Ref<HTMLElement | null>) {
   let range = 1
   let last = -1
   let visible = true
+  let fallback = false
 
   function update() {
     pending = false
@@ -26,6 +27,7 @@ export function useAtmosphereScroll(host: Ref<HTMLElement | null>) {
   }
 
   function schedule() {
+    if (!fallback || lifetime.signal.aborted) return
     if (!pending && visible && !document.hidden && document.body.dataset['motion'] === 'full') {
       pending = true
       queueHomeFrame(update)
@@ -61,6 +63,7 @@ export function useAtmosphereScroll(host: Ref<HTMLElement | null>) {
     const options = { passive: true, signal: lifetime.signal }
     if (typeof IntersectionObserver !== 'undefined') {
       visibility = createVisibilityObserver((entries) => {
+        if (lifetime.signal.aborted) return
         visible = Boolean(entries.at(-1)?.isIntersecting)
         target.toggleAttribute('data-scene-away', !visible)
         if (visible) schedule()
@@ -74,6 +77,7 @@ export function useAtmosphereScroll(host: Ref<HTMLElement | null>) {
       CSS.supports('animation-range: contain')
     )
       return
+    fallback = true
     target.dataset['sceneFallback'] = ''
     size = createResizeObserver(measure)
     size?.observe(target)
