@@ -39,6 +39,7 @@ export function useInfiniteScroll(
   })
   const isObserving = ref(false)
   let isActive = true
+  let disposed = false
   let observationVersion = 0
 
   function getSentinel() {
@@ -76,6 +77,8 @@ export function useInfiniteScroll(
   }
 
   function observeSentinel(forceReobserve = false) {
+    if (disposed) return false
+
     const sentinel = getSentinel()
     if (!sentinel || !getEnabled() || !isActive) {
       pauseObserving(!sentinel)
@@ -203,10 +206,10 @@ export function useInfiniteScroll(
     )
   })
 
-  let disposed = false
   function dispose() {
     if (disposed) return
     disposed = true
+    isActive = false
     stopObserving()
     reactiveScope.stop()
   }
@@ -216,12 +219,13 @@ export function useInfiniteScroll(
   }
 
   onMounted(() => {
-    if (getEnabled() && getSentinel()) {
+    if (!disposed && getEnabled() && getSentinel()) {
       startObserving()
     }
   })
 
   onActivated(() => {
+    if (disposed) return
     isActive = true
     if (getEnabled() && getSentinel() && !isObserving.value) {
       startObserving()

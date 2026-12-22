@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
+import { defineComponent, effectScope, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { useInfiniteScroll } from '../useInfiniteScroll'
 
@@ -149,6 +149,93 @@ describe('useInfiniteScroll', () => {
       delete (globalThis as Partial<typeof globalThis>).IntersectionObserver
     }
   })
+
+  it('does not recreate an observer through a retained start callback after unmount', async () => {
+    const element = document.createElement('div')
+    const sentinel = ref<HTMLElement | null>(element)
+    const loadMore = vi.fn()
+    const Host = defineComponent({
+      setup: () => useInfiniteScroll(sentinel, loadMore),
+      render: () => h('div'),
+    })
+    const wrapper = mount(Host)
+    await nextTick()
+    const startObserving = wrapper.vm.startObserving
+    const observer = MockIntersectionObserver.instances[0]!
+
+    wrapper.unmount()
+    startObserving()
+
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+    expect(MockIntersectionObserver.instances).toHaveLength(1)
+    expect(wrapper.vm.isObserving).toBe(false)
+    observer.trigger({ target: element, isIntersecting: true })
+    expect(loadMore).not.toHaveBeenCalled()
+  })
+
+  it('does not read enabled again when an in-flight load settles after unmount', async () => {
+    const pending = Promise.withResolvers<void | boolean>()
+    const enabled = vi.fn(() => true)
+    const loadMore = vi.fn(() => pending.promise)
+    const wrapper = mountHost(loadMore, enabled)
+    await nextTick()
+    const observer = MockIntersectionObserver.instances[0]!
+    const sentinel = wrapper.get('[data-testid="sentinel"]').element
+    observer.trigger({ target: sentinel, isIntersecting: true })
+    expect(loadMore).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+    enabled.mockClear()
+    pending.resolve(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(enabled).not.toHaveBeenCalled()
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith(sentinel)
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, true])(
+    'does not restart a disposed owner scope from lifecycle hooks (stopped before mount: %s)',
+    async (stopBeforeMount) => {
+      const ownerScope = effectScope()
+      const visible = ref(true)
+      const sentinel = document.createElement('div')
+      const loadMore = vi.fn()
+      const CachedPage = defineComponent({
+        setup() {
+          ownerScope.run(() => useInfiniteScroll(() => sentinel, loadMore))
+          if (stopBeforeMount) ownerScope.stop()
+          return () => h('div')
+        },
+      })
+      const Host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (visible.value ? h(CachedPage) : null) }),
+      })
+      const wrapper = mount(Host)
+
+      try {
+        await nextTick()
+        if (!stopBeforeMount) {
+          visible.value = false
+          await nextTick()
+          ownerScope.stop()
+          visible.value = true
+          await nextTick()
+        }
+
+        expect(MockIntersectionObserver.instances).toHaveLength(1)
+        const observer = MockIntersectionObserver.instances[0]!
+        expect(observer.disconnect).toHaveBeenCalledOnce()
+        observer.trigger({ target: sentinel, isIntersecting: true })
+        expect(loadMore).not.toHaveBeenCalled()
+      } finally {
+        ownerScope.stop()
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('enabled=true 时应创建 observer 并触发 loadMore', async () => {
     const loadMore = vi.fn()
