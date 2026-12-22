@@ -51,6 +51,10 @@ describe('useHomeQuickNav', () => {
     document.body.innerHTML = ''
     modernApiMocks.reset()
     vi.stubGlobal('IntersectionObserver', vi.fn())
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false }))
+    )
     vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     document.documentElement.style.scrollBehavior = 'smooth'
   })
@@ -59,6 +63,8 @@ describe('useHomeQuickNav', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     document.documentElement.style.removeProperty('scroll-behavior')
+    delete document.documentElement.dataset['motion']
+    delete document.body.dataset['motion']
   })
 
   it('updates the persisted quick-nav side through the provided setter', () => {
@@ -124,6 +130,55 @@ describe('useHomeQuickNav', () => {
       })
     }
   )
+
+  it.each(['none', 'reduced', 'journal', 'system'])(
+    'reads the current reduced-motion preference for each navigation: %s',
+    (preference) => {
+      const quickNav = useHomeQuickNav({
+        setHomeQuickNavSide: vi.fn(),
+        shouldAnimate: ref(true),
+      })
+      createSection('home-rail', 240)
+      if (preference === 'system') {
+        vi.stubGlobal(
+          'matchMedia',
+          vi.fn(() => ({ matches: true }))
+        )
+      } else if (preference === 'journal') {
+        document.body.dataset['motion'] = 'reduced'
+      } else {
+        document.documentElement.dataset['motion'] = preference
+      }
+
+      quickNav.scrollToHomeSection('home-rail')
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'instant' })
+
+      delete document.documentElement.dataset['motion']
+      delete document.body.dataset['motion']
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn(() => ({ matches: false }))
+      )
+      quickNav.scrollToHomeSection('home-rail')
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'smooth' })
+    }
+  )
+
+  it('preserves the explicit full-motion choice over the system preference', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true }))
+    )
+    document.body.dataset['motion'] = 'full'
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    createSection('home-rail', 240)
+
+    quickNav.scrollToHomeSection('home-rail')
+    expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 240, behavior: 'smooth' })
+  })
 
   it('disconnects the current observer before observing a fresh section set', () => {
     const quickNav = useHomeQuickNav({
