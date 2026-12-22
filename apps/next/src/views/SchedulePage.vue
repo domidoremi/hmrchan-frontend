@@ -345,7 +345,9 @@
               :aria-label="$t('schedule.calendarLabel')"
               @keydown="handleCalendarKeydown"
               @touchstart.passive="onTouchStart"
+              @touchmove.passive="onTouchMove"
               @touchend.passive="onTouchEnd"
+              @touchcancel.passive="swipeStart = null"
             >
               <div class="calendar-weekdays">
                 <div v-for="d in weekdays" :key="d" class="weekday-cell">
@@ -850,8 +852,7 @@ const {
 })
 const calendarRetry = ref(0)
 
-let touchStartX = 0
-let touchStartY = 0
+let swipeStart: { id: number; x: number; y: number } | null = null
 
 const activeCategoryLabel = computed(() => {
   const matched = categories.find((category) => category.value === activeCategory.value)
@@ -1058,16 +1059,25 @@ function handleCalendarKeydown(e: KeyboardEvent) {
 
 function onTouchStart(e: TouchEvent) {
   const touch = e.touches[0]
-  if (!touch) return
-  touchStartX = touch.clientX
-  touchStartY = touch.clientY
+  swipeStart =
+    e.touches.length === 1 && touch
+      ? { id: touch.identifier, x: touch.clientX, y: touch.clientY }
+      : null
+}
+
+function onTouchMove(e: TouchEvent) {
+  // A second finger can start outside the calendar, so its touchstart may not bubble here.
+  if (e.touches.length > 1) swipeStart = null
 }
 
 function onTouchEnd(e: TouchEvent) {
+  const start = swipeStart
+  swipeStart = null
+  if (!start || e.touches.length > 0 || e.changedTouches.length !== 1) return
   const touch = e.changedTouches[0]
-  if (!touch) return
-  const dx = touch.clientX - touchStartX
-  const dy = touch.clientY - touchStartY
+  if (!touch || touch.identifier !== start.id) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
 
   const direction = resolveScheduleMonthSwipeDirection(dx, dy)
   if (direction === 'next') nextMonth()

@@ -1390,6 +1390,55 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('ignores multi-touch and interrupted swipes, then consumes a single swipe once', async () => {
+    scheduleApi.calendar.mockResolvedValue([])
+    const { wrapper, router } = await mountSchedule('/schedule?month=2026-07&view=month')
+    try {
+      const calendar = wrapper.get('.calendar-wrapper')
+      const first = { identifier: 0, clientX: 100, clientY: 100 }
+      const second = { identifier: 1, clientX: 220, clientY: 100 }
+      const swiped = { ...first, clientX: 0 }
+      const start = () => calendar.trigger('touchstart', { touches: [first] })
+      const end = () => calendar.trigger('touchend', { touches: [], changedTouches: [swiped] })
+      const initialPath = router.currentRoute.value.fullPath
+      const requests = scheduleApi.calendar.mock.calls.length
+      const expectUnchanged = async () => {
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe(initialPath)
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests)
+      }
+
+      await start()
+      await calendar.trigger('touchstart', { touches: [first, second] })
+      await calendar.trigger('touchend', { touches: [first], changedTouches: [second] })
+      await calendar.trigger('touchend', { touches: [], changedTouches: [first] })
+      await expectUnchanged()
+
+      await start()
+      await calendar.trigger('touchcancel', { touches: [], changedTouches: [first] })
+      await end()
+      await expectUnchanged()
+
+      await start()
+      await calendar.trigger('touchmove', { touches: [first, second] })
+      await end()
+      await expectUnchanged()
+
+      await start()
+      await calendar.trigger('touchend', { touches: [], changedTouches: [second] })
+      await expectUnchanged()
+
+      await start()
+      await end()
+      await end()
+      await flushPromises()
+      expect(router.currentRoute.value.query.month).toBe('2026-08')
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests + 1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   describe.each([
     { date: '1970-01-01', buttonIndex: 0, swipeEnd: 200, cellIndex: 0 },
     { date: '2100-12-31', buttonIndex: 1, swipeEnd: 0, cellIndex: -1 },
@@ -1411,9 +1460,11 @@ describe('SchedulePage', () => {
           await button.trigger('click')
           if (view === 'month') {
             const calendar = wrapper.get('.calendar-wrapper')
-            await calendar.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+            const touch = { identifier: 0, clientX: 100, clientY: 100 }
+            await calendar.trigger('touchstart', { touches: [touch] })
             await calendar.trigger('touchend', {
-              changedTouches: [{ clientX: swipeEnd, clientY: 100 }],
+              touches: [],
+              changedTouches: [{ ...touch, clientX: swipeEnd }],
             })
           }
           await flushPromises()
