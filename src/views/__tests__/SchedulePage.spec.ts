@@ -1432,7 +1432,7 @@ describe('SchedulePage', () => {
       await end()
       await end()
       await flushPromises()
-      expect(router.currentRoute.value.query.month).toBe('2026-08')
+      expect(router.currentRoute.value.query['month']).toBe('2026-08')
       expect(scheduleApi.calendar).toHaveBeenCalledTimes(requests + 1)
     } finally {
       wrapper.unmount()

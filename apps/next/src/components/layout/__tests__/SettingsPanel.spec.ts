@@ -441,7 +441,7 @@ describe('SettingsPanel', () => {
   it.each(['/about', '/contact'])('only closes on plain activation of %s', async (path) => {
     const wrapper = createWrapper({ allowedCategories: ['system'] })
     const link = wrapper.get(`a[href="${path}"]`)
-    wrapper.element.addEventListener('click', (event) => event.preventDefault())
+    wrapper.element.addEventListener('click', (event: Event) => event.preventDefault())
 
     await link.trigger('click', { ctrlKey: true })
     await link.trigger('click', { metaKey: true })
