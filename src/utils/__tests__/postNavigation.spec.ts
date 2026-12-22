@@ -100,7 +100,7 @@ describe('post navigation hints', () => {
         id: `post-${index}`,
         title: `Post ${index}`,
       }))
-      const mixedPosts = [
+      const mixedPosts: { id?: string; title: string }[] = [
         { title: 'Missing ID' },
         ...validPosts.slice(0, 1),
         { id: '', title: 'Empty ID' },
