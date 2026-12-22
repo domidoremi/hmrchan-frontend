@@ -1336,6 +1336,73 @@ describe('HomePage', () => {
     expect(canvasFrameCalls()).toHaveLength(framesBeforeUnmount)
   })
 
+  it('pauses canvas drawing until 120ms after the final scroll', async () => {
+    setViewport(1280, 900)
+    mockHomeMediaQueries()
+    const { clearRect } = mockBubbleCanvasContext()
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+    dispatchPointerEvent(wrapper.get('.bubble-stage').element, 'pointerenter', {
+      clientX: 420,
+      clientY: 330,
+    })
+    await settleHomeMotion()
+    expect(clearRect).toHaveBeenCalled()
+    expect(wrapper.get('.home-page').classes()).not.toContain('home-page--scrolling')
+
+    window.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+    const drawsBeforeIdle = clearRect.mock.calls.length
+    await settleHomeMotion(80)
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeIdle)
+
+    window.dispatchEvent(new Event('scroll'))
+    await settleHomeMotion(119)
+    expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeIdle)
+
+    await settleHomeMotion(1)
+    expect(wrapper.get('.home-page').classes()).not.toContain('home-page--scrolling')
+    await settleHomeMotion(16)
+    expect(clearRect.mock.calls.length).toBeGreaterThan(drawsBeforeIdle)
+  })
+
+  it.each(['unmount', 'deactivate'] as const)(
+    'does not restart canvas from a pending scroll idle timeout after %s',
+    async (lifecycle) => {
+      setViewport(1280, 900)
+      mockHomeMediaQueries()
+      const { clearRect } = mockBubbleCanvasContext()
+      const requestFrame = vi.mocked(window.requestAnimationFrame)
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      await runHomeEnhancementTask(140)
+      window.dispatchEvent(new Event('keydown'))
+      await runHomeEnhancementTask(0)
+      await settleHomeMotion(256)
+      expect(clearRect).toHaveBeenCalled()
+
+      window.dispatchEvent(new Event('scroll'))
+      await settleHomeMotion(60)
+      expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+      if (lifecycle === 'deactivate') await setActive(false)
+      else wrapper.unmount()
+      const drawsAfterExit = clearRect.mock.calls.length
+      const canvasFrames = () =>
+        requestFrame.mock.calls.filter(([callback]) => callback.name === 'renderBubbleCanvasFrame')
+          .length
+      const framesAfterExit = canvasFrames()
+
+      await settleHomeMotion(256)
+      expect(clearRect).toHaveBeenCalledTimes(drawsAfterExit)
+      expect(canvasFrames()).toBe(framesAfterExit)
+    }
+  )
+
   it('keeps primed bubble resources stopped during reduced-motion changes in inactive KeepAlive', async () => {
     setViewport(1280, 900)
     const { setReducedMotion } = mockHomeMediaQueries()
