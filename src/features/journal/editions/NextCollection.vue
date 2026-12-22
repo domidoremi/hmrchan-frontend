@@ -365,7 +365,9 @@ const { locale, t } = useI18n({ useScope: 'global' })
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
-const compact = ref(readDisplayPreference('density') === 'compact')
+const compact = ref(
+  (document.body.dataset['archiveDensity'] ?? readDisplayPreference('density')) === 'compact'
+)
 const sources = computed(() => {
   const values = sourceGroups(props.allPosts)
   if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))
