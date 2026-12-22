@@ -46,7 +46,7 @@ export function useJournalData(page: Ref<string>) {
   const posts = ref<JournalPost[]>([]),
     events = ref<JournalEvent[]>([]),
     discussions = ref<JournalDiscussion[]>([])
-  const resourceStates = ref<JournalResourceStates>({
+  const requestStates = ref<JournalResourceStates>({
     posts: 'idle',
     events: 'idle',
     discussions: 'idle',
@@ -54,11 +54,6 @@ export function useJournalData(page: Ref<string>) {
   const requestLoading = ref(false),
     requestFailed = ref(false),
     feedCursor = ref<string | null>(null)
-  const error = computed(() =>
-    requestFailed.value || Object.values(resourceStates.value).includes('error')
-      ? '暂时无法加载，请重试'
-      : ''
-  )
   let controller: AbortController | undefined
   const feedCursors = new Set<string>()
   const fixture = computed(
@@ -68,11 +63,24 @@ export function useJournalData(page: Ref<string>) {
     () => page.value === 'favorites' && !fixture.value && auth.isAuthenticated
   )
   const favoritePosts = useJournalFavoritePosts(liveFavorites)
-  const loading = computed(
-    () => requestLoading.value || (liveFavorites.value && favorites.isLoading)
+  // A page-size change can replace the request started here. Follow the store's latest list.
+  const loading = computed(() => (liveFavorites.value ? favorites.isLoading : requestLoading.value))
+  const resourceStates = computed<JournalResourceStates>(() => {
+    if (!liveFavorites.value) return requestStates.value
+    return {
+      ...requestStates.value,
+      posts: loading.value ? 'loading' : favorites.error || requestFailed.value ? 'error' : 'ready',
+    }
+  })
+  const error = computed(() =>
+    requestFailed.value || Object.values(resourceStates.value).includes('error')
+      ? '暂时无法加载，请重试'
+      : ''
   )
   const hasMore = computed(() =>
-    liveFavorites.value ? favorites.hasMore : feedCursor.value !== null
+    liveFavorites.value
+      ? favorites.hasMore && (!favorites.error || favorites.hasPaginationError)
+      : feedCursor.value !== null
   )
   const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
   const today = useTaipeiToday()
@@ -108,12 +116,12 @@ export function useJournalData(page: Ref<string>) {
     const valid = () => !signal.aborted
     const config = { signal, skipErrorToast: true }
     async function track(resource: JournalResource, task: () => Promise<void>) {
-      resourceStates.value[resource] = 'loading'
+      requestStates.value[resource] = 'loading'
       try {
         await task()
-        if (valid()) resourceStates.value[resource] = 'ready'
+        if (valid()) requestStates.value[resource] = 'ready'
       } catch {
-        if (valid()) resourceStates.value[resource] = 'error'
+        if (valid()) requestStates.value[resource] = 'error'
       }
     }
     requestLoading.value = true
@@ -121,12 +129,16 @@ export function useJournalData(page: Ref<string>) {
     if (refresh) {
       feedCursors.clear()
       feedCursor.value = null
-      posts.value = []
+      posts.value = liveFavorites.value ? favoritePosts.value : []
       events.value = []
       discussions.value = []
-      resourceStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
+      requestStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
     }
     try {
+      if (liveFavorites.value) {
+        await favorites.fetchFavorites(!more)
+        return
+      }
       if (import.meta.env.DEV && fixture.value) {
         const reference = await import('./reference-data.json')
         if (!valid()) return
@@ -147,7 +159,7 @@ export function useJournalData(page: Ref<string>) {
           url: null,
         }))
         discussions.value = reference.discussions
-        resourceStates.value = { posts: 'ready', events: 'ready', discussions: 'ready' }
+        requestStates.value = { posts: 'ready', events: 'ready', discussions: 'ready' }
         return
       }
       const jobs: Promise<void>[] = []
@@ -162,15 +174,6 @@ export function useJournalData(page: Ref<string>) {
             const next = readFeedCursor(response, feedCursors)
             posts.value = mergeById(more ? posts.value : [], response.items.map(postModel))
             applyFeedCursor(next)
-          })
-        )
-      if (liveFavorites.value)
-        jobs.push(
-          track('posts', async () => {
-            const ok = await favorites.fetchFavorites(!more)
-            if (!valid()) return
-            if (!ok && favorites.error) throw new Error('收藏暂时无法加载')
-            posts.value = favoritePosts.value
           })
         )
       if (!more && (page.value === 'schedule' || homeSection('events')))
@@ -260,7 +263,7 @@ export function useJournalData(page: Ref<string>) {
     } catch {
       if (valid()) requestFailed.value = true
     } finally {
-      if (valid()) requestLoading.value = Object.values(resourceStates.value).includes('loading')
+      if (valid()) requestLoading.value = Object.values(requestStates.value).includes('loading')
     }
   }
   watch(

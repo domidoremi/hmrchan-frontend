@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   favorites: {
     items: [] as FavoriteResponse[],
     hasMore: false,
+    hasPaginationError: false,
     isLoading: false,
     error: null as string | null,
     fetchFavorites: vi.fn(),
@@ -59,6 +60,7 @@ beforeEach(() => {
   mocks.favorites = reactive({
     items: [],
     hasMore: false,
+    hasPaginationError: false,
     isLoading: false,
     error: null,
     fetchFavorites: vi.fn().mockResolvedValue(true),
@@ -251,6 +253,67 @@ describe('journal live data', () => {
     expect(data.posts.value.map(({ id }) => id)).toEqual([remaining.post_id, next.post_id])
   })
 
+  it.each(['before', 'after'] as const)(
+    'follows the replacement favorites request when cancellation settles %s its failure',
+    async (timing) => {
+      mocks.auth.user = { id: 'account' }
+      mocks.auth.isAuthenticated = true
+      const initial = Promise.withResolvers<boolean>()
+      mocks.favorites.fetchFavorites.mockReturnValueOnce(initial.promise)
+      const data = start('favorites')
+
+      // A page-size change cancels the initial request and starts a store refresh.
+      mocks.favorites.isLoading = true
+      if (timing === 'before') initial.resolve(false)
+      await flushPromises()
+      expect(data.loading.value).toBe(true)
+      expect(data.resourceStates.value.posts).toBe('loading')
+      expect(data.error.value).toBe('')
+
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      mocks.favorites.isLoading = false
+      await nextTick()
+      expect(data.loading.value).toBe(false)
+      expect(data.error.value).toBeTruthy()
+
+      if (timing === 'after') initial.resolve(false)
+      await flushPromises()
+      expect(data.resourceStates.value.posts).toBe('error')
+      mocks.favorites.error = null
+      mocks.favorites.items = [favorite(1)]
+      await nextTick()
+      expect(data.resourceStates.value.posts).toBe('ready')
+      expect(data.error.value).toBe('')
+      expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    }
+  )
+
+  it('keeps cached favorites but blocks the old cursor after a failed refresh', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [favorite(1)]
+    mocks.favorites.hasMore = true
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      return false
+    })
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    expect(data.hasMore.value).toBe(false)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledOnce()
+
+    mocks.favorites.error = null
+    const retry = data.load()
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    await retry
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [true]])
+    expect(data.hasMore.value).toBe(true)
+    expect(data.error.value).toBe('')
+  })
+
   it('reports a failed favorites page and clears the failure on retry', async () => {
     mocks.auth.user = { id: 'account' }
     mocks.auth.isAuthenticated = true
@@ -258,14 +321,23 @@ describe('journal live data', () => {
     const data = start('favorites')
     await flushPromises()
 
-    mocks.favorites.fetchFavorites.mockResolvedValueOnce(false)
-    mocks.favorites.error = 'favorite.error.fetchFailed'
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      mocks.favorites.hasPaginationError = true
+      return false
+    })
     await data.load(true)
     expect(data.resourceStates.value.posts).toBe('error')
     expect(data.error.value).toBeTruthy()
+    expect(data.hasMore.value).toBe(true)
 
-    mocks.favorites.error = null
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = null
+      mocks.favorites.hasPaginationError = false
+      return true
+    })
     await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false], [false]])
     expect(data.resourceStates.value.posts).toBe('ready')
     expect(data.error.value).toBe('')
   })
@@ -306,6 +378,10 @@ describe('journal live data', () => {
 
     page.value = 'explore'
     await flushPromises()
+    mocks.favorites.error = 'favorite.error.fetchFailed'
+    mocks.favorites.isLoading = false
+    expect(data.error.value).toBe('')
+    expect(data.resourceStates.value.posts).toBe('ready')
     expect(data.loading.value).toBe(false)
     expect(data.hasMore.value).toBe(false)
   })

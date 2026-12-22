@@ -1794,6 +1794,18 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expectCount(wrapper, edition, i18n, 0)
   })
 
+  it('retries a failed favorites refresh from the first page even with cached rows', async () => {
+    const data = controlledData()
+    data.posts.value = [post('cached')]
+    finishRequest(data, 'error')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    expect(wrapper.text()).toContain('Original title cached')
+    expect(wrapper.text()).toContain(i18n.global.t('journal.browse.retryHint'))
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    await wrapper.get('.browse-state-action').trigger('click')
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
   it('keeps remaining favorites reachable after removing every loaded favorite', async () => {
     const data = controlledData()
     data.posts.value = [post('first')]

@@ -126,7 +126,7 @@ const description = computed(() =>
     phase.value === 'loading'
       ? 'journal.browse.loadingHint'
       : phase.value === 'error'
-        ? props.hasAnyPosts
+        ? props.continuation
           ? 'journal.browse.moreRetryHint'
           : 'journal.browse.retryHint'
         : emptyFavorites.value
