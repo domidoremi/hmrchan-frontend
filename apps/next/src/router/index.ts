@@ -12,6 +12,7 @@ import {
 } from 'vue-router'
 import i18n from '@/i18n'
 import { prefersReducedMotion } from '@/utils/performance'
+import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -46,8 +47,8 @@ declare module 'vue-router' {
     viewKey?: string
     /** Preserve scroll position when navigating within the same stable view */
     preserveScrollOnIntraViewNav?: boolean
-    /** Fragment rendered only after the page has fetched its data. */
-    deferredAnchor?: string
+    /** Exact fragment or resolver for anchors rendered after a page's data loads. */
+    deferredAnchor?: string | ((hash: string) => string | undefined)
     /** One-shot scroll request on this navigation's merged meta, never the route record. */
     onAnchorMounted?: (element: HTMLElement) => void
     /** Allow page content to render directly under the navbar without shell padding/background */
@@ -60,6 +61,12 @@ function resolveViewKey(route: RouteLocationNormalized): string | null {
   if (typeof viewKey !== 'string') return null
   const trimmed = viewKey.trim()
   return trimmed.length > 0 ? trimmed : null
+}
+
+function resolveDeferredAnchor(route: RouteLocationNormalized): string | undefined {
+  const anchor = route.meta.deferredAnchor
+  if (typeof anchor === 'function') return anchor(route.hash)
+  return anchor === route.hash ? anchor : undefined
 }
 
 function shouldPreserveIntraViewNavigation(
@@ -243,6 +250,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSecurityPage.vue')),
         meta: {
           title: 'profile.securityHubTitle',
+          deferredAnchor: (hash) => findSecurityPanelByHash(hash)?.hash,
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -613,27 +621,26 @@ export function createScrollBehavior(): RouterScrollBehavior {
       return false
     }
     if (to.hash) {
+      const deferred = resolveDeferredAnchor(to)
+      const hash = deferred ?? to.hash
+      const id = hash.slice(1)
+      const focused = typeof document === 'undefined' ? null : document.activeElement
       if (
-        to.hash === to.meta.deferredAnchor &&
-        typeof document !== 'undefined' &&
-        !document.getElementById(to.hash.slice(1))
+        to.path === from.path &&
+        focused?.matches('[role="tab"][aria-selected="true"]') &&
+        focused.getAttribute('aria-controls') === id
       ) {
+        return false
+      }
+      if (deferred && typeof document !== 'undefined' && !document.getElementById(id)) {
         to.meta.onAnchorMounted = (element) => {
-          if (element.id !== to.hash.slice(1)) return
+          if (element.id !== id) return
           delete to.meta.onAnchorMounted
           element.scrollIntoView({ behavior: smoothBehavior, block: 'start' })
         }
         return false
       }
-      const focused = typeof document === 'undefined' ? null : document.activeElement
-      if (
-        to.path === from.path &&
-        focused?.matches('[role="tab"][aria-selected="true"]') &&
-        focused.getAttribute('aria-controls') === to.hash.slice(1)
-      ) {
-        return false
-      }
-      return { el: to.hash, behavior: smoothBehavior }
+      return { el: hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
   }

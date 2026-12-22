@@ -52,7 +52,7 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/stores/toast', () => ({ useToastStore: () => mocks.toast }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ hash: '' }),
+  useRoute: () => ({ hash: '', meta: {} }),
   useRouter: () => mocks.router,
 }))
 vi.mock('@/composables/useSessionManagement', async () => {

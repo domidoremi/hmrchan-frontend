@@ -211,10 +211,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
-import { prefersReducedMotion } from '@/utils/performance'
 import { useRoute, useRouter } from 'vue-router'
 import { Fingerprint, History, Mail, Monitor, RefreshCw, Shield } from '@lucide/vue'
 import { useProfileSecurityData } from '@/views/profile-security/useProfileSecurityData'
@@ -252,7 +251,7 @@ const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
 
-const activePanel = ref<SecurityPanelId>('credentials')
+const activePanel = computed(() => resolveSecurityPanelFromHash(route.hash))
 const {
   profile,
   profileError,
@@ -371,36 +370,19 @@ function currentPanelElement(): HTMLElement | null {
   }
 }
 
-async function syncPanelFromHash(hash: string, shouldScroll = false) {
-  const nextPanel = resolveSecurityPanelFromHash(hash)
-  const changed = activePanel.value !== nextPanel
-  activePanel.value = nextPanel
-  if (!shouldScroll || !changed) return
-
-  await nextTick()
-  currentPanelElement()?.scrollIntoView({
-    behavior: prefersReducedMotion() ? 'instant' : 'smooth',
-    block: 'start',
-  })
-}
+watch(
+  currentPanelElement,
+  (panel) => {
+    if (panel) route.meta.onAnchorMounted?.(panel)
+  },
+  { flush: 'post' }
+)
 
 async function selectPanel(panelId: SecurityPanelId) {
-  if (activePanel.value !== panelId) {
-    activePanel.value = panelId
-  }
-
   if (shouldReplaceSecurityPanelHash({ currentHash: route.hash, panelId })) {
     await router.replace({ query: route.query, hash: getSecurityPanelHash(panelId) })
   }
 }
-
-watch(
-  () => route.hash,
-  (hash, previousHash) => {
-    void syncPanelFromHash(hash, Boolean(previousHash && previousHash !== hash))
-  },
-  { immediate: true }
-)
 </script>
 
 <style scoped>

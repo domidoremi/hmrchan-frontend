@@ -31,7 +31,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key, locale }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ hash: '#devices' }),
+  useRoute: () => ({ hash: '#devices', meta: {} }),
   useRouter: () => mocks.router,
 }))
 vi.mock('@/stores', () => ({

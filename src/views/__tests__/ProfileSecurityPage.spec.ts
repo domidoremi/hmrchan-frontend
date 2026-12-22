@@ -48,7 +48,8 @@ const deviceSessionState = reactive<{
 
 const locale = ref('en')
 
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string) => (key === 'common.error' ? '出错了' : key),
     locale,
@@ -149,14 +150,22 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => authSessionState,
 }))
 
+import appRouter, { createScrollBehavior } from '@/router'
 import ProfileSecurityPage from '../ProfileSecurityPage.vue'
 
 enableAutoUnmount(afterEach)
 
-function createTestRouter(initialPath = '/profile/security') {
+function createTestRouter(initialPath = '/profile/security', withScroll = false) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/profile/security', component: ProfileSecurityPage }],
+    ...(withScroll ? { scrollBehavior: createScrollBehavior() } : {}),
+    routes: [
+      {
+        path: '/profile/security',
+        component: ProfileSecurityPage,
+        meta: appRouter.resolve('/profile/security').meta,
+      },
+    ],
   })
 
   return router
@@ -517,18 +526,46 @@ describe('ProfileSecurityPage', () => {
     wrapper.unmount()
   })
 
+  it('reports the current panel, not the original link, when loading finishes', async () => {
+    const profile = Promise.withResolvers<typeof securityPageState.authUser>()
+    securityPageState.getProfile.mockReturnValueOnce(profile.promise)
+    const router = await createTestRouter('/profile/security#devices')
+    const originalMount = vi.fn()
+    router.currentRoute.value.meta.onAnchorMounted = originalMount
+    const wrapper = mount(ProfileSecurityPage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    expect(wrapper.find('#devices').exists()).toBe(false)
+
+    await router.push({ hash: '#activity' })
+    const currentMount = vi.fn()
+    router.currentRoute.value.meta.onAnchorMounted = currentMount
+    profile.resolve(securityPageState.authUser)
+    await flushPromises()
+
+    expect(wrapper.get('#activity').isVisible()).toBe(true)
+    expect(currentMount).toHaveBeenCalledExactlyOnceWith(wrapper.get('#activity').element)
+    expect(originalMount).not.toHaveBeenCalled()
+  })
+
   it.each([
     { reducedMotion: false, behavior: 'smooth' },
     { reducedMotion: true, behavior: 'instant' },
   ])(
     'respects the motion preference when navigating between panel hashes (reduced: $reducedMotion)',
     async ({ reducedMotion, behavior }) => {
-      const router = await createTestRouter('/profile/security#credentials')
+      const router = await createTestRouter('/profile/security', true)
       const wrapper = mount(ProfileSecurityPage, {
+        attachTo: document.body,
         global: { plugins: [router], mocks: { $t: (key: string) => key } },
       })
       await flushPromises()
+      await router.push({ hash: '#credentials' })
+      await flushPromises()
+      vi.mocked(window.scrollTo).mockClear()
       const panel = wrapper.get<HTMLElement>('[data-testid="profile-security-devices-section"]')
+      panel.element.getBoundingClientRect = () => new DOMRect(0, 700, 390, 500)
       const scrollIntoView = vi.fn()
       panel.element.scrollIntoView = scrollIntoView
 
@@ -539,7 +576,8 @@ describe('ProfileSecurityPage', () => {
         await router.push({ hash: '#devices' })
         await flushPromises()
         expect(panel.isVisible()).toBe(true)
-        expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior, block: 'start' })
+        expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({ behavior, left: 0, top: 700 })
+        expect(scrollIntoView).not.toHaveBeenCalled()
       } finally {
         vi.unstubAllGlobals()
       }

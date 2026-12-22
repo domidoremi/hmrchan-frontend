@@ -39,7 +39,11 @@ describe('router scroll preservation', () => {
     tab.setAttribute('role', 'tab')
     tab.setAttribute('aria-selected', 'true')
     tab.setAttribute('aria-controls', 'devices')
-    document.body.append(tab)
+    const devices = document.createElement('section')
+    devices.id = 'devices'
+    const activity = document.createElement('section')
+    activity.id = 'activity'
+    document.body.append(tab, devices, activity)
     try {
       tab.focus()
       const scroll = createScrollBehavior()
@@ -47,40 +51,55 @@ describe('router scroll preservation', () => {
       const target = route(page, '#devices')
       expect(scroll(target, route(page), null)).toBe(false)
       expect(scroll(target, route(page, '#mfa'), null)).toBe(false)
+      expect(target.meta.onAnchorMounted).toBeUndefined()
       expect(scroll(target, route('/profile'), null)).toMatchObject({ el: '#devices' })
       expect(scroll(route(page, '#activity'), target, null)).toMatchObject({ el: '#activity' })
       tab.blur()
       expect(scroll(target, route(page), null)).toMatchObject({ el: '#devices' })
     } finally {
       tab.remove()
+      devices.remove()
+      activity.remove()
     }
   })
 
-  it('waits for the edit form only on the navigation that requested the missing anchor', () => {
+  it.each([
+    ['/profile/settings', '#basic-info', 'basic-info'],
+    ['/profile/security', '#devices', 'devices'],
+    ['/profile/security', '#activity', 'activity'],
+    ['/profile/security', '#email', 'credentials'],
+    ['/profile/security', '#MFA', 'mfa'],
+  ] as const)('waits only on the navigation that requested %s%s', (path, hash, id) => {
     const scroll = createScrollBehavior()
-    const edit = route('/profile/settings', '#basic-info')
+    const target = route(path, hash)
     const section = document.createElement('section')
     section.scrollIntoView = vi.fn()
 
-    expect(scroll(edit, route('/profile'), null)).toBe(false)
-    expect(router.resolve(edit.fullPath).meta.onAnchorMounted).toBeUndefined()
-    edit.meta.onAnchorMounted?.(section)
+    expect(scroll(target, route('/profile'), null)).toBe(false)
+    expect(router.resolve(target.fullPath).meta.onAnchorMounted).toBeUndefined()
+    target.meta.onAnchorMounted?.(section)
     expect(section.scrollIntoView).not.toHaveBeenCalled()
-    section.id = 'basic-info'
-    edit.meta.onAnchorMounted?.(section)
+    section.id = id
+    target.meta.onAnchorMounted?.(section)
     expect(section.scrollIntoView).toHaveBeenCalledExactlyOnceWith({
       behavior: 'smooth',
       block: 'start',
     })
-    expect(edit.meta.onAnchorMounted).toBeUndefined()
+    expect(target.meta.onAnchorMounted).toBeUndefined()
 
     document.body.append(section)
     try {
-      expect(scroll(edit, route('/profile/settings'), null)).toMatchObject({ el: '#basic-info' })
-      expect(edit.meta.onAnchorMounted).toBeUndefined()
+      expect(scroll(target, route(path), null)).toMatchObject({ el: '#' + id })
+      expect(target.meta.onAnchorMounted).toBeUndefined()
     } finally {
       section.remove()
     }
+  })
+
+  it('does not turn an unrelated fragment into a credentials scroll request', () => {
+    const other = route('/profile/security', '#other')
+    expect(createScrollBehavior()(other, route('/profile'), null)).toMatchObject({ el: '#other' })
+    expect(other.meta.onAnchorMounted).toBeUndefined()
   })
 
   it('does not scroll to the top when leaving the edit anchor on the same settings page', () => {
@@ -120,6 +139,7 @@ describe('router scroll preservation', () => {
   it.each([
     ['/feed', ''],
     ['/profile/settings', '#basic-info'],
+    ['/profile/security', '#devices'],
   ] as const)(
     'restores the saved position on %s%s when the page becomes tall enough',
     async (path, hash) => {
