@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import type { AuthorListItem } from '@/api/authorService'
 import type { PostDetailResponse, PostListItem } from '@/api/postService'
 import {
   getPublicAuthorList,
@@ -594,6 +595,120 @@ describe('publicContentCache', () => {
     await expect(getPublicPostList({}, fetcher)).rejects.toBe(error)
 
     expect(getPublicSnapshot).not.toHaveBeenCalled()
+  })
+
+  describe('author list refresh ordering', () => {
+    const params = { limit: 20, cursor: null }
+    const olderAuthor: AuthorListItem = {
+      id: 'older-author',
+      platform: 'youtube',
+      username: 'older',
+      is_verified: false,
+    }
+    const newerAuthor: AuthorListItem = { ...olderAuthor, id: 'newer-author', username: 'newer' }
+    const olderPage = { items: [olderAuthor], next_cursor: null, has_more: false }
+    const newerPage = { items: [newerAuthor], next_cursor: 'newer-cursor', has_more: true }
+
+    it('keeps newer data and pagination available offline after an older prewarm finishes', async () => {
+      let cached: Awaited<ReturnType<typeof authorCache.getList>>
+      vi.mocked(authorCache.getList).mockImplementation(async () => cached)
+      vi.mocked(authorCache.setList).mockImplementation(
+        async (_params, data, total, _etag, meta) => {
+          cached = {
+            cache_key: 'authors',
+            data,
+            total,
+            cached_at: Date.now(),
+            ...(meta === undefined ? {} : { meta }),
+          }
+        }
+      )
+      const response = Promise.withResolvers<typeof olderPage>()
+      const older = getPublicAuthorList(params, () => response.promise)
+      await flushPromises()
+      await getPublicAuthorList(params, async () => newerPage)
+      response.resolve(olderPage)
+      await expect(older).resolves.toMatchObject({ data: olderPage.items, source: 'network' })
+
+      await expect(
+        getPublicAuthorList(params, async () => {
+          throw new Error('Offline')
+        })
+      ).resolves.toMatchObject({
+        data: newerPage.items,
+        total: 1,
+        next_cursor: newerPage.next_cursor,
+        has_more: true,
+        source: 'cache',
+        stale: true,
+      })
+    })
+
+    it('uses request order when an earlier normalized-key cache read finishes late', async () => {
+      const read = Promise.withResolvers<Awaited<ReturnType<typeof authorCache.getList>>>()
+      vi.mocked(authorCache.getList)
+        .mockReturnValueOnce(read.promise)
+        .mockResolvedValueOnce(undefined)
+      const earlierFetch = vi.fn().mockResolvedValue(olderPage)
+      const older = getPublicAuthorList({ limit: 20 }, earlierFetch)
+      await getPublicAuthorList(params, async () => newerPage)
+      read.resolve(undefined)
+      await older
+
+      expect(earlierFetch).toHaveBeenCalledOnce()
+      expect(authorCache.setList).toHaveBeenCalledExactlyOnceWith(
+        params,
+        newerPage.items,
+        1,
+        undefined,
+        { next_cursor: newerPage.next_cursor, has_more: true }
+      )
+    })
+
+    it.each([
+      { limit: 24, cursor: null },
+      { limit: 20, cursor: 'another-page' },
+    ])('keeps the list for $limit / $cursor independent', async (otherParams) => {
+      const response = Promise.withResolvers<typeof olderPage>()
+      const older = getPublicAuthorList(params, () => response.promise)
+      await flushPromises()
+      const other = await getPublicAuthorList(otherParams, async () => newerPage)
+      response.resolve(olderPage)
+      const first = await older
+
+      expect(authorCache.setList).toHaveBeenCalledTimes(2)
+      expect(authorCache.setList).toHaveBeenCalledWith(params, olderPage.items, 1, undefined, {
+        next_cursor: null,
+        has_more: false,
+      })
+      expect(authorCache.setList).toHaveBeenCalledWith(otherParams, newerPage.items, 1, undefined, {
+        next_cursor: newerPage.next_cursor,
+        has_more: true,
+      })
+      expect(first.key).not.toBe(other.key)
+    })
+
+    it('does not let an older completion release a newer pending refresh', async () => {
+      const olderResponse = Promise.withResolvers<typeof olderPage>()
+      const newerResponse = Promise.withResolvers<typeof newerPage>()
+      const older = getPublicAuthorList(params, () => olderResponse.promise)
+      await flushPromises()
+      const newer = getPublicAuthorList(params, () => newerResponse.promise)
+      await flushPromises()
+      olderResponse.resolve(olderPage)
+      await older
+      expect.soft(authorCache.setList).not.toHaveBeenCalled()
+      newerResponse.resolve(newerPage)
+      await newer
+
+      expect(authorCache.setList).toHaveBeenCalledExactlyOnceWith(
+        params,
+        newerPage.items,
+        1,
+        undefined,
+        { next_cursor: newerPage.next_cursor, has_more: true }
+      )
+    })
   })
 
   it('keeps author list network results and offline fallback available', async () => {

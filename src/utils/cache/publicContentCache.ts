@@ -35,6 +35,7 @@ const PUBLIC_CACHE_VERSION_PREFIX = 'public-content:v1'
 const HOME_BOOTSTRAP_SCOPE = 'home/bootstrap'
 const postListRefreshes = new Map<string, symbol>()
 const postDetailRefreshes = new Map<string, symbol>()
+const authorListRefreshes = new Map<string, symbol>()
 
 const PRIVATE_PATH_PATTERNS = [
   /^\/api\/v1\/auth(?:\/|$)/i,
@@ -297,48 +298,59 @@ export async function getPublicAuthorList(
   config?.signal?.throwIfAborted()
   const normalizedParams = normalizeAuthorListParams(params)
   const key = keyFor('author-list', normalizedParams)
-  const cached = await authorCache.getList(normalizedParams)
-  config?.signal?.throwIfAborted()
+  const refreshToken = Symbol(key)
+  authorListRefreshes.set(key, refreshToken)
 
   try {
-    const response = await fetcher(params, config)
+    const cached = await authorCache.getList(normalizedParams)
     config?.signal?.throwIfAborted()
-    const items = response.items ?? []
-    await authorCache.setList(normalizedParams, items, items.length, undefined, {
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    config?.signal?.throwIfAborted()
-    cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
-    return {
-      data: items,
-      total: items.length,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-      meta: {
+
+    try {
+      const response = await fetcher(params, config)
+      config?.signal?.throwIfAborted()
+      const items = response.items ?? []
+      if (authorListRefreshes.get(key) === refreshToken) {
+        await authorCache.setList(normalizedParams, items, items.length, undefined, {
+          next_cursor: response.next_cursor ?? null,
+          has_more: Boolean(response.has_more),
+        })
+      }
+      config?.signal?.throwIfAborted()
+      cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
+      return {
+        data: items,
+        total: items.length,
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
-      },
-      source: 'network',
-      stale: false,
-      key,
+        meta: {
+          next_cursor: response.next_cursor ?? null,
+          has_more: Boolean(response.has_more),
+        },
+        source: 'network',
+        stale: false,
+        key,
+      }
+    } catch (error) {
+      config?.signal?.throwIfAborted()
+      if (!cached || !canUseStale(error)) throw error
+      const meta = cursorMeta(cached.meta)
+      cacheStats.recordStale('PUBLIC_AUTHOR_LIST')
+      cacheStats.recordFallback('PUBLIC_AUTHOR_LIST')
+      cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'idb')
+      return {
+        data: cached.data as AuthorListItem[],
+        total: cached.total,
+        meta: cached.meta,
+        next_cursor: meta.next_cursor,
+        has_more: meta.has_more,
+        source: 'cache',
+        stale: true,
+        key,
+      }
     }
-  } catch (error) {
-    config?.signal?.throwIfAborted()
-    if (!cached || !canUseStale(error)) throw error
-    const meta = cursorMeta(cached.meta)
-    cacheStats.recordStale('PUBLIC_AUTHOR_LIST')
-    cacheStats.recordFallback('PUBLIC_AUTHOR_LIST')
-    cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'idb')
-    return {
-      data: cached.data as AuthorListItem[],
-      total: cached.total,
-      meta: cached.meta,
-      next_cursor: meta.next_cursor,
-      has_more: meta.has_more,
-      source: 'cache',
-      stale: true,
-      key,
+  } finally {
+    if (authorListRefreshes.get(key) === refreshToken) {
+      authorListRefreshes.delete(key)
     }
   }
 }
