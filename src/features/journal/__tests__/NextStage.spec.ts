@@ -1,5 +1,6 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import NextStage from '../editions/NextStage.vue'
 import type { JournalPost } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
@@ -203,6 +204,65 @@ describe('Next photograph composition', () => {
       expect(stage.get('.idol-story-open').attributes('data-open')).toBe(
         replacements[keepIds ? 0 : 1]!.id
       )
+    }
+  )
+
+  it('updates the selected thumbnail and count before announcing focus', async () => {
+    const stage = render()
+    const frames = stage.findAll<HTMLButtonElement>('.idol-feature-frame')
+    frames[0]!.element.focus()
+    const announcements: string[] = []
+    stage.get('.idol-feature-controls').element.addEventListener('focusin', ({ target }) => {
+      if (target instanceof HTMLButtonElement)
+        announcements.push(
+          [
+            target.getAttribute('aria-pressed'),
+            target.tabIndex,
+            stage.get('.idol-feature-count').text(),
+          ].join(':')
+        )
+    })
+    for (const key of ['ArrowRight', 'Home', 'End', 'ArrowLeft'])
+      await stage.get('.idol-feature-frame[aria-pressed="true"]').trigger('keydown', { key })
+    expect(announcements).toEqual([
+      'true:0:02 / 02',
+      'true:0:01 / 02',
+      'true:0:02 / 02',
+      'true:0:01 / 02',
+    ])
+  })
+
+  it('does not take focus back when another control receives it during navigation', async () => {
+    const stage = render()
+    const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+    const outside = stage.get<HTMLAnchorElement>('.idol-feature-index')
+    frame.element.focus()
+    const pending = frame.trigger('keydown', { key: 'ArrowRight' })
+    outside.element.focus()
+    await pending
+    expect(document.activeElement).toBe(outside.element)
+  })
+
+  it.each(['composition', 'IME key code', 'consumed', 'browser shortcut'])(
+    'leaves selection unchanged for %s events',
+    async (kind) => {
+      const stage = render()
+      const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+      frame.element.focus()
+      const event = new KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        bubbles: true,
+        cancelable: true,
+        isComposing: kind === 'composition',
+        altKey: kind === 'browser shortcut',
+        keyCode: kind === 'IME key code' ? 229 : 39,
+      })
+      if (kind === 'consumed') event.preventDefault()
+      frame.element.dispatchEvent(event)
+      await nextTick()
+      expect(event.defaultPrevented).toBe(kind === 'consumed')
+      expect(frame.attributes('aria-pressed')).toBe('true')
+      expect(document.activeElement).toBe(frame.element)
     }
   )
 

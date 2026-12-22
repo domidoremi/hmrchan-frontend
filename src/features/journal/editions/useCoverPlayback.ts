@@ -15,6 +15,18 @@ import { createWheelRegion } from './wheelRegion'
 import { chapterKey } from './chapterContext'
 import type { JournalPost } from '../models'
 
+export function isPlainCoverKey(event: KeyboardEvent) {
+  return !(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+}
+
 export function useCoverPlayback(
   posts: Readonly<Ref<JournalPost[]>>,
   { wheel = true, interval = 6500 } = {}
@@ -102,18 +114,18 @@ export function useCoverPlayback(
       pointerEvents: i === selection.index.value ? ('auto' as const) : ('none' as const),
     }
   }
-  function selectSheet(id: string) {
+  function selectSheet(id: string, smooth = true) {
     if (id === selection.selectedId.value) return
     selection.selectedId.value = id
     if (chapter?.enabled.value) {
-      if (paused.value) cursor.value = selection.index.value
-      chapter.seek(selection.index.value / Math.max(1, items.value.length - 1), true)
+      if (paused.value || !smooth) cursor.value = selection.index.value
+      chapter.seek(selection.index.value / Math.max(1, items.value.length - 1), smooth)
     }
   }
-  function step(direction: number) {
+  function step(direction: number, smooth = true) {
     const count = items.value.length
     const item = items.value[(selection.index.value + direction + count) % count]
-    if (item) selectSheet(item.id)
+    if (item) selectSheet(item.id, smooth)
   }
   function touchStart(event: TouchEvent) {
     if (event.touches.length > 1) {
