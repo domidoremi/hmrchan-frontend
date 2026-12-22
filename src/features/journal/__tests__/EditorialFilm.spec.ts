@@ -8,9 +8,13 @@ import { chapterKey, type ChapterContext } from '../editions/chapterContext'
 
 type VisibilityCallback = (entries: Pick<IntersectionObserverEntry, 'isIntersecting'>[]) => void
 let notifyVisibility: VisibilityCallback
+let notifyResize: () => void
 
 vi.mock('@/utils/modernAPIs', () => ({
-  createResizeObserver: () => ({ observe: vi.fn(), disconnect: vi.fn() }),
+  createResizeObserver: (onChange: () => void) => {
+    notifyResize = onChange
+    return { observe: vi.fn(), disconnect: vi.fn() }
+  },
   createVisibilityObserver: (onChange: VisibilityCallback) => {
     notifyVisibility = onChange
     return { observe: () => onChange([{ isIntersecting: true }]), disconnect: vi.fn() }
@@ -235,6 +239,47 @@ it('updates frame styles when the filmstrip re-enters in one visibility batch', 
   expect(scheduled).toBeDefined()
   scheduled?.(0)
   expect(frame.style.getPropertyValue('--film-offset')).not.toBe('')
+})
+
+it.each(['visibility', 'resize'] as const)(
+  'ignores a queued %s observer notification after unmount',
+  async (observer) => {
+    document.body.dataset['motion'] = 'full'
+    const film = await renderFilm()
+    const initialFrame = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+    expect(initialFrame).toBeDefined()
+    initialFrame?.(0)
+    const style = vi.spyOn((film.element as HTMLElement).style, 'setProperty')
+
+    film.unmount()
+    wrapper = undefined
+    vi.mocked(window.requestAnimationFrame).mockClear()
+    style.mockClear()
+    if (observer === 'visibility') notifyVisibility([{ isIntersecting: true }])
+    else notifyResize()
+
+    expect(style).not.toHaveBeenCalled()
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+  }
+)
+
+it('does not schedule a pending post update after unmount', async () => {
+  document.body.dataset['motion'] = 'full'
+  const film = await renderFilm()
+  const initialFrame = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+  expect(initialFrame).toBeDefined()
+  initialFrame?.(0)
+  const updated = film.setProps({ posts: posts.slice(0, 2) })
+  await nextTick()
+  expect(film.findAll('.film-frame')).toHaveLength(2)
+
+  film.unmount()
+  wrapper = undefined
+  vi.mocked(window.requestAnimationFrame).mockClear()
+  await updated
+  await nextTick()
+
+  expect(window.requestAnimationFrame).not.toHaveBeenCalled()
 })
 
 describe('EditorialFilm without visibility or animation-frame notifications', () => {

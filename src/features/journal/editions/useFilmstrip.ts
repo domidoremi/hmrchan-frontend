@@ -12,6 +12,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     progress = ref(0),
     dragging = ref(false)
   const canScroll = ref(false)
+  let disposed = false
   let frame = 0,
     resize: ResizeObserver | null = null,
     visibility: IntersectionObserver | null = null,
@@ -25,6 +26,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   const behavior = (): ScrollBehavior =>
     document.body.dataset['motion'] === 'full' ? 'smooth' : 'instant'
   function measure() {
+    if (disposed) return
     frame = 0
     const element = track.value
     if (!element || document.hidden) return
@@ -55,6 +57,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     })
   }
   function schedule() {
+    if (disposed) return
     if (document.body.dataset['motion'] !== 'full') {
       cancelAnimationFrame(frame)
       measure()
@@ -63,6 +66,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     if (!frame) frame = requestAnimationFrame(measure)
   }
   function resizeFilm() {
+    if (disposed) return
     viewport?.refresh()
     schedule()
   }
@@ -217,7 +221,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     schedule()
   })
   onBeforeUnmount(() => {
+    disposed = true
     cancelAnimationFrame(frame)
+    frame = 0
     clearTimeout(wheelEnd)
     if (wheelHandler) track.value?.removeEventListener('wheel', wheelHandler)
     resize?.disconnect()
