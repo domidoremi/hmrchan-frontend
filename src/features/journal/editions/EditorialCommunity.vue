@@ -3,7 +3,10 @@
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
-          {{ t('community.title') }}<em>{{ String(discussions.length).padStart(2, '0') }}</em>
+          {{ t('community.title')
+          }}<em>{{
+            !hasMore && (loading || error) ? '—' : String(discussions.length).padStart(2, '0')
+          }}</em>
         </h1>
         <button class="round-action" @click="$emit('compose')">
           <span>{{ t('community.newDiscussion') }}</span><JournalIcon name="plus" />
@@ -91,7 +94,7 @@
     <slot name="state" />
     <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
       <JournalIcon name="messages" />
-      <h3>{{ t('journal.states.noDiscussions') }}</h3>
+      <h3 tabindex="-1">{{ t('journal.states.noDiscussions') }}</h3>
       <button class="text-button" @click="$emit('compose')">
         {{ t('community.newDiscussion') }} <JournalIcon name="plus" />
       </button>
