@@ -757,6 +757,100 @@ describe('prefetch utilities', () => {
     }
   )
 
+  it.each([false, true])(
+    'aborts a cached detail refresh after idle work settles (include comments: %s)',
+    async (includeComments) => {
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      const post = { id: 'post-cached-refresh' }
+      mocks.getPostEntity.mockResolvedValueOnce(post)
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      mocks.getPostComments.mockResolvedValueOnce({ items: [] })
+      const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+      const pending = prefetchPostDetail(post.id, { includeComments })
+      await started.promise
+      await vi.runAllTimersAsync()
+
+      const signal: AbortSignal | undefined = mocks.getPost.mock.calls[0]?.[1]?.signal
+      expect(signal?.aborted).toBe(false)
+      disposePrefetch()
+      await pending
+      expect.soft(signal?.aborted).toBe(true)
+      response.resolve(post)
+      await vi.runAllTimersAsync()
+
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([false, true])(
+    'aborts a pending detail refresh when comments fail (cache hit: %s)',
+    async (cacheHit) => {
+      const started = Promise.withResolvers<void>()
+      const response = Promise.withResolvers<{ id: string }>()
+      const post = { id: 'post-comments-failed' }
+      const error = new Error('Comments unavailable')
+      mocks.getPostEntity.mockResolvedValueOnce(cacheHit ? post : undefined)
+      mocks.getPost.mockImplementationOnce(() => {
+        started.resolve()
+        return response.promise
+      })
+      mocks.getPostComments.mockRejectedValueOnce(error)
+      const { prefetchPostDetail } = await loadPrefetchModule()
+      const pending = prefetchPostDetail(post.id, { includeComments: true })
+      await started.promise
+      await pending
+
+      const signal: AbortSignal | undefined = mocks.getPost.mock.calls[0]?.[1]?.signal
+      expect.soft(signal?.aborted).toBe(true)
+      response.resolve(post)
+      await vi.runAllTimersAsync()
+
+      expect(mocks.setPostEntity).not.toHaveBeenCalled()
+      expect(mocks.reportClientError).not.toHaveBeenCalled()
+    }
+  )
+
+  it('aborts pending comments when an uncached detail request fails', async () => {
+    const comments = Promise.withResolvers<{ items: [] }>()
+    mocks.getPost.mockRejectedValueOnce(new Error('Post unavailable'))
+    mocks.getPostComments.mockReturnValueOnce(comments.promise)
+    const { prefetchPostDetail } = await loadPrefetchModule()
+
+    await prefetchPostDetail('post-detail-failed', { includeComments: true })
+
+    const signal: AbortSignal | undefined = mocks.getPostComments.mock.calls[0]?.[2]?.signal
+    expect.soft(signal).toBeInstanceOf(AbortSignal)
+    expect.soft(signal?.aborted).toBe(true)
+    comments.reject(new DOMException('Request cancelled', 'AbortError'))
+    await vi.runAllTimersAsync()
+
+    expect(mocks.setPostEntity).not.toHaveBeenCalled()
+    expect(mocks.reportClientError).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'releases cancellation after successful detail and comments prefetch (cache hit: %s)',
+    async (cacheHit) => {
+      const post = { id: 'post-completed' }
+      mocks.getPostEntity.mockResolvedValueOnce(cacheHit ? post : undefined)
+      mocks.getPost.mockResolvedValueOnce(post)
+      mocks.getPostComments.mockResolvedValueOnce({ items: [] })
+      const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
+
+      await prefetchPostDetail(post.id, { includeComments: true })
+      const signal: AbortSignal | undefined = mocks.getPost.mock.calls[0]?.[1]?.signal
+      disposePrefetch()
+
+      expect(signal).toBeInstanceOf(AbortSignal)
+      expect(signal?.aborted).toBe(false)
+      expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith(post.id, post)
+    }
+  )
+
   it('caches a detail response from a new prefetch after disposal', async () => {
     const { prefetchPostDetail, disposePrefetch } = await loadPrefetchModule()
     const post = { id: 'post-current' }

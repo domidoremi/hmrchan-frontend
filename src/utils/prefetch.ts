@@ -106,7 +106,10 @@ function scheduleIdlePrefetchTask(
     const idleCleanup = runWhenIdle(() => {
       void Promise.resolve(task(controller.signal)).then(
         () => settle(resolve),
-        (error) => settle(() => reject(error))
+        (error) => {
+          controller.abort()
+          settle(() => reject(error))
+        }
       )
     }, timeout)
 
@@ -331,14 +334,10 @@ async function prefetchData(
 
   try {
     await scheduleIdlePrefetchTask(async (signal) => {
-      try {
-        await importFn(signal)
-      } catch {
-        // Data prefetch is best-effort and must not affect route availability.
-      }
+      await importFn(signal)
     }, DEFAULT_TIMEOUT_MS)
   } catch {
-    // Idle scheduler failures are also non-blocking for navigation.
+    // Data prefetch and scheduler failures must not affect route availability.
   }
 }
 
@@ -407,7 +406,7 @@ export async function prefetchPostDetail(
     const postPromise = getPublicPostDetail(
       postId,
       (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
-      { signal, isCurrent }
+      { signal, isCurrent, waitForRefresh: true }
     )
 
     if (includeComments) {

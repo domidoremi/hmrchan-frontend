@@ -333,6 +333,84 @@ describe('publicContentCache', () => {
     })
   })
 
+  describe('cached detail refresh completion', () => {
+    const cachedPost: PostDetailResponse = {
+      id: firstPost.id,
+      platform: 'youtube',
+      title: 'Cached',
+      view_count: 1,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      external_links: [],
+    }
+    const freshPost = { ...cachedPost, title: 'Refreshed' }
+
+    it('returns cached details without waiting for the refresh by default', async () => {
+      const response = Promise.withResolvers<typeof freshPost>()
+      vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(cachedPost)
+      const onResult = vi.fn()
+      const pending = getPublicPostDetail(firstPost.id, () => response.promise).then(onResult)
+      await flushPromises()
+
+      expect
+        .soft(onResult)
+        .toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ data: cachedPost, source: 'cache', stale: false })
+        )
+      expect.soft(postCache.setPostEntity).not.toHaveBeenCalled()
+      response.resolve(freshPost)
+      await pending
+      await flushPromises()
+
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
+    })
+
+    it('can keep the caller pending until the cached detail refresh is persisted', async () => {
+      const controller = new AbortController()
+      const response = Promise.withResolvers<typeof freshPost>()
+      const write = Promise.withResolvers<void>()
+      vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(cachedPost)
+      vi.mocked(postCache.setPostEntity).mockReturnValueOnce(write.promise)
+      const fetcher = vi.fn().mockReturnValueOnce(response.promise)
+      const onResult = vi.fn()
+      const pending = getPublicPostDetail(firstPost.id, fetcher, {
+        signal: controller.signal,
+        isCurrent: () => true,
+        waitForRefresh: true,
+      }).then(onResult)
+      await flushPromises()
+
+      expect.soft(onResult).not.toHaveBeenCalled()
+      expect.soft(fetcher).toHaveBeenCalledExactlyOnceWith(firstPost.id, {
+        signal: controller.signal,
+      })
+      response.resolve(freshPost)
+      await flushPromises()
+      expect.soft(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(firstPost.id, freshPost)
+      expect.soft(onResult).not.toHaveBeenCalled()
+      write.resolve()
+      await pending
+
+      expect(onResult).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ data: cachedPost, source: 'cache', stale: false })
+      )
+    })
+
+    it('still returns cached details when an awaited refresh fails', async () => {
+      vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(cachedPost)
+      const fetcher = vi.fn().mockRejectedValueOnce(new Error('Offline'))
+
+      await expect(
+        getPublicPostDetail(firstPost.id, fetcher, { waitForRefresh: true })
+      ).resolves.toMatchObject({ data: cachedPost, source: 'cache', stale: false })
+
+      expect(fetcher).toHaveBeenCalledOnce()
+      expect(postCache.setPostEntity).not.toHaveBeenCalled()
+    })
+  })
+
   it('does not let an older detail refresh overwrite the latest cached entity', async () => {
     const cachedPost = { ...firstPost, title: 'Cached' }
     const stalePost = { ...firstPost, title: 'Older response' }

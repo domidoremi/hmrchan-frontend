@@ -225,9 +225,9 @@ export async function getPublicPostList(
 export async function getPublicPostDetail(
   postId: string,
   fetcher: (postId: string, config?: CachedLoadConfig) => Promise<PostDetailResponse>,
-  config?: CachedLoadConfig & { isCurrent?: () => boolean }
+  config?: CachedLoadConfig & { isCurrent?: () => boolean; waitForRefresh?: boolean }
 ): Promise<PublicCacheResult<PostDetailResponse>> {
-  const { isCurrent, ...requestConfig } = config ?? {}
+  const { isCurrent, waitForRefresh = false, ...requestConfig } = config ?? {}
   const assertCurrent = () => {
     requestConfig.signal?.throwIfAborted()
     if (isCurrent && !isCurrent()) {
@@ -275,7 +275,8 @@ export async function getPublicPostDetail(
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    void refreshAndCache().catch(() => undefined)
+    const pendingRefresh = refreshAndCache().catch(() => undefined)
+    if (waitForRefresh) await pendingRefresh
     return { data: cached, source: 'cache', stale: false, key }
   }
 
