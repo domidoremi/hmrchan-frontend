@@ -71,6 +71,42 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('retries one failed home section without restarting the others or losing their errors', async () => {
+    const calendar = Promise.withResolvers<ReturnType<typeof response>>()
+    const retry = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.posts.mockRejectedValueOnce(new Error('Posts offline'))
+    mocks.discussions
+      .mockRejectedValueOnce(new Error('Discussions offline'))
+      .mockReturnValueOnce(retry.promise)
+    mocks.schedules.mockReturnValueOnce(calendar.promise)
+    const data = start('home')
+    await flushPromises()
+    const pending = data.retryHome('discussions')
+    await data.retryHome('discussions')
+    expect(data.resourceStates.value).toEqual({
+      posts: 'error',
+      events: 'loading',
+      discussions: 'loading',
+    })
+    expect(mocks.schedules.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    expect(mocks.discussions).toHaveBeenCalledTimes(2)
+    retry.resolve(response('recovered'))
+    await pending
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['recovered'])
+    expect(data.loading.value).toBe(true)
+    expect(data.error.value).toBeTruthy()
+
+    await data.retryHome('posts')
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+    expect(data.error.value).toBe('')
+    calendar.resolve(response('probe'))
+    await flushPromises()
+    expect(data.events.value.map(({ id }) => id)).toEqual(['event'])
+    expect(data.loading.value).toBe(false)
+    expect(data.error.value).toBe('')
+  })
+
   it('keeps a pending home continuation busy when discussions finish first', async () => {
     const discussions = Promise.withResolvers<ReturnType<typeof response>>()
     const continuation = Promise.withResolvers<ReturnType<typeof response>>()

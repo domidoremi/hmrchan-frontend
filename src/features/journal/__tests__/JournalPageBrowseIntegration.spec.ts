@@ -422,6 +422,84 @@ describe('JournalPage → archive Home search pagination', () => {
     ).toBe(true)
   })
 
+  it('retries the first search page without restarting the other home sections', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const schedules = vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const pending = Promise.withResolvers<DiscussionListResponse>()
+    const discussions = vi.spyOn(discussionService, 'list').mockReturnValue(pending.promise)
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockRejectedValueOnce(new Error('Search offline'))
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+    const { wrapper } = await renderPage('archive', '/', null)
+    const retry = wrapper.get<HTMLButtonElement>('.browse-state-action')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(schedules).toHaveBeenCalledOnce()
+    expect(discussions).toHaveBeenCalledOnce()
+    expect(discussions.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    expect(document.activeElement?.getAttribute('data-open')).toBe('first')
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+
+    pending.resolve({ items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(false)
+    expect(wrapper.find('.next-gallery-card[data-post="first"]').exists()).toBe(true)
+  })
+
+  it('keeps all search pages and the end marker when retrying the home calendar', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const calendar = Promise.withResolvers<ScheduleListResponse>()
+    const schedules = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockReturnValueOnce(calendar.promise)
+    const discussions = vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockImplementation(({ cursor: key }) =>
+        Promise.resolve(key ? searchPage(['second']) : searchPage(['first'], cursor))
+      )
+    const { wrapper } = await renderPage('archive', '/', null)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    const second = wrapper.get('.next-gallery-card[data-post="second"]').element
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+
+    await wrapper.get('.archive-agenda .home-resource-state button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
+      'loading'
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="second"]').element).toBe(second)
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+
+    calendar.resolve({ calendar_month: '2026-11', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
+      'ready'
+    )
+    expect(schedules).toHaveBeenCalledTimes(2)
+    expect(discussions).toHaveBeenCalledOnce()
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, cursor])
+    expect(wrapper.get('.next-gallery-card[data-post="second"]').element).toBe(second)
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+  })
+
   it('paginates search results while the home calendar is still loading', async () => {
     mocks.useRealData = true
     mocks.route.query = { q: 'Original', month: '2026-11' }

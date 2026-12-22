@@ -128,7 +128,7 @@ describe.each([
     expect(wrapper.text()).toContain('讨论暂时无法加载')
     expect(wrapper.text()).not.toContain('暂无讨论')
     await wrapper.get('button[aria-label="重新加载讨论"]').trigger('click')
-    expect(wrapper.emitted('retry')).toHaveLength(1)
+    expect(wrapper.emitted('retry')).toEqual([['discussions']])
     await wrapper.setProps({ states: { posts: 'ready', events: 'ready', discussions: 'ready' } })
     expect(wrapper.text()).toContain('本月暂无日程')
     expect(wrapper.text()).toContain('暂无讨论')
