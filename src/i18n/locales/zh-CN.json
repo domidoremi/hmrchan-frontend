@@ -843,6 +843,8 @@
     "discussionTitle": "讨论标题",
     "discussionPlaceholder": "分享你的想法...",
     "contentTooLong": "正文最多 {max} 个字符，请缩短内容后再插入。",
+    "titleLengthExceeded": "标题最多 {max} 个字符，请缩短后再发布。",
+    "contentLengthExceeded": "正文最多 {max} 个字符，请缩短后再发布。",
     "addTags": "添加标签（按回车确认）",
     "mentionHint": "输入 {'@'} 引用帖子",
     "tagHint": "正文里用 # 或标签输入框添加（最多 5 个）",

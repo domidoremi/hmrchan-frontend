@@ -843,6 +843,8 @@
     "discussionTitle": "Discussion Title",
     "discussionPlaceholder": "Share your thoughts...",
     "contentTooLong": "Discussions can contain up to {max} characters. Shorten the text before inserting more.",
+    "titleLengthExceeded": "Titles can contain up to {max} characters. Shorten the title before publishing.",
+    "contentLengthExceeded": "Discussion bodies can contain up to {max} characters. Shorten the text before publishing.",
     "addTags": "Add tags (press Enter to confirm)",
     "mentionHint": "Type {'@'} to reference a post",
     "tagHint": "Use #hashtags in your text or the tag input (max 5)",

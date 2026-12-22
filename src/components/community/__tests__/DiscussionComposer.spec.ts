@@ -436,6 +436,114 @@ describe.each(['original', 'fallback'] as const)(
 )
 
 describe('discussion draft content limits', () => {
+  it.each([
+    { field: 'title', limit: 70, variant: 'text' },
+    { field: 'content', limit: 2000, variant: 'text' },
+    { field: 'title', limit: 70, variant: 'whitespace' },
+    { field: 'content', limit: 2000, variant: 'whitespace' },
+  ] as const)(
+    'preserves an oversized restored $field ($variant) until it fits the journal limit',
+    async ({ field, limit, variant }) => {
+      mocks.create.mockResolvedValue({ id: 'discussion-1' })
+      const saved = { title: 'A saved title', content: 'A complete discussion body.' }
+      saved[field] = variant === 'whitespace' ? ' ' + 'x'.repeat(limit) : 'x'.repeat(limit + 1)
+      const original = makeWrapper()
+      await original.get('input').setValue(saved.title)
+      await original.get('textarea').setValue(saved.content)
+      vi.advanceTimersByTime(350)
+      original.unmount()
+
+      const restored = makeWrapper(true)
+      const title = restored.get<HTMLInputElement>('input')
+      const content = restored.get<HTMLTextAreaElement>('textarea')
+      const publish = restored.get<HTMLButtonElement>('button[type="submit"]')
+      expect({ title: title.element.value, content: content.element.value }).toEqual(saved)
+      await restored.get('form').trigger('submit')
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(publish.element.disabled).toBe(true)
+      const invalid = field === 'title' ? title : content
+      const error = restored.get('.composer-field-error')
+      expect(invalid.attributes('aria-invalid')).toBe('true')
+      expect(invalid.attributes('aria-describedby')).toBe(error.attributes('id'))
+      expect(error.text()).toBe(
+        field === 'title' ? 'community.titleLengthExceeded' : 'community.contentLengthExceeded'
+      )
+      expect(
+        decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+      ).toMatchObject(saved)
+
+      const corrected = { ...saved, [field]: 'x'.repeat(limit) }
+      await (field === 'title' ? title : content).setValue(corrected[field])
+      expect(publish.element.disabled).toBe(false)
+      expect(invalid.attributes('aria-invalid')).toBeUndefined()
+      expect(invalid.attributes('aria-describedby')).toBeUndefined()
+      expect(restored.find('.composer-field-error').exists()).toBe(false)
+      await restored.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+        { ...corrected, category: 'general' },
+        expect.any(Object)
+      )
+    }
+  )
+
+  it.each([
+    { field: 'title', selector: 'input', limit: 200 },
+    { field: 'content', selector: 'textarea', limit: 10000 },
+  ] as const)('keeps the full normal $field limit', async ({ field, selector, limit }) => {
+    mocks.create.mockResolvedValue({ id: 'discussion-1' })
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('A valid title')
+    await wrapper.get('textarea').setValue('A complete discussion body.')
+    const editor = wrapper.get<HTMLInputElement | HTMLTextAreaElement>(selector)
+    await editor.setValue('x'.repeat(limit + 1))
+    const publish = wrapper.get<HTMLButtonElement>('.submit-draft')
+    expect(publish.element.disabled).toBe(true)
+    expect(editor.attributes('aria-invalid')).toBe('true')
+    await publish.trigger('click')
+    expect(mocks.create).not.toHaveBeenCalled()
+
+    await editor.setValue('x'.repeat(limit))
+    expect(publish.element.disabled).toBe(false)
+    expect(wrapper.find('.composer-field-error').exists()).toBe(false)
+    await publish.trigger('click')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ [field]: 'x'.repeat(limit) }),
+      expect.any(Object)
+    )
+  })
+
+  it.each([false, true])(
+    'still trims and validates minimum lengths (journal=%s)',
+    async (journal) => {
+      mocks.create.mockResolvedValue({ id: 'discussion-1' })
+      const wrapper = makeWrapper(journal)
+      const title = wrapper.get('input')
+      const content = wrapper.get('textarea')
+      const publish = wrapper.get<HTMLButtonElement>(
+        journal ? 'button[type="submit"]' : '.submit-draft'
+      )
+      await title.setValue(' x ')
+      await content.setValue(' 1234567890 ')
+      expect(publish.element.disabled).toBe(true)
+      await title.setValue(' xy ')
+      await content.setValue(' 123456789 ')
+      expect(publish.element.disabled).toBe(true)
+      expect(mocks.create).not.toHaveBeenCalled()
+
+      await content.setValue(' 1234567890 ')
+      expect(publish.element.disabled).toBe(false)
+      if (journal) await wrapper.get('form').trigger('submit')
+      else await publish.trigger('click')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+        { title: 'xy', content: '1234567890', category: 'general' },
+        expect.any(Object)
+      )
+    }
+  )
+
   it('rejects a toolbar insertion at the limit without losing the saved draft tail', async () => {
     const original = `${'x'.repeat(9998)}YZ`
     const wrapper = makeWrapper()

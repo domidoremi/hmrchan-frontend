@@ -16,9 +16,15 @@
           placeholder="聊点什么？"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
+          :aria-invalid="titleTooLong ? 'true' : undefined"
+          :aria-describedby="titleTooLong ? titleErrorId : undefined"
           required
           autofocus
-      /></label>
+        />
+        <span v-if="titleTooLong" :id="titleErrorId" class="composer-field-error" role="status">
+          {{ t('community.titleLengthExceeded', { max: TITLE_MAX }) }}
+        </span>
+      </label>
       <label class="field compose-category"
         ><span>分类</span
         ><select v-model="category" name="category">
@@ -38,8 +44,13 @@
           placeholder="写在这里"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
+          :aria-invalid="contentTooLong ? 'true' : undefined"
+          :aria-describedby="contentTooLong ? contentErrorId : undefined"
           required
         />
+        <span v-if="contentTooLong" :id="contentErrorId" class="composer-field-error" role="status">
+          {{ t('community.contentLengthExceeded', { max: CONTENT_MAX }) }}
+        </span>
       </label>
       <div class="draft-meta">
         <span class="draft-status" role="status">{{
@@ -114,7 +125,12 @@
         :placeholder="$t('community.discussionTitle')"
         :minlength="TITLE_MIN"
         :maxlength="TITLE_MAX"
+        :aria-invalid="titleTooLong ? 'true' : undefined"
+        :aria-describedby="titleTooLong ? titleErrorId : undefined"
       />
+      <p v-if="titleTooLong" :id="titleErrorId" class="composer-field-error" role="status">
+        {{ t('community.titleLengthExceeded', { max: TITLE_MAX }) }}
+      </p>
 
       <div class="category-selector">
         <button
@@ -139,6 +155,8 @@
         :placeholder="$t('community.discussionPlaceholder')"
         :minlength="CONTENT_MIN"
         :maxlength="CONTENT_MAX"
+        :aria-invalid="contentTooLong ? 'true' : undefined"
+        :aria-describedby="contentTooLong ? contentErrorId : undefined"
         rows="4"
         @update:modelValue="handleInput"
         @keydown="handleKeydown"
@@ -146,6 +164,10 @@
         @click="handleMentionSelectionChange"
         @select="handleMentionSelectionChange"
       />
+
+      <p v-if="contentTooLong" :id="contentErrorId" class="composer-field-error" role="status">
+        {{ t('community.contentLengthExceeded', { max: CONTENT_MAX }) }}
+      </p>
 
       <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
         <div v-if="isSearching" class="mentions-loading">
@@ -241,6 +263,7 @@ import {
   onUnmounted,
   onDeactivated,
   useTemplateRef,
+  useId,
   nextTick,
   type Ref,
 } from 'vue'
@@ -310,6 +333,11 @@ const TITLE_MIN = 2
 const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
+const composerId = useId()
+const titleErrorId = `${composerId}-title-error`
+const contentErrorId = `${composerId}-content-error`
+const titleTooLong = computed(() => title.value.length > TITLE_MAX)
+const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
 
 function journalInput(field: Ref<string>) {
   const composing = ref(false)
@@ -334,6 +362,8 @@ const canSubmit = computed(
   () =>
     !titleInput.composing.value &&
     !bodyInput.composing.value &&
+    !titleTooLong.value &&
+    !contentTooLong.value &&
     title.value.trim().length >= TITLE_MIN &&
     content.value.trim().length >= CONTENT_MIN
 )
@@ -660,6 +690,12 @@ watch(searchResults, () => {
 </script>
 
 <style scoped>
+.composer-field-error {
+  margin: 0;
+  color: var(--color-error);
+  font-size: var(--text-sm);
+}
+
 .discussion-composer {
   display: grid;
   gap: var(--spacing-4);

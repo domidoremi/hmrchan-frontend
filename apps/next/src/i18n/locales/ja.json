@@ -843,6 +843,8 @@
     "discussionTitle": "ディスカッションタイトル",
     "discussionPlaceholder": "あなたの考えを共有...",
     "contentTooLong": "本文は {max} 文字までです。挿入する前に文章を短くしてください。",
+    "titleLengthExceeded": "タイトルは {max} 文字までです。短くしてから投稿してください。",
+    "contentLengthExceeded": "本文は {max} 文字までです。短くしてから投稿してください。",
     "addTags": "タグを追加（Enterで確定）",
     "mentionHint": "{'@'} で投稿を参照",
     "tagHint": "本文の # かタグ入力で追加（最大5件）",
