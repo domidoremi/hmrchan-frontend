@@ -121,6 +121,10 @@ describe('recommendation playback', () => {
     expect(playback.selectedId.value).toBe('second')
     playback.step(-1)
     expect(chapter.seek).toHaveBeenCalledWith(0, true)
+    playback.step(-1, false)
+    expect(chapter.seek).toHaveBeenLastCalledWith(1, false)
+    expect(playback.position(2)).toBe(0)
+    playback.selectSheet('first')
     playback.selectSheet('third')
     expect(chapter.seek).toHaveBeenLastCalledWith(1, true)
     playback.paused.value = true

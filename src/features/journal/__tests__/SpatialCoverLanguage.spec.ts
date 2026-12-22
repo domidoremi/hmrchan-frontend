@@ -143,6 +143,66 @@ describe('SpatialCover public controls language', () => {
     }
   )
 
+  it.each([
+    '.cover-sheet.is-current',
+    '.cover-story:not([inert]) h1 button',
+    '.cover-story:not([inert]) .cover-author',
+    '.cover-story:not([inert]) .round-action',
+    '.cover-pagination button[aria-pressed="true"]',
+  ])('keeps focus on the selected story when using arrows on %s', async (selector) => {
+    const { wrapper } = createCover('en', [post('first'), post('second'), post('third')])
+    wrapper.get<HTMLButtonElement>(selector).element.focus()
+    for (const [key, id] of [
+      ['ArrowLeft', 'third'],
+      ['ArrowRight', 'first'],
+      ['ArrowRight', 'second'],
+    ] as const) {
+      await wrapper.get(selector).trigger('keydown', { key })
+      expect(wrapper.get('.cover-sheet.is-current').attributes('data-open')).toBe(id)
+      expect(document.activeElement).toBe(wrapper.get(selector).element)
+    }
+  })
+
+  it('keeps focus on an available action if the next post has no author', async () => {
+    const { wrapper } = createCover('en', [post('first'), { ...post('second'), author: '' }])
+    const author = wrapper.get<HTMLButtonElement>('.cover-story:not([inert]) .cover-author')
+    author.element.focus()
+    await author.trigger('keydown', { key: 'ArrowRight' })
+    expect(document.activeElement).toBe(wrapper.get('.cover-story:not([inert]) h1 button').element)
+  })
+
+  it('leaves modified arrows and composition to the browser and retains stationary controls', async () => {
+    const { wrapper } = createCover('en')
+    const button = wrapper.get<HTMLButtonElement>('.cover-pause').element
+    button.focus()
+    for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'isComposing']) {
+      const event = new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'ArrowLeft',
+        [modifier]: true,
+      })
+      button.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    await nextTick()
+    expect(wrapper.get('.cover-sheet.is-current').attributes('data-open')).toBe('first')
+    await wrapper.get('.cover-pause').trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.get('.cover-sheet.is-current').attributes('data-open')).toBe('second')
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('respects a new focus destination while rendering a keyboard selection', async () => {
+    const { wrapper } = createCover('en')
+    const sheet = wrapper.get<HTMLButtonElement>('.cover-sheet.is-current')
+    const pause = wrapper.get<HTMLButtonElement>('.cover-pause')
+    sheet.element.focus()
+    const pending = sheet.trigger('keydown', { key: 'ArrowRight' })
+    pause.element.focus()
+    await pending
+    expect(document.activeElement).toBe(pause.element)
+  })
+
   it('keeps single-post previous/next controls disabled and omits the pause action', () => {
     const { wrapper, i18n } = createCover('ja', [post('only')])
     const previous = wrapper.get<HTMLButtonElement>('.cover-controls > button:first-child')
@@ -152,5 +212,8 @@ describe('SpatialCover public controls language', () => {
     expect(previous.attributes('aria-label')).toBe(i18n.global.t('journal.selection.previous'))
     expect(next.attributes('aria-label')).toBe(i18n.global.t('journal.selection.next'))
     expect(wrapper.find('.cover-pause').exists()).toBe(false)
+    const key = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    wrapper.get('.cover-sheet').element.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
   })
 })

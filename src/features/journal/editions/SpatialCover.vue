@@ -9,8 +9,7 @@
     @pointerleave="hovered = false"
     @focusin="focused = true"
     @focusout="focusOut"
-    @keydown.left.prevent="step(-1)"
-    @keydown.right.prevent="step(1)"
+    @keydown="browseByKey"
   >
     <div class="cover-copy">
       <div class="cover-kicker">
@@ -157,13 +156,14 @@ import JournalImage from '../JournalImage.vue'
 import { journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
-import { computed } from 'vue'
-import { useCoverPlayback } from './useCoverPlayback'
+import { computed, nextTick } from 'vue'
+import { isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
 import MotionTitle from './MotionTitle.vue'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{ posts: JournalPost[] }>()
 const {
   setRoot,
+  root,
   items,
   selectedId,
   selected,
@@ -181,6 +181,31 @@ const {
   touchEnd,
   touchCancel,
 } = useCoverPlayback(computed(() => props.posts))
+function selectedControl(cover: HTMLElement, previous: Element) {
+  if (previous.matches('.cover-sheet'))
+    return cover.querySelector<HTMLElement>('.cover-sheet.is-current')
+  if (previous.closest('.cover-pagination'))
+    return cover.querySelector<HTMLElement>('.cover-pagination button[aria-pressed="true"]')
+  if (!previous.closest('.cover-story')) return
+  const story = cover.querySelector('.cover-story:not([inert])')
+  const action = previous.matches('.cover-author')
+    ? '.cover-author'
+    : previous.matches('.round-action')
+      ? '.round-action'
+      : 'h1 button'
+  return story?.querySelector<HTMLElement>(action) ?? story?.querySelector<HTMLElement>('h1 button')
+}
+async function browseByKey(event: KeyboardEvent) {
+  if (!isPlainCoverKey(event) || items.value.length < 2) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const previous = document.activeElement
+  step(event.key === 'ArrowLeft' ? -1 : 1, false)
+  await nextTick()
+  if (!previous || !root.value?.contains(previous)) return
+  if (document.activeElement !== previous && document.activeElement !== document.body) return
+  selectedControl(root.value, previous)?.focus({ preventScroll: true })
+}
 function sheetStyle(i: number) {
   const offset = position(i)
   return {
