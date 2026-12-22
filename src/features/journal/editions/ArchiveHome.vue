@@ -92,6 +92,7 @@
           </article>
           <JournalResourceState
             :state="states.events"
+            result-selector="button[data-event]"
             label="日程"
             label-key="nav.schedule"
             :empty="!events.length"
@@ -125,6 +126,7 @@
         </article>
         <JournalResourceState
           :state="states.discussions"
+          result-selector="button[data-discussion]"
           label="讨论"
           label-key="journal.nav.discussions"
           :empty="!discussions.length"

@@ -39,6 +39,7 @@
       </article>
       <JournalResourceState
         :state="states.events"
+        result-selector="button[data-event]"
         label="日程"
         label-key="nav.schedule"
         :empty="!events.length"
