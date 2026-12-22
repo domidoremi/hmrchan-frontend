@@ -18,7 +18,7 @@ import {
   type ScheduleListResponse,
   type ScheduleResponse,
 } from '@/api/scheduleService'
-import type { PostListItem } from '@/api/postService'
+import { postService, type PostListItem } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { getConfig } from '../../../../scripts/generate-screenshots'
@@ -421,6 +421,47 @@ describe('JournalPage → archive Home search pagination', () => {
       )
     ).toBe(true)
   })
+
+  it.each(['empty', 'error'])(
+    'drops stale spotlight links when clearing search (%s)',
+    async (outcome) => {
+      mocks.useRealData = true
+      mocks.route.query = { month: '2026-11' }
+      const empty = { items: [], has_more: false, next_cursor: null }
+      vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+        ...empty,
+        calendar_month: params?.month ?? '',
+      }))
+      vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+      vi.spyOn(searchService, 'searchPosts').mockResolvedValue(searchPage(['result']))
+      const refresh = Promise.withResolvers<ReturnType<typeof searchPage>>()
+      vi.spyOn(postService, 'listPosts')
+        .mockResolvedValueOnce(searchPage(['original']))
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce(searchPage(['fresh']))
+      const { wrapper } = await renderPage('archive', '/', null)
+      expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe('original')
+
+      mocks.route.query['q'] = 'Original'
+      await flushPromises()
+      expect(wrapper.find('.idol-feature').exists()).toBe(false)
+      expect(wrapper.find('.next-gallery-card[data-post="result"]').exists()).toBe(true)
+      delete mocks.route.query['q']
+      await flushPromises()
+      expect.soft(wrapper.find('.idol-feature [data-open]').exists()).toBe(false)
+
+      if (outcome === 'error') refresh.reject(new Error('Feed unavailable'))
+      else refresh.resolve(empty)
+      await flushPromises()
+      expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe(outcome)
+      expect(wrapper.find('.idol-feature [data-open]').exists()).toBe(false)
+      expect(wrapper.get('.idol-story-open').element.tagName).toBe('A')
+
+      mocks.route.query['month'] = '2026-12'
+      await flushPromises()
+      expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe('fresh')
+    }
+  )
 
   it('leaves the new home feed alone when a continuation settles after the default month changes', async () => {
     vi.useFakeTimers()

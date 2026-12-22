@@ -1,5 +1,5 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { scrollHomeTo, useHomeScroll } from '../editions/useHomeScroll'
@@ -55,6 +55,66 @@ async function render() {
   await flushPromises()
 }
 describe('homepage document smoothing', () => {
+  it.each([false, true])(
+    'releases cached-page resources and restores them on return (ready=%s)',
+    async (ready) => {
+      const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect')
+      const visible = ref(true)
+      const home = defineComponent({
+        setup() {
+          useHomeScroll()
+          return () => h('section')
+        },
+      })
+      const other = defineComponent({ render: () => h('p', 'Other page') })
+      wrapper = mount(
+        defineComponent({
+          setup: () => () => h(KeepAlive, () => h(visible.value ? home : other)),
+        })
+      )
+      if (ready) await flushPromises()
+      expect(smooth.create).toHaveBeenCalledTimes(ready ? 1 : 0)
+
+      visible.value = false
+      await nextTick()
+      await flushPromises()
+      expect(smooth.destroy).toHaveBeenCalledTimes(ready ? 1 : 0)
+      expect(disconnect).toHaveBeenCalledOnce()
+      smooth.start.mockClear()
+      scrollHomeTo(200)
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 200, behavior: 'instant' })
+      expect(smooth.scrollTo).not.toHaveBeenCalled()
+
+      window.dispatchEvent(new Event('resize'))
+      document.dispatchEvent(new Event('journalmotionchange'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(smooth.create).toHaveBeenCalledTimes(ready ? 1 : 0)
+      expect(smooth.start).not.toHaveBeenCalled()
+
+      lockBodyScroll()
+      visible.value = true
+      await nextTick()
+      await flushPromises()
+      expect(smooth.create).toHaveBeenCalledTimes(ready ? 2 : 1)
+      expect(smooth.stop).toHaveBeenCalledOnce()
+      expect(smooth.start).not.toHaveBeenCalled()
+      unlockBodyScroll()
+      await flushPromises()
+      expect(smooth.start).toHaveBeenCalledOnce()
+      scrollHomeTo(900, true)
+      expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
+
+      wrapper.unmount()
+      wrapper = undefined
+      expect(smooth.destroy).toHaveBeenCalledTimes(ready ? 2 : 1)
+      expect(disconnect).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(smooth.create).toHaveBeenCalledTimes(ready ? 2 : 1)
+    }
+  )
+
   it('smooths vertical wheels while preserving modified gestures, forms and nested dialogs', async () => {
     await render()
     const options = smooth.create.mock.calls[0]![0]

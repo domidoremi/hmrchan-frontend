@@ -137,7 +137,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
@@ -182,18 +182,12 @@ const emit = defineEmits<{
   more: []
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
-const featuredPosts = shallowRef<JournalPost[]>([])
 const showFeature = computed(() => !props.query.trim())
 const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : props.posts))
-watch(
-  () => props.allPosts,
-  (values) => {
-    if (props.query.trim() || !values.length) return
-    const photos = values.filter((post) => post.image)
-    featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
-  },
-  { immediate: true }
-)
+const featuredPosts = computed(() => {
+  const photos = props.allPosts.filter((post) => post.image)
+  return (photos.length ? photos : props.allPosts).slice(0, 4)
+})
 const search = ref(props.query),
   searchInput = ref<HTMLInputElement>()
 const rememberFilterFocus = useBrowseFilterFocus(
