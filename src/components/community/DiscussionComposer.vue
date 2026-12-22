@@ -52,22 +52,19 @@
       </div>
       <div class="compose-footer">
         <button
-          v-if="draft.canUndo.value"
           type="button"
           class="text-button"
-          data-draft-undo
-          @click="draft.restore"
-        >
-          {{ t('spatial.undo') }}</button><button
-          v-else
-          type="button"
-          class="text-button"
-          data-draft-clear
+          :data-draft-clear="canUndo ? undefined : ''"
+          :data-draft-undo="canUndo ? '' : undefined"
           :disabled="isSubmitting"
-          @click="draft.clear"
+          @keydown.enter="preventRepeatedEnter"
+          @click="toggleDraft"
         >
-          {{ t('spatial.clearDraft') }}</button
-        ><button class="button button-dark" type="submit" :disabled="!canSubmit || isSubmitting">
+          {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}</button><button
+          class="button button-dark"
+          type="submit"
+          :disabled="!canSubmit || isSubmitting"
+        >
           {{ t(isSubmitting ? 'common.loading' : 'community.publish') }}
           <span aria-hidden="true">↗</span>
         </button>
@@ -95,15 +92,13 @@
             : ''
       }}</span>
       <button
-        v-if="draft.hasDraft.value"
+        v-if="draft.hasDraft.value || canUndo"
         type="button"
         :disabled="isSubmitting"
-        @click="draft.clear"
+        @keydown.enter="preventRepeatedEnter"
+        @click="toggleDraft"
       >
-        {{ t('spatial.clearDraft') }}
-      </button>
-      <button v-else-if="draft.canUndo.value" type="button" @click="draft.restore">
-        {{ t('spatial.undo') }}
+        {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}
       </button>
     </div>
     <div class="composer-body">
@@ -298,6 +293,16 @@ const draft = useDiscussionDraft(() => authStore.user?.id, {
   selectedPosts,
   category,
 })
+const { canUndo } = draft
+
+function toggleDraft() {
+  if (canUndo.value) draft.restore()
+  else draft.clear()
+}
+
+function preventRepeatedEnter(event: KeyboardEvent) {
+  if (event.repeat) event.preventDefault()
+}
 
 const mention = shallowRef<{ start: number; end: number } | null>(null)
 const searchResults = ref<PostReference[]>([])

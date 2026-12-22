@@ -23,8 +23,9 @@ vi.mock('@/stores', () => ({
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => mocks.translate(key) }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 const wrappers: Array<ReturnType<typeof mount>> = []
-const makeWrapper = (journal = false) => {
+const makeWrapper = (journal = false, attachTo?: HTMLElement) => {
   const wrapper = mount(DiscussionComposer, {
+    attachTo,
     props: { journal },
     global: {
       mocks: { $t: (key: string) => key },
@@ -101,6 +102,45 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect(submit.text()).toContain('en:community.publish')
   })
+
+  it.each([true, false])(
+    'keeps keyboard focus through clear and undo and ignores held Enter (journal=%s)',
+    async (journal) => {
+      const wrapper = makeWrapper(journal, document.body)
+      const body = wrapper.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('This is my draft')
+      const action = () =>
+        wrapper.get<HTMLButtonElement>(
+          journal ? '.compose-footer button[type=button]' : '.draft-strip button'
+        )
+      const pressEnter = (repeat: boolean) => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat,
+          bubbles: true,
+          cancelable: true,
+        })
+        action().element.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+
+      action().element.focus()
+      expect(pressEnter(false)).toBe(false)
+      await action().trigger('click')
+      expect(body.element.value).toBe('')
+      expect(action().text()).toBe('spatial.undo')
+      expect(document.activeElement).toBe(action().element)
+      expect(pressEnter(true)).toBe(true)
+
+      expect(pressEnter(false)).toBe(false)
+      await action().trigger('click')
+      expect(body.element.value).toBe('This is my draft')
+      expect(action().text()).toBe('spatial.clearDraft')
+      expect(document.activeElement).toBe(action().element)
+      expect(pressEnter(true)).toBe(true)
+      expect(mocks.create).not.toHaveBeenCalled()
+    }
+  )
 
   it('localizes a journal draft storage failure when the language changes', async () => {
     const locale = ref('en')
