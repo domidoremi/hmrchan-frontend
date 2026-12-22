@@ -1,7 +1,7 @@
 import { onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
 import type Lenis from 'lenis'
 import type { AnimationIntensity } from '@/stores/settings'
-import { prefersReducedMotion } from '@/utils/performance'
+import { getPreferredScrollBehavior, prefersReducedMotion } from '@/utils/performance'
 
 type SmoothScrollMode = 'disabled' | 'reduced' | 'normal'
 
@@ -41,7 +41,7 @@ function resolveMode(
 function nativeScrollTo(target: number | string | HTMLElement, options: ScrollToOptions = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-  const behavior: ScrollBehavior = options.immediate ? 'instant' : 'smooth'
+  const behavior: ScrollBehavior = options.immediate ? 'instant' : getPreferredScrollBehavior()
   const offset = options.offset ?? 0
 
   if (typeof target === 'number') {
