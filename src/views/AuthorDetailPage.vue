@@ -95,6 +95,7 @@ import { authorService, type AuthorResponse, type PostListItem, ApiError } from 
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
+import { readFeedCursor } from '@/utils/feedCursor'
 import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
@@ -124,7 +125,7 @@ type AuthorRequestError = ApiError | 'common.error' | null
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsCursor = ref<string | null>(null)
-const hasMorePosts = ref(false)
+const hasMorePosts = computed(() => postsCursor.value !== null)
 const needsPostsRefresh = ref(false)
 const isLoadingMore = ref(false)
 const postsRequestError = shallowRef<AuthorRequestError>(null)
@@ -197,38 +198,24 @@ function syncAuthorMeta(targetAuthorId: string, currentAuthor: AuthorResponse | 
 
 async function loadMorePosts() {
   const targetId = authorId.value
-  if (
-    !targetId ||
-    isLoading.value ||
-    isLoadingMore.value ||
-    !hasMorePosts.value ||
-    !postsCursor.value
-  )
-    return
+  const requestCursor = postsCursor.value
+  if (!targetId || isLoading.value || isLoadingMore.value || !requestCursor) return
 
   const controller = new AbortController()
   paginationController = controller
   isLoadingMore.value = true
   postsRequestError.value = null
   try {
-    const requestCursor = postsCursor.value
     const response = await authorService.listAuthorPosts(
       targetId,
       { cursor: requestCursor, limit: 24 },
       { signal: controller.signal, skipErrorToast: true }
     )
     if (controller.signal.aborted) return
-    const nextCursor = response.next_cursor ?? null
-    const responseHasMore = Boolean(response.has_more)
-    if (responseHasMore && (!nextCursor?.trim() || seenPostCursors.has(nextCursor))) {
-      postsRequestError.value = 'common.error'
-      return
-    }
-
+    const nextCursor = readFeedCursor(response, seenPostCursors)
     posts.value = mergeById(posts.value, response.items)
     postsCursor.value = nextCursor
-    hasMorePosts.value = Boolean(responseHasMore && nextCursor?.trim())
-    if (hasMorePosts.value && nextCursor) seenPostCursors.add(nextCursor)
+    if (nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
     if (!controller.signal.aborted)
       postsRequestError.value = err instanceof ApiError ? err : 'common.error'
@@ -240,11 +227,12 @@ async function loadMorePosts() {
   }
 }
 
-function applyFirstPageCursor(cursor: string | null | undefined, hasMore: boolean | undefined) {
-  postsCursor.value = cursor ?? null
-  hasMorePosts.value = Boolean(hasMore && cursor?.trim())
-  needsPostsRefresh.value = typeof hasMore !== 'boolean' || (hasMore && !hasMorePosts.value)
-  if (hasMorePosts.value && cursor) seenPostCursors.add(cursor)
+function applyFirstPageCursor(cursor: unknown, hasMore: unknown) {
+  const next = hasMore === true && typeof cursor === 'string' && cursor.trim() ? cursor : null
+  postsCursor.value = next
+  needsPostsRefresh.value = hasMore !== false && !next
+  if (next) seenPostCursors.add(next)
+  return next
 }
 
 async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal) {
@@ -271,7 +259,6 @@ async function fetchAuthor() {
   requestError.value = null
   dataSource.value = 'live'
   postsRequestError.value = null
-  hasMorePosts.value = false
   needsPostsRefresh.value = false
   postsCursor.value = null
   seenPostCursors.clear()
@@ -292,7 +279,7 @@ async function fetchAuthor() {
     author.value = authorRes
     const firstPagePosts = mergeById([], postsRes.items)
     posts.value = firstPagePosts
-    applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
+    const firstPageCursor = applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
     liveAuthorId = targetAuthorId
     syncAuthorMeta(targetAuthorId, authorRes)
     isLoading.value = false
@@ -306,7 +293,7 @@ async function fetchAuthor() {
         {
           author: authorRes,
           posts: firstPagePosts,
-          next_cursor: postsRes.next_cursor ?? null,
+          next_cursor: firstPageCursor,
           has_more: Boolean(postsRes.has_more),
         }
       )

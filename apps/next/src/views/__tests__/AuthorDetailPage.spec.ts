@@ -452,6 +452,7 @@ describe('author detail pagination', () => {
     { name: 'legacy metadata', pagination: {} },
     { name: 'a missing cursor', pagination: { has_more: true, next_cursor: null } },
     { name: 'a blank cursor', pagination: { has_more: true, next_cursor: '  ' } },
+    { name: 'a numeric cursor', pagination: { has_more: true, next_cursor: 42 } },
   ])('offers a first-page retry for a saved page with $name', async ({ pagination }) => {
     mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
@@ -484,7 +485,7 @@ describe('author detail pagination', () => {
     }
   })
 
-  it.each([null, '  '])('retries a live first page with an unusable cursor %j', async (cursor) => {
+  it.each([null, '  ', 42])('retries a live first page with invalid cursor %j', async (cursor) => {
     mocks.posts
       .mockReset()
       .mockResolvedValueOnce({
@@ -503,6 +504,11 @@ describe('author detail pagination', () => {
       await flushPromises()
       expect(wrapper.get('.test-post').text()).toBe('First item')
       expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      expect(setPublicSnapshot).toHaveBeenCalledWith(
+        'author/detail',
+        { id: 'author-one' },
+        expect.objectContaining({ next_cursor: null, has_more: true })
+      )
       await wrapper.get('.author-load-more button').trigger('click')
       await flushPromises()
       expect(mocks.posts).toHaveBeenLastCalledWith(
@@ -742,6 +748,7 @@ describe('author detail pagination', () => {
     ['repeats the current cursor', 'cursor-two'],
     ['returns no cursor', null],
     ['returns a blank cursor', '  '],
+    ['returns a numeric cursor', 42],
   ])(
     'keeps the cursor and loaded posts when a page %s while more data is reported',
     async (_, nextCursor) => {
