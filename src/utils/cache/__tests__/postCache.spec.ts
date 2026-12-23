@@ -389,6 +389,42 @@ describe('postCache', () => {
       external_links: [],
     }
 
+    it.each(['empty', 'cached'] as const)(
+      'returns fresh detail before persistence and ignores a late write failure (%s cache)',
+      async (initial) => {
+        if (initial === 'cached') await postCache.setPostEntity(cached.id, cached)
+        const write = Promise.withResolvers<void>()
+        storage.set.mockReturnValueOnce(write.promise)
+        const freshPost = { ...cached, title: 'Latest title' }
+        const onUpdate = vi.fn()
+        const onStale = vi.fn()
+        const model = useCachedPost(async () => freshPost, { onUpdate, onStale })
+        const received = vi.fn()
+        const loading = model.load(cached.id).then(received)
+        try {
+          await flushPromises()
+          expect(storage.set).toHaveBeenLastCalledWith(
+            'posts',
+            expect.objectContaining({ data: freshPost })
+          )
+          expect(await postCache.getPostEntity(cached.id)).toEqual(freshPost)
+          expect(received).toHaveBeenCalledWith(
+            expect.objectContaining({ data: freshPost, fromCache: false })
+          )
+          expect(model.state.value).toMatchObject({ loading: false, revalidating: false })
+          expect(onUpdate).toHaveBeenCalledOnce()
+        } finally {
+          write.reject(new Error('Delayed persistence failed'))
+          await loading
+          await flushPromises()
+        }
+        expect(onStale).not.toHaveBeenCalled()
+        expect(onUpdate).toHaveBeenCalledOnce()
+        expect(model.data.value).toEqual(freshPost)
+        expect(model.state.value).toMatchObject({ source: 'network', error: null })
+      }
+    )
+
     it.each(['success', 'failure'] as const)(
       'keeps the cache after a newer foreground request ends in %s',
       async (outcome) => {

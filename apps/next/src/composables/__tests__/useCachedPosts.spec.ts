@@ -17,7 +17,7 @@ vi.mock('@/utils/cache', () => ({
     clearLists: vi.fn(),
     // Entity operations
     getPostEntity: vi.fn(),
-    setPostEntity: vi.fn(),
+    setPostEntity: vi.fn(() => Promise.resolve()),
     getPostEntities: vi.fn(),
     setPostEntities: vi.fn(),
     deletePostEntity: vi.fn(),

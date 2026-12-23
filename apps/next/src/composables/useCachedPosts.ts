@@ -107,7 +107,12 @@ async function loadWithCache<T, P>(
     params: P,
     config?: CachedLoadConfig
   ) => Promise<{ data: T; total?: number; meta?: Record<string, unknown> }>,
-  setCache: (params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>,
+  setCache: (
+    params: P,
+    data: T,
+    total?: number,
+    meta?: Record<string, unknown>
+  ) => Promise<void> | void,
   state: { value: FetchState },
   dataRef: { value: T },
   totalRef: { value: number } | null,
@@ -167,7 +172,6 @@ async function loadWithCache<T, P>(
       await setCache(params, result.data, result.total, result.meta)
     } catch {
       // Persisting an optional cache must not replace a successful network result.
-      ensureCurrentRequest()
     }
     ensureCurrentRequest()
 
@@ -316,8 +320,10 @@ export function useCachedPost<T>(
           refresh.start()
           return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
         },
-        async (id, d) => {
-          if (refresh.isCurrent()) await postCache.setPostEntity(id, d)
+        (id, detail) => {
+          if (!refresh.isCurrent()) return
+          // Memory is updated synchronously; postCache queues disk writes and deletes per post.
+          void postCache.setPostEntity(id, detail).catch(() => undefined)
         },
         state,
         data as { value: T },
