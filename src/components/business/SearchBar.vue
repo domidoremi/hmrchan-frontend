@@ -512,8 +512,8 @@ onMounted(() => {
 })
 
 watch(routeQuery, (next) => {
-  // Avoid fighting user typing.
-  if (isFocused.value || query.value === next) return
+  // The dropdown stays visible briefly after focus has left the search bar.
+  if ((isFocused.value && blurTimer === null) || query.value === next) return
   resetQuery(next)
 })
 
