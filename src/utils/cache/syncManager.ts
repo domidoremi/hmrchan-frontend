@@ -168,21 +168,24 @@ export async function triggerSync(ownerId: string | null | undefined): Promise<v
 
   if (
     'serviceWorker' in navigator &&
+    typeof ServiceWorkerRegistration !== 'undefined' &&
     'sync' in ServiceWorkerRegistration.prototype &&
     navigator.serviceWorker.controller
   ) {
     try {
-      const registration = await navigator.serviceWorker.ready
-      // @ts-expect-error - Background Sync API not fully typed
-      await registration.sync.register('sync-offline-actions')
+      // A controller can outlive its registration, leaving ready pending indefinitely.
+      const registration = await navigator.serviceWorker.getRegistration()
+      if (registration?.active) {
+        // @ts-expect-error - Background Sync API not fully typed
+        await registration.sync.register('sync-offline-actions')
+        return
+      }
     } catch (error) {
       console.warn('[SyncManager] Background sync registration failed:', error)
-      // Fallback to direct sync
-      await syncOfflineActions(ownerId)
     }
-  } else {
-    await syncOfflineActions(ownerId)
   }
+
+  await syncOfflineActions(ownerId)
 }
 
 export function setupAutoSync(getOwnerId: () => string | null | undefined): void {
