@@ -313,6 +313,32 @@ describe('journal favorites store synchronization', () => {
     expect(data.resourceStates.value.posts).toBe('ready')
   })
 
+  it('drops both cached and in-flight details after a same-account session reset', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    const saved = favoritePage(2)
+    mocks.list.mockResolvedValue(saved)
+    mocks.getPost
+      .mockResolvedValueOnce({ title: 'Loaded detail' })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ title: 'Current detail' })
+    const data = start()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+    resetPrivateSessionState()
+    expect(mocks.getPost.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    await flushPromises()
+
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    const ids = saved.items.map(({ post_id }) => post_id)
+    expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual([...ids, ...ids])
+    const current = data.posts.value
+    expect(current.map(({ id }) => id)).toEqual(ids)
+    pending.resolve({ title: 'Old detail' })
+    await flushPromises()
+    expect(data.posts.value).toBe(current)
+  })
+
   it.each(['account', 'other'])('reloads once when a new session starts for %s', async (id) => {
     const previous = heldPage()
     const current = heldPage()
