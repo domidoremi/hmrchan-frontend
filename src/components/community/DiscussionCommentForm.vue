@@ -13,6 +13,7 @@
       :subtitle="composerSubtitle"
       :char-count="content.length"
       :max-length="maxLength"
+      :validation-error="validationError"
     >
       <template #guest>
         <div class="login-prompt surface-paper-sketch">
@@ -52,6 +53,8 @@
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
+          :error="Boolean(validationError)"
+          :aria-describedby="validationError?.id"
           @update:modelValue="autoResize"
         />
       </div>
@@ -87,7 +90,8 @@ import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
-import { validateComment, sanitizeComment, commentRateLimiter } from '@/utils/security'
+import { sanitizeComment, commentRateLimiter } from '@/utils/security'
+import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -122,7 +126,7 @@ const content = ref('')
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-const maxLength = 2000
+const { maxLength, isContentValid, validationError } = useCommentValidation(content, t)
 
 const { avatarUrl: userAvatar } = useUserAvatar()
 
@@ -147,10 +151,9 @@ const updateBlockerId = computed(
   () => `discussion-comment-form:${props.discussionId}:${props.parentId ?? 'root'}`
 )
 
-const canSubmit = computed(() => {
-  const validation = validateComment(content.value)
-  return isAuthenticated.value && validation.valid && !isSubmitting.value
-})
+const canSubmit = computed(
+  () => isAuthenticated.value && isContentValid.value && !isSubmitting.value
+)
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
 

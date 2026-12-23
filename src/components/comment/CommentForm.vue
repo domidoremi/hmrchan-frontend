@@ -9,6 +9,7 @@
       :subtitle="composerSubtitle"
       :char-count="content.length"
       :max-length="maxLength"
+      :validation-error="validationError"
     >
       <template #guest>
         <div class="login-prompt surface-paper-sketch">
@@ -52,6 +53,8 @@
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
+          :error="Boolean(validationError)"
+          :aria-describedby="validationError?.id"
           @update:modelValue="autoResize"
         />
       </div>
@@ -117,7 +120,7 @@ import { useI18n } from 'vue-i18n'
 import { commentService, type CommentImageUploadResponse } from '@/api/commentService'
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
-import { validateComment } from '@/utils/security'
+import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -157,7 +160,7 @@ const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
 const uploaderRef = useTemplateRef<InstanceType<typeof SketchDropUploader>>('uploaderRef')
-const maxLength = 2000
+const { maxLength, isContentValid, validationError } = useCommentValidation(content, t)
 const maxImages = 9
 
 const { avatarUrl: userAvatar } = useUserAvatar()
@@ -199,10 +202,9 @@ const updateBlockerId = computed(() => `comment-form:${props.postId}:${props.rep
 const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
 const canSubmit = computed(() => {
-  const validation = validateComment(content.value)
   return (
     isAuthenticated.value &&
-    validation.valid &&
+    isContentValid.value &&
     !isSubmitting.value &&
     !isUploadingImages.value &&
     !uploaderRef.value?.isRemoving
