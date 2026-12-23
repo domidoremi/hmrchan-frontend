@@ -1224,6 +1224,53 @@ describe('ProfileNotificationsTab pagination', () => {
     expect(wrapper.get('.notifications-load-more button').text()).toBe(en.common.retry)
   })
 
+  it.each([
+    ['list', '.notification-item__open'],
+    ['empty', '.state-indicator--empty'],
+    ['error', '.state-indicator--error button'],
+  ] as const)(
+    'restores keyboard focus after an initial retry returns %s',
+    async (result, target) => {
+      const { wrapper } = await renderTab(null)
+      const pending = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(pending.promise)
+      const retry = wrapper.get<HTMLButtonElement>('.notifications-result button')
+      retry.element.focus()
+      await retry.trigger('click')
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+
+      if (result === 'error') pending.reject(apiUnavailable)
+      else {
+        pending.resolve({
+          items: result === 'list' ? [message('recovered', '/new')] : [],
+          has_more: false,
+        })
+      }
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get(target).element)
+    }
+  )
+
+  it('leaves focus on another control while the initial retry finishes', async () => {
+    const { wrapper } = await renderTab(null)
+    const pending = Promise.withResolvers<InboxListResponse>()
+    getInbox.mockReturnValueOnce(pending.promise)
+    const retry = wrapper.get<HTMLButtonElement>('.notifications-result button')
+    retry.element.focus()
+    await retry.trigger('click')
+    const other = document.createElement('button')
+    document.body.append(other)
+    try {
+      other.focus()
+      pending.resolve({ items: [message('recovered', '/new')], has_more: false })
+      await flushPromises()
+      expect(wrapper.find('.notification-item__open').exists()).toBe(true)
+      expect(document.activeElement).toBe(other)
+    } finally {
+      other.remove()
+    }
+  })
+
   it('keeps the initial failure on the original reset path', async () => {
     const { wrapper } = await renderTab(null)
     expect(wrapper.text()).toContain(en.notification.error.fetchFailed)

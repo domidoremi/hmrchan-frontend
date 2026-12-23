@@ -6,7 +6,7 @@
       variant="error"
       :description="error"
       tabindex="-1"
-      @action="fetchNotifications"
+      @action="retryInitialPage"
     />
 
     <div
@@ -263,7 +263,7 @@ const pendingArchiveIds = shallowReactive(new Set<string>())
 const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
 type ActionFocus = {
   button: HTMLButtonElement
-  messageId: string
+  messageId: string | null
   index: number
   session: AuthSessionSnapshot
 }
@@ -311,10 +311,12 @@ watch(
     const row =
       rows.find((item) => item.dataset['notificationId'] === source.messageId) ??
       rows[Math.min(source.index, rows.length - 1)]
-    const target =
-      row?.querySelector<HTMLElement>(
-        '.notification-item__open, .notification-item__title[tabindex]'
-      ) ?? notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
+    const title = row?.querySelector<HTMLElement>(
+      '.notification-item__open, .notification-item__title[tabindex]'
+    )
+    const result = notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
+    const retry = source.messageId === null ? result?.querySelector('button') : null
+    const target = title ?? retry ?? result
     if (!target) return
     pendingActionFocus = null
     target.focus()
@@ -359,7 +361,18 @@ function getNotificationAnimation(message: InboxMessage) {
   return 'sparkle'
 }
 
-function fetchNotifications() {
+function retryInitialPage() {
+  const button = notificationsTab.value?.querySelector<HTMLButtonElement>(
+    '.notifications-result button:focus'
+  )
+  if (button) {
+    pendingActionFocus = {
+      button,
+      messageId: null,
+      index: 0,
+      session: captureAuthSessionSnapshot(),
+    }
+  }
   return notifStore.fetchNotifications(true)
 }
 
@@ -373,7 +386,7 @@ async function loadPage(event: MouseEvent) {
   try {
     let addedIds: ReadonlySet<string> | null = null
     if (request.refresh) {
-      if (!(await fetchNotifications())) return
+      if (!(await notifStore.fetchNotifications(true))) return
     } else {
       addedIds = await notifStore.loadMoreWithAddedIds()
       if (!addedIds) return
