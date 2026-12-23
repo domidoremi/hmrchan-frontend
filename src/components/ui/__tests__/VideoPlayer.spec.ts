@@ -614,6 +614,82 @@ describe('VideoPlayer', () => {
   })
 
   describe('Panel focus', () => {
+    it('contains Tab in the mobile sheet until the player enters fullscreen', async () => {
+      vi.useFakeTimers()
+      vi.stubGlobal('matchMedia', (media: string) =>
+        Object.assign(new EventTarget(), { media, matches: media === '(max-width: 768px)' })
+      )
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const trigger = wrapper.get<HTMLButtonElement>('button[aria-label="Settings"]')
+        trigger.element.focus()
+        await trigger.trigger('click')
+        await vi.advanceTimersByTimeAsync(32)
+        const panel = wrapper.get('[role="dialog"]')
+        expect(panel.attributes('aria-modal')).toBe('true')
+        const buttons = panel.findAll('button')
+        for (const button of buttons) {
+          Object.defineProperty(button.element, 'offsetParent', { value: panel.element })
+        }
+        const close = panel.get<HTMLButtonElement>('.vp__btn--close').element
+        const backTab = () =>
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        expect(close.dispatchEvent(backTab())).toBe(false)
+        expect(document.activeElement).toBe(buttons.at(-1)?.element)
+
+        Object.defineProperty(document, 'fullscreenElement', { value: wrapper.get('.vp').element })
+        document.dispatchEvent(new Event('fullscreenchange'))
+        await nextTick()
+        expect(panel.attributes('aria-modal')).toBeUndefined()
+        close.focus()
+        expect(close.dispatchEvent(backTab())).toBe(true)
+      } finally {
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    })
+
+    it.each(['Settings', 'Subtitles'])(
+      'moves keyboard focus into %s and dismisses it when focus leaves',
+      async (label) => {
+        const wrapper = createWrapper(
+          {
+            src: '/fixture.mp4',
+            subtitles: label === 'Subtitles' ? [{ language: 'en', url: '/en.vtt' }] : [],
+          },
+          document.body
+        )
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        try {
+          const trigger = wrapper.get<HTMLButtonElement>(`button[aria-label="${label}"]`)
+          trigger.element.focus()
+          await trigger.trigger('click')
+          const popup = wrapper.get('[role="dialog"]')
+          expect(popup.attributes('aria-label')).toBe(label)
+          expect(popup.attributes('aria-modal')).toBeUndefined()
+          expect(document.activeElement).toBe(popup.get('.vp__btn--close').element)
+
+          popup.get<HTMLButtonElement>('.vp__chip, .vp__sub-item').element.focus()
+          await nextTick()
+          expect(trigger.attributes('aria-expanded')).toBe('true')
+          outside.focus()
+          await nextTick()
+          expect(wrapper.find('.vp__panel').exists()).toBe(false)
+          expect(document.activeElement).toBe(outside)
+        } finally {
+          wrapper.unmount()
+          outside.remove()
+        }
+      }
+    )
+
     it.each([
       { panel: 'settings', action: 'choice' },
       { panel: 'settings', action: 'close' },
