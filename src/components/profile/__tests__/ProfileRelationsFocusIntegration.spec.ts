@@ -313,11 +313,45 @@ describe.each(['followers', 'following', 'blocked'] as const)(
     it('keeps focus on pagination when more pages remain', async () => {
       const wrapper = await renderRelations(mode)
       const { pending, button } = await loadRelations(wrapper)
-      pending.resolve(relationPage([3], true))
+      pending.resolve({ ...relationPage([3], true), next_cursor: 'third-page' })
       await flushPromises()
 
       expect(wrapper.findAll('.relation-card')).toHaveLength(3)
       expect(document.activeElement).toBe(button.element)
+    })
+
+    it('keeps the last valid cursor and focus when a page loops back', async () => {
+      const wrapper = await renderRelations(mode)
+      const { pending, button } = await loadRelations(wrapper)
+      pending.resolve({ ...relationPage([3], true), next_cursor: 'third-page' })
+      await flushPromises()
+
+      state.list.mockResolvedValueOnce(relationPage([4], true))
+      await button.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('.relation-card')).toHaveLength(3)
+      expect(state.toast.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(document.activeElement).toBe(button.element)
+
+      state.list.mockResolvedValueOnce(relationPage([5]))
+      await button.trigger('click')
+      await flushPromises()
+      expect(state.list.mock.lastCall?.[0]).toMatchObject({ cursor: 'third-page' })
+      const rows = wrapper.findAll('.relation-card')
+      expect(rows).toHaveLength(4)
+      expect(rows[3]!.text()).toContain('User 5')
+      expect(document.activeElement).toBe(rows[3]!.element)
+    })
+
+    it('focuses the first unique new account even with repeated IDs on both pages', async () => {
+      const wrapper = await renderRelations(mode, relationPage([1, 1], true))
+      expect(wrapper.findAll('.relation-card')).toHaveLength(1)
+      const { pending } = await loadRelations(wrapper)
+      pending.resolve(relationPage([1, 2, 2]))
+      await flushPromises()
+      const rows = wrapper.findAll('.relation-card')
+      expect(rows).toHaveLength(2)
+      expect(document.activeElement).toBe(rows[1]!.element)
     })
 
     it('keeps focus on pagination after a failed request', async () => {

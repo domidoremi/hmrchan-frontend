@@ -433,12 +433,16 @@ describe('ProfileRelationsTab', () => {
     ])
   })
 
-  it('silently falls back to the loaded count when the current summary fails', async () => {
+  it('keeps the loaded count current across pages when the summary fails', async () => {
     state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
     const wrapper = mountRelationsTab()
     await flushPromises()
 
     expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('1')
+    state.getFollowers.mockResolvedValueOnce(relationPage('appended'))
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-section-stub').attributes('data-total')).toBe('2')
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
@@ -576,18 +580,33 @@ describe('ProfileRelationsTab', () => {
       expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Removal failed')
     })
 
-    it('keeps the confirmed total when refreshing the summary fails', async () => {
+    it.each(['missing count', 'request failure'])(
+      'keeps the confirmed total after a summary refresh with %s',
+      async (outcome) => {
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        if (outcome === 'missing count') state.getSummary.mockResolvedValueOnce({})
+        else state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+
+        await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
+        await flushPromises()
+
+        expect(publishedState(wrapper).total).toBe(count - 1)
+        expect(wrapper.findAll('.relation-card')).toHaveLength(0)
+        expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
+    it('accepts an explicit zero total after removing the last relation', async () => {
       const wrapper = mountRelationsTab(mode)
       await flushPromises()
-      state.getSummary.mockRejectedValueOnce(new Error('Summary unavailable'))
+      state.getSummary.mockResolvedValueOnce({ [mode]: 0 })
 
       await wrapper.get('.relation-actions .button-stub:nth-child(2)').trigger('click')
       await flushPromises()
 
-      expect(publishedState(wrapper).total).toBe(count - 1)
-      expect(wrapper.findAll('.relation-card')).toHaveLength(0)
-      expect(state.toastStore.success).toHaveBeenCalledTimes(1)
-      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(publishedState(wrapper).total).toBe(0)
     })
 
     it.each(['success', 'failure'] as const)(

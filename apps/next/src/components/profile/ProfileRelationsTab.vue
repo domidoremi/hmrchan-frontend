@@ -134,6 +134,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -157,7 +158,7 @@ const paginationFocus = useProfilePaginationFocus(root, '.relation-card')
 const removalFocus = useProfileRemovalFocus(root, '.relation-action')
 
 const users = ref<UserListItem[]>([])
-const nextCursor = ref<string | null>(null)
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
@@ -185,8 +186,6 @@ const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
   sessionEpoch.value = session.epoch
 })
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const isEmpty = computed(() => users.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (users.value.length || undefined))
 
@@ -287,20 +286,12 @@ async function fetchRelations(reset = true): Promise<boolean> {
           : await userRelationsService.getBlockedUsers(options, config)
     if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
       return false
-    const nextHasMore = Boolean(response.has_more && response.next_cursor)
-    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = Array.isArray(response.items)
       ? response.items.filter((item) => !removedIds.has(item.id))
       : []
-
-    if (reset) {
-      users.value = nextItems
-    } else {
-      const existingIds = new Set(users.value.map((item) => item.id))
-      users.value.push(...nextItems.filter((item) => !existingIds.has(item.id)))
-    }
-    nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = nextHasMore
+    const rows = applyPage(response, users.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    users.value = rows
     if (reset) {
       void refreshRelationsSummary()
     }
@@ -350,15 +341,9 @@ async function refreshRelationsSummary() {
     })
     if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
     const counts = normalizeRelationsSummaryCounts(summary)
-    total.value =
-      props.mode === 'followers'
-        ? counts.followers
-        : props.mode === 'following'
-          ? counts.following
-          : counts.blocked
+    total.value = counts[props.mode] ?? total.value
   } catch {
-    if (!isCurrent() || controller.signal.aborted || requestToken !== summaryRequestToken) return
-    total.value ??= users.value.length > 0 ? users.value.length : null
+    // Keep the confirmed total, or let displayTotal follow the loaded rows.
   } finally {
     if (summaryController === controller) {
       summaryController = null
@@ -422,9 +407,8 @@ watch(
     cancelRelations()
     cancelRelationsSummary()
     users.value = []
-    nextCursor.value = null
+    clearPagination()
     total.value = null
-    hasMoreState.value = false
     relationsError.value = null
     isLoading.value = false
     isLoadingMore.value = false
