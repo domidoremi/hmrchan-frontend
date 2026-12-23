@@ -1,7 +1,7 @@
 import {
+  idbDeleteExpired,
   idbDeleteMany,
   idbGet,
-  idbGetAll,
   idbGetAllKeys,
   idbMutate,
   STORES,
@@ -102,23 +102,6 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
 }
 
 export async function cleanupViewRecords(): Promise<number> {
-  try {
-    const allRecords = await idbGetAll<ViewRecord>(STORES.META)
-    const expireTime = Date.now() - VIEW_RECORD_TTL
-    let cleaned = 0
-
-    for (const record of allRecords) {
-      if (typeof record.key !== 'string' || !record.key.startsWith('viewed:')) continue
-      if (record.viewedAt >= expireTime) continue
-
-      const deleted = await idbMutate<ViewRecord>(STORES.META, record.key, (current) =>
-        current && current.viewedAt < expireTime ? null : undefined
-      )
-      if (deleted) cleaned++
-    }
-
-    return cleaned
-  } catch {
-    return 0
-  }
+  // hasViewed still accepts a marker at exactly seven days.
+  return idbDeleteExpired(STORES.META, 'viewedAt', VIEW_RECORD_TTL, 'viewed:', 'exclusive')
 }

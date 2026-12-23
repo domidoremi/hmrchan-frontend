@@ -11,7 +11,7 @@ interface ViewRecord {
 const mocks = vi.hoisted(() => ({
   records: new Map<string, ViewRecord>(),
   get: vi.fn(),
-  getAll: vi.fn(),
+  deleteExpired: vi.fn(),
   beforeWrite: vi.fn<() => Promise<void>>(),
   getAllKeys: vi.fn(),
   deleteMany: vi.fn(),
@@ -22,7 +22,7 @@ vi.mock('@/api', () => ({ historyService: { recordBrowsing: mocks.recordBrowsing
 vi.mock('@/utils/cache/idb', () => ({
   STORES: { META: 'meta' },
   idbGet: mocks.get,
-  idbGetAll: mocks.getAll,
+  idbDeleteExpired: mocks.deleteExpired,
   idbMutate: async (
     _store: string,
     key: string,
@@ -148,32 +148,18 @@ describe('post browsing history tracking', () => {
     expect(mocks.records.size).toBe(1)
   })
 
-  it('only counts expired markers still present and expired when cleanup deletes them', async () => {
+  it('only expires view markers older than seven days and returns the committed count', async () => {
     const week = 7 * 24 * 60 * 60 * 1000
-    vi.spyOn(Date, 'now').mockReturnValue(week + 1)
-    for (const key of [
-      'viewed:old',
-      'viewed:a:new',
-      'viewed:a:gone',
-      'viewed:b:edge',
-      'author:a',
-    ]) {
-      mocks.records.set(key, { key, postId: 'post-1', viewedAt: key === 'viewed:b:edge' ? 1 : 0 })
-    }
-    mocks.getAll.mockImplementationOnce(async () => {
-      const snapshot = [...mocks.records.values()]
-      mocks.records.set('viewed:a:new', {
-        key: 'viewed:a:new',
-        postId: 'new',
-        viewedAt: Date.now(),
-      })
-      mocks.records.delete('viewed:a:gone')
-      return snapshot
-    })
+    mocks.deleteExpired.mockResolvedValueOnce(2)
 
-    const cleaned = await cleanupViewRecords()
-    expect([...mocks.records.keys()]).toEqual(['viewed:a:new', 'viewed:b:edge', 'author:a'])
-    expect(cleaned).toBe(1)
+    await expect(cleanupViewRecords()).resolves.toBe(2)
+    expect(mocks.deleteExpired).toHaveBeenCalledExactlyOnceWith(
+      'meta',
+      'viewedAt',
+      week,
+      'viewed:',
+      'exclusive'
+    )
   })
 
   it('keeps a newer success if a visit reads an expired marker and fails to report', async () => {
