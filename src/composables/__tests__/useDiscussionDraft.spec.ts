@@ -329,6 +329,39 @@ describe('discussion drafts', () => {
     expect(state.draft.status.value).toBe('saved')
     expect(setup().fields.content.value).toBe('Still here')
   })
+  it.each(['save', 'discard'] as const)(
+    'does not replay a failed write after another editor performs a %s',
+    (action) => {
+      const first = setup()
+      first.fields.title.value = 'Shared draft'
+      vi.advanceTimersByTime(350)
+      const other = setup()
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new Error('quota')
+      })
+      first.fields.title.value = 'Unsaved edit'
+      vi.advanceTimersByTime(350)
+      expect(first.draft.status.value).toBe('failed')
+
+      if (action === 'save') {
+        other.fields.title.value = 'Saved elsewhere'
+        vi.advanceTimersByTime(350)
+      } else {
+        other.draft.discard()
+      }
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(first.fields.title.value).toBe('Unsaved edit')
+      expect(first.draft.status.value).toBe('failed')
+      expect(setup().fields.title.value).toBe(action === 'save' ? 'Saved elsewhere' : '')
+
+      first.fields.title.value = 'Edited again'
+      vi.advanceTimersByTime(350)
+      expect(first.draft.status.value).toBe('saved')
+      expect(setup().fields.title.value).toBe('Edited again')
+    }
+  )
+
   it('keeps the last recoverable draft when the serialized edit exceeds the read limit', () => {
     const state = setup()
     state.fields.content.value = 'Saved before the oversized edit'
