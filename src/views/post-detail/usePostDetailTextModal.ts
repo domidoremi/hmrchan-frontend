@@ -54,9 +54,13 @@ export function usePostDetailTextModal({
   }
 
   function onTextModalKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
+    if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return
     if (event.isComposing || event.keyCode === 229) return
-    if (!isFocusTrapCovered(textModalPanelRef.value)) closeTextModal()
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (isFocusTrapCovered(textModalPanelRef.value)) return
+
+    event.preventDefault()
+    closeTextModal()
   }
 
   function resumeTextModalBindings() {
@@ -90,10 +94,14 @@ export function usePostDetailTextModal({
       await nextTick()
       if (isTextModalOpen.value) textModalPanelRef.value?.focus({ preventScroll: true })
     } else {
+      const closingPanel = textModalPanelRef.value
       removeTextModalBindings()
       await nextTick()
       if (isTextModalOpen.value) return
-      textModalReturnFocus?.focus({ preventScroll: true })
+      const active = document.activeElement
+      if (active === document.body || closingPanel?.contains(active)) {
+        textModalReturnFocus?.focus({ preventScroll: true })
+      }
       textModalReturnFocus = null
     }
   })

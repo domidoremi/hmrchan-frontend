@@ -88,34 +88,62 @@ describe('usePostDetailTextModal', () => {
     expect(lockBodyScroll).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(subject.panel)
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(escape)
     await nextTick()
     await nextTick()
 
+    expect(escape.defaultPrevented).toBe(true)
     expect(subject.modal.isTextModalOpen.value).toBe(false)
     expect(unlockBodyScroll).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(subject.trigger)
   })
 
-  it.each([{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }])(
-    'leaves the text open while another control handles Escape (%j)',
-    async (options) => {
-      const subject = createTextModalSubject()
-      scopes.push(subject.scope)
-      subject.modal.openTextModal()
-      await nextTick()
-      await nextTick()
+  it.each([
+    { isComposing: true },
+    { keyCode: 229 },
+    { defaultPrevented: true },
+    { repeat: true },
+    { ctrlKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+  ])('leaves the text open while another control handles Escape (%j)', async (options) => {
+    const subject = createTextModalSubject()
+    scopes.push(subject.scope)
+    subject.modal.openTextModal()
+    await nextTick()
+    await nextTick()
 
-      const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, ...options })
-      if ('defaultPrevented' in options) event.preventDefault()
-      window.dispatchEvent(event)
-      await nextTick()
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true, ...options })
+    if ('defaultPrevented' in options) event.preventDefault()
+    window.dispatchEvent(event)
+    await nextTick()
 
-      expect(subject.modal.isTextModalOpen.value).toBe(true)
-      expect(unlockBodyScroll).not.toHaveBeenCalled()
-      expect(document.activeElement).toBe(subject.panel)
-    }
-  )
+    expect(event.defaultPrevented).toBe('defaultPrevented' in options)
+    expect(subject.modal.isTextModalOpen.value).toBe(true)
+    expect(unlockBodyScroll).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(subject.panel)
+  })
+
+  it('preserves focus moved outside while the text panel is closing', async () => {
+    const subject = createTextModalSubject()
+    scopes.push(subject.scope)
+    const destination = document.createElement('button')
+    document.body.appendChild(destination)
+
+    subject.modal.openTextModal()
+    await nextTick()
+    await nextTick()
+    expect(document.activeElement).toBe(subject.panel)
+    subject.modal.closeTextModal()
+    destination.focus()
+    await nextTick()
+    await nextTick()
+
+    expect(unlockBodyScroll).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(destination)
+  })
 
   it('balances repeated activation and release without taking focus from the next page', async () => {
     const subject = createTextModalSubject()
