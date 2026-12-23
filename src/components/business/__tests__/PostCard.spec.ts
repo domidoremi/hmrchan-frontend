@@ -310,6 +310,46 @@ describe('PostCard', () => {
     }
   )
 
+  it.each(['load', 'error'])(
+    'ignores a late %s from a removed image after replacement',
+    async (event) => {
+      const mediaId = '123e4567-e89b-12d3-a456-426614174042'
+      const post = reactive(createPost({ thumbnail_url: '/old.jpg' }))
+      const { host } = mountPostCard(post, { thumbnailSize: 'medium' })
+      const previous = host.querySelector('.post-image')
+      if (!previous) throw new Error('Missing original image')
+      post.thumbnail_url = null
+      await nextTick()
+      expect(previous.isConnected).toBe(false)
+      post.thumbnail_url = '/api/v1/media/' + mediaId + '/thumbnail'
+      await nextTick()
+      const replacement = host.querySelector('.post-image')
+      if (!replacement) throw new Error('Missing replacement image')
+
+      previous.dispatchEvent(new Event(event))
+      await nextTick()
+      expect(thumbnailCache.isFailed(mediaId, 'medium')).toBe(false)
+      expect(host.querySelector('.post-image')).toBe(replacement)
+      expect(host.querySelector('.glass-skeleton')).not.toBeNull()
+      replacement.dispatchEvent(new Event('load'))
+      await nextTick()
+      expect(host.querySelector('.post-image.is-loaded')).toBe(replacement)
+    }
+  )
+
+  it('does not start a failure cooldown after the card has been unmounted', async () => {
+    const mediaId = '123e4567-e89b-12d3-a456-426614174043'
+    const post = createPost({ thumbnail_url: '/api/v1/media/' + mediaId + '/thumbnail' })
+    const { host } = mountPostCard(post)
+    const image = host.querySelector('.post-image')
+    if (!image) throw new Error('Missing thumbnail')
+    mountedApps.pop()?.app.unmount()
+    host.remove()
+    image.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(mountPostCard(post).host.querySelector('.post-image')).not.toBeNull()
+  })
+
   it('keeps failure cooldowns separate when a card switches thumbnail quality', async () => {
     const props = reactive<{ thumbnailSize: 'small' | 'large' }>({ thumbnailSize: 'small' })
     const { host } = mountPostCard(

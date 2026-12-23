@@ -46,6 +46,7 @@
 
       <img
         v-if="activeImageSrc && shouldRenderImage"
+        ref="imageElement"
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
@@ -298,6 +299,7 @@ const srOnlyCardLabel = computed(() => {
   return subject ? `${subject} · ${actionLabel}` : actionLabel
 })
 
+const imageElement = ref<HTMLImageElement | null>(null)
 const isImageLoaded = ref(false)
 const shouldRenderImage = ref(true)
 const imageWidth = ref(640)
@@ -536,10 +538,10 @@ function preloadLargeImage() {
 }
 
 function onImageLoad(event: Event) {
-  const img = event.target as HTMLImageElement | null
+  const img = imageElement.value
+  if (!img || event.currentTarget !== img) return
 
   if (
-    img &&
     props.post.thumbnail_url &&
     !props.preferOriginalImage &&
     !hasVideoMedia.value &&
@@ -565,7 +567,7 @@ function onImageLoad(event: Event) {
     })
   }
 
-  if (img?.naturalWidth && img?.naturalHeight) {
+  if (img.naturalWidth && img.naturalHeight) {
     const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
 
     setAspectRatioCache(props.post.id, ratio)
@@ -575,7 +577,8 @@ function onImageLoad(event: Event) {
   emit('height-change')
 }
 
-function onImageError() {
+function onImageError(event: Event) {
+  if (event.currentTarget !== imageElement.value) return
   if (props.preferOriginalImage && preferredOriginalSrc.value?.includes('/stream')) {
     const mediaId = props.post.thumbnail_url
       ? extractMediaIdFromUrl(props.post.thumbnail_url)
