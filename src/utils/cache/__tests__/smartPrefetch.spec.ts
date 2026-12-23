@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { prefetchPopularContent, recordAccess, startPostVisit } from '../smartPrefetch'
+import {
+  getPopularResources,
+  prefetchPopularContent,
+  recordAccess,
+  startPostVisit,
+} from '../smartPrefetch'
 
 const mocks = vi.hoisted(() => ({
   readHistory: vi.fn(),
@@ -16,13 +21,13 @@ vi.mock('../idb', () => ({
 }))
 vi.mock('../../prefetch', () => ({ prefetchPostDetail: mocks.prefetchDetail }))
 
-function recentPost(resourceId: string) {
+function recentPost(resourceId: string, lastAccess = Date.now()) {
   return {
     id: `post-${resourceId}`,
     type: 'post',
     resourceId,
     accessCount: 3,
-    lastAccess: Date.now(),
+    lastAccess,
   }
 }
 
@@ -112,6 +117,18 @@ describe('access history', () => {
 })
 
 describe('popular content prefetch', () => {
+  it('keeps equally popular posts in order when the clock advances during ranking', async () => {
+    let now = Date.now()
+    mocks.readHistory.mockResolvedValue([recentPost('a', now), recentPost('b', now)])
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now++)
+    try {
+      const posts = await getPopularResources('post')
+      expect(posts.map((post) => post.resourceId)).toEqual(['a', 'b'])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('counts only completed detail loads as prefetched', async () => {
     mocks.readHistory.mockResolvedValue([
       recentPost('skipped'),
@@ -148,7 +165,10 @@ describe('popular content prefetch', () => {
 
   it('does not queue a second post when the session changes while the first is running', async () => {
     let current = true
-    mocks.readHistory.mockResolvedValue([recentPost('first'), recentPost('second')])
+    mocks.readHistory.mockResolvedValue([
+      recentPost('second'),
+      { ...recentPost('first'), accessCount: 4 },
+    ])
     mocks.prefetchDetail.mockImplementationOnce(async () => {
       current = false
     })

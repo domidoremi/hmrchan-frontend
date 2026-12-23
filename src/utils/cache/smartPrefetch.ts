@@ -76,12 +76,13 @@ export async function getPopularResources(
     records = records.filter((r) => r.type === type)
   }
 
-  const cutoffTime = Date.now() - RECENT_DAYS * 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const cutoffTime = now - RECENT_DAYS * 24 * 60 * 60 * 1000
   records = records.filter((r) => r.lastAccess > cutoffTime)
 
   records.sort((a, b) => {
-    const scoreA = a.accessCount * 0.7 + (a.lastAccess / Date.now()) * 0.3
-    const scoreB = b.accessCount * 0.7 + (b.lastAccess / Date.now()) * 0.3
+    const scoreA = a.accessCount * 0.7 + (a.lastAccess / now) * 0.3
+    const scoreB = b.accessCount * 0.7 + (b.lastAccess / now) * 0.3
     return scoreB - scoreA
   })
 
