@@ -1,7 +1,7 @@
 <template>
   <img
     v-if="shouldRenderImage"
-    :key="resolvedSrc"
+    :key="`${resolvedSrc}:${loadState}`"
     ref="imageElement"
     v-bind="attrs"
     :src="resolvedSrc"
@@ -48,29 +48,27 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const attrs = useAttrs()
-const failedSrc = ref<string | null>(null)
+const loadState = ref<'initial' | 'retry' | 'failed'>('initial')
 const imageElement = ref<HTMLImageElement | null>(null)
 
 const resolvedSrc = computed(() => resolveThumbnailSrc(props.src, props.size))
 const resolvedSrcset = computed(() =>
-  props.responsive && !failedSrc.value ? resolveThumbnailSrcset(props.src) : undefined
+  props.responsive && loadState.value === 'initial' ? resolveThumbnailSrcset(props.src) : undefined
 )
-const resolvedSizes = computed(() => (props.responsive ? props.sizes || undefined : undefined))
-const shouldRenderImage = computed(() =>
-  Boolean(resolvedSrc.value && resolvedSrc.value !== failedSrc.value)
-)
+const resolvedSizes = computed(() => (resolvedSrcset.value ? props.sizes || undefined : undefined))
+const shouldRenderImage = computed(() => Boolean(resolvedSrc.value && loadState.value !== 'failed'))
 
-watch(resolvedSrc, (nextSrc) => {
-  if (nextSrc !== failedSrc.value) {
-    failedSrc.value = null
-  }
+watch(resolvedSrc, () => {
+  loadState.value = 'initial'
 })
 
 function handleImageError(event: Event) {
-  if (event.currentTarget !== imageElement.value) {
+  const image = imageElement.value
+  if (!image || event.currentTarget !== image) {
     return
   }
 
-  failedSrc.value = resolvedSrc.value ?? null
+  loadState.value =
+    resolvedSrcset.value && image.currentSrc && image.currentSrc !== image.src ? 'retry' : 'failed'
 }
 </script>

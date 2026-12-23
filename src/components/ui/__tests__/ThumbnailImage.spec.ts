@@ -66,6 +66,50 @@ describe('ThumbnailImage', () => {
     wrapper.unmount()
   })
 
+  it('tries the default thumbnail once after a different responsive candidate fails', async () => {
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/api/v1/media/aaaa/stream', responsive: true, sizes: '800px' },
+      slots: { fallback: '<span>Unavailable</span>' },
+    })
+    const candidate = wrapper.get('img')
+    const defaultSrc = candidate.element.src
+    Object.defineProperty(candidate.element, 'currentSrc', {
+      value: defaultSrc.replace('size=medium', 'size=large'),
+    })
+
+    await candidate.trigger('error')
+
+    const retry = wrapper.get('img')
+    expect(retry.element.src).toBe(defaultSrc)
+    expect(retry.attributes('srcset')).toBeUndefined()
+    expect(retry.attributes('sizes')).toBeUndefined()
+    await candidate.trigger('error')
+    expect(wrapper.find('img').exists()).toBe(true)
+
+    await retry.trigger('error')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.text()).toBe('Unavailable')
+
+    await wrapper.setProps({ src: '/api/v1/media/bbbb/stream' })
+    expect(wrapper.get('img').attributes('srcset')).toContain('/bbbb/thumbnail?size=large')
+    expect(wrapper.get('img').attributes('sizes')).toBe('800px')
+    wrapper.unmount()
+  })
+
+  it('does not retry a failed responsive candidate that is already the default', async () => {
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/api/v1/media/aaaa/stream', responsive: true },
+      slots: { fallback: '<span>Unavailable</span>' },
+    })
+    const img = wrapper.get('img')
+    Object.defineProperty(img.element, 'currentSrc', { value: img.element.src })
+
+    await img.trigger('error')
+
+    expect(wrapper.text()).toBe('Unavailable')
+    wrapper.unmount()
+  })
+
   it('renders fallback slot after a thumbnail fails to load', async () => {
     const wrapper = mount(ThumbnailImage, {
       props: {
