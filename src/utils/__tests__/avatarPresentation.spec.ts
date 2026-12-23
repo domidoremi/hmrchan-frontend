@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '../avatarPresentation'
 
 describe('avatarPresentation', () => {
@@ -24,6 +24,24 @@ describe('avatarPresentation', () => {
     expect(getAvatarFallbackLabel('  𠮷野家')).toBe('𠮷')
     expect(getAvatarFallbackLabel(null, '  ', '😀user')).toBe('😀')
     expect(getAvatarFallbackLabel('𐐨user')).toBe('𐐀')
+  })
+
+  it.each([
+    ['e\u0301mile', 'E\u0301'],
+    ['👩🏽‍💻dev', '👩🏽‍💻'],
+    ['🇯🇵user', '🇯🇵'],
+  ])('keeps the first visible character of %s intact', (name, expected) => {
+    expect(getAvatarFallbackLabel(' ', name)).toBe(expected)
+  })
+
+  it('keeps the first code point on browsers without grapheme segmentation', () => {
+    vi.stubGlobal('Intl', { Segmenter: undefined })
+    try {
+      expect(getAvatarFallbackLabel('  𠮷野家')).toBe('𠮷')
+      expect(getAvatarFallbackLabel('alice')).toBe('A')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('builds a fallback label from the first non-empty candidate', () => {

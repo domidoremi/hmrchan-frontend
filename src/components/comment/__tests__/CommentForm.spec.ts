@@ -240,6 +240,12 @@ describe('CommentForm', () => {
     state.authStore.isAuthenticated = true
   })
 
+  it('passes the full first character to the composer as the avatar fallback', () => {
+    state.authStore.user = { id: 'viewer-1', username: '  𠮷野家' }
+    const wrapper = mountCommentForm()
+    expect(wrapper.get('.composer-shell-stub').attributes('avatar-fallback')).toBe('𠮷')
+  })
+
   it('renders reply placeholders and submits a reply successfully', async () => {
     state.commentsStore.addComment.mockResolvedValue({ success: true })
 
