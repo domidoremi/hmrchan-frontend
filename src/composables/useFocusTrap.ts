@@ -139,7 +139,7 @@ export function useFocusTrap(
     if (event.key === 'Escape' && !event.shiftKey && toValue(trapOptions.escapeDeactivates)) {
       event.preventDefault()
       event.stopPropagation()
-      trapOptions.onEscape?.()
+      if (!event.repeat) trapOptions.onEscape?.()
       return
     }
 
@@ -254,9 +254,10 @@ export function useFocusTrap(
         if (below !== activeTraps.at(-1)) return
         if (target?.isConnected && (!below || below.container?.contains(target))) {
           target.focus({ preventScroll: true })
-        } else {
-          below?.focusFirst()
+          // A still-mounted opener can be disabled or hidden while its dialog is covered.
+          if (document.activeElement !== active) return
         }
+        below?.focusFirst()
       })
     }
   }
