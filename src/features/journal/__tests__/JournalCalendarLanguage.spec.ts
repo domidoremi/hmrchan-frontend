@@ -198,6 +198,28 @@ describe.each([
     expect(wrapper.emitted('change')).toBeUndefined()
   })
 
+  it('reschedules midnight after a clock change without changing the selected day', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-14T15:30:00Z'))
+    const wrapper = mount(component, {
+      props,
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    vi.setSystemTime(new Date('2026-11-15T15:59:59Z'))
+    window.dispatchEvent(new Event('focus'))
+    await nextTick()
+    expect(wrapper.get('[aria-current="date"]').attributes('data-day')).toBe('15')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(wrapper.get('[aria-current="date"]').attributes('data-day')).toBe('16')
+    expect(wrapper.get('[data-day="14"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.emitted('change')).toBeUndefined()
+    wrappers.pop()?.unmount()
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('pageshow'))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('refreshes today after a hidden month rollover and stops on unmount', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-30T15:59:59Z'))

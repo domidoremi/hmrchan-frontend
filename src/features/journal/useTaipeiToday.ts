@@ -1,4 +1,4 @@
-import { defaultDocument, useEventListener } from '@vueuse/core'
+import { defaultDocument, defaultWindow, useEventListener } from '@vueuse/core'
 import { onScopeDispose, ref } from 'vue'
 
 const taipeiDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' })
@@ -19,6 +19,7 @@ export function useTaipeiToday() {
   }
 
   useEventListener(defaultDocument, 'visibilitychange', refresh)
+  useEventListener(defaultWindow, ['focus', 'pageshow'], refresh)
   refresh()
   onScopeDispose(() => clearTimeout(timer))
   return today
