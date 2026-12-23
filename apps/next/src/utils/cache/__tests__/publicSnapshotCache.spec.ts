@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CACHE_TTL } from '../config'
 import { memoryCache } from '../memoryCache'
-import { getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
+import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
 
 const { idbRecords, idbRead } = vi.hoisted(() => ({
   idbRecords: new Map<string, unknown>(),
@@ -103,6 +103,35 @@ describe('publicSnapshotCache', () => {
     expect(await pendingRead).toEqual(freshSnapshot)
     expect(await getPublicSnapshot(scope, params)).toEqual(freshSnapshot)
   })
+
+  it.each(['delete', 'evict newer write'])(
+    'does not revive a pending read after %s',
+    async (action) => {
+      await setPublicSnapshot(scope, params, snapshot)
+      memoryCache.clear()
+      const read = Promise.withResolvers<void>()
+      idbRead.mockImplementationOnce(async (_store, key) => {
+        const record = structuredClone(idbRecords.get(key))
+        await read.promise
+        return record
+      })
+
+      const pendingRead = getPublicSnapshot(scope, params)
+      const fresh = { items: [{ id: 'entry-1', title: 'New event' }] }
+      if (action === 'delete') await deletePublicSnapshot(scope, params)
+      else {
+        await setPublicSnapshot(scope, params, fresh)
+        memoryCache.clear()
+      }
+      read.resolve()
+
+      expect(await pendingRead).toBeUndefined()
+      expect(memoryCache.size()).toBe(0)
+      expect(await getPublicSnapshot(scope, params)).toEqual(
+        action === 'delete' ? undefined : fresh
+      )
+    }
+  )
 
   it('reloads an unexpired IDB snapshot after the five-minute memory residence ends', async () => {
     await setPublicSnapshot(scope, params, snapshot)

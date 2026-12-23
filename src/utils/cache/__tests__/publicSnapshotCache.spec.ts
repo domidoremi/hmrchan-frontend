@@ -163,6 +163,46 @@ describe('publicSnapshotCache', () => {
     expect(await getPublicSnapshot(scope, params)).toEqual(freshData)
   })
 
+  it.each(['delete', 'evict newer write'])(
+    'does not revive a pending read after %s',
+    async (action) => {
+      const oldRecord = seedSnapshot(1_000, 'idb')
+      const read = Promise.withResolvers<PublicSnapshotRecord<Snapshot>>()
+      storage.get.mockReturnValueOnce(read.promise)
+
+      const pendingRead = getPublicSnapshot<Snapshot>(scope, params)
+      const fresh = { items: [{ title: 'New event' }] }
+      if (action === 'delete') await deletePublicSnapshot(scope, params)
+      else {
+        await setPublicSnapshot(scope, params, fresh)
+        memoryCache.clear()
+      }
+      read.resolve(oldRecord)
+
+      expect(await pendingRead).toBeUndefined()
+      expect(memoryCache.get(snapshotKey())).toBeUndefined()
+      expect(await getPublicSnapshot(scope, params)).toEqual(
+        action === 'delete' ? undefined : fresh
+      )
+    }
+  )
+
+  it('skips only the key being deleted and resumes reads if deletion fails', async () => {
+    const record = seedSnapshot(0, 'idb')
+    const deletion = Promise.withResolvers<void>()
+    storage.delete.mockReturnValueOnce(deletion.promise)
+    const pendingDelete = deletePublicSnapshot(scope, params)
+
+    expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+    expect(storage.get).not.toHaveBeenCalled()
+    await getPublicSnapshot(scope, { page: 2 })
+    expect(storage.get).toHaveBeenCalledWith('meta', snapshotKey({ page: 2 }))
+
+    deletion.reject(new Error('Delete failed'))
+    await expect(pendingDelete).rejects.toThrow('Delete failed')
+    expect(await getPublicSnapshot(scope, params)).toEqual(record.data)
+  })
+
   it('clones the caller data and parameters before storing a snapshot', async () => {
     const inputParams = { filter: { type: 'event' } }
     const data = { items: [{ title: 'Saved event' }] }
