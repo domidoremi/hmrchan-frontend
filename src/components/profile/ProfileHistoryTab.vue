@@ -133,6 +133,7 @@ import {
 } from '@/components/profile/postPreview'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 
 withDefaults(
   defineProps<{
@@ -166,7 +167,7 @@ const error = computed(() => {
   if (source instanceof ApiError) return source.message
   return source ? t(source) : null
 })
-const nextCursor = ref<string | null>(null)
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
@@ -187,8 +188,6 @@ let summaryRequestToken = 0
 let clearController: AbortController | null = null
 let clearRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
 
 function captureHistoryScope() {
@@ -288,20 +287,12 @@ async function fetchHistory(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== historyRequestToken)
       return false
-    const nextHasMore = Boolean(res.has_more && res.next_cursor)
-    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
-
     const transformedItems = (Array.isArray(res.items) ? res.items : []).map((item) =>
       buildHistoryPostPreview(item, t('profile.unknownPost'))
     )
-    if (reset) {
-      history.value = transformedItems
-    } else {
-      const existingIds = new Set(history.value.map((item) => String(item.id)))
-      history.value.push(...transformedItems.filter((item) => !existingIds.has(String(item.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = nextHasMore
+    const rows = applyPage(res, history.value, transformedItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    history.value = rows
     if (reset) {
       void refreshHistorySummary()
     }
@@ -407,8 +398,7 @@ async function confirmClearHistory() {
     errorSource.value = null
     history.value = []
     total.value = 0
-    nextCursor.value = null
-    hasMoreState.value = false
+    clearPagination()
     showClearDialog.value = false
     pendingClearScope = null
     void restoreFocus(0, () => isCurrent() && requestToken === clearRequestToken)
@@ -447,9 +437,8 @@ watch(
     historyController = null
     cancelClearRequest()
     history.value = []
-    nextCursor.value = null
+    clearPagination()
     total.value = null
-    hasMoreState.value = false
     errorSource.value = null
     isLoading.value = false
     isLoadingMore.value = false

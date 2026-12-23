@@ -1,0 +1,49 @@
+import { computed, ref } from 'vue'
+
+interface ProfilePage {
+  has_more: boolean
+  next_cursor?: string | null
+}
+
+export function useProfilePagination() {
+  const nextCursor = ref<string | null>(null)
+  const hasMore = computed(() => nextCursor.value !== null)
+  const seenCursors = new Set<string>()
+
+  function clearPagination() {
+    seenCursors.clear()
+    nextCursor.value = null
+  }
+
+  function applyPage<T extends { id: string | number }>(
+    page: ProfilePage,
+    current: readonly T[],
+    incoming: readonly T[],
+    reset: boolean
+  ): T[] {
+    // A missing cursor ends the list even if the endpoint still reports has_more.
+    const cursor = page.has_more ? (page.next_cursor ?? null) : null
+    if (
+      cursor !== null &&
+      (typeof cursor !== 'string' || !cursor.trim() || (!reset && seenCursors.has(cursor)))
+    ) {
+      throw new Error('Invalid profile pagination cursor')
+    }
+
+    const rows = reset ? [] : [...current]
+    const ids = new Set(rows.map((row) => String(row.id)))
+    for (const item of incoming) {
+      const id = String(item.id)
+      if (ids.has(id)) continue
+      ids.add(id)
+      rows.push(item)
+    }
+
+    if (reset || cursor === null) seenCursors.clear()
+    if (cursor !== null) seenCursors.add(cursor)
+    nextCursor.value = cursor
+    return rows
+  }
+
+  return { nextCursor, hasMore, applyPage, clearPagination }
+}

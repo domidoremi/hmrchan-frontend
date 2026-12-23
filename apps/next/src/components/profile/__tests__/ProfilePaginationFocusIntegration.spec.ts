@@ -222,11 +222,74 @@ describe.each([
     expect(document.activeElement).toBe(blur ? document.body : other)
   })
 
+  it.each(['', '   ', 'next-page'])(
+    'rejects cursor %j without adding rows and keeps the retry focused',
+    async (cursor) => {
+      const wrapper = await render()
+      const { pending, button } = await load(wrapper)
+      pending.resolve({ ...page([3], true), next_cursor: cursor })
+      await flushPromises()
+
+      expect(wrapper.findAll(selector)).toHaveLength(2)
+      expect(button.text()).toContain('common.retry')
+      expect(document.activeElement).toBe(button.element)
+      state.list.mockResolvedValueOnce(page([4]))
+      await button.trigger('click')
+      await flushPromises()
+      expect(state.list.mock.lastCall?.[0]).toMatchObject({ cursor: 'next-page' })
+      const rows = wrapper.findAll(selector)
+      expect(rows).toHaveLength(3)
+      expect(rows[2]!.text()).toContain('Source 4')
+      expect(document.activeElement).toBe(rows[2]!.element)
+    }
+  )
+
+  it('keeps cursor history through a failed refresh and replaces it on success', async () => {
+    const wrapper = await render()
+    const { pending } = await load(wrapper)
+    const opaque = ' page:two== '
+    pending.resolve({ ...page([3], true), next_cursor: opaque })
+    await flushPromises()
+    state.list.mockRejectedValueOnce(new Error('Refresh failed'))
+    pageSize.value = 30
+    await flushPromises()
+
+    state.list.mockResolvedValueOnce(page([4], true))
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.list.mock.lastCall?.[0]).toMatchObject({ cursor: opaque })
+    expect(wrapper.findAll(selector)).toHaveLength(3)
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+
+    state.list.mockResolvedValueOnce(page([5], true))
+    pageSize.value = 20
+    await flushPromises()
+    expect(wrapper.get(selector).text()).toContain('Source 5')
+    state.list.mockResolvedValueOnce({ ...page([6], true), next_cursor: opaque })
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll(selector)).toHaveLength(2)
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.loadMore')
+  })
+
+  it('renders each record once when either page contains repeated IDs', async () => {
+    const wrapper = await render(page([1, 1], true))
+    expect(wrapper.findAll(selector)).toHaveLength(1)
+    const { pending } = await load(wrapper)
+    pending.resolve(page([1, 2, 2]))
+    await flushPromises()
+    const rows = wrapper.findAll(selector)
+    expect(rows).toHaveLength(2)
+    expect(document.activeElement).toBe(rows[1]!.element)
+  })
+
   it('keeps the source focused on a nonfinal page', async () => {
     const wrapper = await render()
     const { pending, button } = await load(wrapper)
-    pending.resolve(page([3], true))
+    pending.resolve({ ...page([3], true), next_cursor: 'third-page' })
     await flushPromises()
+    expect(wrapper.findAll(selector)).toHaveLength(3)
+    expect(button.text()).toContain('common.loadMore')
     expect(document.activeElement).toBe(button.element)
   })
 

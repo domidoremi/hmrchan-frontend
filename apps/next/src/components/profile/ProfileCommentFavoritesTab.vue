@@ -145,6 +145,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
 
@@ -188,7 +189,7 @@ const error = computed(() => {
   if (source instanceof ApiError) return source.message
   return source ? t(source) : null
 })
-const nextCursor = ref<string | null>(null)
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let disposed = false
@@ -204,8 +205,6 @@ let commentFavoritesSummaryQueued = false
 let unfavoriteController: AbortController | null = null
 let unfavoriteRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const isEmpty = computed(() => items.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (items.value.length || undefined))
 
@@ -272,8 +271,6 @@ async function fetchFavorites(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)
       return false
-    const nextHasMore = Boolean(res.has_more && res.next_cursor)
-    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = (res.items ?? [])
       .map((item): CommentFavorite => ({
         ...item,
@@ -283,15 +280,9 @@ async function fetchFavorites(reset = true): Promise<boolean> {
         author_username: item.author_username ?? item.comment_author ?? '',
       }))
       .filter((item) => !removedIds.has(String(item.id)))
-
-    if (reset) {
-      items.value = nextItems
-    } else {
-      const existingIds = new Set(items.value.map((item) => String(item.id)))
-      items.value.push(...nextItems.filter((item) => !existingIds.has(String(item.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = nextHasMore
+    const rows = applyPage(res, items.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    items.value = rows
     if (reset) {
       void refreshCommentFavoritesSummary()
     }
@@ -398,9 +389,8 @@ watch(
     commentFavoritesSummaryQueued = false
     abortUnfavoriteRequest()
     items.value = []
-    nextCursor.value = null
+    clearPagination()
     total.value = null
-    hasMoreState.value = false
     paginationFailed.value = false
     errorSource.value = null
     isLoading.value = false

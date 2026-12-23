@@ -95,6 +95,7 @@ import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 
 withDefaults(
   defineProps<{
@@ -126,7 +127,7 @@ const error = computed(() => {
   if (source instanceof ApiError) return source.message
   return source ? t(source) : null
 })
-const nextCursor = ref<string | null>(null)
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 let disposed = false
@@ -137,8 +138,6 @@ let reportsRequestToken = 0
 let reportsSummaryController: AbortController | null = null
 let reportsSummaryRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (reports.value.length || undefined))
 
 function captureReportsScope() {
@@ -197,17 +196,9 @@ async function fetchReports(reset = true): Promise<boolean> {
     const nextItems = Array.isArray(response.items) ? response.items : []
     if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
       return false
-    const nextHasMore = Boolean(response.has_more && response.next_cursor)
-    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
-
-    if (reset) {
-      reports.value = nextItems
-    } else {
-      const existingIds = new Set(reports.value.map((report) => report.id))
-      reports.value.push(...nextItems.filter((report) => !existingIds.has(report.id)))
-    }
-    nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = nextHasMore
+    const rows = applyPage(response, reports.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    reports.value = rows
     if (reset) {
       void refreshReportsSummary()
     }
@@ -295,9 +286,8 @@ watch(
     abortReportsRequest()
     cancelReportsSummary()
     reports.value = []
-    nextCursor.value = null
+    clearPagination()
     total.value = null
-    hasMoreState.value = false
     paginationFailed.value = false
     errorSource.value = null
     isLoading.value = false

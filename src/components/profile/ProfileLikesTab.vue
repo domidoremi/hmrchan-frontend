@@ -128,6 +128,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -184,7 +185,7 @@ const error = computed(() => {
   if (source instanceof ApiError) return source.message
   return source ? t(source) : null
 })
-const nextCursor = ref<string | null>(null)
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => authStore.user?.id ?? '')
@@ -205,8 +206,6 @@ let likesSummaryQueued = false
 let unlikeController: AbortController | null = null
 let unlikeRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const isEmpty = computed(() => comments.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
@@ -272,20 +271,12 @@ async function fetchLikes(reset = true): Promise<boolean> {
     )
     if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
       return false
-    const nextHasMore = Boolean(res.has_more && res.next_cursor)
-    const restoreFocus = reset || nextHasMore ? null : paginationFocus.prepareCompletion()
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeLikedComment)
       .filter((comment) => !removedIds.has(String(comment.id)))
-
-    if (reset) {
-      comments.value = nextItems
-    } else {
-      const existingIds = new Set(comments.value.map((comment) => String(comment.id)))
-      comments.value.push(...nextItems.filter((comment) => !existingIds.has(String(comment.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = nextHasMore
+    const rows = applyPage(res, comments.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    comments.value = rows
     if (reset) {
       void refreshLikesSummary()
     }
@@ -384,9 +375,8 @@ watch(
     likesSummaryQueued = false
     cancelUnlikeRequest()
     comments.value = []
-    nextCursor.value = null
+    clearPagination()
     total.value = null
-    hasMoreState.value = false
     paginationFailed.value = false
     errorSource.value = null
     isLoading.value = false
