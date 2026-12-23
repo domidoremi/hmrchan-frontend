@@ -87,6 +87,128 @@ describe('journal favorite detail loading', () => {
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
   })
 
+  it('retains pending details when appending, reordering and editing duplicate favorites', async () => {
+    const photo = Promise.withResolvers<{ title: string }>()
+    const second = Promise.withResolvers<{ title: string }>()
+    mocks.getPost
+      .mockReturnValueOnce(photo.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValue({ title: 'New page' })
+    mocks.favorites.items = [item('photo'), item('second')]
+    const posts = start()
+    const requested = () => mocks.getPost.mock.calls.map(([id]) => id)
+    mocks.favorites.items.push(item('next'))
+    await nextTick()
+    expect(requested()).toEqual(['photo', 'second'])
+
+    mocks.favorites.items.unshift({ ...item('photo'), id: 'copy', notes: 'new note' })
+    await nextTick()
+    mocks.favorites.items[1]!.notes = 'edited'
+    await nextTick()
+    expect(posts.value[1]?.text).toBe('edited')
+    expect(requested()).toEqual(['photo', 'second'])
+    photo.resolve({ title: 'Photo' })
+    await flushPromises()
+    expect(requested()).toEqual(['photo', 'second', 'next'])
+    expect(posts.value.map(({ title, text }) => [title, text])).toEqual([
+      ['Photo', 'new note'],
+      ['Photo', 'edited'],
+      ['summary', undefined],
+      ['New page', undefined],
+    ])
+    second.resolve({ title: 'Second' })
+    await flushPromises()
+    expect(posts.value[2]?.title).toBe('Second')
+  })
+
+  it('only cancels a missing post and starts one queued detail in the reclaimed slot', async () => {
+    mocks.getPost.mockReturnValue(new Promise(() => {}))
+    mocks.favorites.items = [
+      item('photo'),
+      { ...item('photo'), id: 'copy' },
+      item('second'),
+      item('third'),
+      item('last'),
+    ]
+    start()
+    const first = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    const second = mocks.getPost.mock.calls[1]![1].signal as AbortSignal
+    mocks.favorites.items.shift()
+    await nextTick()
+    expect(first.aborted).toBe(false)
+    mocks.favorites.items.shift()
+    await nextTick()
+    expect(first.aborted).toBe(true)
+    expect(second.aborted).toBe(false)
+    expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual(['photo', 'second', 'third'])
+  })
+
+  it('ignores the late completion of a replaced request without freeing the new slot', async () => {
+    const old = Promise.withResolvers<{ title: string }>()
+    const current = Promise.withResolvers<{ title: string }>()
+    mocks.getPost
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise)
+      .mockReturnValue(new Promise(() => {}))
+    const posts = start()
+    mocks.favorites.items = []
+    await nextTick()
+    mocks.favorites.items = [item('photo'), item('second'), item('third')]
+    await nextTick()
+    old.resolve({ title: 'Old detail' })
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe('summary')
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
+    current.resolve({ title: 'New detail' })
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe('New detail')
+    expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual([
+      'photo',
+      'photo',
+      'second',
+      'third',
+    ])
+  })
+
+  it('drains the queue on failure and retries the summary only on a subsequent update', async () => {
+    mocks.getPost
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementation(async (id: string) => ({ title: id }))
+    mocks.favorites.items = [item('photo'), item('second'), item('third')]
+    const posts = start()
+    await flushPromises()
+    expect(posts.value.map(({ title }) => title)).toEqual(['summary', 'second', 'third'])
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
+    mocks.favorites.items[0]!.notes = 'updated'
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ title: 'photo', text: 'updated' })
+    expect(mocks.getPost).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['leave', 'logout', 'reset', 'dispose'])(
+    'discards pending and queued details on %s',
+    async (action) => {
+      const pending = Promise.withResolvers<{ title: string }>()
+      mocks.getPost.mockReturnValue(pending.promise)
+      mocks.favorites.items = [item('photo'), item('second'), item('third')]
+      const enabled = ref(true)
+      const posts = start(enabled)
+      if (action === 'leave') enabled.value = false
+      if (action === 'logout') mocks.auth.isAuthenticated = false
+      if (action === 'reset') resetPrivateSessionState()
+      if (action === 'dispose') scope.stop()
+      await nextTick()
+      expect(mocks.getPost.mock.calls.map(([, config]) => config.signal.aborted)).toEqual([
+        true,
+        true,
+      ])
+      pending.resolve({ title: 'Late' })
+      await flushPromises()
+      expect(mocks.getPost).toHaveBeenCalledTimes(2)
+      expect(posts.value.some(({ title }) => title === 'Late')).toBe(false)
+    }
+  )
+
   it('keeps a removed favorite out when its detail request finishes late', async () => {
     let finish!: (value: { title: string }) => void
     mocks.getPost.mockReturnValue(
