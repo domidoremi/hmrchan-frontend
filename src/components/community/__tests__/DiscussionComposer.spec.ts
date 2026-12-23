@@ -418,6 +418,30 @@ describe('discussion publishing with a saved draft', () => {
     expect(field.element.value).toBe('')
   })
 
+  it('restores long tags and unfinished input without merging tags with a shared prefix', async () => {
+    const editor = makeWrapper()
+    const field = editor.get<HTMLInputElement>('.tag-input')
+    const prefix = 'w'.repeat(100)
+    const tags = [prefix + '甲', prefix + '乙']
+    const unfinished = 'y'.repeat(199) + '🎶'
+    for (const tag of tags) {
+      await field.setValue(tag)
+      await field.trigger('keydown', { key: 'Enter' })
+    }
+    await field.setValue(unfinished)
+    window.dispatchEvent(new Event('pagehide'))
+
+    const restored = makeWrapper()
+    expect(restored.get<HTMLInputElement>('.tag-input').element.value).toBe(unfinished)
+    expect(restored.findAll('.tag-badge').map((badge) => badge.text())).toEqual([
+      expect.stringContaining(prefix + '甲'),
+      expect.stringContaining(prefix + '乙'),
+    ])
+    await restored.get('.tag-badge button').trigger('click')
+    expect(restored.findAll('.tag-badge')).toHaveLength(1)
+    expect(restored.get('.tag-badge').text()).toContain(prefix + '乙')
+  })
+
   it('keeps an extra tag editable until a slot opens', async () => {
     const wrapper = makeWrapper()
     await wrapper.get('input').setValue('Tagged discussion')

@@ -826,12 +826,17 @@ watch(searchResults, () => {
 .tag-badge {
   display: inline-flex;
   align-items: center;
+  overflow-wrap: anywhere;
   gap: var(--spacing-1);
   padding: var(--spacing-1) var(--spacing-2);
   background: var(--glass-bg-light);
   border-radius: var(--radius-full);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+}
+
+.tag-badge .remove-tag {
+  flex: none;
 }
 
 .composer-footer {
