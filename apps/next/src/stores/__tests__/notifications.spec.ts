@@ -119,7 +119,7 @@ describe('useNotificationsStore', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
 
-    vi.mocked(inboxService.getInbox).mockResolvedValue({
+    vi.mocked(inboxService.getInbox).mockReset().mockResolvedValue({
       items: [],
       next_cursor: null,
       has_more: false,
@@ -187,6 +187,85 @@ describe('useNotificationsStore', () => {
     expect(store.items[0]?.aggregate_count).toBe(3)
     expect(store.nextCursor).toBeNull()
     expect(store.hasMore).toBe(false)
+  })
+
+  it.each(['second+/=', 'first', '', '   '])(
+    'rejects an invalid continuation cursor %j before merging rows and retries the same page',
+    async (invalid) => {
+      const original = createMessage('original')
+      const getInbox = vi.mocked(inboxService.getInbox)
+      getInbox
+        .mockResolvedValueOnce({ items: [original], has_more: true, next_cursor: 'first' })
+        .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'second+/=' })
+        .mockResolvedValueOnce({
+          items: [{ ...original, is_read: true }, createMessage('discard')],
+          has_more: true,
+          next_cursor: invalid,
+        })
+        .mockResolvedValueOnce({ items: [original, createMessage('valid')], has_more: false })
+
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      await store.loadMore()
+      await expect(store.loadMoreWithAddedIds()).resolves.toBeNull()
+      expect(store.error).toBe('notification.error.fetchFailed')
+      expect(store.items).toEqual([original])
+      expect(store.hasMore).toBe(true)
+      expect(store.nextCursor).toBe('second+/=')
+
+      await expect(store.loadMoreWithAddedIds()).resolves.toEqual(new Set(['valid']))
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([
+        null,
+        'first',
+        'second+/=',
+        'second+/=',
+      ])
+      expect(store.items).toContainEqual(original)
+      expect(store.error).toBeNull()
+      expect(store.hasMore).toBe(false)
+    }
+  )
+
+  it.each([
+    { has_more: true },
+    { has_more: true, next_cursor: null },
+    { has_more: false, next_cursor: 'ignored' },
+  ])('ends pagination for a terminal inbox response %j', async (page) => {
+    const item = createMessage('last')
+    vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ ...page, items: [item] })
+    const store = useNotificationsStore()
+    await expect(store.fetchNotifications(true)).resolves.toBe(true)
+    expect(store.items).toEqual([item])
+    expect(store.nextCursor).toBeNull()
+    expect(store.hasMore).toBe(false)
+    await expect(store.loadMore()).resolves.toBe(false)
+    expect(inboxService.getInbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a blank first-page cursor and allows reuse after a refresh or filter change', async () => {
+    const original = createMessage('original')
+    const page = { items: [original], has_more: true, next_cursor: 'first' }
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({
+        items: [createMessage('discard')],
+        has_more: true,
+        next_cursor: ' ',
+      })
+      .mockResolvedValue(page)
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await expect(store.fetchNotifications(true)).resolves.toBe(false)
+    expect(store.items).toEqual([original])
+    expect(store.error).toBe('notification.error.fetchFailed')
+    expect(store.nextCursor).toBeNull()
+
+    await expect(store.fetchNotifications(true)).resolves.toBe(true)
+    store.setStatus('unread')
+    await flushPromises()
+    expect(store.error).toBeNull()
+    expect(store.nextCursor).toBe('first')
+    expect(store.items).toEqual([original])
   })
 
   it('immediately removes rows that do not match the selected filters', async () => {
