@@ -185,6 +185,7 @@ import {
 } from '@lucide/vue'
 import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
 import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
@@ -309,25 +310,42 @@ const mediaStyle = computed(() => {
   }
 })
 
+const openMediaIds = computed(() =>
+  props.isOpen ? props.mediaList.map((media) => media.id) : null
+)
+
 watch(
-  [() => props.isOpen, () => props.mediaList.length],
-  ([open, mediaCount], [wasOpen]) => {
-    if (open && mediaCount === 0) {
-      close()
-      return
-    }
-    if (open) {
-      currentIndex.value = normalizeMediaIndex(wasOpen ? currentIndex.value : props.initialIndex)
-      if (wasOpen) return
-      bindGlobalEvents()
-      lockBodyScroll()
-      ownsBodyScrollLock = true
-      shouldFocusShell.value = true
-    } else {
+  [openMediaIds, () => props.initialIndex],
+  ([ids, initialIndex], [previousIds, previousInitialIndex]) => {
+    if (!ids) {
       unbindGlobalEvents()
       releaseBodyScrollLock()
       clearControlsTimer()
+      return
     }
+    if (!ids.length) {
+      close()
+      return
+    }
+    currentIndex.value =
+      previousIds && Object.is(previousInitialIndex, initialIndex)
+        ? resolveRefreshedMediaIndex(
+            currentIndex.value,
+            previousIds[currentIndex.value],
+            props.mediaList
+          )
+        : normalizeMediaIndex(initialIndex)
+    if (previousIds) {
+      const shell = containerRef.value
+      if (ids.length === 1 && isTopMost() && shell?.querySelector('.lightbox-nav:focus')) {
+        shell.focus({ preventScroll: true })
+      }
+      return
+    }
+    bindGlobalEvents()
+    lockBodyScroll()
+    ownsBodyScrollLock = true
+    shouldFocusShell.value = true
   },
   { immediate: true }
 )
@@ -339,22 +357,7 @@ watchPostEffect(() => {
 })
 
 watch(
-  () => props.initialIndex,
-  (idx) => {
-    if (props.isOpen) {
-      currentIndex.value = normalizeMediaIndex(idx)
-    }
-  }
-)
-
-watch(
-  [
-    isLightboxOpen,
-    currentIndex,
-    () => currentMedia.value?.id,
-    () => currentMedia.value?.file_type,
-    fullSizeUrl,
-  ],
+  [isLightboxOpen, () => currentMedia.value?.id, () => currentMedia.value?.file_type, fullSizeUrl],
   ([open]) => {
     if (!open || !currentMedia.value) return
     isLoaded.value = false

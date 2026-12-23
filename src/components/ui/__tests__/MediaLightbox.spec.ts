@@ -194,6 +194,66 @@ describe('MediaLightbox', () => {
     expect(wrapper.emitted('close')).toBeUndefined()
   })
 
+  it.each(['reordered', 'shortened'])(
+    'keeps the navigated image and zoom when the list is %s',
+    async (change) => {
+      const extra = { id: 'img-3', file_type: 'image', stream_url: '/uploads/img-3.jpg' }
+      const wrapper = createWrapper({ mediaList: [...mediaList, extra] }, false)
+      document.querySelector<HTMLButtonElement>('.lightbox-nav.next')?.click()
+      await vi.advanceTimersByTimeAsync(100)
+      const selected = document.querySelector('img.lightbox-media')
+      expect(selected?.getAttribute('src')).toContain('img-2')
+      selected?.dispatchEvent(new Event('load'))
+      document.querySelector<HTMLButtonElement>('[aria-label="common.zoomIn"]')?.click()
+      await wrapper.vm.$nextTick()
+      mediaMocks.warmDecodedImage.mockClear()
+
+      const refreshed = change === 'reordered' ? [...mediaList].reverse() : mediaList.slice(1)
+      refreshed.push(extra)
+      await wrapper.setProps({ mediaList: refreshed.map((media) => ({ ...media })) })
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(document.querySelector('.lightbox-count')?.textContent).toBe(`1 / ${refreshed.length}`)
+      expect(document.querySelector('img.lightbox-media')).toBe(selected)
+      expect(selected?.classList.contains('is-loaded')).toBe(true)
+      expect(document.querySelector('.zoom-indicator')?.textContent).toBe('125%')
+      expect(mediaMocks.warmDecodedImage).not.toHaveBeenCalled()
+    }
+  )
+
+  it('honors an explicit index update even if the previous selection moved', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+
+    await wrapper.setProps({ mediaList: [...mediaList].reverse(), initialIndex: 1 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
+  })
+
+  it.each(['prev', 'next'])('moves focus off the disappearing %s button', async (direction) => {
+    const wrapper = createWrapper({}, false)
+    const button = document.querySelector<HTMLButtonElement>(`.lightbox-nav.${direction}`)
+    button?.focus()
+    expect(document.activeElement).toBe(button)
+
+    await wrapper.setProps({ mediaList: mediaList.slice(0, 1) })
+
+    expect(document.activeElement).toBe(document.querySelector('.lightbox-shell'))
+  })
+
+  it('does not take focus from the close button when navigation disappears', async () => {
+    const wrapper = createWrapper({}, false)
+    const close = document.querySelector<HTMLButtonElement>('[aria-label="common.close"]')
+    close?.focus()
+    expect(document.activeElement).toBe(close)
+
+    await wrapper.setProps({ mediaList: mediaList.slice(0, 1) })
+
+    expect(document.activeElement).toBe(close)
+  })
+
   it('keeps the loaded image and zoom when metadata refreshes', async () => {
     const wrapper = createWrapper({}, false)
     const image = document.querySelector('img.lightbox-media')
