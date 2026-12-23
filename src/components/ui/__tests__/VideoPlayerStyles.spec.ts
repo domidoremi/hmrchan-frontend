@@ -67,6 +67,33 @@ describe('video control visibility styles', () => {
     }
   )
 
+  it('reveals the volume slider on keyboard focus and keeps hover independent', () => {
+    const { controls, button } = createIdlePlayer()
+    const volume = document.createElement('div')
+    volume.className = 'vp__volume'
+    const track = document.createElement('div')
+    track.className = 'vp__volume-track'
+    const slider = document.createElement('input')
+    slider.type = 'range'
+    slider.className = 'vp__slider'
+    track.append(slider)
+    volume.append(track)
+    controls.append(volume)
+
+    expect(getComputedStyle(track)).toMatchObject({ width: '0px', opacity: '0' })
+    slider.focus()
+    const { width, opacity, outline } = getComputedStyle(track)
+    expect(parseFloat(width)).toBeGreaterThan(0)
+    expect(opacity).toBe('1')
+    expect(outline).toContain('solid')
+
+    button.focus()
+    expect(getComputedStyle(track)).toMatchObject({ width: '0px', opacity: '0' })
+    volume.dataset['pointerHover'] = ''
+    expect(getComputedStyle(track)).toMatchObject({ width, opacity: '1' })
+    expect(getComputedStyle(track).outline).not.toContain('solid')
+  })
+
   it('keeps the controls interactive during a progress drag', () => {
     const { controls, progress } = createIdlePlayer()
     progress.classList.add('is-active')
