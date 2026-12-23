@@ -7,13 +7,9 @@ vi.mock('../idb', () => ({
   STORES: {
     OFFLINE_QUEUE: 'offline_queue',
   },
-  idbSet: vi.fn(async (_store: string, value: Record<string, unknown>) => {
-    queueStore.set(String(value.id), structuredClone(value))
-  }),
   idbAddDurable: vi.fn(async (_store: string, value: Record<string, unknown>) => {
     queueStore.set(String(value.id), structuredClone(value))
   }),
-  idbGet: vi.fn(async (_store: string, id: string) => structuredClone(queueStore.get(id) ?? null)),
   idbDelete: vi.fn(async (_store: string, id: string) => {
     queueStore.delete(id)
   }),
@@ -213,6 +209,44 @@ describe('offlineQueue', () => {
     expect(await hasPendingActions()).toBe(true)
     expect(await cleanupFailedActions()).toBe(1)
     expect(await getPendingActions('user-a')).toHaveLength(0)
+  })
+
+  it('does not recreate a removed action when a status update is in flight', async () => {
+    const id = await addOfflineAction('favorite', 'post-removed', 'user-a')
+
+    await Promise.all([updateActionStatus(id, 'failed', true), removeAction(id)])
+
+    await expect(getQueueStats('user-a')).resolves.toMatchObject({ total: 0 })
+    await expect(claimNextOfflineAction('user-a')).resolves.toBeUndefined()
+  })
+
+  it('counts both concurrent retry increments for the same action', async () => {
+    const id = await addOfflineAction('favorite', 'post-retried', 'user-a')
+
+    await Promise.all([
+      updateActionStatus(id, 'failed', true),
+      updateActionStatus(id, 'failed', true),
+    ])
+
+    await expect(getPendingActions('user-a')).resolves.toMatchObject([
+      { id, status: 'failed', retryCount: 2 },
+    ])
+  })
+
+  it('counts an exhausted action only once across concurrent cleanups for its owner', async () => {
+    for (const ownerId of ['user-a', 'user-b']) {
+      const id = await addOfflineAction('like', 'post-exhausted', ownerId)
+      for (let attempt = 0; attempt < 3; attempt++) await updateActionStatus(id, 'failed', true)
+    }
+
+    const counts = await Promise.all([
+      cleanupFailedActions('user-a'),
+      cleanupFailedActions('user-a'),
+    ])
+
+    expect(counts.sort()).toEqual([0, 1])
+    await expect(getQueueStats('user-a')).resolves.toMatchObject({ total: 0 })
+    await expect(getQueueStats('user-b')).resolves.toMatchObject({ total: 1 })
   })
 
   it('reports queue statistics and removes completed actions', async () => {

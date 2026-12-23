@@ -2,10 +2,8 @@ import {
   idbClear,
   idbAddDurable,
   idbDelete,
-  idbGet,
   idbGetAll,
   idbMutate,
-  idbSet,
   idbUpdateFirst,
   STORES,
 } from './idb'
@@ -178,15 +176,10 @@ export async function updateActionStatus(
   status: OfflineAction['status'],
   incrementRetry = false
 ): Promise<void> {
-  const action = await idbGet<OfflineAction>(QUEUE_STORE, id)
-
-  if (action) {
-    action.status = status
-    if (incrementRetry) {
-      action.retryCount++
-    }
-    await idbSet(QUEUE_STORE, action)
-  }
+  await idbMutate<OfflineAction>(QUEUE_STORE, id, (action) => {
+    if (!action) return undefined
+    return { ...action, status, retryCount: action.retryCount + (incrementRetry ? 1 : 0) }
+  })
 }
 
 export async function removeAction(id: string): Promise<void> {
@@ -195,16 +188,18 @@ export async function removeAction(id: string): Promise<void> {
 
 export async function cleanupFailedActions(ownerId?: string): Promise<number> {
   const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
-  let cleaned = 0
-
-  const deletePromises = actions
-    .filter((action) => action.retryCount >= MAX_RETRY && (!ownerId || action.ownerId === ownerId))
-    .map((action) => idbDelete(QUEUE_STORE, action.id))
-
-  await Promise.all(deletePromises)
-  cleaned = deletePromises.length
-
-  return cleaned
+  const exhausted = (action: OfflineAction) =>
+    action.retryCount >= MAX_RETRY && (!ownerId || action.ownerId === ownerId)
+  const removed = await Promise.all(
+    actions
+      .filter(exhausted)
+      .map(({ id }) =>
+        idbMutate<OfflineAction>(QUEUE_STORE, id, (current) =>
+          current && exhausted(current) ? null : undefined
+        )
+      )
+  )
+  return removed.filter(Boolean).length
 }
 
 export async function getQueueStats(ownerId?: string): Promise<{
