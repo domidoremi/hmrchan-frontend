@@ -89,6 +89,10 @@ describe('syncManager', () => {
       value: {
         serviceWorker: {
           controller: {},
+          getRegistration: vi.fn().mockResolvedValue({
+            active: {},
+            sync: { register: syncRegister },
+          }),
           ready: Promise.resolve({
             sync: { register: syncRegister },
           }),
@@ -338,6 +342,38 @@ describe('syncManager', () => {
     expect(failClaim).not.toHaveBeenCalled()
     expect(result.failed).toBe(1)
     expect(result.errors[0]?.error).toContain('Authentication session changed')
+  })
+
+  it('syncs directly when an old controller remains after unregistration', async () => {
+    vi.mocked(navigator.serviceWorker.getRegistration).mockResolvedValueOnce(undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.anything())
+  })
+
+  it('syncs directly when the background sync constructor is unavailable', async () => {
+    vi.stubGlobal('ServiceWorkerRegistration', undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledOnce()
+  })
+
+  it('falls back to direct sync if registration lookup fails', async () => {
+    vi.mocked(navigator.serviceWorker.getRegistration).mockRejectedValueOnce(
+      new Error('unavailable')
+    )
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledOnce()
   })
 
   it('falls back to direct sync when background sync registration fails', async () => {
