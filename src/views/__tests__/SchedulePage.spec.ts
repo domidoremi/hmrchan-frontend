@@ -286,6 +286,27 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('shows the default day and its events before the calendar snapshot finishes writing', async () => {
+    const write = Promise.withResolvers<void>()
+    vi.mocked(setPublicSnapshot).mockReturnValueOnce(write.promise)
+    scheduleApi.calendar.mockResolvedValueOnce([
+      { id: 'show', title: 'Live show', start: '2027-02-01', allDay: true, category: 'live' },
+    ])
+    vi.setSystemTime(new Date(2026, 11, 17, 12))
+    let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
+    try {
+      mounted = await mountSchedule('/schedule?view=week&month=2027-02')
+      const { wrapper, router } = mounted
+      expect(setPublicSnapshot).toHaveBeenCalledOnce()
+      expect(router.currentRoute.value.query['date']).toBe('2027-02-01')
+      expect(wrapper.get('.day-events .event-title').text()).toBe('Live show')
+    } finally {
+      write.resolve()
+      mounted?.wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not render unsafe backend-provided schedule links', async () => {
     scheduleApi.getById.mockResolvedValueOnce({
       ...(await scheduleApi.getById()),
@@ -1162,13 +1183,20 @@ describe('SchedulePage', () => {
       const { wrapper, router } = await mountSchedule()
 
       try {
-        const cacheOperation = operation === 'cache read' ? getPublicSnapshot : setPublicSnapshot
-        const expectedData = operation === 'cache read' ? [] : [older]
+        const reading = operation === 'cache read'
+        const cacheOperation = reading ? getPublicSnapshot : setPublicSnapshot
+        const expectedData = reading ? [] : [older]
         expect(cacheOperation).toHaveBeenCalledWith(
           'schedule/detail',
           { id: older.id },
           ...expectedData
         )
+        expect(wrapper.find('.detail-loading').exists()).toBe(reading)
+        expect(
+          wrapper.findAll('.schedule-detail-article__title').map((title) => title.text())
+        ).toEqual(reading ? [] : [older.title])
+        expect(router.currentRoute.value.query['date']).toBe(reading ? undefined : '2026-07-19')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(reading ? 0 : 1)
         await router.push('/schedule/event-2')
         await flushPromises()
         expect(wrapper.get('.schedule-detail-article__title').text()).toBe(newer.title)

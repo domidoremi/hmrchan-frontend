@@ -73,12 +73,12 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         signal: controller.signal,
       })
       if (!isCurrent()) return
-      try {
-        await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
-      } catch {
-        // Snapshot persistence is best effort; keep the successful live response.
-      }
-      if (isCurrent()) applyReadyScheduleDetail(liveDetail, 'live')
+      applyReadyScheduleDetail(liveDetail, 'live')
+      void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail).catch(
+        () => {
+          // Snapshot persistence is best effort; keep the successful live response.
+        }
+      )
     } catch (err) {
       if (!isCurrent()) return
       const serviceUnavailable = isServiceUnavailableError(err)

@@ -59,13 +59,10 @@ export function useScheduleCalendarLoader({
       events.value = result
       eventsSource.value = 'live'
       isLoading.value = false
-      try {
-        await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-      } catch {
-        // Snapshot persistence is best effort; keep the successful live response.
-      }
-      if (signal.aborted) return
       selectDefaultDay()
+      void setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result).catch(() => {
+        // Snapshot persistence is best effort; keep the successful live response.
+      })
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
 
