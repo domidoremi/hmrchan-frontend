@@ -100,10 +100,10 @@ vi.mock('@/components/profile/ProfileTabHeader.vue', () => ({
 }))
 vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
   default: {
-    props: ['count', 'errorMessage'],
+    props: ['count', 'errorMessage', 'sentinelRef'],
     emits: ['load-more'],
     template:
-      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" @click="$emit(\'load-more\')">More</button>',
+      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" :data-scroll="!!sentinelRef" @click="$emit(\'load-more\')">More</button>',
   },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
@@ -255,6 +255,40 @@ describe('ProfileFavoritesTab', () => {
     await wrapper.get('.collection-tools input').setValue('no match')
     expect(wrapper.get('.state-indicator-stub').attributes('data-variant')).toBe('empty')
     expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(true)
+  })
+
+  it('only auto-reveals loaded matches while filtering favorites', async () => {
+    const store = state.favoritesStore
+    store.items = createFavorites(25)
+    store.hasMore = true
+    store.loadMore.mockImplementationOnce(async () => {
+      store.items.push(...createFavorites(20, 26))
+      return true
+    })
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    const input = wrapper.get('input[type="search"]')
+    const button = wrapper.get('[data-testid="load-more"]')
+
+    await input.setValue(' POST ')
+    expect(toValue(enabled)).toBe(true)
+    await button.trigger('click')
+    expect(wrapper.findAll('.favorite-card')).toHaveLength(25)
+    expect(store.loadMore).not.toHaveBeenCalled()
+    expect(toValue(enabled)).toBe(false)
+
+    await input.setValue('  ')
+    expect(toValue(enabled)).toBe(true)
+    expect(button.attributes('data-scroll')).toBe('true')
+
+    await input.setValue('no match')
+    expect(toValue(enabled)).toBe(false)
+    expect(button.attributes('data-scroll')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(store.loadMore).toHaveBeenCalledOnce()
+    expect(toValue(enabled)).toBe(false)
   })
 
   it.each(['bob', 'alice'])(

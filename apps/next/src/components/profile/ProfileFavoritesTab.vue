@@ -100,7 +100,7 @@
         :has-more="hasMoreForUi"
         :loading="isLoadingMore"
         :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
-        :sentinel-ref="setSentinelRef"
+        v-bind="canAutoLoadMore ? { sentinelRef: setSentinelRef } : {}"
         @load-more="loadMore"
       />
     </template>
@@ -156,19 +156,18 @@ const unsubscribeSession = subscribeAuthSessionScope((session) => {
 })
 
 const favoriteSearch = ref('')
+const favoriteQuery = computed(() => favoriteSearch.value.trim().toLocaleLowerCase())
 const favoriteLayout = ref<'grid' | 'list'>('grid')
 const favorites = computed(() => favStore.items)
-const filteredFavorites = computed(() =>
-  favorites.value.filter((favorite) => {
-    const query = favoriteSearch.value.trim().toLocaleLowerCase()
-    return (
-      !query ||
-      `${favorite.post?.title ?? ''} ${favorite.post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
-        .toLocaleLowerCase()
-        .includes(query)
-    )
-  })
-)
+const filteredFavorites = computed(() => {
+  const query = favoriteQuery.value
+  if (!query) return favorites.value
+  return favorites.value.filter((favorite) =>
+    `${favorite.post?.title ?? ''} ${favorite.post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
+      .toLocaleLowerCase()
+      .includes(query)
+  )
+})
 const isLoading = computed(() => favStore.isLoading)
 const total = computed(() => favStore.total ?? (favStore.items.length || undefined))
 const hasMore = computed(() => favStore.hasMore)
@@ -213,6 +212,9 @@ const {
 })
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const canAutoLoadMore = computed(
+  () => hasMoreToRender.value || (!favoriteQuery.value && hasMore.value)
+)
 const paginationFailed = computed(
   () => hasMore.value && !hasMoreToRender.value && Boolean(favStore.error)
 )
@@ -299,7 +301,7 @@ async function loadMore(): Promise<boolean> {
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => hasMoreForUi.value && !isLoading.value && !paginationFailed.value,
+  enabled: () => canAutoLoadMore.value && !isLoading.value && !paginationFailed.value,
 })
 
 async function removeFavorite(favoriteId: string) {
