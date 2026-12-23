@@ -388,6 +388,36 @@ describe('SearchBar keyboard options', () => {
     expect(input.element.value).toBe('nor')
   })
 
+  it('keeps the active suggestion visible when wrapping without moving input focus', async () => {
+    getSuggestions.mockResolvedValueOnce(
+      Array.from({ length: 10 }, (_, i) => ({ type: 'post', label: `Result ${i}` }))
+    )
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('nor')
+    await vi.advanceTimersByTimeAsync(300)
+
+    const dropdown = wrapper.get<HTMLElement>('.search-dropdown').element
+    Object.defineProperty(dropdown, 'clientHeight', { value: 120 })
+    const items = wrapper.findAll<HTMLElement>('[role="option"]')
+    expect(items).toHaveLength(10)
+    items.forEach(({ element }, index) => {
+      Object.defineProperties(element, {
+        offsetTop: { value: 40 + index * 40 },
+        offsetHeight: { value: 40 },
+      })
+    })
+
+    await input.trigger('keydown', { key: 'ArrowUp' })
+    expect(dropdown.scrollTop).toBe(320)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(dropdown.scrollTop).toBe(40)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    expect(dropdown.scrollTop).toBe(40)
+    expect(document.activeElement).toBe(input.element)
+  })
+
   it('limits history selection to the five entries actually displayed', async () => {
     const wrapper = mountBar()
     const input = wrapper.get<HTMLInputElement>('input')

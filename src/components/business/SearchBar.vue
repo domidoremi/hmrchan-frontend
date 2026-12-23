@@ -49,7 +49,7 @@
     </div>
 
     <Transition name="dropdown">
-      <div v-if="showDropdown" class="search-dropdown empty-surface">
+      <div v-if="showDropdown" ref="dropdownRef" class="search-dropdown empty-surface">
         <div v-if="isLoading" class="dropdown-loading">
           <span class="spinner spinner-sm" />
         </div>
@@ -176,6 +176,7 @@ const route = useRoute()
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const dropdownRef = useTemplateRef<HTMLDivElement>('dropdownRef')
 const historyHeader = useTemplateRef<HTMLDivElement>('historyHeader')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
@@ -236,6 +237,24 @@ const activeOptionId = computed(() =>
   selectedIndex.value < visibleOptions.value.length
     ? `${listboxId}-${selectedIndex.value}`
     : undefined
+)
+
+watch(
+  activeOptionId,
+  (id) => {
+    const dropdown = dropdownRef.value
+    if (!id || !dropdown) return
+    const option = dropdown.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!option) return
+
+    const top = option.offsetTop
+    const bottom = top + option.offsetHeight
+    if (top < dropdown.scrollTop) dropdown.scrollTop = top
+    else if (bottom > dropdown.scrollTop + dropdown.clientHeight) {
+      dropdown.scrollTop = bottom - dropdown.clientHeight
+    }
+  },
+  { flush: 'post' }
 )
 
 function loadHistory(saved: string | null) {
