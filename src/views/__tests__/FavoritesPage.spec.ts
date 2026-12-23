@@ -318,6 +318,55 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
   })
 
+  it('applies a folder selected while metadata is still bootstrapping', async () => {
+    const tags = Promise.withResolvers<{ tag: string; count: number }[]>()
+    const selected = {
+      id: '01900000-0000-7000-8000-000000000010',
+      post_id: '01900000-0000-7000-8000-000000000001',
+      created_at: '2026-12-18T00:00:00Z',
+      folder_name: 'A',
+    }
+    const other = { ...selected, id: '01900000-0000-7000-8000-000000000020', folder_name: 'B' }
+    testState.favoriteServiceList.mockImplementation((params: { folder_name?: string }) =>
+      Promise.resolve({
+        items: params.folder_name === 'A' ? [selected] : [selected, other],
+        next_cursor: null,
+        has_more: false,
+      })
+    )
+
+    const pinia = createPinia()
+    const store = useRealFavoritesStore(pinia)
+    testState.realFavoritesStore = store
+    testState.authStore.ensureFreshAuthz.mockResolvedValue(true)
+    testState.favoriteServiceGetFolders.mockResolvedValue({
+      folders: [{ folder_name: 'A', count: 1 }],
+    })
+    testState.favoriteServiceGetTags.mockReturnValue(tags.promise)
+    const wrapper = mount(FavoritesPage, { global: { ...globalConfig, plugins: [pinia] } })
+    try {
+      await flushPromises()
+      expect(testState.favoriteServiceList).not.toHaveBeenCalled()
+
+      await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('A')
+      tags.resolve([])
+      await flushPromises()
+
+      expect(testState.favoriteServiceList).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ folder_name: 'A', cursor: null }),
+        expect.any(Object)
+      )
+      expect(store.items).toEqual([selected])
+      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+      expect(wrapper.get('.favorite-card .favorite-chip').text()).toBe('A')
+    } finally {
+      tags.resolve([])
+      wrapper.unmount()
+      disposePinia(pinia)
+      testState.realFavoritesStore = null
+    }
+  })
+
   it('resets favorites state immediately when auth becomes unavailable', async () => {
     mount(FavoritesPage, {
       global: globalConfig,

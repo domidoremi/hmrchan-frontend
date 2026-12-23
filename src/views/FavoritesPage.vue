@@ -398,6 +398,13 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     if (!isBootstrapRunActive(runId)) {
       return false
     }
+    favStore.setFilter(
+      {
+        folder: selectedFolder.value || undefined,
+        tag: selectedTag.value || undefined,
+      },
+      false
+    )
     return favStore.fetchFavorites(reset)
   })().finally(() => {
     if (bootstrapPromise === promise) {

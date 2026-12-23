@@ -455,7 +455,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  function setFilter(options: { folder?: string | undefined; tag?: string | undefined }) {
+  function setFilter(
+    options: { folder?: string | undefined; tag?: string | undefined },
+    shouldFetch = true
+  ) {
     const filtersChanged =
       currentFolder.value !== options.folder || currentTag.value !== options.tag
     currentFolder.value = options.folder
@@ -465,7 +468,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       nextCursor.value = null
       seenCursors.clear()
     }
-    void fetchFavorites(true)
+    if (shouldFetch) void fetchFavorites(true)
   }
 
   function $reset() {
