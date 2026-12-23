@@ -63,6 +63,44 @@ describe('triggerClientSync', () => {
     }
   })
 
+  it('finishes on the first success and closes silent windows without waiting for the timeout', async () => {
+    const silent = vi.fn()
+    const acknowledged = vi.fn((_message: unknown, ports: Array<MockMessageChannel['port2']>) => {
+      ports[0]?.reply({ ok: true })
+    })
+    matchAll.mockResolvedValue([{ postMessage: acknowledged }, { postMessage: silent }])
+
+    const done = vi.fn()
+    const sync = triggerClientSync().then(done)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(acknowledged).toHaveBeenCalledOnce()
+    expect(silent).toHaveBeenCalledOnce()
+    expect(done).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+    for (const channel of MockMessageChannel.instances) {
+      expect(channel.port1.onmessage).toBeNull()
+      expect(channel.port1.close).toHaveBeenCalledOnce()
+      expect(channel.port2.close).toHaveBeenCalledOnce()
+    }
+    await sync
+  })
+
+  it('keeps waiting after a refusal until the remaining window acknowledges', async () => {
+    matchAll.mockResolvedValue([{ postMessage: vi.fn() }, { postMessage: vi.fn() }])
+    const sync = triggerClientSync()
+    await vi.advanceTimersByTimeAsync(0)
+    const [first, second] = MockMessageChannel.instances
+    first?.port2.reply({ ok: false, error: 'queue busy' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(first?.port1.close).toHaveBeenCalledOnce()
+    expect(second?.port1.close).not.toHaveBeenCalled()
+
+    second?.port2.reply({ ok: true })
+    await expect(sync).resolves.toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('closes timed-out message channels and releases their handlers', async () => {
     matchAll.mockResolvedValue([{ postMessage: vi.fn() }])
     const sync = triggerClientSync().catch((error: unknown) => error)
