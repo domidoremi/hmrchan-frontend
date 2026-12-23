@@ -134,6 +134,26 @@ describe('journal live data', () => {
     expect(data.loading.value).toBe(false)
   })
 
+  it.each(['home', 'explore'])(
+    'trims URL searches without restarting the same feed on %s',
+    async (view) => {
+      mocks.route.query['q'] = '  \u3000'
+      const data = start(view)
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenCalledOnce()
+      expect(mocks.search).not.toHaveBeenCalled()
+
+      mocks.route.query['q'] = '  live  show\u3000'
+      await flushPromises()
+      expect(mocks.search.mock.calls[0]?.[0].q).toBe('live  show')
+      expect(data.posts.value[0]?.id).toBe('search')
+
+      mocks.route.query['q'] = 'live  show'
+      await flushPromises()
+      expect(mocks.search).toHaveBeenCalledOnce()
+    }
+  )
+
   it('keeps ready home panels across searches and refreshes them on a month change or reload', async () => {
     mocks.route.query['month'] = '2026-11'
     mocks.schedules.mockImplementation(async ({ month }: { month: string }) =>

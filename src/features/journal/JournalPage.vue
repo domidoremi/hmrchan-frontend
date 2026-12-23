@@ -318,7 +318,7 @@ function param(key: string) {
   const value = route.query[key]
   return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
 }
-const query = computed(() => param('q')),
+const query = computed(() => param('q').trim()),
   platform = computed(() => param('platform')),
   sort = computed(() => param('sort'))
 const defaultLayout = computed(

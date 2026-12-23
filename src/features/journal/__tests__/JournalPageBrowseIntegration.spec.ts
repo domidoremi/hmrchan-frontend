@@ -370,6 +370,22 @@ beforeEach(() => {
 describe('JournalPage → archive Home search pagination', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('matches the home search field to the spotlight for a blank URL search', async () => {
+    mocks.route.query = { q: '  \u3000' }
+    const data = controlledData()
+    data.posts.value = [post('first')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+    const input = wrapper.get<HTMLInputElement>('input[type="search"]')
+    expect(input.element.value).toBe('')
+    expect(wrapper.find('.idol-feature').exists()).toBe(true)
+    mocks.route.query['q'] = '  Original  '
+    await nextTick()
+    expect(input.element.value).toBe('Original')
+    expect(wrapper.find('.idol-feature').exists()).toBe(false)
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
   it('keeps the live search timer when a delayed search lands during typing', async () => {
     const { router, input, finish } = await holdSearch('archive', '/')
     vi.useFakeTimers()
@@ -1231,6 +1247,13 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
   })
 
+  it('matches discussions with a padded URL search', async () => {
+    mocks.route.query['q'] = '  Discussion first  '
+    vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    expect(wrapper.get(rows).text()).toContain('Discussion first')
+  })
+
   it('keeps focus on the continuation control when new discussions do not match the search', async () => {
     mocks.route.query['q'] = 'first'
     const list = vi
@@ -1771,6 +1794,28 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       await flushPromises()
       expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
       expect(data.resourceStates.value.posts).toBe('ready')
+    }
+  )
+
+  it.each(routes)(
+    'matches the field and local results for a padded URL search on %s',
+    async (path) => {
+      mocks.route.query = { view: 'list', q: '  title first\u3000' }
+      const data = controlledData()
+      data.fixture.value = path === '/explore'
+      data.posts.value = [post('first'), post('second')]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+      const input = wrapper.get<HTMLInputElement>('#explore-input')
+      expect(input.element.value).toBe('title first')
+      expectCount(wrapper, edition, i18n, 1)
+      expect(wrapper.text()).toContain('Original title first')
+
+      mocks.route.query['q'] = '  \u3000'
+      await nextTick()
+      expect(input.element.value).toBe('')
+      expectCount(wrapper, edition, i18n, 2)
+      expect(mocks.router.replace).not.toHaveBeenCalled()
     }
   )
 
