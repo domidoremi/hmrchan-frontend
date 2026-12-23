@@ -43,6 +43,7 @@
       <section class="schedule-pages">
         <div class="schedule-page-tools">
           <button
+            ref="allDatesButton"
             class="text-button"
             :class="{ active: activeDay === null }"
             :aria-pressed="activeDay === null"
@@ -123,6 +124,7 @@
             </h3>
             <button
               v-if="countsKnown && activeDay !== null"
+              ref="clearDayButton"
               class="text-button"
               @click="$emit('change', 'day', 'all')"
             >
@@ -136,7 +138,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import JournalIcon from '../JournalIcon.vue'
@@ -168,4 +170,13 @@ const {
   canStepNext,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
+const allDatesButton = ref<HTMLButtonElement>()
+const clearDayButton = ref<HTMLButtonElement>()
+watch(activeDay, async (day) => {
+  const clear = clearDayButton.value
+  if (day !== null || !clear?.matches(':focus')) return
+  await nextTick()
+  const { activeElement, body } = clear.ownerDocument
+  if (!clear.isConnected && activeElement === body) allDatesButton.value?.focus()
+})
 </script>

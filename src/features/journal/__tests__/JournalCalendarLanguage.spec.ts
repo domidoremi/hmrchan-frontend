@@ -373,6 +373,37 @@ describe.each([
   })
 })
 
+it.each([true, false])(
+  'retains focus when clearing an empty Editorial date (has events: %s)',
+  async (hasEvents) => {
+    const wrapper = mount(EditorialSchedule, {
+      attachTo: document.body,
+      props: { ...props, selectedDay: '15', events: hasEvents ? [event] : [] },
+      global: { plugins: [createJournalTestI18n('en')], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+    const clear = wrapper.get<HTMLButtonElement>('.empty-state button')
+    clear.element.focus()
+    await clear.trigger('click')
+    expect(document.activeElement).toBe(clear.element)
+    const toolbar = wrapper.get('.schedule-page-tools > button:first-child')
+    let pressedOnFocus: string | undefined
+    toolbar.element.addEventListener('focus', () => {
+      pressedOnFocus = toolbar.attributes('aria-pressed')
+    })
+    await wrapper.setProps({ selectedDay: 'all' })
+    await nextTick()
+    expect(pressedOnFocus).toBe('true')
+    expect(document.activeElement).toBe(toolbar.element)
+
+    await wrapper.setProps({ selectedDay: '15' })
+    const day = wrapper.get<HTMLButtonElement>('[data-day="14"]').element
+    day.focus()
+    await wrapper.setProps({ selectedDay: 'all' })
+    expect(document.activeElement).toBe(day)
+  }
+)
+
 it('counts saved events across all dates when clearing the Editorial day filter', async () => {
   const i18n = createJournalTestI18n('zh-CN')
   const wrapper = mount(EditorialSchedule, {
