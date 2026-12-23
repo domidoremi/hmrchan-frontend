@@ -225,6 +225,7 @@ async function renderPage(
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
   const i18n = createJournalTestI18n('en')
+  const reminders = shallowRef(new Set<string>())
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
@@ -236,7 +237,7 @@ async function renderPage(
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: {
           remember: vi.fn(),
-          reminders: shallowRef(new Set<string>()),
+          reminders,
         },
       },
       stubs: {
@@ -253,7 +254,7 @@ async function renderPage(
   await vi.dynamicImportSettled()
   await flushPromises()
   expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
-  return { wrapper, i18n }
+  return { wrapper, i18n, reminders }
 }
 
 async function renderRoutedBrowse(edition: Edition, path: string) {
@@ -740,6 +741,68 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
       created_at: `${date}T00:00:00Z`,
     }
   }
+
+  async function renderReminders(saved = true) {
+    mocks.useRealData = true
+    const ids = ['first', 'middle', 'last']
+    mocks.route.query = { month: '2026-11', ...(saved ? { saved: '1' } : {}) }
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: ids.map((id, i) => ({ ...scheduleEvent(`2026-11-${11 + i}`), id })),
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper, reminders } = await renderPage(edition, '/schedule', null)
+    reminders.value = new Set(ids)
+    await flushPromises()
+    const button = (id: string) => wrapper.get<HTMLButtonElement>(`[data-remind="${id}"]`).element
+    return { wrapper, reminders, button }
+  }
+
+  it('moves focus to adjacent saved reminders and then to the empty state', async () => {
+    const { wrapper, reminders, button } = await renderReminders()
+    button('middle').focus()
+    reminders.value = new Set(['first', 'last'])
+    await flushPromises()
+    expect(document.activeElement).toBe(button('last'))
+    expectFreshEnter(button('last'))
+
+    reminders.value = new Set(['first'])
+    await flushPromises()
+    expect(document.activeElement).toBe(button('first'))
+    reminders.value = new Set()
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.empty-state h3').element)
+  })
+
+  it('keeps focus on the same control type when a focused saved event disappears', async () => {
+    const { wrapper, reminders } = await renderReminders()
+    wrapper.get<HTMLButtonElement>('[data-event="middle"]').element.focus()
+    reminders.value = new Set(['first'])
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-event="first"]').element)
+  })
+
+  it('does not steal focus from the calendar during reminder removal', async () => {
+    const { wrapper, reminders, button } = await renderReminders()
+    button('middle').focus()
+    reminders.value = new Set(['first', 'last'])
+    const day = wrapper.get<HTMLButtonElement>('[data-day="12"]').element
+    day.focus()
+    await flushPromises()
+    expect(document.activeElement).toBe(day)
+  })
+
+  it('keeps a focused reminder in the unfiltered list and ignores held Enter', async () => {
+    const { reminders, button } = await renderReminders(false)
+    const middle = button('middle')
+    middle.focus()
+    reminders.value = new Set(['first', 'last'])
+    await flushPromises()
+    expect(document.activeElement).toBe(middle)
+    expect(middle.getAttribute('aria-pressed')).toBe('false')
+    expectFreshEnter(middle)
+  })
 
   it('preserves home panel focus while a new post search is loading', async () => {
     mocks.useRealData = true
