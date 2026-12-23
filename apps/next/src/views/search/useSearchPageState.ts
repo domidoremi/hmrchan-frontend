@@ -231,7 +231,7 @@ export function useSearchPageState() {
         { signal: requestSignal, skipErrorToast: true }
       )
       if (requestSignal.aborted || requestToken !== discoverRequestToken) return
-      discoverPosts.value = res.items
+      discoverPosts.value = mergeById([], res.items)
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return

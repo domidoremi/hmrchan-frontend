@@ -318,6 +318,33 @@ describe('useSearchPageState', () => {
     }
   )
 
+  it('keeps the first occurrence of each discovered post and replaces the list on refresh', async () => {
+    routeState.query = {}
+    const first = { id: 'a', title: 'First' }
+    const second = { id: 'b', title: 'Second' }
+    const updated = { ...second, title: 'Updated' }
+    const third = { id: 'c', title: 'Third' }
+    mocks.listPosts
+      .mockResolvedValueOnce({ items: [first, second, { ...first, title: 'Duplicate' }] })
+      .mockResolvedValueOnce({ items: [updated, second, third] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.discoverPosts.value).toEqual([first, second])
+      await state.fetchDiscoverPosts()
+      expect(state.discoverPosts.value).toEqual([updated, third])
+      state.goToPost(third.id, null)
+      expect(mocks.storePostNavigationContext).toHaveBeenCalledExactlyOnceWith(
+        [updated, third],
+        third.id,
+        'search'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a failed discovery retryable when returning to the same search', async () => {
     routeState.query = {}
     mocks.listPosts.mockRejectedValueOnce(new Error('discover failed'))
