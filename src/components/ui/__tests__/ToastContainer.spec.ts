@@ -334,6 +334,55 @@ describe('toast presenter', () => {
       expect(find('.toast-card__message').textContent).toBe('Queued message')
     }
   )
+  it('continues the remaining time when a removed dialog never sends pointerleave', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset.toastTest = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.info('Reading', 1000)
+    store.info('Next', 0)
+    await settle()
+    vi.advanceTimersByTime(300)
+    const viewport = find('.toast-viewport')
+    viewport.dispatchEvent(new Event('pointerenter'))
+    vi.advanceTimersByTime(2000)
+    expect(find('.toast-card__message').textContent).toBe('Reading')
+
+    dialog.open = false
+    dialog.remove()
+    dialog.dispatchEvent(new Event('close'))
+    await settle()
+    expect(viewport.parentElement).toBe(document.body)
+    vi.advanceTimersByTime(699)
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Reading')
+    vi.advanceTimersByTime(1)
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Next')
+  })
+  it('recovers the queue when an open dialog disappears without a close event', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset.toastTest = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.error('Keep available')
+    await settle()
+    vi.advanceTimersByTime(20)
+    expect(find('.toast-viewport').parentElement).toBe(dialog)
+
+    dialog.remove()
+    store.info('Next', 0)
+    await settle()
+    vi.advanceTimersByTime(20)
+    await settle()
+    expect(find('.toast-viewport').parentElement).toBe(document.body)
+    expect(find('.toast-card__message').textContent).toBe('Keep available')
+    find<HTMLButtonElement>('.toast-card__close').click()
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Next')
+  })
   it('stops syncing a detached dialog after the toast presenter is unmounted', async () => {
     const dialog = document.createElement('dialog')
     dialog.dataset.toastTest = ''
