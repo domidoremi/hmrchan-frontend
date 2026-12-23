@@ -80,7 +80,8 @@ defineOptions({ name: 'AuthorsPage' })
 import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { authorService, type AuthorListItem, ApiError } from '@/api'
+import { authorService, type AuthorListItem, type CursorCollectionResponse, ApiError } from '@/api'
+import type { ListAuthorsParams } from '@/api/authorService'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { isContractResourceId } from '@/utils/contractResourceId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
@@ -135,10 +136,11 @@ const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
 
 let hasPrefetchedAuthorDetailPage = false
 let fetchAuthorsController: AbortController | null = null
-let fetchAuthorsToken = 0
+let directoryRevision = 0
 const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 
 function abortFetchAuthors() {
+  directoryRevision += 1
   fetchAuthorsController?.abort()
   fetchAuthorsController = null
   isLoading.value = false
@@ -168,6 +170,30 @@ function applyPageCursor(cursor: unknown, more: unknown, firstPage: boolean) {
   return true
 }
 
+async function persistAuthorsPage(
+  params: ListAuthorsParams,
+  page: CursorCollectionResponse<AuthorListItem>
+) {
+  if (params.cursor === null) {
+    const revision = directoryRevision
+    try {
+      await authorCache.setList(params, page.items, page.items.length, undefined, {
+        next_cursor: page.next_cursor ?? null,
+        has_more: Boolean(page.has_more),
+      })
+    } catch {
+      // The snapshot can still be saved if the list cache fails.
+    }
+    // Appending a page is safe, but a reset or leaving invalidates this first page.
+    if (revision !== directoryRevision) return
+  }
+  try {
+    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, page)
+  } catch {
+    // Optional persistence must not turn a successful response into an error.
+  }
+}
+
 async function fetchAuthors(reset = true): Promise<boolean> {
   const hadData = authors.value.length > 0
 
@@ -193,12 +219,11 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   const firstPage = params.cursor === null
   const controller = new AbortController()
   fetchAuthorsController = controller
-  const requestToken = ++fetchAuthorsToken
 
   try {
     if (reset && !hadData) {
       const cached = await authorCache.getList(params)
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+      if (controller !== fetchAuthorsController) return false
       if (cached) {
         authors.value = mergeUniqueAuthorsById([], cached.data as AuthorListItem[])
         applyPageCursor(cached.meta?.['next_cursor'], cached.meta?.['has_more'], true)
@@ -210,7 +235,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    if (controller !== fetchAuthorsController) return false
 
     const validCursor = applyPageCursor(res.next_cursor, res.has_more, firstPage)
     if (!validCursor && !reset) return false
@@ -218,27 +243,10 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     authors.value = firstPage ? pageItems : mergeUniqueAuthorsById(authors.value, pageItems)
     dataSource.value = 'live'
     if (!validCursor) return false
-    if (firstPage) {
-      try {
-        await authorCache.setList(params, pageItems, pageItems.length, undefined, {
-          next_cursor: res.next_cursor ?? null,
-          has_more: Boolean(res.has_more),
-        })
-      } catch {
-        // Optional cache persistence must not turn a successful service response into an error.
-      }
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
-    }
-    try {
-      await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, { ...res, items: pageItems })
-    } catch {
-      // Optional cache persistence must not turn a successful service response into an error.
-    }
-    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
-
+    void persistAuthorsPage(params, { ...res, items: pageItems })
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    if (controller !== fetchAuthorsController) return false
 
     if (!reset) {
       paginationFailed.value = true
@@ -252,7 +260,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor?: string | null
         has_more?: boolean
       }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+      if (controller !== fetchAuthorsController) return false
       const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
       applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more, true)
       authors.value = mergeUniqueAuthorsById([], fallbackResult.items)
@@ -267,12 +275,10 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
     return false
   } finally {
-    if (requestToken === fetchAuthorsToken) {
+    if (fetchAuthorsController === controller) {
       isLoading.value = false
       isLoadingMore.value = false
-      if (fetchAuthorsController === controller) {
-        fetchAuthorsController = null
-      }
+      fetchAuthorsController = null
     }
   }
 }

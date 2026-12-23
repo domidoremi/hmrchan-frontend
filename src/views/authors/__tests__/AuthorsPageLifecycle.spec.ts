@@ -200,6 +200,69 @@ describe('Author directory request lifecycle', () => {
     }
   )
 
+  it.each(['list', 'snapshot'] as const)(
+    'lets an empty first page continue while its %s write is pending',
+    async (storage) => {
+      const write = Promise.withResolvers<void>()
+      const save = storage === 'list' ? mocks.setList : mocks.setPublicSnapshot
+      save.mockReturnValueOnce(write.promise)
+      const first = page([], 'A')
+      mocks.listAuthors.mockResolvedValueOnce(first).mockResolvedValueOnce(page([author('next')]))
+      const { wrapper } = render()
+      await flushPromises()
+
+      try {
+        expect(save).toHaveBeenCalledOnce()
+        expect(wrapper.find('.author-skeleton-card').exists()).toBe(false)
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+        expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+          { cursor: 'A', limit: 24 },
+          expect.anything()
+        )
+        expect(visibleAuthors(wrapper)).toEqual(['next'])
+      } finally {
+        write.resolve()
+        await flushPromises()
+      }
+
+      expect(mocks.setPublicSnapshot).toHaveBeenCalledWith(
+        'authors/list',
+        { cursor: null, limit: 24 },
+        first
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['next'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    }
+  )
+
+  it('allows the next page before a previous append finishes saving its snapshot', async () => {
+    const write = Promise.withResolvers<void>()
+    mocks.listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'A'))
+      .mockResolvedValueOnce(page([author('second')], 'B'))
+      .mockResolvedValueOnce(page([author('third')]))
+    const { wrapper } = render()
+    await flushPromises()
+    mocks.setPublicSnapshot.mockReturnValueOnce(write.promise)
+
+    try {
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(mocks.setPublicSnapshot).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.load-more-btn').attributes('aria-busy')).toBeUndefined()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'third'])
+    } finally {
+      write.reject(new Error('Delayed snapshot write failed'))
+      await flushPromises()
+    }
+
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second', 'third'])
+  })
+
   it('keeps paginated live results and continues after a snapshot write fails', async () => {
     const first = author('first')
     const second = author('second')
