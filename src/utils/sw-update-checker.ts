@@ -170,13 +170,14 @@ function showAvailableToast(): void {
   const store = currentToastStore()
   if (!store || updateToastId) return
 
-  updateToastId = store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
+  const toastId = store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
     title: updateTitle(),
     action: {
       label: updateNowLabel(),
-      onClick: handleManualUpdateAction,
+      onClick: () => handleManualUpdateAction(toastId),
     },
   })
+  updateToastId = toastId
 }
 
 function showActivatedNextNavigationToast(): void {
@@ -544,12 +545,13 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
   await checkForUpdates(showToastEnabled)
 }
 
-async function handleManualUpdateAction(): Promise<void> {
-  if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
+async function handleManualUpdateAction(toastId: string): Promise<void> {
+  if (toastId !== updateToastId || !('serviceWorker' in navigator) || !coordinator?.isLeader())
+    return
 
   const registration =
     (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-  if (!registration?.waiting) return
+  if (toastId !== updateToastId || !registration?.waiting) return
 
   const snapshot = createPolicySnapshot()
   activateWaitingWorker(registration, 'manual', snapshot)
