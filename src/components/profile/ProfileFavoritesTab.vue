@@ -215,6 +215,9 @@ const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
 const canAutoLoadMore = computed(
   () => hasMoreToRender.value || (!favoriteQuery.value && hasMore.value)
 )
+watch(canAutoLoadMore, (enabled) => {
+  if (!enabled) setSentinelRef(null)
+})
 const paginationFailed = computed(
   () => hasMore.value && !hasMoreToRender.value && Boolean(favStore.error)
 )

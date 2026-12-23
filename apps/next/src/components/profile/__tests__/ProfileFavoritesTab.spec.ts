@@ -80,13 +80,6 @@ vi.mock('@/utils/thumbnailPresentation', () => ({
   cachePostThumbnailPreview: state.cachePreview,
 }))
 
-vi.mock('@/composables/useForwardedElementRef', () => ({
-  useForwardedElementRef: () => ({
-    elementRef: ref<HTMLElement | null>(null),
-    setElementRef: vi.fn(),
-  }),
-}))
-
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => computed(() => 20),
 }))
@@ -103,7 +96,7 @@ vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
     props: ['count', 'errorMessage', 'sentinelRef'],
     emits: ['load-more'],
     template:
-      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" :data-scroll="!!sentinelRef" @click="$emit(\'load-more\')">More</button>',
+      '<button data-testid="load-more" :data-count="count" :data-error="errorMessage" :ref="el => sentinelRef?.(el)" @click="$emit(\'load-more\')">More</button>',
   },
 }))
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
@@ -268,6 +261,7 @@ describe('ProfileFavoritesTab', () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()
     const enabled = vi.mocked(useInfiniteScroll).mock.lastCall?.[2]?.enabled
+    const sentinel = vi.mocked(useInfiniteScroll).mock.lastCall?.[0]
     const input = wrapper.get('input[type="search"]')
     const button = wrapper.get('[data-testid="load-more"]')
 
@@ -280,11 +274,11 @@ describe('ProfileFavoritesTab', () => {
 
     await input.setValue('  ')
     expect(toValue(enabled)).toBe(true)
-    expect(button.attributes('data-scroll')).toBe('true')
+    expect(toValue(sentinel)).toBe(button.element)
 
     await input.setValue('no match')
     expect(toValue(enabled)).toBe(false)
-    expect(button.attributes('data-scroll')).toBe('false')
+    expect(toValue(sentinel)).toBeNull()
     await button.trigger('click')
     await flushPromises()
     expect(store.loadMore).toHaveBeenCalledOnce()
