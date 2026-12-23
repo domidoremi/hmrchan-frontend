@@ -256,6 +256,37 @@ describe('Dialog', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it.each([false, true])(
+    'keeps the outer dialog focused on held Escape (opener disabled: %s)',
+    async (disabled) => {
+      vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+      const outer = createWrapper({ isOpen: true }, '<button>Delete item</button>')
+      await flushAnimationFrame()
+      const opener = outer.get<HTMLButtonElement>('.ui-dialog__content button').element
+      opener.focus()
+      const confirmation = createConfirmWrapper()
+      await flushAnimationFrame()
+      const pressEscape = (repeat: boolean) =>
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, repeat })
+        )
+
+      opener.disabled = disabled
+      const expectedFocus = disabled ? outer.get('.ui-dialog__close').element : opener
+      pressEscape(false)
+      expect(confirmation.emitted('cancel')).toHaveLength(1)
+      await confirmation.setProps({ isOpen: false })
+      await flushAnimationFrame()
+      expect(document.activeElement).toBe(expectedFocus)
+      pressEscape(true)
+      expect(outer.emitted('close')).toBeUndefined()
+      expect(outer.emitted('update:isOpen')).toBeUndefined()
+      expect(document.activeElement).toBe(expectedFocus)
+      pressEscape(false)
+      expect(outer.emitted('close')).toHaveLength(1)
+    }
+  )
+
   it('does not pass Tab or a disabled Escape down to a covered dialog', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
       this: HTMLElement
