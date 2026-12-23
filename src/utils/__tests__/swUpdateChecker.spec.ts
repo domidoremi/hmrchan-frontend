@@ -835,6 +835,46 @@ describe('sw-update-checker', () => {
     }
   })
 
+  it.each(['restart', 'leadership change'])(
+    'ignores a pending manual update after a %s replaces its prompt',
+    async (reason) => {
+      setRoute('/contact', 'prompt')
+      const { serviceWorker, registration } = await prepareNativeActivation(
+        'https://momichan.com/sw-v1.js'
+      )
+      mocks.toastStore.info.mockReturnValueOnce('old-prompt').mockReturnValueOnce('new-prompt')
+      const worker = announceWaitingWorker(registration)
+      await flushMicrotasks()
+
+      const query = Promise.withResolvers<MockRegistration>()
+      serviceWorker.getRegistration.mockReturnValueOnce(query.promise)
+      const pending = mocks.toastStore.info.mock.calls[0]?.[2]?.action?.onClick()
+      expect(pending).toBeInstanceOf(Promise)
+
+      if (reason === 'restart') {
+        swUpdateChecker.disposeSwUpdateChecker()
+        swUpdateChecker.initSwUpdateChecker()
+      } else {
+        configureDocument({ visibilityState: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+        configureDocument()
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      await flushMicrotasks()
+      await flushMicrotasks()
+      query.resolve(registration)
+      await pending
+
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+      expect(worker.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).toHaveBeenCalledExactlyOnceWith('old-prompt')
+
+      await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+      expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+      expect(mocks.toastStore.removeToast).toHaveBeenLastCalledWith('new-prompt')
+    }
+  )
+
   it('rejects the manual update action when the registration query fails and allows retry', async () => {
     setRoute('/contact', 'prompt')
     const { serviceWorker, registration } = await prepareNativeActivation(
