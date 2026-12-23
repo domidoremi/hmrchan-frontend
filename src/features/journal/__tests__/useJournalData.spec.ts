@@ -134,6 +134,64 @@ describe('journal live data', () => {
     expect(data.loading.value).toBe(false)
   })
 
+  it('keeps ready home panels across searches and refreshes them on a month change or reload', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.schedules.mockImplementation(async ({ month }: { month: string }) =>
+      projectedPage(month, 'concert', month + '-10')
+    )
+    mocks.posts.mockResolvedValueOnce({
+      ...response('original'),
+      has_more: true,
+      next_cursor: 'old',
+    })
+    const data = start('home')
+    await flushPromises()
+    const events = data.events.value
+    const discussions = data.discussions.value
+
+    for (const q of ['first', 'second', '']) {
+      mocks.route.query['q'] = q
+      await flushPromises()
+      expect(data.events.value).toBe(events)
+      expect(data.discussions.value).toBe(discussions)
+      expect(data.posts.value[0]?.id).toBe(q ? 'search' : 'post')
+      expect(data.hasMore.value).toBe(false)
+    }
+    expect(mocks.search.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+
+    mocks.route.query = { month: '2026-12', q: 'winter' }
+    await flushPromises()
+    expect(mocks.schedules.mock.calls.map(([params]) => params.month)).toEqual([
+      '2026-11',
+      '2026-12',
+    ])
+    expect(mocks.discussions).toHaveBeenCalledTimes(2)
+    await data.load()
+    expect(mocks.schedules).toHaveBeenCalledTimes(3)
+    expect(mocks.discussions).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps ready home discussions and retries an unavailable calendar on search', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.schedules
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockResolvedValueOnce(projectedPage('2026-11', 'show', '2026-11-10'))
+    const data = start('home')
+    await flushPromises()
+    expect(data.resourceStates.value.events).toBe('error')
+    const discussions = data.discussions.value
+
+    mocks.route.query['q'] = 'concert'
+    await flushPromises()
+    expect(data.events.value[0]?.id).toBe('show')
+    expect(data.discussions.value).toBe(discussions)
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(data.error.value).toBe('')
+    expect(data.loading.value).toBe(false)
+  })
+
   it('discards both pending home requests when the search changes', async () => {
     const discussions = Promise.withResolvers<ReturnType<typeof response>>()
     const continuation = Promise.withResolvers<ReturnType<typeof response>>()
@@ -147,9 +205,11 @@ describe('journal live data', () => {
     const pending = data.load(true)
     expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(false)
     expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    const events = data.events.value
 
     mocks.route.query['q'] = 'new query'
     await flushPromises()
+    expect(data.events.value).toBe(events)
     expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(true)
     expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(true)
     continuation.resolve(response('stale post'))
