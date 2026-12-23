@@ -94,17 +94,27 @@ export function useJournalData(page: Ref<string>) {
     feedCursor.value = next
   }
   function load(more = false) {
-    return request(more)
+    return request({ more })
   }
   async function retryHome(resource: JournalResource) {
     if (page.value !== 'home' || resourceStates.value[resource] !== 'error') return
-    await request(resource === 'posts' && hasMore.value, resource)
+    await request({ more: resource === 'posts' && hasMore.value, only: resource })
   }
-  async function request(more: boolean, only?: JournalResource) {
+  async function request({
+    more = false,
+    only,
+    keepHomePanels = false,
+  }: {
+    more?: boolean
+    only?: JournalResource
+    keepHomePanels?: boolean
+  }) {
     const feedBusy =
       page.value === 'home' ? resourceStates.value.posts === 'loading' : loading.value
     if (more && (feedBusy || !hasMore.value)) return
     const refresh = !more && !only
+    const keepEvents = keepHomePanels && requestStates.value.events === 'ready'
+    const keepDiscussions = keepHomePanels && requestStates.value.discussions === 'ready'
     const homeSection = (resource: JournalResource) =>
       page.value === 'home' && (!only || only === resource)
     // Home retries and pagination share the current page's cancellation signal.
@@ -130,9 +140,13 @@ export function useJournalData(page: Ref<string>) {
       feedCursors.clear()
       feedCursor.value = null
       posts.value = liveFavorites.value ? favoritePosts.value : []
-      events.value = []
-      discussions.value = []
-      requestStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
+      if (!keepEvents) events.value = []
+      if (!keepDiscussions) discussions.value = []
+      requestStates.value = {
+        posts: 'idle',
+        events: keepEvents ? 'ready' : 'idle',
+        discussions: keepDiscussions ? 'ready' : 'idle',
+      }
     }
     try {
       if (liveFavorites.value) {
@@ -176,7 +190,7 @@ export function useJournalData(page: Ref<string>) {
             applyFeedCursor(next)
           })
         )
-      if (!more && (page.value === 'schedule' || homeSection('events')))
+      if (!more && !keepEvents && (page.value === 'schedule' || homeSection('events')))
         jobs.push(
           track('events', async () => {
             const selectedMonth = month.value
@@ -241,7 +255,7 @@ export function useJournalData(page: Ref<string>) {
             events.value = mergeById([], collected)
           })
         )
-      if (page.value === 'community' || (homeSection('discussions') && !more))
+      if (page.value === 'community' || (homeSection('discussions') && !more && !keepDiscussions))
         jobs.push(
           track('discussions', async () => {
             const cursor = feedCursor.value
@@ -274,8 +288,16 @@ export function useJournalData(page: Ref<string>) {
       fixture,
       () => (page.value === 'favorites' ? auth.user?.id : undefined),
     ],
-    () => {
-      void load()
+    ([view, q, calendar, reference], [lastView, lastQ, lastCalendar, lastReference]) => {
+      // A post search doesn't change the calendar or discussions. Restart unfinished requests only.
+      const keepHomePanels =
+        view === 'home' &&
+        lastView === 'home' &&
+        q !== lastQ &&
+        calendar === lastCalendar &&
+        !reference &&
+        !lastReference
+      void request({ keepHomePanels })
     },
     { immediate: true }
   )

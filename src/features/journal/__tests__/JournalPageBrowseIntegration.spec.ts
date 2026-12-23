@@ -741,6 +741,30 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     }
   }
 
+  it('preserves home panel focus while a new post search is loading', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(postService, 'listPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const search = Promise.withResolvers<typeof empty>()
+    vi.spyOn(searchService, 'searchPosts').mockReturnValue(search.promise)
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      ...empty,
+      calendar_month: '2026-11',
+      items: [scheduleEvent('2026-11-14')],
+    })
+    const { wrapper } = await renderPage(edition, '/', null)
+    const button = wrapper.get<HTMLButtonElement>('button[data-event]').element
+    button.focus()
+    mocks.route.query['q'] = 'festival'
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+    search.resolve(empty)
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+  })
+
   it('keeps focus through a failed home retry and focuses the recovered event in the same panel', async () => {
     mocks.useRealData = true
     mocks.route.query = { month: '2026-11' }
