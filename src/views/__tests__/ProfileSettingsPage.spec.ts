@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
   getActiveUpdateBlockerIds,
@@ -28,7 +29,6 @@ const profileMocks = vi.hoisted(() => ({
   uploadAvatar: vi.fn(),
   ensureVerificationToken: vi.fn(),
   isVerificationCancelledError: vi.fn(() => false),
-  refreshAvatarCache: vi.fn(),
   checkPasswordStrength: vi.fn(() => ({ level: 'good' })),
   buildDataSummaryItems: vi.fn((counts?: Record<string, number> | null) =>
     [
@@ -108,7 +108,6 @@ vi.mock('@/api', () => {
 
   return {
     ApiError: MockApiError,
-    normalizeAvatarUrl: (url: string) => url,
     userService: {
       getProfile: profileMocks.getProfile,
       getDeletionStatus: profileMocks.getDeletionStatus,
@@ -127,9 +126,7 @@ vi.mock('@/stores', () => ({
   useToastStore: () => toastStoreState,
 }))
 
-vi.mock('@/composables/useUserAvatar', () => ({
-  refreshAvatarCache: profileMocks.refreshAvatarCache,
-}))
+vi.mock('@/composables/useUserAvatar', { spy: true })
 
 vi.mock('@/utils/crypto', () => ({
   checkPasswordStrength: profileMocks.checkPasswordStrength,
@@ -349,7 +346,7 @@ describe('ProfileSettingsPage', () => {
     profileMocks.ensureVerificationToken.mockReset()
     profileMocks.isVerificationCancelledError.mockReset()
     profileMocks.isVerificationCancelledError.mockReturnValue(false)
-    profileMocks.refreshAvatarCache.mockReset()
+    vi.mocked(refreshAvatarCache).mockClear()
     profileMocks.checkPasswordStrength.mockReset()
     profileMocks.checkPasswordStrength.mockReturnValue({ level: 'good' })
     profileMocks.buildDataSummaryItems.mockReset()
@@ -761,7 +758,7 @@ describe('ProfileSettingsPage', () => {
       else pending.resolve({ url: '/old.png' })
       await flushPromises()
       expect(authStoreState.user.avatar_url).toBe('/current.png')
-      expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+      expect(refreshAvatarCache).not.toHaveBeenCalled()
       expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
       expect(toastStoreState.success).not.toHaveBeenCalled()
       expect(toastStoreState.error).not.toHaveBeenCalled()
@@ -798,20 +795,60 @@ describe('ProfileSettingsPage', () => {
     retry.vm.$emit('crop', cropped)
     await flushPromises()
     expect(authStoreState.user.avatar_url).toBe('/new.png')
-    expect(wrapper.get('img.avatar-preview').attributes('src')).toBe('/new.png')
-    expect(profileMocks.refreshAvatarCache).toHaveBeenCalledOnce()
+    expect(wrapper.get('.avatar-wrapper img').attributes('src')).toMatch(/^\/new\.png\?v=\d+$/)
+    expect(refreshAvatarCache).toHaveBeenCalledOnce()
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
-  it('uses the confirmed avatar without depending on another account request', async () => {
-    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/new.png' })
+  it.each(['', '/uploads/avatars/retired.png'])(
+    'keeps the avatar placeholder for an unavailable source: %s',
+    async (url) => {
+      profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, avatar_url: url })
+      const wrapper = createWrapper()
+      await flushPromises()
+      expect(wrapper.find('.avatar-wrapper img').exists()).toBe(false)
+      expect(wrapper.find('.avatar-preview [data-stub="animated-icon"]').exists()).toBe(true)
+    }
+  )
+
+  it('shows the profile icon if the avatar fails and retries on the next upload', async () => {
+    const url = '/images/missing.png'
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, avatar_url: url })
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url })
     const wrapper = createWrapper()
     await flushPromises()
+    await wrapper.get('.avatar-wrapper img').trigger('error')
+    expect(wrapper.find('.avatar-wrapper img').exists()).toBe(false)
+    expect(wrapper.find('.avatar-preview [data-stub="animated-icon"]').exists()).toBe(true)
+
     const cropper = await selectAvatar(wrapper)
     cropper.vm.$emit('crop', cropped)
     await flushPromises()
-    expect(authStoreState.user.avatar_url).toBe('/new.png')
+    expect(wrapper.get('.avatar-wrapper img').attributes('alt')).toBe(baseProfile.username)
+    expect(wrapper.find('.avatar-preview [data-stub="animated-icon"]').exists()).toBe(false)
+  })
+
+  it('reloads a replaced avatar at the same URL without another account request', async () => {
+    const url = '/images/avatar.svg?size=96#portrait'
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, avatar_url: url })
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const preview = () => wrapper.get('.avatar-wrapper img').attributes('src')
+    const previous = preview()
+    const cropper = await selectAvatar(wrapper)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000001)
+    try {
+      cropper.vm.$emit('crop', cropped)
+      await flushPromises()
+    } finally {
+      now.mockRestore()
+    }
+    expect(preview()).not.toBe(previous)
+    expect(preview()).toBe('/images/avatar.svg?size=96&v=1700000000001#portrait')
+    expect(authStoreState.user.avatar_url).toBe(url)
+    expect(profileMocks.getProfile).toHaveBeenCalledOnce()
     expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
     expect(toastStoreState.error).not.toHaveBeenCalled()

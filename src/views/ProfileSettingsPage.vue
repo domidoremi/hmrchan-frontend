@@ -130,15 +130,17 @@
                     </div>
                     <div class="avatar-section">
                       <div class="avatar-wrapper">
-                        <img
-                          v-if="profileAvatarPreviewUrl"
+                        <Avatar
                           class="avatar-preview"
                           :src="profileAvatarPreviewUrl"
                           :alt="profile.username"
-                        />
-                        <div v-else class="avatar-preview avatar-placeholder">
-                          <AnimatedIcon name="user" :fallback-icon="User" size="xl" />
-                        </div>
+                          size="custom"
+                          loading="eager"
+                        >
+                          <template #fallback>
+                            <AnimatedIcon name="user" :fallback-icon="User" size="xl" />
+                          </template>
+                        </Avatar>
                         <div class="avatar-badge">
                           <AnimatedIcon name="sparkle" :fallback-icon="Camera" size="sm" />
                         </div>
@@ -537,12 +539,13 @@ import {
   Trash2,
   Palette,
 } from '@lucide/vue'
-import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/api'
+import { userService, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
-import { refreshAvatarCache } from '@/composables/useUserAvatar'
+import { getUserAvatarPreviewUrl, refreshAvatarCache } from '@/composables/useUserAvatar'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
+import Avatar from '@/components/ui/Avatar.vue'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -606,7 +609,7 @@ const unregisterSessionReset = registerPrivateSessionReset(() => {
   abortSessionRequests()
   closeCropper()
 })
-const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
+const profileAvatarPreviewUrl = computed(() => getUserAvatarPreviewUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
 type AccountDeletionStatus = Awaited<ReturnType<typeof userService.getDeletionStatus>>
