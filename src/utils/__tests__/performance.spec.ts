@@ -119,30 +119,60 @@ describe('performance helpers', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  it('throttles callbacks to the next animation frame and clears pending work on cancel', () => {
-    const callback = vi.fn()
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb: FrameRequestCallback) => {
-        cb(16)
-        return 11
-      })
-    const cancelAnimationFrameSpy = vi
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {})
+  it('can cancel a debounce scheduled by its own callback', () => {
+    const callback = vi.fn((value: string) => {
+      if (value === 'first') debounced('second')
+    })
+    const debounced = debounce(callback, 100)
 
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    debounced.cancel?.()
+    vi.runAllTimers()
+
+    expect(callback.mock.calls).toEqual([['first']])
+  })
+
+  it('runs the latest arguments per frame and can cancel a pending frame', () => {
+    const callback = vi.fn()
     const throttled = throttleRAF(callback)
     throttled('alpha')
     throttled('beta')
 
-    expect(callback).toHaveBeenCalledTimes(1)
-    expect(callback).toHaveBeenCalledWith('alpha')
+    expect(callback).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['beta']])
 
     throttled('gamma')
     throttled.cancel?.()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(1)
+  })
 
-    expect(cancelAnimationFrameSpy).toHaveBeenCalledWith(11)
-    expect(requestAnimationFrameSpy).toHaveBeenCalled()
+  it('defers calls made during a frame callback to the next frame', () => {
+    const callback = vi.fn((value: string) => {
+      if (value === 'first') throttled('second')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first']])
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first'], ['second']])
+  })
+
+  it('can schedule another frame after a callback throws', () => {
+    const callback = vi.fn().mockImplementationOnce(() => {
+      throw new Error('frame failed')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    expect(() => vi.advanceTimersToNextFrame()).toThrow('frame failed')
+    throttled('second')
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first'], ['second']])
   })
 
   it('caches layout reads and invalidates entries', () => {

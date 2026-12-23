@@ -59,17 +59,17 @@ export function debounce<T extends (...args: Parameters<T>) => void>(
 ): ((...args: Parameters<T>) => void) & { cancel?: () => void } {
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   const debounced = (...args: Parameters<T>) => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
     }
     timeoutId = setTimeout(() => {
-      fn(...args)
       timeoutId = null
+      fn(...args)
     }, delay)
   }
 
   debounced.cancel = () => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
@@ -90,10 +90,10 @@ export function throttleRAF<T extends unknown[]>(fn: (...args: T) => void): Thro
 
     if (rafId === null) {
       rafId = requestAnimationFrame(() => {
-        if (lastArgs) {
-          fn(...lastArgs)
-        }
+        const frameArgs = lastArgs
         rafId = null
+        lastArgs = null
+        if (frameArgs) fn(...frameArgs)
       })
     }
   }
