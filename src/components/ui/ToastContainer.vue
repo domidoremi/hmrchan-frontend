@@ -163,6 +163,11 @@ function availableShift(gapScale = 1) {
 }
 function placeToast() {
   if (!mounted || !current.value || !region.value) return
+  // Removing an open dialog can resize its contents to zero without firing close.
+  if (!region.value.isConnected) {
+    syncPortal()
+    return
+  }
   const shift = availableShift() ?? availableShift(0.5)
   if (shift !== null) {
     placementShift.value = shift
@@ -347,6 +352,17 @@ watch(
   { flush: 'sync', immediate: true }
 )
 watch(() => current.value?.id, activateCurrent, { flush: 'post' })
+watch(
+  portalTarget,
+  () => {
+    const toast = current.value
+    if (!toast || !region.value) return
+    // A detached dialog may never deliver pointerleave or focusout to the old region.
+    if (!region.value.matches(':hover')) toastStore.resumeTimer(toast.id, 'pointer')
+    if (!region.value.contains(document.activeElement)) toastStore.resumeTimer(toast.id, 'focus')
+  },
+  { flush: 'post' }
+)
 watch([portalTarget, collapsed, actionError, queued], () => schedulePlacement(), { flush: 'post' })
 watch(region, (element, previous) => {
   if (previous) resizeObserver?.unobserve(previous)
