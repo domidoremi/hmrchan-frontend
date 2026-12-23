@@ -195,6 +195,12 @@ describe('DiscussionCommentForm', () => {
     state.authStore.isAuthenticated = true
   })
 
+  it('passes the full first character to the composer as the avatar fallback', () => {
+    state.authStore.user = { id: 'viewer-1', username: '  👩🏽‍💻dev' }
+    const wrapper = mountDiscussionCommentForm()
+    expect(wrapper.get('.composer-shell-stub').attributes('avatar-fallback')).toBe('👩🏽‍💻')
+  })
+
   it('renders reply placeholders and emits the created discussion reply', async () => {
     state.addComment.mockResolvedValue({
       id: 'reply-1',

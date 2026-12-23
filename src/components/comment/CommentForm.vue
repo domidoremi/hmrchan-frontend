@@ -120,6 +120,7 @@ import type { UploadQueueItem } from '@/types'
 import { validateComment } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -174,10 +175,7 @@ const composerSubtitle = computed(() =>
     : t('comment.placeholder')
 )
 
-const userAvatarFallbackLabel = computed(() => {
-  const source = user.value?.username?.trim() || '?'
-  return source.slice(0, 1).toUpperCase() || '?'
-})
+const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
 
 const successfulImageIds = computed(() =>
   attachmentItems.value
