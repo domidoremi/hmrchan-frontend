@@ -35,6 +35,7 @@ interface FavoritesListRead {
 
 interface FavoriteCheckRead {
   confirmedValue?: boolean
+  newerValue?: boolean
 }
 
 type FavoriteRemovalResult =
@@ -286,13 +287,20 @@ export const useFavoritesStore = defineStore('favorites', () => {
     try {
       const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
       if (sessionVersion !== restoreSessionVersion) return false
-      if (read.confirmedValue !== undefined) return read.confirmedValue
+      const supersedingValue = read.confirmedValue ?? read.newerValue
+      if (supersedingValue !== undefined) return supersedingValue
+      // Set iteration follows request order; later checks can still supply a fresher result.
+      for (const older of checks) {
+        if (older === read) break
+        older.newerValue = res.is_favorited
+      }
       rememberCheckedPost(postId, res.is_favorited)
       return res.is_favorited
     } catch {
       if (sessionVersion !== restoreSessionVersion) return false
       return (
         read.confirmedValue ??
+        read.newerValue ??
         checkedPosts.value.get(postId) ??
         items.value.some((item) => item.post_id === postId)
       )

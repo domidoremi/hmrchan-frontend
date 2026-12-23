@@ -234,6 +234,49 @@ describe('favorites store', () => {
     }
   )
 
+  it.each([true, false])(
+    'keeps the latest successful check of %s when an older response arrives last',
+    async (saved) => {
+      const store = useFavoritesStore()
+      const id = postId(1)
+      const first = Promise.withResolvers<{ is_favorited: boolean }>()
+      const middle = Promise.withResolvers<{ is_favorited: boolean }>()
+      const last = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.check
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(middle.promise)
+        .mockReturnValueOnce(last.promise)
+
+      const older = store.checkFavorited(id)
+      const intermediate = store.checkFavorited(id)
+      const latest = store.checkFavorited(id)
+      middle.resolve({ is_favorited: !saved })
+      expect(await intermediate).toBe(!saved)
+      last.resolve({ is_favorited: saved })
+      expect(await latest).toBe(saved)
+      first.resolve({ is_favorited: !saved })
+      expect(await older).toBe(saved)
+      expect(await store.checkFavorited(id)).toBe(saved)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  it('accepts a pending check when the later request fails without a result', async () => {
+    const store = useFavoritesStore()
+    const id = postId(1)
+    const first = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('Offline'))
+
+    const older = store.checkFavorited(id)
+    expect(await store.checkFavorited(id)).toBe(false)
+    first.resolve({ is_favorited: true })
+    expect(await older).toBe(true)
+    expect(await store.checkFavorited(id)).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+  })
+
   it('does not read favorites from a new session when an old check fails', async () => {
     const store = useFavoritesStore()
     const original = favoriteFixture(10, 1)
