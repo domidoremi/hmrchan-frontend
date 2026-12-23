@@ -899,6 +899,36 @@ describe('ProfileNotificationsPage', () => {
       return mount(ProfileNotificationsPage, { attachTo: document.body, global: globalConfig })
     }
 
+    it.each(['still focused', 'focus moved away', 'session changed'] as const)(
+      'handles mark-all disappearing after the unread count changes externally (%s)',
+      async (state) => {
+        const wrapper = mountBulkPage()
+        const source = getPageAction(wrapper, 'profile.markAllRead')
+        source.element.focus()
+        expect(document.activeElement === source.element).toBe(true)
+
+        let expectedFocus = wrapper.get<HTMLElement>(overviewSelector).element
+        if (state === 'focus moved away') {
+          const preferences = getPageAction(wrapper, 'profile.notificationPreferences')
+          preferences.element.focus()
+          expectedFocus = preferences.element
+        } else if (state === 'session changed') {
+          transitionAuthSessionScope('user-b')
+          expectedFocus = document.body
+        }
+
+        notifications.unreadCount = 0
+        notifications.unreadDisplayCount = '0'
+        await flushPromises()
+
+        expect(source.element.isConnected).toBe(false)
+        expect(document.activeElement === expectedFocus).toBe(true)
+        expect(testState.store.markAllAsRead).not.toHaveBeenCalled()
+        expect(testState.toastStore.success).not.toHaveBeenCalled()
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+      }
+    )
+
     function mockMarkAllRefresh() {
       const acknowledgement = Promise.withResolvers<void>()
       const refresh = Promise.withResolvers<boolean>()

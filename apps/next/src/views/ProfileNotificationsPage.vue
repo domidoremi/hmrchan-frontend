@@ -30,6 +30,7 @@
             </Button>
             <Button
               v-if="showMarkAllReadAction"
+              ref="markAllReadButton"
               variant="ghost"
               size="sm"
               :aria-disabled="isMarkingAllRead ? true : undefined"
@@ -293,6 +294,7 @@ const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
 const pendingStreamRetry = shallowRef<AuthSessionSnapshot | null>(null)
 const streamStatus = useTemplateRef<HTMLSpanElement>('streamStatus')
+const markAllReadButton = useTemplateRef<InstanceType<typeof Button>>('markAllReadButton')
 const unreadOverview = useTemplateRef<HTMLHeadingElement>('unreadOverview')
 let pageDisposed = false
 
@@ -436,6 +438,21 @@ watch(sessionEpoch, () => {
   if (captureAuthSessionSnapshot().principalId) void notifStore.initialize()
 })
 
+watch([showMarkAllReadAction, sessionEpoch], async ([visible, epoch], [, previousEpoch]) => {
+  if (visible || epoch !== previousEpoch) return
+  // Capture focus before the visibility change removes the button.
+  const button: unknown = markAllReadButton.value?.$el
+  if (!(button instanceof HTMLButtonElement) || button.ownerDocument.activeElement !== button) {
+    return
+  }
+
+  await nextTick()
+  if (pageDisposed || sessionEpoch.value !== epoch || button.isConnected) return
+  if (button.ownerDocument.activeElement === button.ownerDocument.body) {
+    unreadOverview.value?.focus()
+  }
+})
+
 onBeforeUnmount(() => {
   pageDisposed = true
   notifStore.stopStream()
@@ -473,10 +490,9 @@ function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
   return !pageDisposed && isAuthSessionSnapshotCurrent(session)
 }
 
-async function handleMarkAllRead(event: MouseEvent) {
+async function handleMarkAllRead() {
   if (pageDisposed || isMarkingAllRead.value) return
   const session = captureAuthSessionSnapshot()
-  const button = event.currentTarget
   isMarkingAllRead.value = true
   try {
     const ok = await notifStore.markAllAsRead()
@@ -487,21 +503,7 @@ async function handleMarkAllRead(event: MouseEvent) {
     }
     toastStore.error(t('notification.error.fetchFailed'))
   } finally {
-    await finishMarkAllRead(session, button)
-  }
-}
-
-async function finishMarkAllRead(session: AuthSessionSnapshot, target: EventTarget | null) {
-  if (!isCurrentPageSession(session)) return
-  const button = target instanceof HTMLButtonElement ? target : null
-  const hadFocus = button !== null && button.ownerDocument.activeElement === button
-  isMarkingAllRead.value = false
-  if (!hadFocus || !button) return
-
-  await nextTick()
-  if (isMarkingAllRead.value || !isCurrentPageSession(session) || button.isConnected) return
-  if (button.ownerDocument.activeElement === button.ownerDocument.body) {
-    unreadOverview.value?.focus()
+    if (isCurrentPageSession(session)) isMarkingAllRead.value = false
   }
 }
 
