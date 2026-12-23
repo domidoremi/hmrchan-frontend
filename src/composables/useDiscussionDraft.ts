@@ -127,11 +127,13 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     fields.category.value = draft.category
     hydrating = false
   }
-  function save() {
+  function save(retrying = false) {
     cancel()
     if (!owner || typeof window === 'undefined') return
     try {
       if (hasDraft.value) {
+        // A different editor may have saved or published this draft since the failed write.
+        if (retrying && localStorage.getItem(draftKey(owner)) !== persistedRaw) return
         const raw = JSON.stringify({
           ...value.value,
           selectedPosts: value.value.selectedPosts.map(({ id, title }) => ({ id, title })),
@@ -155,7 +157,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     }
   }
   function flush() {
-    if (hasUnsavedChanges) save()
+    if (hasUnsavedChanges) save(status.value === 'failed')
   }
   function flushWhenHidden() {
     if (document.visibilityState === 'hidden') flush()
