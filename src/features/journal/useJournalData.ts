@@ -82,7 +82,9 @@ export function useJournalData(page: Ref<string>) {
       ? favorites.hasMore && (!favorites.error || favorites.hasPaginationError)
       : feedCursor.value !== null
   )
-  const query = computed(() => (typeof route.query['q'] === 'string' ? route.query['q'] : ''))
+  const query = computed(() =>
+    typeof route.query['q'] === 'string' ? route.query['q'].trim() : ''
+  )
   const today = useTaipeiToday()
   const month = computed(() => {
     const value = route.query['month']
