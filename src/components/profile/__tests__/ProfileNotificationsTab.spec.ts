@@ -951,6 +951,15 @@ describe('ProfileNotificationsTab action feedback', () => {
 })
 
 describe('ProfileNotificationsTab pagination', () => {
+  const archiveOldMessage = {
+    event: 'message.updated',
+    data: {
+      ...message('old', '/old'),
+      archived_at: '2026-03-31T00:00:00Z',
+      updated_at: '2026-03-31T00:00:00Z',
+    },
+  } as const
+
   it('keeps the focused button usable for retry and sends the same cursor after two failures', async () => {
     const { wrapper } = await renderTab()
     const original = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
@@ -1035,14 +1044,7 @@ describe('ProfileNotificationsTab pagination', () => {
       button.element.focus()
       await button.trigger('click')
 
-      await emitStreamEvent({
-        event: 'message.updated',
-        data: {
-          ...message('old', '/old'),
-          archived_at: '2026-03-31T00:00:00Z',
-          updated_at: '2026-03-31T00:00:00Z',
-        },
-      })
+      await emitStreamEvent(archiveOldMessage)
       expect(wrapper.find('article').exists()).toBe(false)
       expect(wrapper.get('.notifications-load-more button').element).toBe(button.element)
 
@@ -1193,6 +1195,57 @@ describe('ProfileNotificationsTab pagination', () => {
     await flushPromises()
     expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
     expect(document.activeElement).toBe(wrapper.get('.notification-item__open').element)
+  })
+
+  it.each(['idle', 'retrying', 'focus moved'])(
+    'keeps the focused refresh retry available when the stream removes the last row (%s)',
+    async (state) => {
+      const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
+      const other = document.createElement('button')
+      document.body.append(other)
+      try {
+        getInbox.mockRejectedValueOnce(apiUnavailable)
+        await store.fetchNotifications(true)
+        const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+        retry.element.focus()
+        const pending = state === 'idle' ? null : Promise.withResolvers<InboxListResponse>()
+        if (pending) {
+          getInbox.mockReturnValueOnce(pending.promise)
+          await retry.trigger('click')
+        }
+        if (state === 'focus moved') other.focus()
+        await emitStreamEvent(archiveOldMessage)
+        pending?.reject(apiUnavailable)
+        await flushPromises()
+
+        const initialRetry = wrapper.get('.notifications-result button')
+        expect(initialRetry.text()).toBe(en.common.retry)
+        expect(document.activeElement).toBe(state === 'focus moved' ? other : initialRetry.element)
+      } finally {
+        other.remove()
+        store.stopStream()
+      }
+    }
+  )
+
+  it('keeps focus on retry when the stream adds a row to the initial error view', async () => {
+    const { wrapper, store, emitStreamEvent } = await renderStreamingTab({
+      items: [],
+      has_more: false,
+    })
+    try {
+      getInbox.mockRejectedValueOnce(apiUnavailable)
+      await store.fetchNotifications(true)
+      wrapper.get<HTMLButtonElement>('.notifications-result button').element.focus()
+      await emitStreamEvent({ event: 'message.created', data: message('live', '/live') })
+      await flushPromises()
+
+      const retry = wrapper.get('.notifications-load-more button')
+      expect(retry.text()).toBe(en.common.retry)
+      expect(document.activeElement).toBe(retry.element)
+    } finally {
+      store.stopStream()
+    }
   })
 
   it('drops a pending first-page retry when a filter replaces the request', async () => {

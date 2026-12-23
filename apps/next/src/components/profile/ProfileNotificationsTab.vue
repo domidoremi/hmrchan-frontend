@@ -285,6 +285,11 @@ watch(
   { flush: 'sync' }
 )
 
+// Live updates can move the same retry action between the list footer and the full-page error.
+watch(showPageButton, () => {
+  if (error.value) captureRetryFocus()
+})
+
 watch([notifications, isLoading], () => {
   const source = pendingActionFocus
   if (!source) return
@@ -298,7 +303,7 @@ watch([notifications, isLoading], () => {
 })
 
 watch(
-  [notifications, isLoading],
+  [notifications, isLoading, showPageButton],
   () => {
     const source = pendingActionFocus
     if (!source || source.button.isConnected) return
@@ -315,8 +320,8 @@ watch(
       '.notification-item__open, .notification-item__title[tabindex]'
     )
     const result = notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
-    const retry = source.messageId === null ? result?.querySelector('button') : null
-    const target = title ?? retry ?? result
+    const retry = source.messageId === null && error.value ? findRetryButton() : null
+    const target = retry ?? title ?? result
     if (!target) return
     pendingActionFocus = null
     target.focus()
@@ -361,11 +366,15 @@ function getNotificationAnimation(message: InboxMessage) {
   return 'sparkle'
 }
 
-function retryInitialPage() {
-  const button = notificationsTab.value?.querySelector<HTMLButtonElement>(
-    '.notifications-result button:focus'
+function findRetryButton() {
+  return notificationsTab.value?.querySelector<HTMLButtonElement>(
+    '.notifications-result button, .notifications-load-more button'
   )
-  if (button) {
+}
+
+function captureRetryFocus() {
+  const button = findRetryButton()
+  if (button && button.ownerDocument.activeElement === button) {
     pendingActionFocus = {
       button,
       messageId: null,
@@ -373,6 +382,10 @@ function retryInitialPage() {
       session: captureAuthSessionSnapshot(),
     }
   }
+}
+
+function retryInitialPage() {
+  captureRetryFocus()
   return notifStore.fetchNotifications(true)
 }
 
