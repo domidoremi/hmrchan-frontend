@@ -75,6 +75,63 @@ describe('favorites store', () => {
     disposePinia(pinia)
   })
 
+  it.each([null, '  ', 'opaque:initial-page'])(
+    'rejects continuation cursor %j before changing saved favorites',
+    async (cursor) => {
+      const first = favoriteFixture(10, 1)
+      const store = await seedFavorites([first])
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [favoriteFixture(11, 2)],
+        next_cursor: cursor,
+        has_more: true,
+      })
+
+      expect(await store.loadMore()).toBe(false)
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBe('opaque:initial-page')
+      expect(store.hasMore).toBe(true)
+      expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(store.isLoading).toBe(false)
+    }
+  )
+
+  it('starts a fresh cursor history on reload and preserves opaque tokens until the last page', async () => {
+    const store = await seedFavorites([])
+    const opaque = ' opaque:next== '
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [], next_cursor: opaque, has_more: true })
+      .mockResolvedValueOnce({ items: [], next_cursor: 'opaque:initial-page', has_more: true })
+      .mockResolvedValueOnce({ items: [], next_cursor: opaque, has_more: true })
+      .mockResolvedValueOnce({ items: [], next_cursor: 'ignored', has_more: false })
+
+    expect(await store.loadMore()).toBe(true)
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: opaque }),
+      expect.anything()
+    )
+    expect(store.nextCursor).toBeNull()
+    expect(store.hasMore).toBe(false)
+  })
+
+  it('keeps the first occurrence of each favorite within and across pages', async () => {
+    const first = favoriteFixture(10, 1)
+    const second = favoriteFixture(11, 2)
+    const older = { ...first, notes: 'Older notes' }
+    const store = await seedFavorites([first, older])
+    expect(store.items).toEqual([first])
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [older, second, second],
+      next_cursor: null,
+      has_more: false,
+    })
+
+    expect(await store.loadMore()).toBe(true)
+    expect(store.items).toEqual([first, second])
+  })
+
   it('bounds checked post cache and evicts the oldest entries', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })

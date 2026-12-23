@@ -13,6 +13,8 @@ import { normalizeFavoritesSummaryCount } from '@/api/summaryCounts'
 import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { readFeedCursor } from '@/utils/feedCursor'
+import { mergeById } from '@/utils/mergeById'
 
 export type FavoriteFeedbackConfig = Pick<RequestConfig, 'skipErrorToast'>
 
@@ -52,7 +54,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       max: 100,
     })
   )
-  const hasMoreState = ref(false)
+  const seenCursors = new Set<string>()
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -73,7 +75,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   let fetchTagsController: AbortController | null = null
   let fetchTagsToken = 0
 
-  const hasMore = computed(() => hasMoreState.value)
+  const hasMore = computed(() => nextCursor.value !== null)
 
   function abortFetchFavorites() {
     const read = activeFavoritesRead
@@ -130,6 +132,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function fetchFavorites(reset = false): Promise<boolean> {
     if (reset) {
       abortFetchFavorites()
+      seenCursors.clear()
     } else if (isLoading.value) {
       return false
     }
@@ -161,6 +164,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
+      const next = readFeedCursor(res, seenCursors)
       const incomingItems = res.items.filter(
         (item) =>
           !read.deletedFavoriteIds.has(item.id) &&
@@ -173,25 +177,18 @@ export const useFavoritesStore = defineStore('favorites', () => {
             incomingItems.splice(Math.min(index, incomingItems.length), 0, item)
           }
         })
-        items.value = incomingItems
-      } else {
-        const existingIds = new Set(items.value.map((f) => f.id))
-        const newItems = incomingItems.filter((f) => !existingIds.has(f.id))
-        items.value = [...items.value, ...newItems]
       }
-
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      items.value = mergeById(reset ? [] : items.value, incomingItems)
+      if (next) seenCursors.add(next)
+      else seenCursors.clear()
+      nextCursor.value = next
       if (reset) {
         void refreshSummary()
       }
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
-      if (reset) {
-        nextCursor.value = null
-        hasMoreState.value = false
-      }
+      if (reset) nextCursor.value = null
       error.value = 'favorite.error.fetchFailed'
       return false
     } finally {
@@ -467,7 +464,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     tags.value = []
     total.value = null
     nextCursor.value = null
-    hasMoreState.value = false
+    seenCursors.clear()
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()

@@ -229,6 +229,35 @@ describe('journal favorites store synchronization', () => {
     expect(data.error.value).toBe('')
   })
 
+  it('rejects a cursor cycle and retries from the last good favorites page', async () => {
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'A'))
+      .mockResolvedValueOnce(favoritePage(1, 'B', 1))
+      .mockResolvedValueOnce(favoritePage(1, 'A', 2))
+      .mockResolvedValueOnce(favoritePage(1, null, 3))
+    const data = start()
+    await flushPromises()
+    await data.load(true)
+    await data.load(true)
+
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(0).id, favorite(1).id])
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
+    expect(mocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'B' }),
+      expect.anything()
+    )
+    expect(data.posts.value.map(({ id }) => id)).toEqual([
+      favorite(0).id,
+      favorite(1).id,
+      favorite(3).id,
+    ])
+    expect(data.hasMore.value).toBe(false)
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
   it('retries a failed continuation with the same cursor and keeps existing favorites', async () => {
     mocks.list
       .mockResolvedValueOnce(favoritePage(20, 'next-page'))
