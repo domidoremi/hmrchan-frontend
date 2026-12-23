@@ -11,6 +11,7 @@
       <Transition name="tooltip">
         <div
           v-if="isVisible"
+          :id="tooltipId"
           class="ui-tooltip"
           :class="`ui-tooltip--${side}`"
           :style="tooltipStyle"
@@ -25,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onDeactivated, onUnmounted } from 'vue'
+import { ref, computed, onDeactivated, onUnmounted, useId, watchPostEffect } from 'vue'
 
 defineOptions({ name: 'UiTooltip' })
 
@@ -44,12 +45,30 @@ defineSlots<{
   content?: () => unknown
 }>()
 
+const tooltipId = `${useId()}-tooltip`
 const isVisible = ref(false)
 const isHovered = ref(false)
-const isFocused = ref(false)
+const focusedElement = ref<Element | null>(null)
 const triggerRect = ref<DOMRect | null>(null)
 let showTimeout: ReturnType<typeof setTimeout> | null = null
 let isDismissed = false
+
+watchPostEffect((onCleanup) => {
+  const element = focusedElement.value
+  if (!element || !isVisible.value) return
+
+  const descriptions = () =>
+    (element.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  const ids = descriptions()
+  if (ids.includes(tooltipId)) return
+  element.setAttribute('aria-describedby', [...ids, tooltipId].join(' '))
+
+  onCleanup(() => {
+    const remaining = descriptions().filter((id) => id !== tooltipId)
+    if (remaining.length) element.setAttribute('aria-describedby', remaining.join(' '))
+    else element.removeAttribute('aria-describedby')
+  })
+})
 
 const tooltipStyle = computed(() => {
   if (!triggerRect.value) return {}
@@ -90,7 +109,7 @@ const tooltipStyle = computed(() => {
 function showTooltip(event: Event) {
   const target = event.currentTarget as HTMLElement
   if (event.type === 'mouseenter') isHovered.value = true
-  else isFocused.value = true
+  else if (event.target instanceof Element) focusedElement.value = event.target
   if (isDismissed) return
   triggerRect.value = target.getBoundingClientRect()
 
@@ -100,7 +119,7 @@ function showTooltip(event: Event) {
   window.addEventListener('resize', hideTooltipOnMovement)
   showTimeout = setTimeout(() => {
     showTimeout = null
-    isVisible.value = isHovered.value || isFocused.value
+    isVisible.value = isHovered.value || focusedElement.value !== null
   }, props.delay)
 }
 
@@ -117,10 +136,10 @@ function hideTooltip(event: Event) {
     ) {
       return
     }
-    isFocused.value = false
+    focusedElement.value = null
   }
 
-  if (isHovered.value || isFocused.value) return
+  if (isHovered.value || focusedElement.value) return
   isDismissed = false
   clearShowTimeout()
   removeInteractionListeners()
@@ -158,7 +177,7 @@ function hideTooltipOnMovement() {
 
 function resetTooltip() {
   hideTooltipOnMovement()
-  isFocused.value = false
+  focusedElement.value = null
 }
 
 onDeactivated(resetTooltip)

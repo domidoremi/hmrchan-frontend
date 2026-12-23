@@ -15,29 +15,69 @@ describe('Tooltip', () => {
       attachTo: document.body,
       props: { content: 'Helpful detail', delay: 100 },
       slots: {
-        default: '<button type="button">Open</button><button type="button">Other</button>',
+        default:
+          '<button type="button" aria-describedby="help">Open</button><button type="button">Other</button>',
       },
     })
 
     try {
       const trigger = wrapper.get('.ui-tooltip-trigger')
-      const [button, nextButton] = wrapper.findAll('button')
+      const button = wrapper.get('button:first-child')
+      const nextButton = wrapper.get('button:last-of-type')
       await button.trigger('focusin')
+      expect(button.attributes('aria-describedby')).toBe('help')
       await vi.advanceTimersByTimeAsync(100)
-      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
-        'Helpful detail'
-      )
+      const tooltip = document.body.querySelector('[role="tooltip"]')
+      expect(tooltip?.textContent).toContain('Helpful detail')
+      expect(tooltip?.id).toBeTruthy()
+      expect(button.attributes('aria-describedby')).toBe(`help ${tooltip?.id}`)
 
       await trigger.trigger('mouseenter')
       await trigger.trigger('mouseleave')
 
       expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
 
-      await button.trigger('focusout', { relatedTarget: nextButton!.element })
-      await nextButton!.trigger('focusin')
+      await button.trigger('focusout', { relatedTarget: nextButton.element })
+      await nextButton.trigger('focusin')
+      expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
+      expect(button.attributes('aria-describedby')).toBe('help')
+      expect(nextButton.attributes('aria-describedby')).toBe(tooltip?.id)
+
+      await nextButton.trigger('focusout')
+      expect(nextButton.attributes('aria-describedby')).toBeUndefined()
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('removes only its own description on Escape and on blur while hovered', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(Tooltip, {
+      attachTo: document.body,
+      props: { content: 'Helpful detail', delay: 100 },
+      slots: { default: '<button type="button">Open</button>' },
+    })
+
+    try {
+      await wrapper.get('.ui-tooltip-trigger').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(100)
+      const button = wrapper.get('button')
+      const id = document.body.querySelector('[role="tooltip"]')?.id
+      expect(button.attributes('aria-describedby')).toBeUndefined()
+      button.element.focus()
+      await wrapper.vm.$nextTick()
+      expect(button.attributes('aria-describedby')).toBe(id)
+      button.element.blur()
+      await wrapper.vm.$nextTick()
+      expect(button.attributes('aria-describedby')).toBeUndefined()
       expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull()
 
-      await nextButton!.trigger('focusout')
+      button.element.focus()
+      await wrapper.vm.$nextTick()
+      button.element.setAttribute('aria-describedby', `hint ${id} error`)
+      await button.trigger('keydown', { key: 'Escape' })
+      expect(button.attributes('aria-describedby')).toBe('hint error')
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
     } finally {
       wrapper.unmount()
@@ -309,6 +349,7 @@ describe('Tooltip', () => {
         isActive.value = false
         await wrapper.vm.$nextTick()
         expect(document.body.contains(trigger.element)).toBe(false)
+        expect(button.attributes('aria-describedby')).toBeUndefined()
         expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
         expect(removeListener).toHaveBeenCalledWith('keydown', keyboardListener)
         for (const listener of movementListeners) {
