@@ -22,6 +22,9 @@ let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
 // finish after a newer request and overwrite the newer value.
 const cacheWriteQueues = new Map<string, Promise<void>>()
 
+// Allow each list to finish independently, but never roll back a newer completed merge.
+const pendingSummaryReads = new Map<string, { started: number; committed: number }>()
+
 function enqueueCacheWrite(key: string, write: () => Promise<void>): Promise<void> {
   const previous = cacheWriteQueues.get(key)
   const current = previous ? previous.catch(() => undefined).then(write) : write()
@@ -57,6 +60,16 @@ export interface CachedPostEntity {
   uuid: string
   data: unknown
   cached_at: number
+}
+
+async function writePostEntity(uuid: string, data: unknown): Promise<void> {
+  const cached: CachedPostEntity = { uuid, data, cached_at: Date.now() }
+  memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
+  await enqueueCacheWrite(`post_entity:${uuid}`, () =>
+    idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
+  )
+  schedulePostEntityPrune()
+  cacheStats.recordSet('POST_ENTITY')
 }
 
 export const postCache = {
@@ -113,43 +126,38 @@ export const postCache = {
   },
 
   async setPostEntity(uuid: string, data: unknown): Promise<void> {
-    const cached: CachedPostEntity = {
-      uuid,
-      data,
-      cached_at: Date.now(),
-    }
-
-    memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
-
-    await enqueueCacheWrite(`post_entity:${uuid}`, () =>
-      idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
-    )
-    schedulePostEntityPrune()
-    cacheStats.recordSet('POST_ENTITY')
+    pendingSummaryReads.delete(uuid)
+    return writePostEntity(uuid, data)
   },
 
   async setPostEntities(posts: Array<{ uuid?: string; id?: string }>): Promise<void> {
     await Promise.all(
-      posts.map((post) => {
+      posts.map(async (post) => {
         const uuid = post.uuid || post.id
-        if (uuid && typeof uuid === 'string') {
-          return this.getPostEntity(uuid).then((loaded) => {
-            const latest = memoryCache.get<CachedPostEntity>(`post_entity:${uuid}`)
-            const cached = latest ? latest.data : loaded
-            return this.setPostEntity(
-              uuid,
-              cached !== null && typeof cached === 'object' && !Array.isArray(cached)
-                ? { ...cached, ...post }
-                : post
-            )
-          })
-        }
-        return Promise.resolve()
+        if (!uuid || typeof uuid !== 'string') return
+
+        const merges = pendingSummaryReads.get(uuid) ?? { started: 0, committed: 0 }
+        const version = ++merges.started
+        pendingSummaryReads.set(uuid, merges)
+        const loaded = await this.getPostEntity(uuid)
+        if (pendingSummaryReads.get(uuid) !== merges || version < merges.committed) return
+        merges.committed = version
+        if (version === merges.started) pendingSummaryReads.delete(uuid)
+
+        const latest = memoryCache.get<CachedPostEntity>(`post_entity:${uuid}`)
+        const cached = latest ? latest.data : loaded
+        return writePostEntity(
+          uuid,
+          cached !== null && typeof cached === 'object' && !Array.isArray(cached)
+            ? { ...cached, ...post }
+            : post
+        )
       })
     )
   },
 
   async deletePostEntity(uuid: string): Promise<void> {
+    pendingSummaryReads.delete(uuid)
     invalidatePostEntityRefresh(uuid)
     memoryCache.delete(`post_entity:${uuid}`)
     await enqueueCacheWrite(`post_entity:${uuid}`, () => idbDelete(STORES.POSTS, `entity:${uuid}`))
@@ -232,11 +240,12 @@ export const postCache = {
       etag,
     }
     memoryCache.set(cacheKey, listCache, CACHE_TTL.MEMORY)
-    await enqueueCacheWrite(`post_list:${cacheKey}`, () => idbSet(STORES.POST_LISTS, listCache))
+    await Promise.all([
+      enqueueCacheWrite(`post_list:${cacheKey}`, () => idbSet(STORES.POST_LISTS, listCache)),
+      this.setPostEntities(posts),
+    ])
     schedulePostListPrune()
     cacheStats.recordSet('POST_LIST')
-
-    await this.setPostEntities(posts)
   },
 
   async clearLists(): Promise<void> {

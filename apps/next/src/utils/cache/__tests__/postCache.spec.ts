@@ -126,7 +126,11 @@ describe('postCache', () => {
 
   it('preserves detail written after a summary read hits memory', async () => {
     const summary = { id: 'post-1', title: 'Summary title' }
-    const detail = { ...summary, media_files: [{ id: 'media-1', file_path: '/video.mp4' }] }
+    const detail = {
+      id: summary.id,
+      title: 'Newer detail',
+      media_files: [{ id: 'media-1', file_path: '/video.mp4' }],
+    }
     await postCache.setPostEntity(summary.id, summary)
 
     const listWrite = postCache.setPostEntities([summary])
@@ -137,6 +141,101 @@ describe('postCache', () => {
     memoryCache.clear()
     expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
   })
+
+  it('does not let a delayed list index write roll back a newer detail', async () => {
+    const summary = { id: 'post-1', title: 'Summary' }
+    const detail = { id: summary.id, title: 'Newer detail' }
+    const params = { limit: 20 }
+    const indexWrite = deferred<void>()
+    storage.set.mockImplementationOnce(async (store, record) => {
+      await indexWrite.promise
+      storage.records.set(`${store}/${record.cache_key}`, structuredClone(record))
+    })
+
+    const listWrite = postCache.setList(params, [summary], 1)
+    await postCache.setPostEntity(detail.id, detail)
+    indexWrite.resolve()
+    await listWrite
+
+    expect(await postCache.getList(params)).toMatchObject({ data: [detail] })
+    memoryCache.clear()
+    expect(await postCache.getList(params)).toMatchObject({ data: [detail] })
+  })
+
+  it('keeps a completed list readable while a second list reads the same post', async () => {
+    const first = { id: 'post-1', title: 'First list' }
+    const second = { id: first.id, title: 'Second list' }
+    const pendingRead = deferred<unknown>()
+    storage.get.mockResolvedValueOnce(undefined).mockReturnValueOnce(pendingRead.promise)
+
+    const firstWrite = postCache.setList({ limit: 20 }, [first], 1)
+    const secondWrite = postCache.setList({ limit: 30 }, [second], 1)
+    try {
+      await firstWrite
+      expect(await postCache.getList({ limit: 20 })).toMatchObject({ data: [first] })
+    } finally {
+      pendingRead.resolve(undefined)
+      await secondWrite
+    }
+    memoryCache.clear()
+    expect(await postCache.getList({ limit: 20 })).toMatchObject({ data: [second] })
+  })
+
+  it('preserves fields from the preceding summary when both reads hit memory', async () => {
+    const post = { id: 'post-1', title: 'Original' }
+    await postCache.setPostEntity(post.id, post)
+    const first = { id: post.id, title: 'First', author_name: 'Alice' }
+    const second = { id: post.id, title: 'Second' }
+    await Promise.all([postCache.setPostEntities([first]), postCache.setPostEntities([second])])
+    expect(await postCache.getPostEntity(post.id)).toEqual({ ...first, ...second })
+  })
+
+  it('keeps the latest completed summary when a third list is still reading', async () => {
+    const first = { id: 'post-1', title: 'First' }
+    const second = { id: first.id, title: 'Second' }
+    const third = { id: first.id, title: 'Third' }
+    const firstRead = deferred<unknown>()
+    const thirdRead = deferred<unknown>()
+    storage.get
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(thirdRead.promise)
+
+    const firstWrite = postCache.setPostEntities([first])
+    const secondWrite = postCache.setPostEntities([second])
+    const thirdWrite = postCache.setPostEntities([third])
+    try {
+      await secondWrite
+      firstRead.resolve(undefined)
+      await firstWrite
+      expect(await postCache.getPostEntity(first.id)).toEqual(second)
+    } finally {
+      thirdRead.resolve(undefined)
+      await thirdWrite
+    }
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(first.id)).toEqual(third)
+  })
+
+  it.each(['delete', 'update'] as const)(
+    'discards a pending summary merge after a newer %s of the same post',
+    async (operation) => {
+      const summary = { id: 'post-1', title: 'Older summary' }
+      const newer = { id: summary.id, title: 'Newer summary' }
+      const pendingRead = deferred<unknown>()
+      storage.get.mockReturnValueOnce(pendingRead.promise)
+      const merging = postCache.setPostEntities([summary])
+      if (operation === 'delete') await postCache.deletePostEntity(summary.id)
+      else await postCache.setPostEntities([newer])
+      pendingRead.resolve(undefined)
+      await merging
+
+      const expected = operation === 'delete' ? undefined : newer
+      expect(await postCache.getPostEntity(summary.id)).toEqual(expected)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(summary.id)).toEqual(expected)
+    }
+  )
 
   it('serializes persistence writes for the same entity key', async () => {
     const firstWrite = deferred<void>()
@@ -174,7 +273,11 @@ describe('postCache', () => {
     'ignores an older IDB snapshot after detail is written during a pending %s',
     async (operation) => {
       const summary = { id: 'post-1', title: 'Summary title' }
-      const detail = { ...summary, media_files: [{ id: 'media-1', file_path: '/video.mp4' }] }
+      const detail = {
+        id: summary.id,
+        title: 'Newer detail',
+        media_files: [{ id: 'media-1', file_path: '/video.mp4' }],
+      }
       await postCache.setPostEntity(summary.id, summary)
       memoryCache.clear()
       const staleSnapshot = structuredClone(storage.records.get(`posts/entity:${summary.id}`))
