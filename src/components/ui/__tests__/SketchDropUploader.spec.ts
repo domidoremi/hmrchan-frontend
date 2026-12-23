@@ -251,6 +251,34 @@ it('returns the selected avatar file and clears its local preview without upload
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned')
 })
 
+it('does not offer to accept dragged text as a file', async () => {
+  const { wrapper } = mountUploader()
+  const zone = wrapper.get('.sketch-uploader__dropzone')
+  const textDrag = { dataTransfer: { types: ['text/plain'], dropEffect: 'copy' } }
+
+  await zone.trigger('dragenter', textDrag)
+  await zone.trigger('dragover', textDrag)
+  expect(zone.classes()).not.toContain('is-drag-active')
+  expect(textDrag.dataTransfer.dropEffect).toBe('none')
+})
+
+it('clears file drag feedback when disabled and waits for a new drag event on re-enable', async () => {
+  const { wrapper } = mountUploader()
+  const zone = wrapper.get('.sketch-uploader__dropzone')
+  const fileDrag = { dataTransfer: { types: ['Files'] } }
+  await zone.trigger('dragenter', fileDrag)
+  expect(zone.classes()).toContain('is-drag-active')
+
+  await wrapper.setProps({ disabled: true })
+  expect(zone.classes()).not.toContain('is-drag-active')
+  await wrapper.setProps({ disabled: false })
+  expect(zone.classes()).not.toContain('is-drag-active')
+  await zone.trigger('dragover', fileDrag)
+  expect(zone.classes()).toContain('is-drag-active')
+  await zone.trigger('dragleave')
+  expect(zone.classes()).not.toContain('is-drag-active')
+})
+
 it('ignores late selections and drops while disabled and after unmount', async () => {
   const upload = vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' })
   const app = mountUploader(upload)
