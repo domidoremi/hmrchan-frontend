@@ -858,6 +858,33 @@ describe('PostPreviewModal', () => {
     }
   )
 
+  it('keeps the selected media by id when a refresh removes an earlier item', async () => {
+    const cached = createDetailPost('post-1', 'cached', 3)
+    const fresh = createDetailPost('post-1', 'fresh', 2)
+    fresh.media_files = fresh.media_files?.map((media, index) => ({
+      ...media,
+      id: `post-1-cached-${index + 1}`,
+    }))
+    const refresh = Promise.withResolvers<{ data: PostDetailResponse; fromCache: boolean }>()
+    vi.mocked(postCache.getPostEntity).mockResolvedValue(cached)
+    previewModalMocks.loadMock.mockReturnValue(refresh.promise)
+
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+    await flushPromises()
+    await wrapper.get('.post-preview-thumb:nth-child(2)').trigger('click')
+    refresh.resolve({ data: fresh, fromCache: false })
+    await flushPromises()
+
+    expect(
+      wrapper
+        .findAll('.post-preview-thumb[aria-pressed="true"]')
+        .map((btn) => btn.attributes('aria-label'))
+    ).toEqual(['Preview 1'])
+    expect(wrapper.get('.post-preview-media-item').attributes('src')).toBe(
+      getMediaThumbnailUrl('post-1-cached-1', 'large')
+    )
+  })
+
   it.each([
     { pendingStage: 'cache', change: 'switching posts' },
     { pendingStage: 'cache', change: 'closing and reopening' },

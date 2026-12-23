@@ -369,6 +369,7 @@ import { getMediaThumbnailUrl, resolveMediaSources } from '@/utils/mediaOptimize
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import { postCache } from '@/utils/cache'
+import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 import {
   getPostNavigationContext,
   getPostNavigationSummary,
@@ -1142,11 +1143,11 @@ async function fetchPost() {
 
       const result = await loadCachedPost(currentPostId, { signal })
       if (signal.aborted) return
-      const refreshedMediaCount = result.data.media_files?.length ?? 0
-      activeMediaIndex.value =
-        refreshedMediaCount === 0
-          ? 0
-          : Math.min(Math.max(activeMediaIndex.value, 0), refreshedMediaCount - 1)
+      activeMediaIndex.value = resolveRefreshedMediaIndex(
+        activeMediaIndex.value,
+        activeMedia.value?.id,
+        result.data.media_files
+      )
       post.value = result.data
       syncPostMeta(result.data)
       detailFetched.value = true

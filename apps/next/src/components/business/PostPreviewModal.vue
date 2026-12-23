@@ -261,6 +261,7 @@ import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { postCache } from '@/utils/cache'
+import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 
 const PostActionStrip = defineAsyncComponent(
   () => import('@/components/business/PostActionStrip.vue')
@@ -485,8 +486,11 @@ function getInitialFallbackPost(postId: string): PostDetailResponse | null {
 }
 
 function applyPostDetail(detail: PostDetailResponse, isLive: boolean) {
-  const mediaCount = detail.media_files?.length ?? 0
-  activeMediaIndex.value = Math.min(activeMediaIndex.value, Math.max(0, mediaCount - 1))
+  activeMediaIndex.value = resolveRefreshedMediaIndex(
+    activeMediaIndex.value,
+    primaryMedia.value?.id,
+    detail.media_files
+  )
   post.value = detail
   hasLiveDetail.value = isLive
 }

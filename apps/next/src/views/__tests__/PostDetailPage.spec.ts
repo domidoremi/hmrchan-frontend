@@ -1502,6 +1502,37 @@ describe('PostDetailPage', () => {
     }
   })
 
+  it('keeps the selected media by id when a refresh reorders the gallery', async () => {
+    const refresh = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValue(galleryPost)
+    mocks.loadCachedPostMock.mockReturnValue(refresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+
+    try {
+      await flushPromises()
+      await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+      await wrapper.get('.media-viewer-item').trigger('load')
+      const mediaFiles = ['media-2', 'media-1', 'media-3'].map((id) => ({
+        id,
+        file_type: 'image',
+        width: 720,
+        height: 1280,
+      }))
+      refresh.resolve({ data: { ...galleryPost, media_files: mediaFiles }, fromCache: false })
+      await flushPromises()
+
+      expect(
+        wrapper
+          .findAll('.thumbnail-btn[aria-pressed="true"]')
+          .map((btn) => btn.attributes('aria-label'))
+      ).toEqual(['1'])
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toContain('/media/media-2/')
+      expect(wrapper.get('.media-viewer-item').classes()).toContain('is-loaded')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('clamps the selected media index when a cached refresh returns fewer media', async () => {
     const cachedPost = {
       ...basePost,
