@@ -373,6 +373,11 @@
   height: 0.25rem;
 }
 
+.vp__slider--panel:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 0.375rem;
+}
+
 .vp__slider--panel::-webkit-slider-thumb {
   width: 0.875rem;
   height: 0.875rem;

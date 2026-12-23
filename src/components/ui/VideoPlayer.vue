@@ -156,6 +156,7 @@
               :class="{ 'is-active': !!selectedSubtitleLanguage }"
               :aria-label="$t('video.subtitles')"
               :aria-pressed="!!selectedSubtitleLanguage"
+              aria-haspopup="dialog"
               :aria-expanded="showSubtitlePicker"
               :aria-controls="subtitlePanelId"
               @click="toggleSubtitlePicker"
@@ -169,6 +170,7 @@
               type="button"
               class="vp__btn"
               :aria-label="$t('video.settings')"
+              aria-haspopup="dialog"
               :aria-expanded="showSettings"
               :aria-controls="settingsPanelId"
               @click="toggleSettingsPanel"
@@ -284,6 +286,10 @@
         :id="settingsPanelId"
         v-click-outside="{ handler: () => (showSettings = false), include: [settingsBtnRef] }"
         class="vp__panel vp__panel--settings"
+        role="dialog"
+        :aria-label="$t('video.settings')"
+        :aria-modal="isPanelModal || undefined"
+        @focusout="onPanelFocusOut"
         @click.stop
       >
         <div class="vp__panel-head">
@@ -400,7 +406,7 @@
                   :style="{ '--swatch-color': c.value }"
                   :aria-label="c.label"
                   :aria-pressed="subtitleColor === c.value"
-                  @click="setSubtitleColorChoice(c.value)"
+                  @click="updateSubtitleColor(c.value)"
                 />
               </div>
             </div>
@@ -418,7 +424,7 @@
                   :style="{ '--swatch-color': c.value }"
                   :aria-label="c.label"
                   :aria-pressed="subtitleBgColor === c.value"
-                  @click="setSubtitleBgColorChoice(c.value)"
+                  @click="updateSubtitleBgColor(c.value)"
                 />
               </div>
               <div class="vp__panel-slider-row">
@@ -447,7 +453,7 @@
                   class="vp__chip"
                   :class="{ 'is-active': subtitleShadow === s.value }"
                   :aria-pressed="subtitleShadow === s.value"
-                  @click="setSubtitleShadowChoice(s.value)"
+                  @click="updateSubtitleShadow(s.value)"
                 >
                   {{ $t(s.labelKey) }}
                 </button>
@@ -464,7 +470,7 @@
                   :class="{ 'is-active': subtitleAlign === 'left' }"
                   :aria-label="$t('video.subtitleAlignLeft')"
                   :aria-pressed="subtitleAlign === 'left'"
-                  @click="setSubtitleAlignChoice('left')"
+                  @click="updateSubtitleAlign('left')"
                 >
                   <AlignLeft :size="16" />
                 </button>
@@ -474,7 +480,7 @@
                   :class="{ 'is-active': subtitleAlign === 'center' }"
                   :aria-label="$t('video.subtitleAlignCenter')"
                   :aria-pressed="subtitleAlign === 'center'"
-                  @click="setSubtitleAlignChoice('center')"
+                  @click="updateSubtitleAlign('center')"
                 >
                   <AlignCenter :size="16" />
                 </button>
@@ -484,7 +490,7 @@
                   :class="{ 'is-active': subtitleAlign === 'right' }"
                   :aria-label="$t('video.subtitleAlignRight')"
                   :aria-pressed="subtitleAlign === 'right'"
-                  @click="setSubtitleAlignChoice('right')"
+                  @click="updateSubtitleAlign('right')"
                 >
                   <AlignRight :size="16" />
                 </button>
@@ -559,6 +565,10 @@
           include: [subtitleBtnRef],
         }"
         class="vp__panel vp__panel--subs"
+        role="dialog"
+        :aria-label="$t('video.subtitles')"
+        :aria-modal="isPanelModal || undefined"
+        @focusout="onPanelFocusOut"
         @click.stop
       >
         <div class="vp__panel-head">
@@ -670,7 +680,6 @@ import {
 } from '@lucide/vue'
 import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
-import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
 import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
@@ -787,6 +796,8 @@ const playerUid = getCurrentInstance()?.uid ?? 0
 const settingsPanelId = `vp-settings-panel-${playerUid}`
 const subtitlePanelId = `vp-subtitle-panel-${playerUid}`
 const {
+  isPanelModal,
+  onPanelFocusOut,
   showSettings,
   showSubtitlePicker,
   toggleSettingsPanel,
@@ -797,6 +808,7 @@ const {
   subtitles: { id: subtitlePanelId, trigger: subtitleBtnRef },
   backdrop: panelBackdropRef,
   suspended: () => isSuspended.value,
+  fullscreen: () => isFullscreen.value,
 })
 
 let controlsTimeout: ReturnType<typeof setTimeout> | null = null
@@ -1150,22 +1162,6 @@ function handleSubtitleFontSizeInput(e: Event) {
 function handleSubtitleBgOpacityInput(e: Event) {
   const val = Number((e.target as HTMLInputElement).value)
   updateSubtitleBgOpacity(val / 100)
-}
-
-function setSubtitleColorChoice(color: string) {
-  updateSubtitleColor(color)
-}
-
-function setSubtitleBgColorChoice(color: string) {
-  updateSubtitleBgColor(color)
-}
-
-function setSubtitleShadowChoice(shadow: SubtitleShadowPreset) {
-  updateSubtitleShadow(shadow)
-}
-
-function setSubtitleAlignChoice(align: SubtitleAlign) {
-  updateSubtitleAlign(align)
 }
 
 function resetSubtitleStyles() {

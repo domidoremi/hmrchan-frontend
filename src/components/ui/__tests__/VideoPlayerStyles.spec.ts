@@ -94,6 +94,19 @@ describe('video control visibility styles', () => {
     expect(getComputedStyle(track).outline).not.toContain('solid')
   })
 
+  it('shows a keyboard focus ring on subtitle sliders', () => {
+    const { player, button } = createIdlePlayer()
+    const slider = document.createElement('input')
+    slider.type = 'range'
+    slider.className = 'vp__slider vp__slider--panel'
+    player.append(slider)
+
+    slider.focus()
+    expect(getComputedStyle(slider).outline).toContain('solid')
+    button.focus()
+    expect(getComputedStyle(slider).outline).not.toContain('solid')
+  })
+
   it('keeps the controls interactive during a progress drag', () => {
     const { controls, progress } = createIdlePlayer()
     progress.classList.add('is-active')
