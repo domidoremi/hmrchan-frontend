@@ -54,15 +54,12 @@ export function decodeDiscussionDraft(
     return {
       title: value.title.slice(0, 200),
       content: value.content,
-      tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
+      tagInput: typeof value.tagInput === 'string' ? value.tagInput : '',
       category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
         ? value.category
         : 'general',
       tags: Array.isArray(value.tags)
-        ? value.tags
-            .filter((tag: unknown) => typeof tag === 'string')
-            .slice(0, 5)
-            .map((tag: string) => tag.slice(0, 100))
+        ? value.tags.filter((tag: unknown) => typeof tag === 'string').slice(0, 5)
         : [],
       selectedPosts: Array.isArray(value.selectedPosts)
         ? value.selectedPosts
