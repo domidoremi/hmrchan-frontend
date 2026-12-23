@@ -126,7 +126,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -313,9 +313,17 @@ function createValidatedItems(files: File[]): UploadQueueItem[] {
   return accepted
 }
 
-function handleDragEnter() {
-  if (props.disabled) return
-  isDragActive.value = true
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) isDragActive.value = false
+  }
+)
+
+function handleDragEnter(event: DragEvent) {
+  const transfer = event.dataTransfer
+  isDragActive.value = !props.disabled && Boolean(transfer?.types.includes('Files'))
+  if (transfer && !isDragActive.value) transfer.dropEffect = 'none'
 }
 
 function handleDragLeave(event: DragEvent) {
