@@ -378,9 +378,11 @@ export async function idbDeleteExpired(
   store: StoreName,
   indexName: string,
   maxAge: number,
-  keyPrefix?: string
+  keyPrefix?: string,
+  boundary: 'inclusive' | 'exclusive' = 'inclusive'
 ): Promise<number> {
   const expireTime = Date.now() - maxAge
+  const exclusive = boundary === 'exclusive'
 
   return withStoreRecovery<number>(
     store,
@@ -395,20 +397,27 @@ export async function idbDeleteExpired(
         tx.onerror = () => reject(tx.error)
         tx.onabort = () => reject(tx.error)
 
+        const indexed = objectStore.indexNames.contains(indexName)
         function visit(cursor: IDBCursor, timestamp: unknown) {
           const key = cursor.primaryKey
           const matches =
             keyPrefix === undefined || (typeof key === 'string' && key.startsWith(keyPrefix))
-          if (matches && typeof timestamp === 'number' && timestamp <= expireTime) {
+          // Only primary-key order keeps all keys with this prefix together.
+          if (!indexed && !matches) return
+          if (
+            matches &&
+            typeof timestamp === 'number' &&
+            (exclusive ? timestamp < expireTime : timestamp <= expireTime)
+          ) {
             objectStore.delete(key)
             deleted++
           }
           cursor.continue()
         }
 
-        if (objectStore.indexNames.contains(indexName)) {
+        if (indexed) {
           const index = objectStore.index(indexName)
-          const request = index.openKeyCursor(IDBKeyRange.upperBound(expireTime))
+          const request = index.openKeyCursor(IDBKeyRange.upperBound(expireTime, exclusive))
           request.onsuccess = () => {
             const cursor = request.result
             if (cursor) visit(cursor, cursor.key)
@@ -417,8 +426,8 @@ export async function idbDeleteExpired(
           return
         }
 
-        // Fallback: full scan when index is missing
-        const request = objectStore.openCursor()
+        const range = keyPrefix === undefined ? undefined : IDBKeyRange.lowerBound(keyPrefix)
+        const request = objectStore.openCursor(range)
         request.onsuccess = () => {
           const cursor = request.result
           if (cursor) {

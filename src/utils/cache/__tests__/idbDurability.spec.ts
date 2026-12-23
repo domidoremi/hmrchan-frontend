@@ -289,12 +289,70 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     await expect(prune).resolves.toBe(0)
   })
 
+  it.each(['commit', 'abort'])(
+    'cleans just the current expired view markers in one transaction (%s)',
+    async (outcome) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const week = 7 * 24 * 60 * 60 * 1000
+      vi.spyOn(Date, 'now').mockReturnValue(week + 1)
+      vi.stubGlobal('IDBKeyRange', { lowerBound: (lower: string) => ({ lower }) })
+      const { requests } = installIndexedDB()
+      const { idbDeleteExpired } = await import('../idb')
+      const { db, tx, store } = makeDatabase()
+      const entries = new Map([
+        ['author:a', 0],
+        ['viewed:a:gone', 0],
+        ['viewed:a:new', 0],
+        ['viewed:b:edge', 1],
+        ['viewed:b:old', 0],
+        ['viewed:old', 0],
+        ['viewed;other', 0],
+      ])
+      const cursor = makeRequest<{
+        primaryKey: string
+        value: { viewedAt: number }
+        continue: () => void
+      }>()
+      const openCursor = vi.fn(() => cursor)
+      const remove = vi.fn()
+      Object.assign(store, { indexNames: { contains: () => false }, openCursor, delete: remove })
+      const cleanup = idbDeleteExpired(STORES.META, 'viewedAt', week, 'viewed:', 'exclusive')
+      const settled = vi.fn()
+      void cleanup.then(settled, settled)
+      // A different transaction refreshed one marker and cleared another before this one ran.
+      entries.set('viewed:a:new', Date.now())
+      entries.delete('viewed:a:gone')
+      const opening = requests[0]!
+      opening.result = db
+      opening.onsuccess?.()
+      await vi.waitFor(() => expect(openCursor).toHaveBeenCalledOnce())
+      expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.META, 'readwrite')
+      expect(openCursor).toHaveBeenCalledWith({ lower: 'viewed:' })
+      for (const [primaryKey, viewedAt] of entries) {
+        if (primaryKey < 'viewed:') continue
+        const advance = vi.fn()
+        cursor.result = { primaryKey, value: { viewedAt }, continue: advance }
+        cursor.onsuccess?.()
+        expect(advance).toHaveBeenCalledTimes(primaryKey.startsWith('viewed:') ? 1 : 0)
+      }
+      expect(remove.mock.calls).toEqual([['viewed:b:old'], ['viewed:old']])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(settled).not.toHaveBeenCalled()
+      if (outcome === 'commit') tx.oncomplete?.()
+      else tx.onabort?.()
+      await expect(cleanup).resolves.toBe(outcome === 'commit' ? 2 : 0)
+    }
+  )
+
   it.each([true, false])(
     'expires only the matching metadata at its own deadline (with index: %s)',
     async (hasIndex) => {
       const now = 2 * CACHE_TTL.PUBLIC_SNAPSHOT
       vi.spyOn(Date, 'now').mockReturnValue(now)
-      vi.stubGlobal('IDBKeyRange', { upperBound: (upper: number) => ({ upper }) })
+      vi.stubGlobal('IDBKeyRange', {
+        upperBound: (upper: number, open: boolean) => ({ upper, open }),
+        lowerBound: (lower: string) => ({ lower }),
+      })
       const { requests } = installIndexedDB()
       const { authorCache } = await import('../authorCache')
       const { cleanupPublicSnapshots } = await import('../publicSnapshotCache')
@@ -312,8 +370,12 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       ])
       db.transaction.mockImplementation(() => {
         const { tx, store } = makeDatabase()
-        function openCursor(range?: { upper: number }) {
-          const rows = [...entries].filter(([, at]) => !range || at <= range.upper)
+        function openCursor(range?: { upper: number; open: boolean } | { lower: string }) {
+          const rows = [...entries].filter(([key, at]) => {
+            if (!range) return true
+            if ('lower' in range) return key >= range.lower
+            return range.open ? at < range.upper : at <= range.upper
+          })
           const request = makeRequest<{
             primaryKey: string
             key: string | number
@@ -322,16 +384,20 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
           }>()
           function next() {
             const row = rows.shift()
+            let continued = false
             request.result = row
               ? {
                   primaryKey: row[0],
                   key: hasIndex ? row[1] : row[0],
                   value: { cached_at: row[1] },
-                  continue: next,
+                  continue: () => {
+                    continued = true
+                    queueMicrotask(next)
+                  },
                 }
               : undefined
             request.onsuccess?.()
-            if (!row) tx.oncomplete?.()
+            if (!continued) tx.oncomplete?.()
           }
           queueMicrotask(next)
           return request
