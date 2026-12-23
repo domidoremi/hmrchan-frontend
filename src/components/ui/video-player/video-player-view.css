@@ -314,6 +314,7 @@
 
 .vp__volume-track {
   width: 0;
+  height: 1.25rem;
   opacity: 0;
   overflow: hidden;
   display: flex;
@@ -323,9 +324,15 @@
     opacity 0.15s ease;
 }
 
-.vp__volume:hover .vp__volume-track {
+.vp__volume:hover .vp__volume-track,
+.vp__volume-track:has(:focus-visible) {
   width: 4.5rem;
   opacity: 1;
+}
+
+.vp__volume-track:has(:focus-visible) {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 
 /* --- Shared slider --- */
@@ -890,6 +897,7 @@
   /* Volume: always show slider on mobile (no hover) */
   .vp__volume-track {
     width: 3rem;
+    max-width: 3rem;
     opacity: 1;
   }
 
