@@ -318,6 +318,33 @@ describe('useSearchPageState', () => {
     }
   )
 
+  it('keeps a failed discovery retryable when returning to the same search', async () => {
+    routeState.query = {}
+    mocks.listPosts.mockRejectedValueOnce(new Error('discover failed'))
+    const { state, wrapper, isVisible } = mountKeepAliveSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.discoverError.value).toBe('common.error')
+
+      routeState.name = 'other'
+      isVisible.value = false
+      await flushAsync()
+      routeState.name = 'search'
+      isVisible.value = true
+      await flushAsync()
+
+      expect(mocks.listPosts).toHaveBeenCalledTimes(1)
+      expect(state.discoverError.value).toBe('common.error')
+      mocks.listPosts.mockResolvedValueOnce({ items: [{ id: 'recovered' }] })
+      await state.fetchDiscoverPosts()
+      expect(state.discoverError.value).toBeNull()
+      expect(state.discoverPosts.value).toEqual([{ id: 'recovered' }])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('retries an interrupted discovery request after activation', async () => {
     routeState.query = {}
     const interrupted = deferred<{ items: Array<{ id: string }> }>()

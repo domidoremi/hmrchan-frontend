@@ -722,13 +722,15 @@ export function useSearchPageState() {
   })
   onDeactivated(() => {
     isActive.value = false
-    discoverRequestInterrupted ||= isDiscoverLoading.value
+    if (isDiscoverLoading.value) {
+      discoverRequestInterrupted = true
+      cancelDiscoverRequest()
+    }
     postsSearchInterrupted ||= isLoading.value
     authorsSearchInterrupted ||= isLoadingAuthors.value
     resetHistoryState()
     historyRefreshPending = true
     cancelSearchRequests()
-    cancelDiscoverRequest()
   })
 
   onBeforeUnmount(() => {
