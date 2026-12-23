@@ -26,6 +26,14 @@
 
           <div class="comment-composer-shell__editor">
             <slot />
+            <p
+              v-if="validationError"
+              :id="validationError.id"
+              class="comment-composer-shell__error"
+              role="alert"
+            >
+              {{ validationError.message }}
+            </p>
           </div>
 
           <div v-if="$slots['attachments']" class="comment-composer-shell__attachments">
@@ -53,6 +61,7 @@ defineProps<{
   subtitle?: string
   charCount: number
   maxLength: number
+  validationError?: { id: string; message: string } | undefined
 }>()
 </script>
 
@@ -133,6 +142,13 @@ defineProps<{
 .comment-composer-shell__editor {
   min-block-size: 7.5rem;
   padding: 0.25rem 0.125rem;
+}
+
+.comment-composer-shell__error {
+  margin: var(--spacing-2) 0 0;
+  color: var(--color-error);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .comment-composer-shell__attachments {
