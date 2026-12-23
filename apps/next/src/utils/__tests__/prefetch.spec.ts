@@ -244,6 +244,43 @@ describe('prefetch utilities', () => {
       { routeName: 'post-detail' },
       { severity: 'warn' }
     )
+    const retry = vi.fn().mockResolvedValue({})
+    await prefetchRoute('post-detail', retry)
+    expect(retry).toHaveBeenCalledOnce()
+  })
+
+  it('shares one in-flight route import with a batch that waits for it', async () => {
+    const { prefetchRoute, prefetchRoutes } = await loadPrefetchModule()
+    const deferred = Promise.withResolvers<void>()
+    const load = vi.fn(() => deferred.promise)
+    const next = vi.fn().mockResolvedValue({})
+    const hover = prefetchRoute('search', load, { priority: 'high' })
+    const batch = prefetchRoutes([
+      { name: 'search', importFn: load },
+      { name: 'authors', importFn: next },
+    ])
+    await flushMicrotasks()
+    expect(load).toHaveBeenCalledOnce()
+    expect(mocks.runWhenIdle).toHaveBeenCalledOnce()
+    expect(next).not.toHaveBeenCalled()
+
+    deferred.resolve()
+    await Promise.all([hover, batch])
+    expect(next).toHaveBeenCalledOnce()
+  })
+
+  it('does not mark a late import from a disposed batch as prefetched', async () => {
+    const { prefetchRoute, disposePrefetch } = await loadPrefetchModule()
+    const deferred = Promise.withResolvers<void>()
+    const old = prefetchRoute('search', () => deferred.promise)
+    disposePrefetch()
+    await old
+    deferred.resolve()
+    await flushMicrotasks()
+
+    const replacement = vi.fn().mockResolvedValue({})
+    await prefetchRoute('search', replacement)
+    expect(replacement).toHaveBeenCalledOnce()
   })
 
   it('loads critical route modules without prefetching list data', async () => {
@@ -563,6 +600,17 @@ describe('prefetch utilities', () => {
     }
   })
 
+  it.each([
+    { effectiveType: '4g', saveData: true },
+    { effectiveType: '3g', saveData: false },
+  ])('does not count a network-gated detail as prefetched: %o', async (connection) => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    setConnection(connection)
+    await expect(prefetchPostDetail('skipped')).resolves.toBe(false)
+    expect(mocks.runWhenIdle).not.toHaveBeenCalled()
+    expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
+  })
+
   it('prefetches post detail using cache when available and comments when requested', async () => {
     const cachedPost = { id: 'post-cached' }
     mocks.getPublicPostDetail
@@ -579,11 +627,11 @@ describe('prefetch utilities', () => {
 
     const { prefetchPostDetail } = await loadPrefetchModule()
 
-    await prefetchPostDetail('post-cached')
+    await expect(prefetchPostDetail('post-cached')).resolves.toBe(true)
     expect(mocks.getPost).not.toHaveBeenCalled()
     expect(mocks.getPostComments).not.toHaveBeenCalled()
 
-    await prefetchPostDetail('post-fresh', { includeComments: true })
+    await expect(prefetchPostDetail('post-fresh', { includeComments: true })).resolves.toBe(true)
 
     expect(mocks.getPost).toHaveBeenCalledWith('post-fresh', { skipErrorToast: true })
     expect(mocks.setPostEntity).not.toHaveBeenCalled()
@@ -606,7 +654,7 @@ describe('prefetch utilities', () => {
     const pending = prefetchPostDetail('post-stale', { canStart: () => current })
     current = false
     runIdleTask()
-    await pending
+    await expect(pending).resolves.toBe(false)
 
     expect(mocks.getPublicPostDetail).not.toHaveBeenCalled()
     expect(mocks.getPost).not.toHaveBeenCalled()
@@ -641,7 +689,7 @@ describe('prefetch utilities', () => {
       await started.promise
       current = false
       response.resolve({ id: 'post-stale' })
-      await pending
+      await expect(pending).resolves.toBe(false)
       await flushMicrotasks()
 
       expect(mocks.setPostEntity).not.toHaveBeenCalled()
@@ -696,7 +744,7 @@ describe('prefetch utilities', () => {
       await started.promise
 
       disposePrefetch()
-      await pending
+      await expect(pending).resolves.toBe(false)
       response.resolve({ id: 'post-disposed-response' })
       await flushMicrotasks()
       await vi.runAllTimersAsync()
@@ -820,7 +868,9 @@ describe('prefetch utilities', () => {
     mocks.getPostComments.mockReturnValueOnce(comments.promise)
     const { prefetchPostDetail } = await loadPrefetchModule()
 
-    await prefetchPostDetail('post-detail-failed', { includeComments: true })
+    await expect(prefetchPostDetail('post-detail-failed', { includeComments: true })).resolves.toBe(
+      false
+    )
 
     const signal: AbortSignal | undefined = mocks.getPostComments.mock.calls[0]?.[2]?.signal
     expect.soft(signal).toBeInstanceOf(AbortSignal)

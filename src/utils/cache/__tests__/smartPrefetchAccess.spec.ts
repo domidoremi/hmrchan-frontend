@@ -38,7 +38,7 @@ vi.mock('../../prefetch', () => ({
 describe('access history updates', () => {
   beforeEach(() => {
     records.clear()
-    prefetchDetail.mockReset()
+    prefetchDetail.mockReset().mockResolvedValue(true)
     vi.useFakeTimers()
   })
 

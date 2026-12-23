@@ -55,6 +55,7 @@ export function disposePrefetch(): void {
     cancelTask()
   }
   pendingIdlePrefetchTasks.clear()
+  pendingRoutePrefetches.clear()
 
   prefetchScheduled = false
   prefetchLoadListenerAttached = false
@@ -65,6 +66,7 @@ const DEFAULT_TIMEOUT_MS = 2000 // 2 seconds for requestIdleCallback
 const PREFETCH_DELAY_MS = 1000 // Delay after page load before prefetching
 
 const prefetchedRoutes = new Set<string>()
+const pendingRoutePrefetches = new Map<string, Promise<void>>()
 
 function getNetworkQuality(): 'slow' | 'fast' {
   if (typeof navigator === 'undefined') return 'fast'
@@ -133,6 +135,8 @@ export async function prefetchRoute(
   if (prefetchedRoutes.has(routeName)) {
     return
   }
+  const pending = pendingRoutePrefetches.get(routeName)
+  if (pending) return pending
 
   if (isSavingData()) {
     return
@@ -144,12 +148,10 @@ export async function prefetchRoute(
 
   const { timeout = DEFAULT_TIMEOUT_MS } = options
 
-  try {
-    await scheduleIdlePrefetchTask(async () => {
-      await importFn()
-      prefetchedRoutes.add(routeName)
-    }, timeout)
-  } catch (error) {
+  const task = scheduleIdlePrefetchTask(async (signal) => {
+    await importFn()
+    if (!signal.aborted) prefetchedRoutes.add(routeName)
+  }, timeout).catch((error) => {
     console.warn(`Failed to prefetch route: ${routeName}`, error)
     reportClientError(
       'prefetch.route_failed',
@@ -159,6 +161,12 @@ export async function prefetchRoute(
       },
       { severity: 'warn' }
     )
+  })
+  pendingRoutePrefetches.set(routeName, task)
+  try {
+    await task
+  } finally {
+    if (pendingRoutePrefetches.get(routeName) === task) pendingRoutePrefetches.delete(routeName)
   }
 }
 
@@ -387,13 +395,14 @@ export async function prefetchPostDetail(
     includeComments,
     canStart = () => true,
   }: { includeComments?: boolean; canStart?: () => boolean } = {}
-): Promise<void> {
+): Promise<boolean> {
   const generation = prefetchGeneration
   const isCurrent = () => generation === prefetchGeneration && canStart()
   if (!postId || !isCurrent()) {
-    return
+    return false
   }
 
+  let completed = false
   await prefetchData(async (signal) => {
     if (!isCurrent()) return
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
@@ -417,6 +426,7 @@ export async function prefetchPostDetail(
     } else {
       await postPromise
     }
+    completed = true
   }).catch((error) => {
     reportClientError(
       'prefetch.post_detail_failed',
@@ -428,4 +438,5 @@ export async function prefetchPostDetail(
       { severity: 'warn' }
     )
   })
+  return completed && isCurrent()
 }
