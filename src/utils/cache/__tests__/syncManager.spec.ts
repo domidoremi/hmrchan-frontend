@@ -225,6 +225,64 @@ describe('syncManager', () => {
     expect(favoriteCreate).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects an empty claim from the previous session without cleaning up its queue', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    claimNext.mockReturnValueOnce(pending.promise)
+    const sync = syncOfflineActions('user-a')
+    expect(claimNext).toHaveBeenCalledOnce()
+    transitionAuthSessionScope('user-b')
+    pending.resolve(undefined)
+
+    await expect(sync).resolves.toEqual({
+      success: 0,
+      failed: 1,
+      errors: [{ id: 'session', error: 'Authentication session changed during sync' }],
+    })
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(releaseClaim).not.toHaveBeenCalled()
+  })
+
+  it('releases a claim returned to an expired session without sending it', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-a',
+      type: 'like',
+      ownerId: 'user-a',
+      resourceId: 'post',
+      leaseId: 'lease-a',
+    })
+    const sync = syncOfflineActions('user-a')
+    transitionAuthSessionScope('user-b')
+
+    await expect(sync).resolves.toMatchObject({
+      success: 0,
+      failed: 1,
+      errors: [{ id: 'session' }],
+    })
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('like-a', 'lease-a')
+    expect(likePost).not.toHaveBeenCalled()
+    expect(completeClaim).not.toHaveBeenCalled()
+    expect(failClaim).not.toHaveBeenCalled()
+  })
+
+  it('stops claiming actions if the session ends while a completed action is being removed', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-a',
+      type: 'like',
+      ownerId: 'user-a',
+      resourceId: 'post',
+      leaseId: 'lease-a',
+    })
+    completeClaim.mockImplementationOnce(async () => {
+      transitionAuthSessionScope(null)
+      return true
+    })
+
+    const result = await syncOfflineActions('user-a')
+
+    expect(claimNext).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ success: 1, failed: 1, errors: [{ id: 'session' }] })
+  })
+
   it('releases an in-flight claim without completing it after the authenticated principal changes', async () => {
     let resolveFavorite: (() => void) | undefined
     favoriteCreate.mockReturnValueOnce(
@@ -362,6 +420,30 @@ describe('syncManager', () => {
       },
     })
     expect(queueStats).toHaveBeenCalledWith('user-a')
+  })
+
+  it.each([
+    ['cleanup', cleanupFailed],
+    ['final queue check', queueStats],
+  ] as const)('does not acknowledge a replaced session during %s', async (_, step) => {
+    claimNext.mockResolvedValue(undefined)
+    step.mockImplementationOnce(async () => {
+      transitionAuthSessionScope('user-a')
+      return { total: 0, pending: 0, failed: 0 }
+    })
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+
+    await (handler as (event: MessageEvent) => Promise<void>)({
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(step).toHaveBeenCalledWith('user-a')
+    expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ok: false })
+    )
   })
 
   it('acknowledges an empty owner queue after synchronization', async () => {
