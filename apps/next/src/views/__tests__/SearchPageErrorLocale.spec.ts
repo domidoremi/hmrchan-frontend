@@ -212,9 +212,16 @@ describe('SearchPage error language', () => {
       expect(request).toHaveBeenCalledTimes(initialRequests)
 
       const retry = await switchErrorLanguages(wrapper, '.search-results')
-      request.mockResolvedValue({ ...emptyPage, items: [result] })
+      const pending = Promise.withResolvers<unknown>()
+      request.mockReturnValueOnce(pending.promise)
       await retry.trigger('click')
+      const region = wrapper.get('.search-results')
+      expect(document.activeElement).toBe(region.element)
+      expect(region.attributes('aria-busy')).toBe('true')
+      pending.resolve({ ...emptyPage, items: [result] })
       await flushPromises()
+      expect(document.activeElement).toBe(region.element)
+      expect(region.attributes('aria-busy')).toBe('false')
       expect(wrapper.find('.search-results .state-indicator--error').exists()).toBe(false)
       expect(wrapper.get(resultSelector).text()).toBe(resultText)
       expect(request).toHaveBeenCalledTimes(initialRequests + 1)
@@ -224,6 +231,30 @@ describe('SearchPage error language', () => {
       )
     }
   )
+
+  it('does not take back focus after the reader leaves a pending retry', async () => {
+    route.query = { q: 'editorial' }
+    route.fullPath = '/search?q=editorial'
+    const pending = Promise.withResolvers<never>()
+    mocks.searchPosts
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(pending.promise)
+    const wrapper = render()
+    await flushPromises()
+    const retry = wrapper.get<HTMLButtonElement>('.search-results .state-indicator--error button')
+    retry.element.focus()
+    await retry.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('.search-results').element)
+    const tab = wrapper.get<HTMLButtonElement>('.filter-tab')
+    tab.element.focus()
+    pending.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(tab.element)
+    await wrapper.get('.search-results .state-indicator--error button').trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(tab.element)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(3)
+  })
 
   it('updates the discovery failure without refetching or replacing retry focus', async () => {
     mocks.listPosts.mockRejectedValue(new Error('Discovery temporarily unavailable'))
@@ -246,6 +277,7 @@ describe('SearchPage error language', () => {
     await retry.trigger('click')
     await flushPromises()
     expect(wrapper.find('.discover-section .state-indicator--error').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.discover-section').element)
     expect(wrapper.get('.discover-section .test-post').text()).toBe('Recovered discovery')
     expect(requestCounts()).toEqual({
       posts: 0,
@@ -282,6 +314,7 @@ describe('SearchPage error language', () => {
     await retry.trigger('click')
     await flushPromises()
     expect(wrapper.find('.search-history-section .state-indicator--error').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.search-history-section').element)
     expect(wrapper.get('.search-history-item__query').text()).toBe('Recovered query')
     expect(requestCounts()).toEqual({
       posts: 0,
