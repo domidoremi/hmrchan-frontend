@@ -76,6 +76,7 @@
 <script setup lang="ts">
 import {
   ref,
+  shallowRef,
   computed,
   provide,
   watch,
@@ -114,7 +115,14 @@ const hasMore = computed(() => nextCursor.value !== null)
 const pageSize = 20
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<ApiError | 'comment.error.fetchFailed' | null>(null)
+const error = computed(() => {
+  const failure = requestError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const readStatusId = `comment-read-${useId()}`
 const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
 const emptyTitle = useTemplateRef<HTMLElement>('emptyTitle')
@@ -292,7 +300,7 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
       if (focusedButton) {
         pageAnchorId.value = items[0]?.id ?? comments.value[0]?.id ?? null
       }
-      error.value = null
+      requestError.value = null
     } else if (cursor && items.length === 0) {
       paginationFeedback.value = 'unchanged'
     } else {
@@ -304,8 +312,10 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     if (requestSignal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
 
     if (reset) {
-      error.value =
-        err instanceof ApiError && err.message ? err.message : t('comment.error.fetchFailed')
+      requestError.value =
+        err instanceof ApiError && (err.messageKey || err.message)
+          ? err
+          : 'comment.error.fetchFailed'
     } else {
       paginationFeedback.value = 'failed'
     }
@@ -435,7 +445,7 @@ provide(discussionCommentTreeContextKey, {
 watch(
   () => props.discussionId,
   () => {
-    error.value = null
+    requestError.value = null
     comments.value = []
     unconfirmedReplyIds.clear()
     deletedCommentIds.clear()

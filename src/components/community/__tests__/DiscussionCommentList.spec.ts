@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { inject, nextTick, ref } from 'vue'
+import { inject, nextTick, ref, type Plugin } from 'vue'
+import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import en from '@/i18n/locales/en.json'
+import ja from '@/i18n/locales/ja.json'
 import DiscussionCommentList from '../DiscussionCommentList.vue'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
@@ -10,10 +13,12 @@ const authState = ref(true)
 const state = vi.hoisted(() => {
   class MockApiError extends Error {
     status: number
+    messageKey: string | undefined
 
-    constructor(message: string, status = 500) {
+    constructor(message: string, status = 500, messageKey?: string) {
       super(message)
       this.status = status
+      this.messageKey = messageKey
     }
   }
 
@@ -25,12 +30,6 @@ const state = vi.hoisted(() => {
 
 vi.mock('pinia', () => ({
   storeToRefs: (store: Record<string, unknown>) => store,
-}))
-
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-  }),
 }))
 
 vi.mock('@/stores', () => ({
@@ -215,15 +214,19 @@ async function flushUi() {
   await flushPromises()
 }
 
-function mountDiscussionCommentList(discussionId: string) {
+function mountDiscussionCommentList(
+  discussionId: string,
+  i18n: Plugin = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: {} },
+    missingWarn: false,
+  })
+) {
   return mount(DiscussionCommentList, {
     attachTo: document.body,
     props: { discussionId },
-    global: {
-      mocks: {
-        $t: (key: string) => key,
-      },
-    },
+    global: { plugins: [i18n] },
   })
 }
 
@@ -291,6 +294,49 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
     expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
   })
+
+  it.each([
+    {
+      kind: 'client fallback',
+      error: new Error('offline'),
+      english: en.comment.error.fetchFailed,
+      japanese: ja.comment.error.fetchFailed,
+    },
+    {
+      kind: 'translated API error',
+      error: new state.ApiError(en.error.serviceUnavailable, 503, 'error.serviceUnavailable'),
+      english: en.error.serviceUnavailable,
+      japanese: ja.error.serviceUnavailable,
+    },
+    {
+      kind: 'literal API error',
+      error: new state.ApiError('error.serviceUnavailable', 503),
+      english: 'error.serviceUnavailable',
+      japanese: 'error.serviceUnavailable',
+    },
+  ])(
+    'keeps retry focused across locale changes for a $kind',
+    async ({ error, english, japanese }) => {
+      state.getCommentsMock.mockRejectedValueOnce(error)
+      const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, ja } })
+      const wrapper = mountDiscussionCommentList('discussion-2', i18n)
+      await flushUi()
+
+      const retry = wrapper.get<HTMLButtonElement>('.retry-btn')
+      const status = wrapper.get('[role="status"]')
+      expect(status.text()).toBe(english)
+      retry.element.focus()
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+
+      expect(status.text()).toBe(japanese)
+      expect(retry.text()).toBe(ja.common.retry)
+      expect(wrapper.get('.retry-btn').element).toBe(retry.element)
+      expect(document.activeElement).toBe(retry.element)
+      expect(retry.attributes('aria-describedby')).toBe(status.attributes('id'))
+      expect(state.getCommentsMock).toHaveBeenCalledTimes(1)
+    }
+  )
 
   it('keeps the retry button focused until the first recovered comment is ready', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
