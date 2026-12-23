@@ -206,9 +206,14 @@ describe('SearchBar', () => {
     }
   })
 
-  it.each(['loaded', 'pending'])(
-    'discards %s suggestions when the route replaces the query',
-    async (state) => {
+  it.each([
+    ['loaded', 50],
+    ['pending', 50],
+    ['loaded', 200],
+    ['pending', 200],
+  ] as const)(
+    'discards %s suggestions when the route replaces the query %i ms after blur',
+    async (state, delay) => {
       const request = Promise.withResolvers<unknown>()
       if (state === 'pending') getSuggestions.mockReturnValueOnce(request.promise)
       const wrapper = renderSearchBar()
@@ -219,7 +224,7 @@ describe('SearchBar', () => {
         await vi.advanceTimersByTimeAsync(300)
         expect(wrapper.find('.search-dropdown').exists()).toBe(true)
         await input.trigger('blur')
-        await vi.advanceTimersByTimeAsync(200)
+        await vi.advanceTimersByTimeAsync(delay)
 
         route.query = { q: 'new term' }
         await nextTick()
@@ -291,6 +296,7 @@ describe('SearchBar', () => {
       })
 
       await input.setValue('new query')
+      route.query = { q: 'first query' }
       navigation.resolve()
       await navigation.promise
       await nextTick()
