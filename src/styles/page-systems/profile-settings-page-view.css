@@ -375,10 +375,10 @@
 }
 
 .avatar-preview {
-  width: 6.25rem;
-  height: 6.25rem;
-  border-radius: var(--radius-full);
-  object-fit: cover;
+  --avatar-size: 6.25rem;
+  --ui-avatar-fallback-bg: var(--profile-muted-bg);
+  --ui-avatar-fallback-color: var(--color-text-secondary);
+
   border: 3px solid var(--profile-muted-border-strong);
   box-shadow: var(--profile-surface-shadow);
   transition: border-color var(--duration-fast) var(--ease-smooth);
@@ -386,14 +386,6 @@
 
 .avatar-wrapper:hover .avatar-preview {
   border-color: var(--color-primary);
-}
-
-.avatar-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--profile-muted-bg);
-  color: var(--color-text-secondary);
 }
 
 .avatar-badge {
@@ -830,8 +822,7 @@
 /* Small Mobile */
 @media (max-width: 480px) {
   .avatar-preview {
-    width: 5rem;
-    height: 5rem;
+    --avatar-size: 5rem;
   }
 
   .avatar-badge {

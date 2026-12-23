@@ -9,18 +9,19 @@ function getDefaultAvatar(): string {
   return DEFAULT_AVATAR
 }
 
-export function getUserAvatarUrl(avatarUrl: string | null | undefined): string {
+export function getUserAvatarPreviewUrl(avatarUrl: string | null | undefined): string | undefined {
   const normalized = resolveAvatarSrc(avatarUrl)
+  if (!normalized) return undefined
 
-  if (normalized) {
-    const fragmentIndex = normalized.indexOf('#')
-    const resource = fragmentIndex < 0 ? normalized : normalized.slice(0, fragmentIndex)
-    const fragment = fragmentIndex < 0 ? '' : normalized.slice(fragmentIndex)
-    const separator = resource.includes('?') ? '&' : '?'
-    return `${resource}${separator}v=${avatarVersion.value}${fragment}`
-  }
+  const fragmentIndex = normalized.indexOf('#')
+  const resource = fragmentIndex < 0 ? normalized : normalized.slice(0, fragmentIndex)
+  const fragment = fragmentIndex < 0 ? '' : normalized.slice(fragmentIndex)
+  const separator = resource.includes('?') ? '&' : '?'
+  return `${resource}${separator}v=${avatarVersion.value}${fragment}`
+}
 
-  return getDefaultAvatar()
+export function getUserAvatarUrl(avatarUrl: string | null | undefined): string {
+  return getUserAvatarPreviewUrl(avatarUrl) ?? getDefaultAvatar()
 }
 
 export function refreshAvatarCache(): void {
