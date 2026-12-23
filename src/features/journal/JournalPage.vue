@@ -375,6 +375,31 @@ const operations = useJournalAccount(runtime, 'page', () => {
   saveSession.value++
 })
 const { reminders } = eventDialogs
+watch(reminders, async (saved) => {
+  const list = root.value
+  if (!list || page.value !== 'schedule' || param('saved') !== '1') return
+  const action = list.querySelector<HTMLButtonElement>(
+    'button[data-remind]:focus, button[data-event]:focus'
+  )
+  if (!action) return
+  const id = action.dataset['remind'] ?? action.dataset['event']
+  if (!id || saved.has(id)) return
+
+  // The two calendars can group the same events differently. Follow the visible button order.
+  const filters = route.query
+  const selector = action.hasAttribute('data-remind') ? 'button[data-remind]' : 'button[data-event]'
+  const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>(selector))
+  const index = buttons.indexOf(action)
+  await nextTick()
+  const { activeElement, body } = list.ownerDocument
+  if (!list.isConnected || action.isConnected || activeElement !== body || filters !== route.query)
+    return
+  const target =
+    buttons.slice(index + 1).find((button) => button.isConnected) ??
+    buttons.slice(0, index).findLast((button) => button.isConnected) ??
+    list.querySelector<HTMLElement>('.empty-state h3')
+  target?.focus()
+})
 watch(
   () => auth.user?.id,
   () => {
@@ -397,12 +422,12 @@ function resetFilters() {
 }
 const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
 function guardResultRepeat(event: KeyboardEvent) {
-  // Pagination and favorite removal can move focus while Enter is still held.
+  // Pagination and removal can move focus while Enter is still held.
   const { target } = event
   if (!event.repeat || !(target instanceof HTMLButtonElement)) return
   if (
     target.matches(
-      '.load-more button, [data-community-row], [data-select-post], .editorial-grid [data-open]'
+      '.load-more button, [data-community-row], [data-select-post], .editorial-grid [data-open], [data-remind]'
     ) ||
     (page.value === 'favorites' && target.matches(`${favoriteButton}, .browse-state-action`))
   ) {
