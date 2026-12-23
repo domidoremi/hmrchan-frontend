@@ -154,3 +154,35 @@ it.each(['failure', 'success'])(
     )
   }
 )
+
+it.each(['retry', 'remove'])(
+  'keeps a failed attachment in the draft until the user chooses to %s it',
+  async (action) => {
+    const { wrapper, select, upload } = await mountComposer()
+    await select(image('a'))
+    upload.mockRejectedValueOnce(new Error('Upload failed'))
+    await select(image('b'))
+
+    const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+    const failed = wrapper.get('.sketch-uploader__item.is-error')
+    expect(submit.element.disabled).toBe(true)
+    expect(wrapper.get('.form-footer__note').text()).toBe('uploader.status.error')
+    await wrapper.get('form').trigger('submit')
+    expect(addComment).not.toHaveBeenCalled()
+    expect(wrapper.get('textarea').element.value).toBe('My comment')
+    expect(failed.text()).toContain('b.png')
+
+    await failed.get(`[aria-label="common.${action}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.sketch-uploader__item.is-error').exists()).toBe(false)
+    expect(wrapper.find('.form-footer__note').exists()).toBe(false)
+    expect(submit.element.disabled).toBe(false)
+    const imageIds = action === 'retry' ? ['remote-a.png', 'remote-b.png'] : ['remote-a.png']
+    await wrapper.get('form').trigger('submit')
+    expect(addComment).toHaveBeenCalledExactlyOnceWith(
+      'post',
+      { content: 'My comment', image_ids: imageIds },
+      { signal: expect.any(AbortSignal) }
+    )
+  }
+)

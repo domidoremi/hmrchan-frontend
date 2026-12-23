@@ -89,6 +89,9 @@
             <span v-if="isUploadingImages" class="form-footer__note">
               {{ t('uploader.status.uploading') }}
             </span>
+            <span v-else-if="hasFailedUploads" class="form-footer__note">
+              {{ t('uploader.status.error') }}
+            </span>
           </div>
 
           <div class="form-actions">
@@ -189,6 +192,9 @@ const successfulImageIds = computed(() =>
 const isUploadingImages = computed(() =>
   attachmentItems.value.some((item) => item.status === 'uploading')
 )
+const hasFailedUploads = computed(() =>
+  attachmentItems.value.some((item) => item.status === 'error')
+)
 const shouldBlockUpdate = computed(() => {
   return (
     isSubmitting.value ||
@@ -207,6 +213,7 @@ const canSubmit = computed(() => {
     isContentValid.value &&
     !isSubmitting.value &&
     !isUploadingImages.value &&
+    !hasFailedUploads.value &&
     !uploaderRef.value?.isRemoving
   )
 })
