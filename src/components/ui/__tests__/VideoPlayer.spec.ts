@@ -1767,5 +1767,38 @@ describe('VideoPlayer', () => {
         wrapper.unmount()
       }
     })
+
+    it('stops seeking when the window loses focus and allows a new drag', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      const progress = wrapper.get('.vp__progress')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      vi.spyOn(progress.element, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 100, 12)
+      )
+      const move = (clientX: number, buttons: number) =>
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX, buttons, cancelable: true }))
+      try {
+        await video.trigger('loadedmetadata')
+        await progress.trigger('mousedown', { clientX: 20, buttons: 1 })
+        expect(move(40, 1)).toBe(false)
+        expect(video.element.currentTime).toBe(40)
+
+        window.dispatchEvent(new FocusEvent('blur'))
+        await video.trigger('seeked')
+        expect(move(80, 0)).toBe(true)
+        expect(video.element.currentTime).toBe(40)
+        expect(progress.classes()).not.toContain('is-active')
+
+        await progress.trigger('mousedown', { clientX: 60, buttons: 1 })
+        expect(move(70, 1)).toBe(false)
+        expect(video.element.currentTime).toBe(70)
+        document.dispatchEvent(new MouseEvent('mouseup'))
+        expect(move(90, 0)).toBe(true)
+        expect(video.element.currentTime).toBe(70)
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 })

@@ -1083,6 +1083,7 @@ function startSeekDrag(event: MouseEvent | TouchEvent) {
     document.addEventListener('mousemove', updateSeek)
     document.addEventListener('mouseup', stopSeekDrag)
   }
+  window.addEventListener('blur', stopSeekDrag)
   isSeeking.value = true
   showControls.value = true
   updateSeek(event)
@@ -1095,7 +1096,7 @@ function updateSeek(event: MouseEvent | TouchEvent) {
   seekFromPoint(point.clientX)
 }
 
-function stopSeekDrag(event?: MouseEvent | TouchEvent) {
+function stopSeekDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
   if (event && 'changedTouches' in event && !findChangedTouch(event, seekTouchId)) return
   seekTouchId = null
   isSeeking.value = false
@@ -1104,6 +1105,7 @@ function stopSeekDrag(event?: MouseEvent | TouchEvent) {
   document.removeEventListener('touchmove', updateSeek)
   document.removeEventListener('touchend', stopSeekDrag)
   document.removeEventListener('touchcancel', stopSeekDrag)
+  window.removeEventListener('blur', stopSeekDrag)
 }
 
 // --- Controls ---
