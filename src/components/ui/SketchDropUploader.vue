@@ -1,5 +1,9 @@
 <template>
-  <section class="sketch-uploader surface-paper-sketch" :data-mode="mode">
+  <section
+    class="sketch-uploader surface-paper-sketch"
+    :data-mode="mode"
+    @keydown.enter="preventRepeatedEnter"
+  >
     <input
       ref="inputRef"
       type="file"
@@ -201,6 +205,11 @@ const isRemoving = computed(() => removingIds.value.size > 0)
 
 function openPicker() {
   inputRef.value?.click()
+}
+
+function preventRepeatedEnter(event: KeyboardEvent) {
+  // Queue changes can focus another action while Enter is still held.
+  if (event.repeat) event.preventDefault()
 }
 
 function createItem(file: File): UploadQueueItem {

@@ -147,6 +147,31 @@ it('moves focus to an adjacent file during removal and back to the picker when e
   expect(document.activeElement).toBe(app.wrapper.get('.sketch-uploader__dropzone').element)
 })
 
+it('requires a fresh Enter press after removal moves focus to another file or the picker', async () => {
+  const app = mountUploader()
+  await app.select(png('first'), png('second'))
+  const first = app.wrapper.get<HTMLButtonElement>('li:first-child button').element
+  const second = app.wrapper.get<HTMLButtonElement>('li:last-child button').element
+  const picker = app.wrapper.get('.sketch-uploader__dropzone').element
+  const keydown = (key: string, repeat: boolean) =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+    )
+
+  first.focus()
+  for (const [remove, target] of [
+    [first, second],
+    [second, picker],
+  ] as const) {
+    remove.click()
+    await nextTick()
+    expect(document.activeElement).toBe(target)
+    expect(keydown('Enter', true)).toBe(false)
+    expect(keydown('Tab', true)).toBe(true)
+    expect(keydown('Enter', false)).toBe(true)
+  }
+})
+
 it('does not reclaim focus after a failed remote deletion', async () => {
   const pending = Promise.withResolvers<void>()
   const app = mountUploader(vi.fn<Upload>().mockResolvedValue({ id: 'uploaded' }))
