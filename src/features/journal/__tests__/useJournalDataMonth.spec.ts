@@ -139,6 +139,28 @@ describe('journal default Taipei month', () => {
     }
   )
 
+  it.each(['focus', 'pageshow'])(
+    'catches a visible clock change on %s only once',
+    async (event) => {
+      vi.setSystemTime(new Date('2026-12-31T15:30:00Z'))
+      const data = start('schedule')
+      await flushPromises()
+      expect(data.month.value).toBe('2026-12')
+      vi.setSystemTime(new Date('2026-12-31T16:05:00Z'))
+      window.dispatchEvent(new Event(event))
+      await flushPromises()
+      expect(data.month.value).toBe('2027-01')
+      expect(data.events.value.map(({ id }) => id)).toEqual(['event-2027-01'])
+      window.dispatchEvent(new Event('focus'))
+      setVisibility('visible')
+      await flushPromises()
+      expect(mocks.schedules.mock.calls.map(([params]) => params.month)).toEqual([
+        '2026-12',
+        '2027-01',
+      ])
+    }
+  )
+
   it.each(['home', 'schedule'])(
     'refreshes the %s calendar as soon as a hidden month rollover becomes visible',
     async (page) => {
