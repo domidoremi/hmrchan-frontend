@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onWatcherCleanup, onBeforeUnmount, onDeactivated } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -144,6 +144,7 @@ function navigateToLinkedPost(
 const isFavorited = ref(false)
 const isFavoriteLoading = ref(false)
 const isFavoriteStatusLoading = ref(false)
+let shareController: AbortController | null = null
 let favoriteActionToken = 0
 let favoriteStatusController: AbortController | null = null
 let favoriteStatusToken = 0
@@ -208,6 +209,8 @@ async function fetchFavoriteStatus(signal?: AbortSignal) {
 watch(
   [() => props.postId, isAuthenticated, () => authStore.user?.id],
   () => {
+    shareController?.abort()
+    shareController = null
     favoriteActionToken += 1
     isFavoriteLoading.value = false
     isFavorited.value = false
@@ -284,15 +287,31 @@ onBeforeUnmount(() => {
 async function sharePost() {
   if (typeof window === 'undefined' || !props.postId) return
 
+  shareController?.abort()
+  const controller = new AbortController()
+  shareController = controller
   const href = router.resolve({ path: `/post/${props.postId}` }).href
   const url = new URL(href, window.location.origin).toString()
 
-  if (await copyToClipboard(url)) {
+  const copied = await copyToClipboard(url, controller.signal)
+  if (controller.signal.aborted) return
+  if (shareController === controller) shareController = null
+  if (copied) {
     toastStore.success(t('comment.shareSuccess'))
     return
   }
   toastStore.error(t('common.error'))
 }
+
+onDeactivated(() => {
+  shareController?.abort()
+  shareController = null
+})
+
+onBeforeUnmount(() => {
+  shareController?.abort()
+  shareController = null
+})
 </script>
 
 <style scoped>

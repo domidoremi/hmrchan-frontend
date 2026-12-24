@@ -4,11 +4,19 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PostActionStrip from '../PostActionStrip.vue'
+import { useToastStore } from '@/stores'
+
+const copyToClipboardMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/modernAPIs')>()),
+  copyToClipboard: copyToClipboardMock,
+}))
 
 const CURRENT_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
 const TARGET_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
 
 async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact' = 'compact') {
+  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -47,17 +55,36 @@ async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact'
         variant,
       },
       global: {
-        plugins: [createPinia(), router, i18n],
+        plugins: [pinia, router, i18n],
         stubs: {
           AnimatedIcon: { template: '<span class="animated-icon-stub" />' },
         },
       },
     }),
     router,
+    toastStore: useToastStore(pinia),
   }
 }
 
 describe('PostActionStrip', () => {
+  it('cancels a pending share when the post changes', async () => {
+    let resolveCopy: ((copied: boolean) => void) | undefined
+    copyToClipboardMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveCopy = resolve
+        })
+    )
+    const { wrapper, toastStore } = await mountStrip([])
+    await wrapper.find('button[aria-label="分享"]').trigger('click')
+    const signal = copyToClipboardMock.mock.calls[0]?.[1] as AbortSignal
+    await wrapper.setProps({ postId: TARGET_POST_ID })
+    expect(signal.aborted).toBe(true)
+    resolveCopy?.(false)
+    await vi.waitFor(() => expect(toastStore.toasts).toHaveLength(0))
+    wrapper.unmount()
+    copyToClipboardMock.mockReset()
+  })
   it('renders secure external actions and a sibling linked-post action in compact mode', async () => {
     const { wrapper, router } = await mountStrip([
       {
