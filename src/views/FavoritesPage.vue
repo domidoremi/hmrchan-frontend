@@ -636,6 +636,8 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  isPageActive.value = false
+  nextBootstrapRunId()
   pendingFavoriteRemovals.value.clear()
   window.removeEventListener('auth:logout', handleAuthLogout)
   clearFavoriteEditor()
