@@ -180,6 +180,7 @@
               type="button"
               class="vp__btn"
               :aria-label="$t('video.fullscreen')"
+              :aria-pressed="isFullscreen"
               @click="toggleFullscreen"
             >
               <Maximize v-if="!isFullscreen" :size="20" />
@@ -1163,7 +1164,7 @@ defineExpose({ dismissPanel })
 async function togglePiP() {
   if (!videoRef.value || !document.pictureInPictureEnabled) return
   try {
-    if (document.pictureInPictureElement) await document.exitPictureInPicture()
+    if (document.pictureInPictureElement === videoRef.value) await document.exitPictureInPicture()
     else await videoRef.value.requestPictureInPicture()
   } catch {
     /* ignore */
@@ -1173,13 +1174,8 @@ async function togglePiP() {
 async function toggleFullscreen() {
   if (!playerElement.value) return
   try {
-    if (!document.fullscreenElement) {
-      await playerElement.value.requestFullscreen()
-      isFullscreen.value = true
-    } else {
-      await document.exitFullscreen()
-      isFullscreen.value = false
-    }
+    if (!document.fullscreenElement) await playerElement.value.requestFullscreen()
+    else if (document.fullscreenElement === playerElement.value) await document.exitFullscreen()
   } catch {
     /* ignore */
   }
@@ -1274,12 +1270,13 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 const handleFullscreenChange = () => {
-  isFullscreen.value = !!document.fullscreenElement
+  isFullscreen.value = !!playerElement.value && document.fullscreenElement === playerElement.value
 }
 
 // --- Lifecycle ---
 
 function bindPlayerEvents() {
+  handleFullscreenChange()
   document.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
 }

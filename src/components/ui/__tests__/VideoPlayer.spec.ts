@@ -37,11 +37,13 @@ const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
 }
 
 function pendingPlayback() {
+  let resolve!: () => void
   let reject!: (error: DOMException) => void
-  const promise = new Promise<void>((_, fail) => {
+  const promise = new Promise<void>((complete, fail) => {
+    resolve = complete
     reject = fail
   })
-  return { promise, reject }
+  return { promise, resolve, reject }
 }
 
 function mockSubtitleObjectUrls() {
@@ -160,6 +162,99 @@ describe('VideoPlayer', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+  describe('Fullscreen ownership', () => {
+    async function setFullscreen(element: Element | null) {
+      Object.defineProperty(document, 'fullscreenElement', { value: element })
+      document.dispatchEvent(new Event('fullscreenchange'))
+      await nextTick()
+    }
+
+    const button = 'button[aria-label="Fullscreen"]'
+
+    it('marks only the current fullscreen player and lets it exit', async () => {
+      const first = createWrapper({ src: '/first.mp4' })
+      const second = createWrapper({ src: '/second.mp4' })
+      await setFullscreen(first.element)
+      expect(first.classes()).toContain('is-fullscreen')
+      expect(second.classes()).not.toContain('is-fullscreen')
+      expect(first.get(button).attributes('aria-pressed')).toBe('true')
+      expect(second.get(button).attributes('aria-pressed')).toBe('false')
+      await setFullscreen(second.element)
+      expect(first.classes()).not.toContain('is-fullscreen')
+      expect(second.classes()).toContain('is-fullscreen')
+      await second.get(button).trigger('click')
+      expect(document.exitFullscreen).toHaveBeenCalledTimes(1)
+      await setFullscreen(null)
+      expect(second.classes()).not.toContain('is-fullscreen')
+    })
+
+    it('never exits fullscreen on behalf of another element', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' })
+      await setFullscreen(document.body)
+      await wrapper.get(button).trigger('click')
+      expect(document.exitFullscreen).not.toHaveBeenCalled()
+      expect(Element.prototype.requestFullscreen).not.toHaveBeenCalled()
+    })
+
+    it('resyncs after leaving fullscreen while cached', async () => {
+      const visible = ref(true)
+      const wrapper = mount(
+        {
+          components: { KeepAlive, VideoPlayer },
+          setup: () => ({ visible }),
+          template: '<KeepAlive><VideoPlayer v-if="visible" src="/fixture.mp4" /></KeepAlive>',
+        },
+        { global: { plugins: [i18n], directives: { 'click-outside': vClickOutside } } }
+      )
+      const player = wrapper.get('.vp').element
+      await setFullscreen(player)
+      expect(player.classList.contains('is-fullscreen')).toBe(true)
+      visible.value = false
+      await nextTick()
+      await setFullscreen(null)
+      visible.value = true
+      await nextTick()
+      expect(wrapper.get('.vp').element).toBe(player)
+      expect(wrapper.get('.vp').classes()).not.toContain('is-fullscreen')
+    })
+
+    it('does not restore fullscreen when an earlier request resolves after exit', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' })
+      const pending = pendingPlayback()
+      vi.mocked(Element.prototype.requestFullscreen).mockReturnValueOnce(pending.promise)
+      await wrapper.get(button).trigger('click')
+      expect(Element.prototype.requestFullscreen).toHaveBeenCalledTimes(1)
+      await setFullscreen(wrapper.element)
+      await setFullscreen(null)
+      pending.resolve()
+      await flushPromises()
+      expect(wrapper.classes()).not.toContain('is-fullscreen')
+    })
+  })
+
+  it('requests picture in picture for this video and only exits its own session', async () => {
+    const wrapper = createWrapper({ src: '/fixture.mp4' })
+    const video = wrapper.get('video').element
+    const button = wrapper.get('button[aria-label="Picture in picture"]')
+    Object.defineProperty(document, 'pictureInPictureElement', {
+      configurable: true,
+      value: document.createElement('video'),
+    })
+    try {
+      await button.trigger('click')
+      expect(document.exitPictureInPicture).not.toHaveBeenCalled()
+      expect(vi.mocked(HTMLVideoElement.prototype.requestPictureInPicture).mock.contexts[0]).toBe(
+        video
+      )
+      Object.defineProperty(document, 'pictureInPictureElement', { value: video })
+      await button.trigger('click')
+      expect(document.exitPictureInPicture).toHaveBeenCalledTimes(1)
+      expect(HTMLVideoElement.prototype.requestPictureInPicture).toHaveBeenCalledTimes(1)
+    } finally {
+      Reflect.deleteProperty(document, 'pictureInPictureElement')
+    }
   })
 
   describe('Rendering', () => {
