@@ -466,6 +466,61 @@ describe('MediaLightbox', () => {
     expect(mediaMocks.lockBodyScroll).not.toHaveBeenCalled()
   })
 
+  it.each(['zoomIn', 'download'])(
+    'returns focus to the shell when switching to video removes %s',
+    async (action) => {
+      const wrapper = createWrapper({ mediaList: mixedMediaList })
+      const button = wrapper.get<HTMLButtonElement>(`[aria-label="common.${action}"]`)
+      button.element.focus()
+      expect(document.activeElement).toBe(button.element)
+
+      await button.trigger('keydown', { key: 'ArrowRight' })
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(wrapper.find('[data-testid="video-player"]').exists()).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('.lightbox-shell').element)
+    }
+  )
+
+  it('returns focus to the shell when the focused video is replaced', async () => {
+    const wrapper = createWrapper({ mediaList: mixedMediaList, initialIndex: 1 }, false)
+    const control = document.querySelector<HTMLButtonElement>(
+      '[data-testid="video-player-control"]'
+    )
+    control?.focus()
+    expect(document.activeElement).toBe(control)
+
+    await wrapper.setProps({ mediaList })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(document.querySelector('img.lightbox-media')).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('.lightbox-shell'))
+  })
+
+  it('keeps focus on the zoom button while navigating between images', async () => {
+    const wrapper = createWrapper()
+    const button = wrapper.get<HTMLButtonElement>('[aria-label="common.zoomIn"]')
+    button.element.focus()
+
+    await button.trigger('keydown', { key: 'ArrowRight' })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it('does not take outside focus when the current media changes', async () => {
+    const wrapper = createWrapper({ mediaList: mixedMediaList }, false)
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    outside.focus()
+
+    await wrapper.setProps({ initialIndex: 1 })
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(document.activeElement).toBe(outside)
+  })
+
   it('keeps horizontal arrow keys on the zoom slider from changing images', async () => {
     const wrapper = createWrapper()
     const slider = wrapper.get<HTMLInputElement>('input[type="range"]')

@@ -22,6 +22,7 @@
             </div>
             <div class="lightbox-header-actions">
               <button
+                v-return-focus-on-remove
                 v-if="allowDownload && currentMedia?.file_type === 'image'"
                 type="button"
                 class="icon-btn"
@@ -44,6 +45,7 @@
           <Transition :name="transitionName" mode="out-in">
             <div
               v-if="currentMedia"
+              v-return-focus-on-remove
               :key="currentMediaKey"
               class="lightbox-content"
               ref="contentRef"
@@ -104,6 +106,7 @@
 
           <button
             v-if="hasMultiple"
+            v-return-focus-on-remove
             type="button"
             class="lightbox-nav prev"
             :aria-label="$t('common.previous')"
@@ -113,6 +116,7 @@
           </button>
           <button
             v-if="hasMultiple"
+            v-return-focus-on-remove
             type="button"
             class="lightbox-nav next"
             :aria-label="$t('common.next')"
@@ -123,6 +127,7 @@
 
           <div
             v-if="showImageToolbar"
+            v-return-focus-on-remove
             class="lightbox-toolbar"
             :class="{ hidden: !controlsVisible }"
           >
@@ -335,13 +340,7 @@ watch(
             props.mediaList
           )
         : normalizeMediaIndex(initialIndex)
-    if (previousIds) {
-      const shell = containerRef.value
-      if (ids.length === 1 && isTopMost() && shell?.querySelector('.lightbox-nav:focus')) {
-        shell.focus({ preventScroll: true })
-      }
-      return
-    }
+    if (previousIds) return
     bindGlobalEvents()
     lockBodyScroll()
     ownsBodyScrollLock = true
@@ -349,6 +348,14 @@ watch(
   },
   { immediate: true }
 )
+
+const vReturnFocusOnRemove = {
+  beforeUnmount(element: HTMLElement) {
+    if (props.isOpen && isTopMost() && element.contains(document.activeElement)) {
+      containerRef.value?.focus({ preventScroll: true })
+    }
+  },
+}
 
 watchPostEffect(() => {
   if (!props.isOpen || !shouldFocusShell.value) return
