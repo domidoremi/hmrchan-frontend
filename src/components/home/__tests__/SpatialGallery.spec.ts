@@ -162,6 +162,39 @@ describe('spatial gallery', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
     wrapper.unmount()
   })
+  it('ignores another pointer ending while a touch drag is active', async () => {
+    const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
+    const stage = wrapper.find('.spatial-gallery__stage')
+    const element = stage.element as HTMLElement
+    element.setPointerCapture = vi.fn()
+    element.hasPointerCapture = vi.fn(() => false)
+    const dispatch = (target: Element, type: string, properties: Record<string, unknown>) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      for (const [key, value] of Object.entries(properties))
+        Object.defineProperty(event, key, { value })
+      target.dispatchEvent(event)
+    }
+
+    dispatch(wrapper.find('.is-current').element, 'pointerdown', {
+      isPrimary: true,
+      button: 0,
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 200,
+      clientY: 100,
+    })
+    dispatch(element, 'pointermove', { pointerId: 11, clientX: 100, clientY: 100 })
+    dispatch(element, 'pointerup', { pointerId: 12 })
+    dispatch(element, 'lostpointercapture', { pointerId: 12 })
+    await nextTick()
+    expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 0')
+
+    dispatch(element, 'pointerup', { pointerId: 11 })
+    await nextTick()
+    expect(wrapper.find('.is-current').attributes('aria-label')).toBe('Photo 1')
+    wrapper.unmount()
+  })
+
   it('does not suppress the next click after a pointer drag is cancelled', async () => {
     const wrapper = mount(SpatialGallery, { props: { items, animated: true } })
     const stage = wrapper.find('.spatial-gallery__stage')

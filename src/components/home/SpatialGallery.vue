@@ -204,7 +204,8 @@ function moveDrag(event: PointerEvent) {
   }
   drag.value = Math.max(-180, Math.min(180, dx))
 }
-function finishDrag() {
+function finishDrag(event: PointerEvent) {
+  if (gesture?.id !== event.pointerId) return
   if (gesture?.horizontal && Math.abs(drag.value) > 45) step(drag.value < 0 ? 1 : -1)
   cancelDrag()
 }
@@ -221,7 +222,7 @@ function handlePointerCancel(event: PointerEvent) {
 }
 function handleLostCapture(event: PointerEvent) {
   // Touch first captures the card, then transfers capture to the gallery stage.
-  if (event.target === stage.value) cancelDrag()
+  if (event.target === stage.value && gesture?.id === event.pointerId) cancelDrag()
 }
 function guardClick(event: MouseEvent) {
   if (!suppressClick) return
