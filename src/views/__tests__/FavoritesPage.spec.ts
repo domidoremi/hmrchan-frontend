@@ -318,6 +318,22 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
   })
 
+  it('does not continue bootstrap after a direct unmount', async () => {
+    const wrapper = mount(FavoritesPage, {
+      global: globalConfig,
+    })
+
+    await Promise.resolve()
+    wrapper.unmount()
+
+    testState.resolveFreshAuthz()
+    await flushPromises()
+
+    expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+  })
+
   it('applies a folder selected while metadata is still bootstrapping', async () => {
     const tags = Promise.withResolvers<{ tag: string; count: number }[]>()
     const selected = {
