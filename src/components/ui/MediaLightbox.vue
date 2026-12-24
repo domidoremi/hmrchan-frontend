@@ -13,8 +13,8 @@
           ref="containerRef"
           class="lightbox-shell"
           tabindex="-1"
-          @mousemove="handleMouseMove"
-          @touchstart="handleTouchStart"
+          @mousemove="showControlsTemporarily"
+          @touchstart="showControlsTemporarily"
         >
           <header class="lightbox-header">
             <div v-if="hasMultiple" class="lightbox-title">
@@ -650,6 +650,7 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 function showControlsTemporarily() {
+  if (!props.isOpen) return
   controlsVisible.value = true
   clearControlsTimer()
   controlsTimer = setTimeout(() => {
@@ -662,16 +663,6 @@ function clearControlsTimer() {
     clearTimeout(controlsTimer)
     controlsTimer = null
   }
-}
-
-function handleMouseMove() {
-  if (!props.isOpen) return
-  showControlsTemporarily()
-}
-
-function handleTouchStart() {
-  if (!props.isOpen) return
-  showControlsTemporarily()
 }
 
 function bindGlobalEvents() {
