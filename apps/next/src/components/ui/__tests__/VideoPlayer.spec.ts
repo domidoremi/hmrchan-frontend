@@ -1461,11 +1461,65 @@ describe('VideoPlayer', () => {
   })
 
   describe('User Interactions', () => {
-    function press(key: string, shiftKey = false) {
-      const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })
+    function press(key: string, shiftKey = false, repeat = false) {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        shiftKey,
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
       document.activeElement?.dispatchEvent(event)
       return event.defaultPrevented
     }
+
+    it.each([' ', 'k'])('toggles playback only once while holding "%s"', (key) => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      wrapper.get<HTMLElement>('.vp').element.focus()
+      expect(press(key)).toBe(true)
+      expect(press(key, false, true)).toBe(true)
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+      expect(press(key)).toBe(true)
+      expect(mockPlay).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not undo mute while holding m', () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      wrapper.get<HTMLElement>('.vp').element.focus()
+      const video = wrapper.get('video').element
+      const initial = video.muted
+      expect(press('m')).toBe(true)
+      expect(press('m', false, true)).toBe(true)
+      expect(video.muted).toBe(!initial)
+      expect(press('m')).toBe(true)
+      expect(video.muted).toBe(initial)
+    })
+
+    it('does not exit fullscreen while holding f', () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      wrapper.get<HTMLElement>('.vp').element.focus()
+      expect(press('f')).toBe(true)
+      expect(Element.prototype.requestFullscreen).toHaveBeenCalledTimes(1)
+      Object.defineProperty(document, 'fullscreenElement', { value: wrapper.element })
+      expect(press('f', false, true)).toBe(true)
+      expect(document.exitFullscreen).not.toHaveBeenCalled()
+      expect(press('f')).toBe(true)
+      expect(document.exitFullscreen).toHaveBeenCalledTimes(1)
+    })
+
+    it('still seeks while holding arrows and leaves repeated button space to the browser', async () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 100 })
+      await video.trigger('loadedmetadata')
+      wrapper.get<HTMLElement>('.vp').element.focus()
+      expect(press('ArrowRight')).toBe(true)
+      expect(press('ArrowRight', false, true)).toBe(true)
+      expect(video.element.currentTime).toBe(10)
+      wrapper.get<HTMLButtonElement>('button[aria-label="Settings"]').element.focus()
+      expect(press(' ', false, true)).toBe(false)
+      expect(mockPlay).not.toHaveBeenCalled()
+    })
 
     it('uses the advertised seek shortcuts on the focused player and preserves native navigation', async () => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
