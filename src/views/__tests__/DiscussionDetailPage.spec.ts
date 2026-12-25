@@ -99,14 +99,6 @@ vi.mock('@/utils/date', () => ({
   formatRelativeTime: vi.fn(() => 'just now'),
 }))
 
-vi.mock('@/components/ui/Button.vue', () => ({
-  default: {
-    emits: ['click'],
-    template:
-      '<button type="button" class="button-stub" @click="$emit(\'click\')"><slot /></button>',
-  },
-}))
-
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
     props: ['description', 'variant'],
@@ -133,14 +125,6 @@ vi.mock('@/components/community/DiscussionCommentList.vue', () => ({
 }))
 vi.mock('@/components/community/ReferencedPostPreview.vue', () => ({
   default: { template: '<div class="referenced-post-preview-stub" />' },
-}))
-vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: {
-    props: ['isOpen', 'loading'],
-    emits: ['confirm', 'update:isOpen'],
-    template:
-      '<div v-if="isOpen" class="confirm-dialog-stub"><button type="button" class="confirm-delete" :disabled="loading" @click="$emit(\'confirm\')">Confirm</button></div>',
-  },
 }))
 
 const DiscussionCommentListHarness = defineComponent({
@@ -720,6 +704,8 @@ describe('DiscussionDetailPage', () => {
     expect(errorHandler).not.toHaveBeenCalled()
   })
 
+  const confirmDelete = '[role="alertdialog"] button:last-child'
+
   async function renderDeletableDiscussion() {
     state.fetchDiscussion.mockImplementation(async (id: string) => {
       state.discussionStore.currentDiscussion = {
@@ -734,7 +720,9 @@ describe('DiscussionDetailPage', () => {
         author: { id: 'viewer-1', username: 'viewer' },
       }
     })
-    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    const wrapper = mount(DiscussionDetailPage, {
+      global: { mocks: { $t: translate }, stubs: { teleport: true } },
+    })
     await flushPromises()
     await wrapper.get('.action-danger').trigger('click')
     return wrapper
@@ -745,8 +733,14 @@ describe('DiscussionDetailPage', () => {
     vi.mocked(discussionService.delete).mockReturnValueOnce(pending.promise)
     const wrapper = await renderDeletableDiscussion()
     try {
-      await wrapper.get('.confirm-delete').trigger('click')
-      await wrapper.get('.confirm-delete').trigger('click')
+      const confirm = wrapper.get(confirmDelete)
+      await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+      const action = wrapper.get('.action-danger')
+      await action.trigger('click')
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+      expect(action.attributes('aria-busy')).toBe('true')
+      expect(action.attributes('aria-disabled')).toBe('true')
       expect(discussionService.delete).toHaveBeenCalledExactlyOnceWith('discussion-1', {
         signal: expect.any(AbortSignal),
         skipErrorToast: true,
@@ -772,12 +766,12 @@ describe('DiscussionDetailPage', () => {
       })
       const wrapper = await renderDeletableDiscussion()
       try {
-        await wrapper.get('.confirm-delete').trigger('click')
+        await wrapper.get(confirmDelete).trigger('click')
         if (change === 'route') state.route.params.id = 'discussion-2'
         else state.authStore.user.id = 'viewer-2'
         await flushPromises()
         expect(requestSignal?.aborted).toBe(true)
-        expect(wrapper.find('.confirm-delete').exists()).toBe(false)
+        expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
 
         pending.resolve()
         await flushPromises()
@@ -799,7 +793,7 @@ describe('DiscussionDetailPage', () => {
     })
     const wrapper = await renderDeletableDiscussion()
     try {
-      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get(confirmDelete).trigger('click')
       wrapper.unmount()
       expect(requestSignal?.aborted).toBe(true)
       pending.resolve()
@@ -820,14 +814,14 @@ describe('DiscussionDetailPage', () => {
       .mockReturnValueOnce(currentRequest.promise)
     const wrapper = await renderDeletableDiscussion()
     try {
-      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get(confirmDelete).trigger('click')
       state.route.params.id = 'discussion-2'
       await flushPromises()
       await wrapper.get('.action-danger').trigger('click')
-      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get(confirmDelete).trigger('click')
       oldRequest.resolve()
       await flushPromises()
-      expect(wrapper.get<HTMLButtonElement>('.confirm-delete').element.disabled).toBe(true)
+      expect(wrapper.get('.action-danger').attributes('aria-disabled')).toBe('true')
       expect(state.replaceSpy).not.toHaveBeenCalled()
       currentRequest.resolve()
       await flushPromises()
@@ -843,7 +837,7 @@ describe('DiscussionDetailPage', () => {
     vi.mocked(discussionService.delete).mockReturnValueOnce(pending.promise)
     const wrapper = await renderDeletableDiscussion()
     try {
-      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get(confirmDelete).trigger('click')
       state.route.params.id = 'discussion-2'
       await flushPromises()
       pending.reject(new Error('Request failed'))
@@ -859,10 +853,14 @@ describe('DiscussionDetailPage', () => {
     vi.mocked(discussionService.delete).mockRejectedValueOnce(new Error('Request failed'))
     const wrapper = await renderDeletableDiscussion()
     try {
-      await wrapper.get('.confirm-delete').trigger('click')
+      await wrapper.get(confirmDelete).trigger('click')
       await flushPromises()
       expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
-      expect(wrapper.get<HTMLButtonElement>('.confirm-delete').element.disabled).toBe(false)
+      const action = wrapper.get('.action-danger')
+      expect(action.attributes('aria-busy')).toBeUndefined()
+      expect(action.attributes('aria-disabled')).toBeUndefined()
+      await action.trigger('click')
+      expect(wrapper.get<HTMLButtonElement>(confirmDelete).element.disabled).toBe(false)
       expect(state.replaceSpy).not.toHaveBeenCalled()
     } finally {
       wrapper.unmount()

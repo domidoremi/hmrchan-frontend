@@ -69,9 +69,12 @@
                 variant="ghost"
                 size="sm"
                 class="action-danger"
-                @click="showDeleteDialog = true"
+                :aria-busy="isDeleting || undefined"
+                :aria-disabled="isDeleting || undefined"
+                @click="openDeleteDialog"
               >
-                <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
+                <span v-if="isDeleting" class="spinner spinner-sm" aria-hidden="true" />
+                <AnimatedIcon v-else name="loading" :fallback-icon="Trash2" size="sm" />
                 {{ $t('community.deleteDiscussion') }}
               </Button>
             </div>
@@ -221,6 +224,11 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value) {
       isLoading.value = false
     }
   }
+}
+
+function openDeleteDialog() {
+  // Keep the trigger focusable when the confirmation dialog returns focus.
+  if (!isDeleting.value) showDeleteDialog.value = true
 }
 
 async function handleDeleteDiscussion() {
@@ -422,7 +430,11 @@ watch(
   color: var(--color-error);
 }
 
-.action-danger:hover {
+.action-danger[aria-disabled='true'] {
+  cursor: wait;
+}
+
+.action-danger:not([aria-disabled]):hover {
   background: var(--color-error-alpha);
 }
 
