@@ -924,6 +924,31 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     }
   )
 
+  it('keeps the selected date across Taipei midnight at the end of the default month', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-31T15:59:59Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    reflectQueryChanges()
+    mocks.route.query = { calendar: 'month' }
+    const event = scheduleEvent('2027-01-31')
+    const list = vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2027-01',
+      items: [event],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    const preferences = { ...mocks.route.query }
+    await wrapper.get('[data-day="31"]').trigger('click')
+    expect(mocks.route.query).toEqual({ ...preferences, month: '2027-01', day: '31' })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(wrapper.get('[data-day="31"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-event]').attributes('data-event')).toBe(event.id)
+    expect(list.mock.calls.map(([params]) => params?.month)).toEqual(['2027-01'])
+  })
+
   it('drops the selected day when switching months and preserves schedule preferences', async () => {
     const preferences = {
       saved: '1',
