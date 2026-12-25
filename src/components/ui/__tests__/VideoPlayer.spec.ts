@@ -890,6 +890,57 @@ describe('VideoPlayer', () => {
       }
     })
 
+    async function mountWithSubtitleTrack() {
+      const subtitle = { language: 'en', url: 'https://example.com/en.vtt' }
+      const wrapper = createWrapper({ src: '/video.mp4', subtitles: [subtitle] })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element)
+      const current = tracks.getTrack(subtitle.url)
+      tracks.markMetadataReady()
+      await video.trigger('loadedmetadata')
+      return { wrapper, video, tracks, current, subtitle }
+    }
+
+    it('keeps a paused cue visible when the subtitle list refreshes', async () => {
+      const { wrapper, tracks, current, subtitle } = await mountWithSubtitleTrack()
+      current.setCues([{ text: 'Paused cue' }])
+      current.emitCueChange()
+      await nextTick()
+      expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Paused cue')
+
+      await wrapper.setProps({ subtitles: [{ ...subtitle, label: 'English' }] })
+      expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Paused cue')
+      expect(current.removeEventListener).not.toHaveBeenCalled()
+
+      const replacement = { ...subtitle, url: 'https://example.com/replacement.vtt' }
+      tracks.getTrack(replacement.url).setCues([{ text: 'Replacement cue' }])
+      await wrapper.setProps({ subtitles: [replacement] })
+      await nextTick()
+      expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Replacement cue')
+      expect(current.removeEventListener).toHaveBeenCalledOnce()
+
+      await wrapper.setProps({ subtitles: [] })
+      expect(wrapper.find('.vp__subtitle-overlay').exists()).toBe(false)
+    })
+
+    it('ignores cue changes and track refreshes after a media error until retry', async () => {
+      const { wrapper, video, current, subtitle } = await mountWithSubtitleTrack()
+      await video.trigger('error')
+      current.setCues([{ text: 'Stale cue' }])
+      current.emitCueChange()
+      await nextTick()
+      expect(wrapper.find('.vp__subtitle-overlay').exists()).toBe(false)
+      await wrapper.setProps({ subtitles: [{ ...subtitle, label: 'English' }] })
+      await nextTick()
+      expect(wrapper.find('.vp__subtitle-overlay').exists()).toBe(false)
+
+      await wrapper.get('.vp__retry').trigger('click')
+      current.setCues([{ text: 'Retry cue' }])
+      await video.trigger('loadedmetadata')
+      await video.trigger('playing')
+      expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Retry cue')
+    })
+
     it('rebinds the active text track when fallback finishes after video metadata', async () => {
       const urls = mockSubtitleObjectUrls()
       let resolveRequest!: (response: Response) => void

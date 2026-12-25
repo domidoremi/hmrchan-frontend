@@ -866,29 +866,33 @@ function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
 }
 
 function applySubtitleMode() {
-  const textTracks = videoRef.value?.textTracks
-  if (!textTracks) return
+  if (recovery.value === 'failed') return
+  const textTracks = videoRef.value?.textTracks ?? []
   const target = selectedSubtitleLanguage.value
-
-  // Detach previous cuechange listener
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
-  activeCueHtml.value = ''
+  let selected: TextTrack | null = null
 
   for (let i = 0; i < textTracks.length; i += 1) {
     const track = textTracks[i]
     if (!track) continue
-    if (target && track.language === target) {
+    if (!selected && target && track.language === target) {
       // 'hidden' loads cues without native rendering — we render our own overlay
       track.mode = 'hidden'
-      activeCueTrack = track
-      track.addEventListener('cuechange', onCueChange)
+      selected = track
     } else {
       track.mode = 'disabled'
     }
   }
+  bindCueTrack(selected)
+}
+
+function bindCueTrack(track: TextTrack | null) {
+  if (activeCueTrack !== track) {
+    activeCueTrack?.removeEventListener('cuechange', onCueChange)
+    activeCueTrack = track
+    activeCueTrack?.addEventListener('cuechange', onCueChange)
+  }
+  // A paused track may already have active cues without another cuechange.
+  onCueChange()
 }
 
 function onCueChange() {
@@ -921,7 +925,7 @@ const subtitlePreviewStyle = computed(() =>
 function resetPlaybackView() {
   resetGestures()
   showControls.value = true
-  activeCueHtml.value = ''
+  bindCueTrack(null)
   closeAllPanels()
   stopControlsTimer()
   stopSeekDrag()
@@ -1341,12 +1345,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
+  bindCueTrack(null)
   unbindPlayerEvents()
-  stopControlsTimer()
   if (hintTimeout) {
     clearTimeout(hintTimeout)
     hintTimeout = null
