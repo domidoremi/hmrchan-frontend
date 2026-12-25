@@ -319,6 +319,50 @@ describe('FavoritesPage', () => {
     })
   })
 
+  it('keeps the editor form when details belong to a different post', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, folder_name: 'list folder', notes: 'list note' },
+    ]
+    const detail = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.get).mockReturnValueOnce(detail.promise)
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    const folder = wrapper.get<HTMLInputElement>('#favorite-folder')
+    const notes = wrapper.get<HTMLTextAreaElement>('#favorite-notes')
+    await notes.setValue('my draft')
+
+    detail.resolve({
+      ...editorFavorite,
+      post_id: assertUuidV7String('01900000-0000-7000-8000-000000000003'),
+      folder_name: 'unrelated folder',
+      notes: 'unrelated note',
+    })
+    await flushPromises()
+
+    expect(folder.element.value).toBe('list folder')
+    expect(notes.element.value).toBe('my draft')
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    expect(saveButton?.element.disabled).toBe(false)
+    expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('favorites.loadDetailFailed')
+  })
+
+  it('accepts details when the post UUID differs only by case', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, post_id: assertUuidV7String('01900000-0000-7000-8000-00000000000a') },
+    ]
+    vi.mocked(favoriteService.get).mockResolvedValueOnce({
+      ...editorFavorite,
+      post_id: assertUuidV7String('01900000-0000-7000-8000-00000000000A'),
+      notes: 'loaded note',
+    })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe('loaded note')
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
   it('ignores stale favorite detail responses after switching the editor target', async () => {
     testState.favoritesStore.items = createFavorites(2)
     let resolveFirst: ((value: unknown) => void) | undefined

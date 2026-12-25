@@ -791,6 +791,40 @@ describe('favorites store', () => {
     }
   )
 
+  it('rejects an edit for a different post without changing the saved favorite', async () => {
+    const original = favoriteFixture(10, 1)
+    const wrongPost = favoriteFixture(10, 2, { notes: 'Wrong post' })
+    const store = await seedFavorites([original])
+    favoriteServiceMocks.update.mockResolvedValueOnce(wrongPost)
+
+    expect(await store.updateFavorite(original.id, { notes: 'Saved' })).toEqual({
+      success: false,
+      error: 'favorite.error.updateFailed',
+    })
+    expect(store.items).toEqual([original])
+  })
+
+  it('accepts equivalent post IDs in edits without changing the saved post ID', async () => {
+    const postId = assertUuidV7String('01900000-0000-7000-8000-000000000abc')
+    const original = favoriteFixture(10, 1, {
+      post_id: postId,
+      post: { id: postId, title: 'Post' },
+    })
+    const store = await seedFavorites([original])
+    const response = {
+      ...original,
+      post_id: assertUuidV7String(postId.toUpperCase()),
+      notes: 'Saved',
+    }
+    favoriteServiceMocks.update.mockResolvedValueOnce(response)
+
+    expect(await store.updateFavorite(original.id, { notes: 'Saved' })).toEqual({
+      success: true,
+      data: response,
+    })
+    expect(store.items).toEqual([{ ...original, notes: 'Saved' }])
+  })
+
   it('preserves cached tags and preview when an edit omits them but clears explicit nulls', async () => {
     const original = favoriteFixture(10, 1)
     const store = await seedFavorites([original])

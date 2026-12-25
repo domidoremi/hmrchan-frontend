@@ -224,6 +224,7 @@ import { useI18n } from 'vue-i18n'
 import { Heart, PencilLine, X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
 import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
+import { matchesPublicId } from '@/types/publicId'
 import { formatDate } from '@/utils/date'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -521,6 +522,9 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
       editingFavorite.value?.id !== favorite.id
     ) {
       return
+    }
+    if (!matchesPublicId(detail.post_id, favorite.post_id)) {
+      throw new Error('Favorite detail post ID mismatch')
     }
     editingFavorite.value = {
       ...favorite,
