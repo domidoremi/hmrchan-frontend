@@ -1,8 +1,13 @@
 import { computed, ref } from 'vue'
+import { publicIdKey } from '@/types/publicId'
 
 interface ProfilePage {
   has_more: boolean
   next_cursor?: string | null
+}
+
+function rowKey(row: { id: string | number }) {
+  return publicIdKey(String(row.id))
 }
 
 export function useProfilePagination() {
@@ -31,9 +36,9 @@ export function useProfilePagination() {
     }
 
     const rows = reset ? [] : [...current]
-    const ids = new Set(rows.map((row) => String(row.id)))
+    const ids = new Set(rows.map(rowKey))
     for (const item of incoming) {
-      const id = String(item.id)
+      const id = rowKey(item)
       if (ids.has(id)) continue
       ids.add(id)
       rows.push(item)

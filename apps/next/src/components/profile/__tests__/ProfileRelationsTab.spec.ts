@@ -183,6 +183,8 @@ function publishedState(wrapper: ReturnType<typeof mountRelationsTab>) {
 }
 
 describe('ProfileRelationsTab', () => {
+  const userId = '019ab001-0000-7000-8000-000000000001'
+
   beforeEach(() => {
     pageSize.value = 20
     state.routerPush.mockReset()
@@ -200,6 +202,38 @@ describe('ProfileRelationsTab', () => {
     state.getFollowing.mockResolvedValue(relationPage())
     state.getBlockedUsers.mockResolvedValue(relationPage())
     state.getSummary.mockResolvedValue({ followers: 40, following: 50, blocked: 60 })
+  })
+
+  it('merges equivalent UUID forms in relation pages without folding other IDs', async () => {
+    state.getFollowers.mockResolvedValueOnce({
+      ...relationPage(),
+      items: [...relationPage(userId).items, ...relationPage('other').items],
+    })
+    const wrapper = mountRelationsTab()
+    await flushPromises()
+    state.getFollowers.mockResolvedValueOnce({
+      items: [...relationPage(userId.toUpperCase()).items, ...relationPage('OTHER').items],
+      has_more: false,
+    })
+    await wrapper.get('.load-more-section-stub').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.relation-name').map((node) => node.text())).toEqual([
+      userId,
+      'other',
+      'OTHER',
+    ])
+  })
+
+  it('recognizes a UUID owner in a different case and offers no self action', async () => {
+    state.authStore.user = { id: userId }
+    transitionAuthSessionScope(userId)
+    state.getFollowing.mockResolvedValueOnce(relationPage(userId.toUpperCase()))
+    const wrapper = mountRelationsTab('following')
+    await flushPromises()
+    expect.soft(wrapper.find('.self-badge').exists()).toBe(true)
+    expect.soft(wrapper.find('.relation-action').exists()).toBe(false)
+    await wrapper.get('.button-stub').trigger('click')
+    expect(state.routerPush).toHaveBeenCalledExactlyOnceWith('/profile')
   })
 
   it('renders followers mode with self badge and routes the current user back to /profile', async () => {
@@ -450,6 +484,44 @@ describe('ProfileRelationsTab', () => {
     { mode: 'following', method: 'getFollowing', action: 'unfollowUser', count: 50 },
     { mode: 'blocked', method: 'getBlockedUsers', action: 'unblockUser', count: 60 },
   ] as const)('after removing a $mode relation', ({ mode, method, action, count }) => {
+    it.each(['removal', 'refresh'] as const)(
+      'keeps a removal across changes in UUID case during a refresh (%s finishes first)',
+      async (first) => {
+        const removal = Promise.withResolvers<void>()
+        const refresh = Promise.withResolvers<RelationsResponse>()
+        state[method]
+          .mockResolvedValueOnce(relationPage(userId))
+          .mockReturnValueOnce(refresh.promise)
+        state[action].mockReturnValueOnce(removal.promise)
+        const wrapper = mountRelationsTab(mode)
+        await flushPromises()
+        await wrapper.get('.relation-action').trigger('click')
+        pageSize.value = 30
+        await nextTick()
+        expect(state[action]).toHaveBeenCalledExactlyOnceWith(userId, { skipErrorToast: true })
+        expect(state[method]).toHaveBeenCalledTimes(2)
+
+        if (first === 'removal') {
+          removal.resolve()
+          await flushPromises()
+        }
+        refresh.resolve({
+          ...relationPage('remaining'),
+          items: [...relationPage(userId.toUpperCase()).items, ...relationPage('remaining').items],
+        })
+        await flushPromises()
+        expect(wrapper.find('.relation-action[aria-busy="true"]').exists()).toBe(
+          first === 'refresh'
+        )
+        if (first === 'refresh') {
+          removal.resolve()
+          await flushPromises()
+        }
+        expect(wrapper.findAll('.relation-name').map((node) => node.text())).toEqual(['remaining'])
+        expect(state.toastStore.success).toHaveBeenCalledTimes(1)
+      }
+    )
+
     it('keeps the next page available when the last visible relation is removed', async () => {
       const wrapper = mountRelationsTab(mode)
       await flushPromises()

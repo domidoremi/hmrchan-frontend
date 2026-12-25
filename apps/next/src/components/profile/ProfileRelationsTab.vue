@@ -38,9 +38,9 @@
       <div v-else-if="users.length > 0" class="relations-list">
         <article
           v-for="item in users"
-          :key="item.id"
+          :key="publicIdKey(item.id)"
           class="relation-card glass-surface--elevated"
-          :data-pagination-id="item.id"
+          :data-pagination-id="publicIdKey(item.id)"
           tabindex="-1"
         >
           <div class="relation-main">
@@ -54,7 +54,7 @@
             <div class="relation-copy">
               <div class="relation-name-row">
                 <h3 class="relation-name">{{ item.username }}</h3>
-                <span v-if="item.id === currentUserId" class="self-badge">
+                <span v-if="isSelf(item.id)" class="self-badge">
                   {{ $t('profile.you') }}
                 </span>
               </div>
@@ -77,17 +77,17 @@
               {{ $t('profile.viewPublicProfile') }}
             </Button>
             <Button
-              v-if="actionLabel && item.id !== currentUserId"
+              v-if="actionLabel && !isSelf(item.id)"
               class="relation-action"
               type="button"
               :variant="props.mode === 'blocked' ? 'secondary' : 'ghost'"
               size="sm"
               :aria-disabled="Boolean(actionUserId) || undefined"
-              :aria-busy="actionUserId === item.id || undefined"
+              :aria-busy="matchesPublicId(actionUserId, item.id) || undefined"
               @click="handleRelationAction(item, $event)"
             >
               <Loader2
-                v-if="actionUserId === item.id"
+                v-if="matchesPublicId(actionUserId, item.id)"
                 :size="14"
                 class="animate-spin"
                 aria-hidden="true"
@@ -118,6 +118,7 @@ import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { ApiError, userRelationsService, type UserListItem } from '@/api'
 import { normalizeRelationsSummaryCounts } from '@/api/summaryCounts'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { useAuthStore, useToastStore } from '@/stores'
@@ -182,6 +183,7 @@ let summaryRequestToken = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
+const isSelf = (id: string) => matchesPublicId(id, currentUserId.value)
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
   sessionEpoch.value = session.epoch
@@ -287,7 +289,7 @@ async function fetchRelations(reset = true): Promise<boolean> {
     if (!isCurrent() || controller.signal.aborted || requestToken !== relationsRequestToken)
       return false
     const nextItems = Array.isArray(response.items)
-      ? response.items.filter((item) => !removedIds.has(item.id))
+      ? response.items.filter((item) => !removedIds.has(publicIdKey(item.id)))
       : []
     const rows = applyPage(response, users.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
@@ -352,7 +354,7 @@ async function refreshRelationsSummary() {
 }
 
 function openUserProfile(userId: string) {
-  if (userId === currentUserId.value) {
+  if (isSelf(userId)) {
     void router.push('/profile')
     return
   }
@@ -360,9 +362,9 @@ function openUserProfile(userId: string) {
 }
 
 function removeConfirmedRelation(userId: string) {
-  pendingRelationRemovals?.add(userId)
-  const index = users.value.findIndex((item) => item.id === userId)
-  users.value = users.value.filter((item) => item.id !== userId)
+  pendingRelationRemovals?.add(publicIdKey(userId))
+  const index = users.value.findIndex((item) => matchesPublicId(item.id, userId))
+  if (index >= 0) users.value.splice(index, 1)
   if (typeof total.value === 'number') {
     total.value = Math.max(0, total.value - 1)
   }
@@ -372,7 +374,7 @@ function removeConfirmedRelation(userId: string) {
 
 async function handleRelationAction(target: UserListItem, event?: MouseEvent) {
   const isCurrent = activeRelationsScope
-  if (!isCurrent?.() || actionUserId.value || target.id === currentUserId.value) return
+  if (!isCurrent?.() || actionUserId.value || isSelf(target.id)) return
   removalFocus.remember(event)
   const restoreFocus = removalFocus.prepareRemoval()
 
