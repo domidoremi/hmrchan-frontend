@@ -408,6 +408,48 @@ describe('Author directory pagination', () => {
     }
   )
 
+  it('keeps the first-page retry available while paging through cached authors', async () => {
+    const pending = Promise.withResolvers<Page>()
+    getAuthorsCache.mockResolvedValueOnce({
+      data: [author('cached')],
+      meta: { next_cursor: 'cached-cursor', has_more: true },
+    })
+    listAuthors
+      .mockRejectedValueOnce(new ApiError('First page unavailable'))
+      .mockResolvedValueOnce(page([author('second')], 'next-cursor'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page([author('fresh')]))
+    const wrapper = render()
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['cached', 'second'])
+    expect(wrapper.get('.state-indicator--error').text()).toContain('First page unavailable')
+    intersect(wrapper.get('.scroll-sentinel').element)
+    await flushPromises()
+    expect(listAuthors).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    const signal = listAuthors.mock.lastCall?.[1].signal as AbortSignal
+    await wrapper.get('.state-indicator--error .state-indicator__actions button').trigger('click')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'cached-cursor',
+      'next-cursor',
+      null,
+    ])
+    expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+    expect(visibleAuthors(wrapper)).toEqual(['fresh'])
+
+    pending.resolve(page([author('stale')], 'stale-cursor'))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['fresh'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
     const staleSnapshot = Promise.withResolvers<Page>()
     const freshAuthors = page([author('fresh')])
