@@ -399,6 +399,7 @@ it.each(['author', 'posts'])(
       expect(signal?.aborted).toBe(true)
       expect(wrapper.get('h1').text()).toBe('Offline author')
       expect(wrapper.get('.test-post').text()).toBe('Offline post')
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
     } finally {
       pending.resolve(undefined)
       wrapper.unmount()
@@ -407,6 +408,75 @@ it.each(['author', 'posts'])(
 )
 
 describe('author detail pagination', () => {
+  it('resumes from the saved first page and rejects a repeated snapshot cursor', async () => {
+    const first = setup()
+    await flushPromises()
+    first.unmount()
+    const snapshot = vi.mocked(setPublicSnapshot).mock.calls[0]?.[2]
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)
+    mocks.posts
+      .mockRejectedValueOnce(new Error('Service Unavailable'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'post-invalid', title: 'Invalid page' }],
+        has_more: true,
+        next_cursor: 'cursor-two',
+      })
+      .mockResolvedValueOnce({
+        items: [
+          { id: 'post-one', title: 'Duplicate' },
+          { id: 'post-two', title: 'Second item' },
+        ],
+        has_more: false,
+      })
+
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      const button = wrapper.get('.author-load-more button')
+      await button.trigger('click')
+      await flushPromises()
+      expect(button.text()).toContain('common.retry')
+      expect(wrapper.findAll('.test-post')).toHaveLength(1)
+
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.posts.mock.calls.map(([, params]) => params.cursor)).toEqual([
+        null,
+        null,
+        'cursor-two',
+        'cursor-two',
+      ])
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['  ', 42])(
+    'ignores an unusable snapshot cursor %j without losing cached posts',
+    async (cursor) => {
+      mocks.posts.mockReset().mockRejectedValueOnce(new Error('Service Unavailable'))
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+        author: { id: 'author-one', username: 'cached' },
+        posts: [{ id: 'post-cached', title: 'Offline post' }],
+        next_cursor: cursor,
+      })
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        expect(wrapper.get('.test-post').text()).toBe('Offline post')
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('offers pagination only when the first posts are ready for keyboard navigation', async () => {
     const cacheWrite = Promise.withResolvers<void>()
     const snapshotWrite = Promise.withResolvers<void>()
