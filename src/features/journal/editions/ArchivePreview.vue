@@ -10,6 +10,7 @@
       ><article
         v-if="post"
         :key="followingScroll ? 'scroll' : post.id"
+        v-save-target="post.id"
         class="preview-face post-card"
         :data-post="post.id"
       >
@@ -104,6 +105,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useJournalSaveTarget } from '../context'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
@@ -112,6 +114,7 @@ import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const props = defineProps<{
   post?: JournalPost | undefined
   saved: boolean

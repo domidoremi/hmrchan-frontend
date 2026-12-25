@@ -7,6 +7,7 @@ import {
   type DiscussionListResponse,
 } from '@/api/discussionService'
 import { getConfig } from '../../../../scripts/generate-screenshots'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
@@ -47,7 +48,11 @@ const mocks = vi.hoisted(() => ({
   publish: null as ((item: Discussion) => void) | null,
   router: { push: vi.fn(), replace: vi.fn() },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [] as { post_id: string }[] },
+  favorites: {
+    items: [] as { post_id: string }[],
+    checkFavorited: vi.fn<(id: string) => Promise<boolean>>(),
+  },
+  intersections: new Map<Element, () => void>(),
 }))
 
 vi.mock('@/config/designEdition', () => ({
@@ -70,11 +75,23 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
-  createVisibilityObserver: () => ({
-    observe: vi.fn(),
-    unobserve: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+  createVisibilityObserver: (
+    notify: (entries: Pick<IntersectionObserverEntry, 'target' | 'isIntersecting'>[]) => void
+  ) => {
+    const targets = new Set<Element>()
+    function unobserve(target: Element) {
+      targets.delete(target)
+      mocks.intersections.delete(target)
+    }
+    return {
+      observe(target: Element) {
+        targets.add(target)
+        mocks.intersections.set(target, () => notify([{ target, isIntersecting: true }]))
+      },
+      unobserve,
+      disconnect: () => targets.forEach(unobserve),
+    }
+  },
 }))
 vi.mock('../useJournalData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../useJournalData')>()
@@ -105,9 +122,6 @@ vi.mock('@/components/community/DiscussionComposer.vue', async () => {
     }),
   }
 })
-vi.mock('../useJournalOperationScope', () => ({
-  useJournalOperationScope: () => ({ capture: () => () => true }),
-}))
 vi.mock('../asyncView', async () => {
   const { defineAsyncComponent } = await import('vue')
   return {
@@ -290,6 +304,8 @@ beforeEach(() => {
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
   mocks.favorites.items = []
+  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(true)
+  mocks.intersections.clear()
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
@@ -1131,6 +1147,74 @@ describe('JournalPage → editorial Home filter reset', () => {
         .findAll('.home-reading-grid > [data-post]')
         .map((item) => item.attributes('data-post'))
     ).toEqual(['existing'])
+  })
+})
+
+describe('JournalPage → visible favorites', () => {
+  const first = '019ab001-0000-7000-8000-000000000001'
+  const second = '019ab001-0000-7000-8000-000000000002'
+  const third = '019ab001-0000-7000-8000-000000000003'
+
+  async function reveal(target: Element) {
+    const notify = mocks.intersections.get(target)
+    expect(notify).toBeDefined()
+    notify?.()
+    await flushPromises()
+  }
+
+  it('checks only visible previews and follows selection and layout changes', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first), post(second), post(third)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    const rows = wrapper.findAll('.archive-result-row')
+    expect(rows.some((row) => mocks.intersections.has(row.element))).toBe(false)
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
+    await reveal(wrapper.get('.preview-face').element)
+    expect(saved()).toBe('true')
+
+    await wrapper.get(`[data-select-post="${second}"]`).trigger('click')
+    expect(saved()).toBe('false')
+    await reveal(wrapper.get('.preview-face').element)
+    expect(saved()).toBe('true')
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second]])
+
+    await wrapper.get('.next-view-toggle button').trigger('click')
+    await flushPromises()
+    const cards = wrapper.findAll('.next-gallery-card')
+    expect(cards).toHaveLength(3)
+    await reveal(wrapper.get(`.next-gallery-card[data-post="${third}"]`).element)
+    for (const card of cards) {
+      mocks.intersections.get(card.element)?.()
+      expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
+    }
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second], [third]])
+  })
+
+  it('rechecks a mounted card after account restoration and same-user session reset', async () => {
+    const data = controlledData()
+    data.posts.value = [post(first)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const card = wrapper.get('.post-card')
+    expect(mocks.intersections.has(card.element)).toBe(false)
+    const previous = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(previous.promise)
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    await flushPromises()
+    await reveal(card.element)
+    resetPrivateSessionState()
+    await nextTick()
+    await reveal(card.element)
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [first]])
+    expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
+    previous.resolve(false)
+    await flushPromises()
+    expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
   })
 })
 

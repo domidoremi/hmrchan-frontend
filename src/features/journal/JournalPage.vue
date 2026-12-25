@@ -90,6 +90,7 @@
 import {
   computed,
   inject,
+  provide,
   getCurrentInstance,
   createVNode,
   render,
@@ -115,7 +116,7 @@ import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { useJournalData } from './useJournalData'
-import { useJournal } from './context'
+import { journalSaveTargetKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { readJournalReminders } from './journalReminders'
@@ -289,16 +290,15 @@ const savedPosts = computed(
     )
 )
 const pendingSaves = new Set<string>()
+const saveSession = ref(0)
+const saveTargets = new Map<Element, string>()
 let saveObserver: IntersectionObserver | undefined
-const checkingSaves = new Set<string>()
 const operations = useJournalOperationScope(
   () => auth.user?.id,
   () => {
     pendingSaves.clear()
-    checkingSaves.clear()
     confirmedSaves.value.clear()
-    saveObserver?.disconnect()
-    saveObserver = undefined
+    saveSession.value++
   }
 )
 const reminders = ref(new Set<string>())
@@ -484,25 +484,35 @@ function storage(event: StorageEvent) {
   if (event.storageArea === localStorage && (event.key === null || event.key === reminderKey.value))
     readReminders()
 }
+// Async views and the archive preview can change cards without changing visiblePosts.
+provide(journalSaveTargetKey, {
+  mounted(card, { value }) {
+    saveTargets.set(card, value)
+    saveObserver?.observe(card)
+  },
+  updated(card, { value, oldValue }) {
+    if (value === oldValue) return
+    saveTargets.set(card, value)
+    saveObserver?.unobserve(card)
+    saveObserver?.observe(card)
+  },
+  beforeUnmount(card) {
+    saveTargets.delete(card)
+    saveObserver?.unobserve(card)
+  },
+})
 watch(
-  [visiblePosts, () => auth.user?.id],
-  async (_value, _previous, onCleanup) => {
-    const currentSession = operations.capture()
-    let currentWatch = true
-    onCleanup(() => {
-      currentWatch = false
-    })
-    saveObserver?.disconnect()
-    saveObserver = undefined
+  [saveSession, () => auth.isAuthenticated, fixture],
+  (_value, _previous, onCleanup) => {
     if (!auth.isAuthenticated || fixture.value) return
-    await nextTick()
-    if (!currentSession() || !currentWatch) return
+    const currentSession = operations.capture()
+    const checkingSaves = new Set<string>()
     const observer = createVisibilityObserver(
       (entries) => {
         if (!currentSession() || saveObserver !== observer) return
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
-          const id = (entry.target as HTMLElement).dataset['post']
+          const id = saveTargets.get(entry.target)
           observer.unobserve(entry.target)
           if (!id || !isUuidV7String(id) || confirmedSaves.value.has(id) || checkingSaves.has(id))
             continue
@@ -510,17 +520,21 @@ watch(
           void favorites
             .checkFavorited(id)
             .then((saved) => {
-              if (currentSession()) confirmedSaves.value.set(id, saved)
+              if (currentSession() && saveObserver === observer) confirmedSaves.value.set(id, saved)
             })
             .finally(() => {
-              if (currentSession()) checkingSaves.delete(id)
+              checkingSaves.delete(id)
             })
         }
       },
       { rootMargin: '100px' }
     )
     saveObserver = observer
-    root.value?.querySelectorAll('.post-card').forEach((card) => observer.observe(card))
+    for (const card of saveTargets.keys()) observer.observe(card)
+    onCleanup(() => {
+      observer.disconnect()
+      saveObserver = undefined
+    })
   },
   { immediate: true }
 )
@@ -546,7 +560,6 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
-  saveObserver?.disconnect()
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)

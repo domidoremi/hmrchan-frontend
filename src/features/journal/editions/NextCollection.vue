@@ -126,6 +126,7 @@
       <article
         v-for="post in posts"
         :key="post.id"
+        v-save-target="post.id"
         class="post-card next-gallery-card"
         :class="{ 'next-gallery-text': !post.image }"
         :data-post="post.id"
@@ -305,7 +306,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey } from '../context'
+import { journalKey, useJournalSaveTarget } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { sourceGroups } from '../presentation'
@@ -362,6 +363,7 @@ const emit = defineEmits<{
   save: [post: JournalPost, event: MouseEvent]
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 const view = ref(props.layout === 'list' ? 'list' : 'grid')

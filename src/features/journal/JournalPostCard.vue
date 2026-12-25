@@ -1,5 +1,6 @@
 <template>
   <article
+    v-save-target="post.id"
     class="post-card"
     :class="post.image ? 'post-card--media' : 'post-card--text'"
     :data-post="post.id"
@@ -76,6 +77,7 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useJournalSaveTarget } from './context'
 import { computed } from 'vue'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from './JournalIcon.vue'
@@ -85,6 +87,7 @@ import { journalPostTimeLabel } from './localizedPostTime'
 import { platforms, type JournalPost } from './models'
 import { postCopyPresentation } from './post-copy'
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const props = withDefaults(
   defineProps<{
     post: JournalPost
