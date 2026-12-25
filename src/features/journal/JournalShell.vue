@@ -234,9 +234,8 @@ useJournalFeedbackScope(() => auth.user?.id, feedback)
 const isNext = designEdition === 'archive'
 const { locale, t } = useI18n({ useScope: 'global' })
 const pageName = computed(() => resolveJournalPage(route) ?? 'other')
-const isAccountPage = computed(
-  () => route.path.startsWith('/profile') && pageName.value !== 'favorites'
-)
+const matchesRoute = (path: string) => route.matched.some((record) => record.path === path)
+const isAccountPage = computed(() => matchesRoute('/profile') && pageName.value !== 'favorites')
 const authRoutes = new Set([
   'login',
   'register',
@@ -305,8 +304,7 @@ const mobileNavigation = isNext ? navigation.filter((item) => item.key !== 'favo
 const desktopNavigation = isNext ? mobileNavigation.toSpliced(2, 0, authors) : navigation
 const mobileExtras = [authors, navigation[4]!]
 const isCurrent = (item: { path: string; key: string }) =>
-  pageName.value === item.key ||
-  (item.key === 'authors' && (route.path === item.path || route.path.startsWith('/authors/')))
+  pageName.value === item.key || (item.key === 'authors' && matchesRoute(item.path))
 const isJournalPage = computed(() => pageName.value !== 'other')
 function openAppearance() {
   menuOpen.value = false
