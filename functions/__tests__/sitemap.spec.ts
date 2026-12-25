@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { onRequest } from '../sitemap.xml'
+import type { EdgeMetadataEnv } from '../../src/edge/metadataRequest'
 
-function createContext(method = 'GET') {
+function createContext(
+  method = 'GET',
+  env: EdgeMetadataEnv = { API_BASE_URL: 'https://api.momichan.com' }
+) {
   return {
     request: new Request('https://momichan.com/sitemap.xml', { method }),
-    env: { API_BASE_URL: 'https://api.momichan.com' },
+    env,
   } as never
 }
 
@@ -15,6 +19,7 @@ describe('dynamic sitemap function', () => {
   const discussionId = '01900000-0000-7000-8000-000000000003'
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -68,6 +73,33 @@ describe('dynamic sitemap function', () => {
     expect(response.headers.get('x-sitemap-degraded-sources')).toBe('authors')
     expect(response.headers.get('x-sitemap-detail-count')).toBe('1')
     expect(await response.text()).toContain(`https://momichan.com/post/${postId}`)
+  })
+
+  it('times out only stalled sources and clears deadlines for completed collections', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<Response>()
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/authors?')) return pending.promise
+      return Response.json({ items: url.includes('/discussions?') ? [{ id: discussionId }] : [] })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const result = onRequest(
+      createContext('GET', { VPC_COMMUNITY_API_ORIGIN: 'https://community.test' })
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetch).toHaveBeenCalledWith(
+      'https://community.test/api/v1/discussions?limit=50',
+      expect.anything()
+    )
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(3500)
+    const response = await result
+
+    expect(response.headers.get('x-sitemap-degraded-sources')).toBe('authors')
+    expect(await response.text()).toContain(`/community/discussions/${discussionId}`)
+    pending.resolve(Response.json({ items: [] }))
   })
 
   it('returns the static sitemap when upstream collections are unavailable', async () => {

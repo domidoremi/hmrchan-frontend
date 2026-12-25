@@ -7,25 +7,11 @@ import {
   type SitemapCollectionSource,
   type SitemapEntry,
 } from '../src/edge/sitemap'
-import {
-  buildInternalGatewayUrl,
-  withInternalApiGatewayAuth,
-  type InternalApiGatewayRuntimeEnv,
-} from '../src/edge/internalApiGateway'
-import { cancelUnusedResponseBody } from '../src/edge/proxyResponse'
-import {
-  resolveConfiguredApiBaseUrl,
-  resolveVpcOriginForPath,
-  type UpstreamRuntimeEnv,
-} from '../src/edge/upstream'
-
-type SitemapRuntimeEnv = UpstreamRuntimeEnv & InternalApiGatewayRuntimeEnv
+import { fetchEdgeMetadata, type EdgeMetadataEnv } from '../src/edge/metadataRequest'
 
 type CollectionPage = {
   items: unknown[]
 }
-
-const UPSTREAM_TIMEOUT_MS = 3500
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -47,48 +33,17 @@ function unwrapCollectionPage(payload: unknown): CollectionPage {
 
 async function fetchCollectionPage(
   source: SitemapCollectionSource,
-  env: SitemapRuntimeEnv
+  env: EdgeMetadataEnv
 ): Promise<CollectionPage> {
-  const headers = new Headers({
-    Accept: 'application/json',
-    'X-MomiChan-Edge-Metadata': 'true',
-  })
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
-
-  try {
-    let response: Response
-    if (env.INTERNAL_API_GATEWAY) {
-      response = await env.INTERNAL_API_GATEWAY.fetch(
-        new Request(buildInternalGatewayUrl(source.endpoint), {
-          method: 'GET',
-          headers: withInternalApiGatewayAuth(headers, env),
-          signal: controller.signal,
-        })
-      )
-    } else {
-      const pathname = new URL(source.endpoint, 'https://momichan.com').pathname
-      const targetOrigin =
-        resolveConfiguredApiBaseUrl(env) || resolveVpcOriginForPath(pathname, env)
-      response = await fetch(`${targetOrigin}${source.endpoint}`, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-      })
-    }
-
-    if (!response.ok) {
-      cancelUnusedResponseBody(response)
-      throw new Error(`Sitemap collection ${source.name} returned ${response.status}`)
-    }
-    return unwrapCollectionPage(await response.json())
-  } finally {
-    clearTimeout(timeout)
+  const response = await fetchEdgeMetadata(env, source.endpoint)
+  if (!response.ok) {
+    throw new Error(`Sitemap collection ${source.name} returned ${response.status}`)
   }
+  return unwrapCollectionPage(response.data)
 }
 
 export async function onRequest(
-  context: EventContext<SitemapRuntimeEnv, string, unknown>
+  context: EventContext<EdgeMetadataEnv, string, unknown>
 ): Promise<Response> {
   if (context.request.method !== 'GET' && context.request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
