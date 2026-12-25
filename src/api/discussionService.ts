@@ -1,4 +1,5 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
+import { matchesPublicId } from '@/types/publicId'
 
 export interface DiscussionAuthor {
   id: string
@@ -261,8 +262,10 @@ export const discussionService = {
   },
 
   async get(discussionId: string, config?: RequestConfig): Promise<Discussion> {
-    const data = await apiClient.get<Discussion>(`/discussions/${discussionId}`, config)
-    return normalizeDiscussion(data)
+    const data = await apiClient.get<unknown>(`/discussions/${discussionId}`, config)
+    const discussion = normalizeDiscussion(data)
+    if (!matchesPublicId(discussion.id, discussionId)) throw new Error('Invalid discussion item')
+    return discussion
   },
 
   async create(data: CreateDiscussionRequest, config?: RequestConfig): Promise<Discussion> {

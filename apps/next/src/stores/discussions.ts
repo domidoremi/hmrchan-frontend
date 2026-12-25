@@ -9,6 +9,7 @@ import {
 } from '@/api/discussionService'
 import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { matchesPublicId } from '@/types/publicId'
 import {
   getFallbackDiscussionById,
   getFallbackDiscussionCommentsCursor,
@@ -200,13 +201,11 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return null
 
       if (isServiceUnavailableError(err)) {
-        const cachedDiscussion = await getPublicSnapshot<Discussion>(
-          DISCUSSION_DETAIL_SNAPSHOT_SCOPE,
-          {
-            id,
-          }
-        )
+        const snapshot = await getPublicSnapshot<Discussion>(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, {
+          id,
+        })
         if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
+        const cachedDiscussion = matchesPublicId(snapshot?.id, id) ? snapshot : undefined
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion

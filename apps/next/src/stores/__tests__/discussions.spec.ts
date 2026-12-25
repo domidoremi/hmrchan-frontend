@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDiscussionsStore } from '../discussions'
 import { ApiError, type CursorCollectionResponse } from '@/api/client'
 import type { Discussion, DiscussionComment } from '@/api/discussionService'
+import { COMMUNITY_FALLBACK_DISCUSSIONS } from '@/fallbacks/communityFallback'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -137,6 +138,41 @@ describe('public discussions', () => {
     expect(store.currentDiscussion).toBeNull()
     expect(store.source).toBe('live')
     expect(store.error).toBe('common.notFound')
+  })
+
+  it.each(['another', 42])('ignores a detail snapshot with an unrelated ID (%s)', async (id) => {
+    mocks.get.mockRejectedValueOnce(new ApiError('Service Unavailable', 503))
+    mocks.snapshot.mockResolvedValueOnce({ ...discussion('stale'), id })
+    const store = useDiscussionsStore()
+    store.currentDiscussion = discussion('previous')
+
+    await expect(store.fetchDiscussion('42')).resolves.toBeNull()
+    expect(store.currentDiscussion).toBeNull()
+    expect(store.error).toBe('community.error.fetchFailed')
+    expect(store.source).toBe('live')
+  })
+
+  it('uses the matching local discussion instead of an unrelated snapshot', async () => {
+    const fallback = COMMUNITY_FALLBACK_DISCUSSIONS[0]
+    if (!fallback) throw new Error('Expected a local discussion')
+    mocks.get.mockRejectedValueOnce(new ApiError('Service Unavailable', 503))
+    mocks.snapshot.mockResolvedValueOnce(discussion('another'))
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchDiscussion(fallback.id)).resolves.toEqual(fallback)
+    expect(store.source).toBe('fallback')
+    expect(store.error).toBeNull()
+  })
+
+  it('keeps a matching snapshot when the requested UUID uses different casing', async () => {
+    const cached = discussion('01941ae0-1b8f-7000-8000-00000000000a')
+    mocks.get.mockRejectedValueOnce(new ApiError('Service Unavailable', 503))
+    mocks.snapshot.mockResolvedValueOnce(cached)
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchDiscussion(cached.id.toUpperCase())).resolves.toEqual(cached)
+    expect(store.source).toBe('cached')
+    expect(store.error).toBeNull()
   })
 
   it('keeps the total unknown for an incomplete cached feed', async () => {

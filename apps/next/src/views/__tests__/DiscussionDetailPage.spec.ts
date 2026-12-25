@@ -535,7 +535,7 @@ describe('DiscussionDetailPage', () => {
     beforeEach(() => {
       state.fetchDiscussion.mockImplementation(async (id: string) => {
         state.discussionStore.currentDiscussion = {
-          id,
+          id: id.toLowerCase(),
           title: `Title for ${id}`,
           content: 'Discussion body',
           created_at: '2026-04-14T00:00:00Z',
@@ -608,6 +608,22 @@ describe('DiscussionDetailPage', () => {
         expect(state.toastStore.error.mock.calls).toEqual(succeeded ? [] : [['common.error']])
       }
     )
+
+    it('handles a deletion when the route uses an uppercase UUID', async () => {
+      const id = '01941ae0-1b8f-7000-8000-00000000000a'
+      state.route.params.id = id.toUpperCase()
+      state.deleteDiscussion.mockResolvedValueOnce(undefined)
+      const wrapper = mountDetail()
+      await flushPromises()
+
+      await wrapper.get('.action-danger').trigger('click')
+      await wrapper.get('.confirm-dialog-confirm-stub').trigger('click')
+      await flushPromises()
+
+      expect(state.deleteDiscussion).toHaveBeenCalledExactlyOnceWith(id)
+      expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+      expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+    })
 
     it('closes the confirmation when navigation changes the discussion', async () => {
       const wrapper = mountDetail()

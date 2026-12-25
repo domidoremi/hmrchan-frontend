@@ -142,6 +142,7 @@ import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { matchesPublicId } from '@/types/publicId'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -265,14 +266,17 @@ async function handleDeleteDiscussion() {
   if (!discussion.value || isDeleting.value) return
   const targetDiscussionId = discussion.value.id
   const requestToken = ++deleteDiscussionToken
+  const isCurrent = () =>
+    requestToken === deleteDiscussionToken &&
+    matchesPublicId(discussionId.value, targetDiscussionId)
   isDeleting.value = true
   try {
     await discussionService.delete(targetDiscussionId)
-    if (requestToken !== deleteDiscussionToken || discussionId.value !== targetDiscussionId) return
+    if (!isCurrent()) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
-    if (requestToken !== deleteDiscussionToken || discussionId.value !== targetDiscussionId) return
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
