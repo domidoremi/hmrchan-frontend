@@ -94,6 +94,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { waitForFeedTask } from '@/utils/feedPagination'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
@@ -230,7 +231,7 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       }
     }
 
-    const res = await live
+    const res = await (reset ? live : waitForFeedTask(live, controller.signal))
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
     const cursorState = extractAuthorsCursorState(res)
@@ -258,11 +259,12 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       await authorCache.setList(params, items, items.length, undefined, meta)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
     }
-    await setPublicSnapshot(
+    const snapshot = setPublicSnapshot(
       AUTHORS_LIST_SNAPSHOT_SCOPE,
       params,
       reset ? { ...res, items, ...meta } : res
     )
+    await (reset ? snapshot : waitForFeedTask(snapshot, controller.signal))
 
     return true
   } catch (err) {

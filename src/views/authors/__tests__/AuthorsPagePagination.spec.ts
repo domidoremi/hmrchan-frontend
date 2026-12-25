@@ -589,6 +589,60 @@ describe('Author directory pagination', () => {
     }
   })
 
+  it.each(['response', 'snapshot'])(
+    'resumes automatic paging without waiting for a discarded %s',
+    async (phase) => {
+      const stale = Promise.withResolvers<Page>()
+      const write = Promise.withResolvers<void>()
+      listAuthors
+        .mockResolvedValueOnce(page([author('first')], 'after-first'))
+        .mockReturnValueOnce(
+          phase === 'response'
+            ? stale.promise
+            : Promise.resolve(page([author('second')], 'after-second'))
+        )
+        .mockResolvedValueOnce(page([author('last')]))
+      if (phase === 'snapshot') {
+        setSnapshot.mockResolvedValueOnce(undefined).mockReturnValueOnce(write.promise)
+      }
+      const active = ref(true)
+      const host = defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (active.value ? h(AuthorsPage) : null) }),
+      })
+      const wrapper = mount(host, { global: { mocks: { $t: translate } } })
+      try {
+        await flushPromises()
+        intersect(wrapper.get('.scroll-sentinel').element)
+        await flushPromises()
+        expect(listAuthors).toHaveBeenCalledTimes(2)
+        const signal = listAuthors.mock.lastCall?.[1].signal as AbortSignal
+        active.value = false
+        await flushPromises()
+        expect(signal.aborted).toBe(true)
+        active.value = true
+        await flushPromises()
+        intersect(wrapper.get('.scroll-sentinel').element)
+        await flushPromises()
+        expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+          null,
+          'after-first',
+          phase === 'response' ? 'after-first' : 'after-second',
+        ])
+        stale.resolve(page([author('discarded')], 'obsolete'))
+        write.resolve()
+        await flushPromises()
+        expect(visibleAuthors(wrapper)).toEqual(
+          phase === 'response' ? ['first', 'last'] : ['first', 'second', 'last']
+        )
+        expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      } finally {
+        stale.resolve(page([]))
+        write.resolve()
+      }
+    }
+  )
+
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()
