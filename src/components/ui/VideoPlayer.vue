@@ -1097,6 +1097,7 @@ function updateSeek(event: MouseEvent | TouchEvent) {
 }
 
 function stopSeekDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
+  if (event && 'button' in event && event.button !== 0) return
   if (event && 'changedTouches' in event && !findChangedTouch(event, seekTouchId)) return
   seekTouchId = null
   isSeeking.value = false

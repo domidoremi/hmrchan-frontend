@@ -655,6 +655,22 @@ describe('ImageCropper', () => {
     }
   )
 
+  it('keeps dragging until the primary mouse button is released', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const box = wrapper.get<HTMLElement>('.crop-overlay')
+    await box.trigger('mousedown', { clientX: 0, buttons: 1 })
+    document.dispatchEvent(new MouseEvent('mouseup', { button: 1, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 20, buttons: 1 }))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('84px')
+
+    document.dispatchEvent(new MouseEvent('mouseup', { button: 0 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 30 }))
+    await wrapper.vm.$nextTick()
+    expect(box.element.style.left).toBe('84px')
+  })
+
   it('only drags with the primary mouse button and releases the box on window blur', async () => {
     const wrapper = createWrapper()
     await loadImage(wrapper)

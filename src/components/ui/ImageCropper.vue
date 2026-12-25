@@ -390,6 +390,7 @@ function moveDrag(event: MouseEvent | TouchEvent) {
 
 function stopDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
   if (!drag) return
+  if (event && 'button' in event && event.button !== 0) return
   if (event && 'changedTouches' in event && !findChangedTouch(event, drag.touchId)) return
   drag = null
   document.removeEventListener('mousemove', moveDrag)
