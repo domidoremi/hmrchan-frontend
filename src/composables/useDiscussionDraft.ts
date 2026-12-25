@@ -89,8 +89,9 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
-  let hasUnsavedChanges = false
+  let needsFlush = false
   let persistedRaw: string | null = null
+  let conflictingRaw: string | null | undefined
   let isUnmounted = false
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
@@ -124,13 +125,21 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     fields.category.value = draft.category
     hydrating = false
   }
-  function save(retrying = false) {
+  function save() {
     cancel()
     if (!owner || typeof window === 'undefined') return
     try {
+      const key = draftKey(owner)
+      const current = localStorage.getItem(key)
       if (hasDraft.value) {
-        // A different editor may have saved or published this draft since the failed write.
-        if (retrying && localStorage.getItem(draftKey(owner)) !== persistedRaw) return
+        const expected = conflictingRaw === undefined ? persistedRaw : conflictingRaw
+        if (current !== expected) {
+          // Only a new edit may replace this revision. Discard still belongs to persistedRaw.
+          conflictingRaw = current
+          needsFlush = false
+          status.value = 'failed'
+          return
+        }
         const raw = JSON.stringify({
           ...value.value,
           selectedPosts: value.value.selectedPosts.map(({ id, title }) => ({ id, title })),
@@ -138,23 +147,22 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
           savedAt: Date.now(),
         })
         if (raw.length > MAX_DRAFT_LENGTH) throw new RangeError('Discussion draft too large')
-        localStorage.setItem(draftKey(owner), raw)
+        localStorage.setItem(key, raw)
         persistedRaw = raw
       } else {
-        if (localStorage.getItem(draftKey(owner)) === persistedRaw) {
-          localStorage.removeItem(draftKey(owner))
-        }
+        if (current === persistedRaw) localStorage.removeItem(key)
         persistedRaw = null
       }
-      hasUnsavedChanges = false
+      conflictingRaw = undefined
+      needsFlush = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
-      hasUnsavedChanges = true
+      needsFlush = true
       status.value = 'failed'
     }
   }
   function flush() {
-    if (hasUnsavedChanges) save(status.value === 'failed')
+    if (needsFlush) save()
   }
   function flushWhenHidden() {
     if (document.visibilityState === 'hidden') flush()
@@ -163,7 +171,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     flush()
     owner = next
     persistedRaw = null
-    hasUnsavedChanges = false
+    conflictingRaw = undefined
+    needsFlush = false
     undoDraft.value = null
     apply(emptyDraft())
     status.value = 'idle'
@@ -186,7 +195,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     () => {
       if (hydrating || !owner) return
       undoDraft.value = null
-      hasUnsavedChanges = true
+      needsFlush = true
       status.value = 'pending'
       cancel()
       timer = setTimeout(save, 350)
