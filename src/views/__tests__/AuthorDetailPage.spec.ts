@@ -407,6 +407,43 @@ it.each(['author', 'posts'])(
 )
 
 describe('author detail pagination', () => {
+  it('offers pagination only when the first posts are ready for keyboard navigation', async () => {
+    const cacheWrite = Promise.withResolvers<void>()
+    const snapshotWrite = Promise.withResolvers<void>()
+    vi.mocked(authorCache.setAuthor).mockReturnValueOnce(cacheWrite.promise)
+    vi.mocked(setPublicSnapshot).mockReturnValueOnce(snapshotWrite.promise)
+    mocks.posts.mockResolvedValueOnce({
+      items: [{ id: 'post-two', title: 'Second item' }],
+      has_more: false,
+    })
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      expect(authorCache.setAuthor).toHaveBeenCalledOnce()
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+
+      cacheWrite.resolve()
+      await flushPromises()
+      expect(setPublicSnapshot).toHaveBeenCalledOnce()
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+
+      snapshotWrite.resolve()
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+      button.focus()
+      button.click()
+      await flushPromises()
+      expect(mocks.posts.mock.lastCall?.[1]).toEqual({ cursor: 'cursor-two', limit: 24 })
+      expect(document.activeElement).toBe(wrapper.get('[data-post-id="post-two"]').element)
+    } finally {
+      cacheWrite.resolve()
+      snapshotWrite.resolve()
+      wrapper.unmount()
+    }
+  })
+
   it('retries the first page when the server omits a required cursor', async () => {
     mocks.posts
       .mockReset()
