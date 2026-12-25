@@ -48,9 +48,11 @@
             v-if="allowManual"
             variant="secondary"
             size="md"
-            :loading="loading"
+            :loading="loading && !preserveButtonFocus"
+            :aria-busy="loading || undefined"
+            :aria-disabled="(loading && preserveButtonFocus) || undefined"
             class="load-more-btn"
-            @click="emit('load-more')"
+            @click="requestMore"
           >
             <AnimatedIcon
               name="explore"
@@ -58,7 +60,15 @@
               size="md"
               class="load-more-icon"
             />
-            {{ t(errorMessage ? 'common.retry' : 'common.loadMore') }}
+            {{
+              t(
+                loading && preserveButtonFocus
+                  ? 'common.loadingMore'
+                  : errorMessage
+                    ? 'common.retry'
+                    : 'common.loadMore'
+              )
+            }}
           </Button>
         </div>
       </div>
@@ -89,6 +99,7 @@ interface Props {
   errorMessage?: string | null
   sentinelRef?: (el: HTMLElement | null) => void
   allowManual?: boolean
+  preserveButtonFocus?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -97,8 +108,14 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  'load-more': []
+  'load-more': [event?: MouseEvent]
 }>()
+
+function requestMore(event: MouseEvent) {
+  if (props.loading) return
+  if (props.preserveButtonFocus) emit('load-more', event)
+  else emit('load-more')
+}
 
 const { t } = useI18n()
 
@@ -274,6 +291,10 @@ const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
 
 .load-more-btn {
   min-width: 10rem;
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .load-more-icon {

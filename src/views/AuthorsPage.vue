@@ -39,7 +39,7 @@
         </div>
 
         <template v-else>
-          <div class="authors-grid">
+          <div ref="authorsGrid" class="authors-grid">
             <AuthorCard
               v-for="author in authors"
               :key="author.id"
@@ -54,14 +54,24 @@
           <StateIndicator v-if="authors.length === 0" variant="empty" />
 
           <LoadMoreSection
-            v-if="hasMore"
+            v-if="hasMore || isLoadingMore"
             :count="authors.length"
-            :has-more="hasMore"
+            has-more
             :loading="isLoading || isLoadingMore"
+            :preserve-button-focus="!isLoading"
             :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
+          <p
+            v-if="paginationFinished"
+            ref="paginationStatus"
+            class="authors-pagination-status"
+            role="status"
+            tabindex="-1"
+          >
+            {{ t('common.noMoreItems') }}
+          </p>
         </template>
       </template>
     </div>
@@ -71,7 +81,16 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorsPage' })
 
-import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import {
+  ref,
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+  useTemplateRef,
+} from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, ApiError } from '@/api'
@@ -106,6 +125,9 @@ const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const error = ref<{ message: string | null } | null>(null)
 const paginationFailed = ref(false)
+const paginationFinished = ref(false)
+const authorsGrid = useTemplateRef<HTMLDivElement>('authorsGrid')
+const paginationStatus = useTemplateRef<HTMLParagraphElement>('paginationStatus')
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
@@ -148,13 +170,15 @@ function applyAuthorsPage(items: AuthorListItem[], cursor: string | null, reset:
   const merged = mergeUniqueAuthorsById(reset ? [] : authors.value, items)
   authors.value = merged
   nextCursor.value = cursor
+  paginationFinished.value = !reset && !cursor
   if (reset || !cursor) seenCursors.clear()
   if (cursor) seenCursors.add(cursor)
   return merged
 }
 
-async function fetchAuthors(reset = true): Promise<boolean> {
-  const hadData = authors.value.length > 0
+async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<boolean> {
+  const previousCount = authors.value.length
+  const hadData = previousCount > 0
 
   if (reset) {
     abortFetchAuthors()
@@ -222,6 +246,13 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     const items = applyAuthorsPage(res.items, cursorState.nextCursor, reset)
     dataSource.value = 'live'
 
+    if (trigger) {
+      await nextTick()
+      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+      focusAfterAppend(trigger, previousCount)
+    }
+    if (paginationFinished.value) isLoadingMore.value = false
+
     const meta = { next_cursor: cursorState.nextCursor, has_more: cursorState.hasMore }
     if (reset) {
       needsFirstPageRefresh = false
@@ -279,10 +310,21 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   }
 }
 
-async function loadMore(): Promise<boolean> {
+function focusAfterAppend(trigger: HTMLButtonElement, previousCount: number) {
+  if (!trigger.isConnected || trigger.ownerDocument.activeElement !== trigger) return
+  // The directory keeps existing cards in order and only appends unique authors.
+  const firstNew = authorsGrid.value?.children.item(previousCount)
+  if (firstNew instanceof HTMLButtonElement) firstNew.focus()
+  else paginationStatus.value?.focus()
+}
+
+async function loadMore(event?: MouseEvent): Promise<boolean> {
   if (!hasMore.value || isLoading.value || isLoadingMore.value) return false
 
-  return fetchAuthors(false)
+  const button = event?.currentTarget
+  const focused =
+    button instanceof HTMLButtonElement && button.ownerDocument.activeElement === button
+  return fetchAuthors(false, focused ? button : undefined)
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {
@@ -339,6 +381,16 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--spacing-3);
+}
+
+.authors-pagination-status {
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.authors-pagination-status:focus-visible {
+  outline: 0.125rem solid var(--color-ring);
+  outline-offset: 0.25rem;
 }
 
 .author-skeleton-card {
