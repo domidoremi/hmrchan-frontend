@@ -106,6 +106,7 @@ import Button from '@/components/ui/Button.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { removeProfileRelation } from './removeProfileRelation'
 import { useHistoryPagination } from './useHistoryPagination'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
@@ -301,12 +302,7 @@ async function handleRelationAction(target: UserListItem) {
   const isCurrentView = () => viewToken === relationsViewToken && mode === props.mode
   actionUserId.value = target.id
   try {
-    const config = { skipErrorToast: true }
-    if (mode === 'following') {
-      await userRelationsService.unfollowUser(target.id, config)
-    } else {
-      await userRelationsService.unblockUser(target.id, config)
-    }
+    await removeProfileRelation(mode, target.id)
     if (!isCurrentView()) return
     abortRelationsRequest()
     abortRelationsSummary()
