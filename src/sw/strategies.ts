@@ -132,16 +132,16 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
     // ignore
   }
 
-  const cache = await caches.open(CACHE_NAMES.static)
+  const cache = await openRuntimeCache(CACHE_NAMES.static)
   if (!authRoute) {
-    const cached = await cache.match('/index.html')
+    const cached = await matchRuntimeCache(cache, '/index.html')
     if (cached) return cached
   }
 
   // The standalone offline page can reload while online; keep a real server error instead.
   if (serverError) return serverError
 
-  const offline = await cache.match(OFFLINE_FALLBACK)
+  const offline = await matchRuntimeCache(cache, OFFLINE_FALLBACK)
   if (offline) return offline
 
   return new Response(authRoute ? 'Authentication page unavailable offline' : 'Offline', {
@@ -160,11 +160,11 @@ export async function networkOnly(request: Request): Promise<Response> {
     swWarn('[SW] Network-only request failed:', request.url, error)
 
     if (request.mode === 'navigate' || request.destination === 'document' || acceptsHtml(request)) {
-      const cache = await caches.open(CACHE_NAMES.static)
-      const cachedIndex = await cache.match('/index.html')
+      const cache = await openRuntimeCache(CACHE_NAMES.static)
+      const cachedIndex = await matchRuntimeCache(cache, '/index.html')
       if (cachedIndex) return cachedIndex
 
-      const offline = await cache.match(OFFLINE_FALLBACK)
+      const offline = await matchRuntimeCache(cache, OFFLINE_FALLBACK)
       if (offline) return offline
     }
 
@@ -181,7 +181,11 @@ async function openRuntimeCache(name: string): Promise<Cache | undefined> {
   }
 }
 
-async function matchRuntimeCache(cache: Cache | undefined, request: Request, maxAge?: number) {
+async function matchRuntimeCache(
+  cache: Cache | undefined,
+  request: Request | string,
+  maxAge?: number
+) {
   if (!cache) return undefined
   try {
     const cached = await cache.match(request)
