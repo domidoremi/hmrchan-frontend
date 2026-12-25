@@ -43,8 +43,11 @@ export function useSubtitleFallback(
       }
       if (removedOverride) overrides.value = nextOverrides
 
+      const requestedSources = new Set<string>()
       for (const track of activeTracks) {
-        void loadFallback(track, request.signal, overrides)
+        if (!needsFetchFallback(track) || requestedSources.has(track.src)) continue
+        requestedSources.add(track.src)
+        void loadFallback(track.src, request.signal, overrides)
       }
     },
     { immediate: true }
@@ -58,24 +61,24 @@ export function useSubtitleFallback(
 }
 
 async function loadFallback(
-  track: NormalizedSubtitleTrack,
+  src: string,
   signal: AbortSignal,
   overrides: Ref<Record<string, string>>
 ) {
-  if (signal.aborted || !needsFetchFallback(track) || overrides.value[track.src]) return
+  if (signal.aborted || overrides.value[src]) return
   try {
-    const rawText = isLocalApiTrackSource(track.src)
-      ? await apiClient.text(new URL(track.src, window.location.origin).toString(), { signal })
+    const rawText = isLocalApiTrackSource(src)
+      ? await apiClient.text(new URL(src, window.location.origin).toString(), { signal })
       : await (async () => {
-          const response = await fetch(track.src, { signal })
+          const response = await fetch(src, { signal })
           if (!response.ok) return ''
           return response.text()
         })()
-    if (signal.aborted || !rawText || overrides.value[track.src]) return
+    if (signal.aborted || !rawText || overrides.value[src]) return
     const blobUrl = URL.createObjectURL(
       new Blob([normalizeSubtitleFallbackText(rawText)], { type: 'text/vtt' })
     )
-    overrides.value = { ...overrides.value, [track.src]: blobUrl }
+    overrides.value = { ...overrides.value, [src]: blobUrl }
   } catch {
     // silently fail
   }
