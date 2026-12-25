@@ -119,6 +119,7 @@ import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
+import { hasKnownRouterBackEntry } from '@/router/backEntry'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -172,10 +173,10 @@ function formatCategory(category: string): string {
 }
 
 function goBack() {
-  if (window.history.length > 1) {
+  if (hasKnownRouterBackEntry()) {
     router.back()
   } else {
-    router.push('/community')
+    void router.push('/community')
   }
 }
 

@@ -249,6 +249,38 @@ describe('DiscussionDetailPage', () => {
     state.authStore.user.id = 'viewer-1'
   })
 
+  describe('back navigation', () => {
+    beforeEach(() => {
+      vi.spyOn(window.history, 'length', 'get').mockReturnValue(2)
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('opens the community when the first entry only has forward history', async () => {
+      vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: null, forward: '/explore' })
+      const wrapper = await renderFailedDiscussion()
+
+      await wrapper.get('.back-btn').trigger('click')
+
+      expect(state.pushSpy).toHaveBeenCalledWith('/community')
+      expect(state.backSpy).not.toHaveBeenCalled()
+    })
+
+    it('returns to the previous in-app entry instead of opening a new list', async () => {
+      vi.spyOn(window.history, 'state', 'get').mockReturnValue({
+        back: '/community?category=general',
+      })
+      const wrapper = await renderFailedDiscussion()
+
+      await wrapper.get('.back-btn').trigger('click')
+
+      expect(state.backSpy).toHaveBeenCalledTimes(1)
+      expect(state.pushSpy).not.toHaveBeenCalled()
+    })
+  })
+
   it('loads the discussion after session restoration clears private state', async () => {
     let restoreSession!: () => void
     state.authStore.ensureAuthInitialized.mockImplementationOnce(

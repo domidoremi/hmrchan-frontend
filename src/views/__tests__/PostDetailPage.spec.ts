@@ -1408,7 +1408,20 @@ describe('PostDetailPage', () => {
       expect(mocks.toastErrorSpy).not.toHaveBeenCalled()
     }
   )
+
+  it('returns a directly opened post to the home page when there is no router back entry', async () => {
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue(null)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    await wrapper.get('.post-back-fab').trigger('click')
+
+    expect(mocks.replaceSpy).toHaveBeenCalledWith('/')
+    expect(mocks.backSpy).not.toHaveBeenCalled()
+  })
+
   it('renders loaded image galleries and routes author/back actions', async () => {
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: '/search?q=gallery' })
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
         ...basePost,
