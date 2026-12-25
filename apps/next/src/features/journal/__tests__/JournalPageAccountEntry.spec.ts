@@ -114,7 +114,7 @@ beforeEach(async () => {
   vi.resetAllMocks()
   mocks.auth = reactive({ user: { id: 'account-a' }, isAuthenticated: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
-  mocks.favorites.length = 0
+  mocks.favorites = reactive([])
   mocks.checkFavorited.mockResolvedValue(false)
   mocks.addFavorite.mockResolvedValue({ success: true })
   mocks.removeFavoriteByPostId.mockResolvedValue({ success: true })
@@ -177,6 +177,44 @@ describe('favorite undo', () => {
     await undo.run()
     await undo.run()
     expect(mocks.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not restore obsolete metadata over a reappearing favorite', async () => {
+    mocks.favorites.push({ post_id: id, notes: 'Old notes' })
+    mocks.removeFavoriteByPostId.mockImplementationOnce(async () => {
+      mocks.favorites.splice(0, 1)
+      return { success: true }
+    })
+    const undo = await toggle(true)
+    mocks.favorites.push({ post_id: id.toUpperCase(), notes: 'New notes' })
+    await flushPromises()
+
+    await undo.run()
+    expect(mocks.restoreFavorite).not.toHaveBeenCalled()
+  })
+
+  it('announces a local undo when its row returns before the restore finishes', async () => {
+    const original = { post_id: id, notes: 'Original notes' }
+    mocks.favorites.push(original)
+    mocks.removeFavoriteByPostId.mockImplementationOnce(async () => {
+      mocks.favorites.splice(0, 1)
+      return { success: true }
+    })
+    const undo = await toggle(true)
+    mocks.restoreFavorite.mockImplementationOnce(async () => {
+      mocks.favorites.push(original)
+      return { success: true }
+    })
+    const changed = vi.fn()
+    document.addEventListener('journalfavoritechange', changed)
+    try {
+      await undo.run()
+      expect(changed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', changed)
+    }
   })
 
   it('restores the original metadata and position for an equivalent UUID', async () => {

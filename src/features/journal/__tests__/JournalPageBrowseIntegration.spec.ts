@@ -274,7 +274,7 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
-  mocks.favorites.items = []
+  mocks.favorites = reactive({ items: [], checkFavorited: mocks.favorites.checkFavorited })
   mocks.favorites.checkFavorited.mockReset().mockResolvedValue(true)
   mocks.intersections.clear()
 })
@@ -986,6 +986,40 @@ describe('JournalPage → visible favorites', () => {
     await reportSaved(first, true)
     expect(saved()).toBe('true')
   })
+
+  it.each(['editorial', 'archive'] as const)(
+    'shows a reappearing favorite after a failed %s list refresh is retried',
+    async (edition) => {
+      mocks.auth.user = { id: 'reader' }
+      mocks.auth.isAuthenticated = true
+      mocks.favorites.items = [{ post_id: first }]
+      const data = controlledData()
+      data.posts.value = [post(first)]
+      finishRequest(data, 'error')
+      const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+      const button = () =>
+        wrapper.get(edition === 'archive' ? '.preview-actions [aria-pressed]' : '.post-save')
+      expect(button().attributes('aria-pressed')).toBe('true')
+
+      mocks.favorites.items = []
+      data.posts.value = []
+      await reportSaved(first, false)
+      mocks.load.mockImplementationOnce(async () => {
+        mocks.favorites.items = [{ post_id: first.toUpperCase() }]
+        data.posts.value = [post(first)]
+        finishRequest(data, 'ready')
+      })
+      await wrapper.get('.browse-state-action').trigger('click')
+      await flushPromises()
+
+      expect(button().attributes('aria-pressed')).toBe('true')
+      expect(button().attributes('aria-label')).toBe(
+        i18n.global.t('journal.actions.removeFavorite', { title: post(first).title })
+      )
+      await reportSaved(first, false)
+      expect(button().attributes('aria-pressed')).toBe('false')
+    }
+  )
 
   it('shares a visible check across UUID spellings and keeps the request ID', async () => {
     mocks.auth.user = { id: 'reader' }

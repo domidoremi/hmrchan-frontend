@@ -301,6 +301,18 @@ const pendingSaves = new Set<string>()
 type FavoriteChange = { id: string; saved: boolean }
 // A queued Undo belongs to one change, even if a later toggle restores the same state.
 const latestChanges = new Map<string, FavoriteChange>()
+watch(
+  favoriteKeys,
+  (current, previous) => {
+    for (const key of current) {
+      if (previous.has(key) || confirmedSaves.value.get(key) !== false) continue
+      confirmedSaves.value.delete(key)
+      // A local Undo can reinsert its own row before its request resolves.
+      if (!pendingSaves.has(key)) latestChanges.delete(key)
+    }
+  },
+  { flush: 'sync' }
+)
 const saveSession = ref(0)
 const saveTargets = new Map<Element, string>()
 let saveObserver: IntersectionObserver | undefined
