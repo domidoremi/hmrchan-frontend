@@ -51,8 +51,6 @@
             />
           </div>
 
-          <StateIndicator v-if="authors.length === 0" variant="empty" />
-
           <LoadMoreSection
             v-if="hasMore || isLoadingMore"
             :count="authors.length"
@@ -63,15 +61,16 @@
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
-          <p
-            v-if="paginationFinished"
+          <div
+            v-if="!hasMore && (paginationFinished || !authors.length)"
             ref="paginationStatus"
             class="authors-pagination-status"
             role="status"
             tabindex="-1"
           >
-            {{ t('common.noMoreItems') }}
-          </p>
+            <StateIndicator v-if="!authors.length" variant="empty" />
+            <template v-else>{{ t('common.noMoreItems') }}</template>
+          </div>
         </template>
       </template>
     </div>
@@ -127,7 +126,7 @@ const error = ref<{ message: string | null } | null>(null)
 const paginationFailed = ref(false)
 const paginationFinished = ref(false)
 const authorsGrid = useTemplateRef<HTMLDivElement>('authorsGrid')
-const paginationStatus = useTemplateRef<HTMLParagraphElement>('paginationStatus')
+const paginationStatus = useTemplateRef<HTMLDivElement>('paginationStatus')
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 

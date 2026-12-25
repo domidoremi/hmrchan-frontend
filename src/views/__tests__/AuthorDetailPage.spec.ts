@@ -806,6 +806,35 @@ describe('author detail pagination focus', () => {
   }
 
   it.each([
+    { page: 'empty', items: [] },
+    { page: 'populated', items: [{ id: 'post-two', title: 'Second item' }] },
+  ])('waits for the $page final page before reporting an empty feed', async ({ items }) => {
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({ items: [], next_cursor: 'cursor-two', has_more: true })
+      .mockResolvedValueOnce({ items, next_cursor: null, has_more: false })
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      expect(wrapper.findComponent(StateIndicator).exists()).toBe(false)
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button').element
+      button.focus()
+      button.click()
+      await flushPromises()
+
+      expect(mocks.posts.mock.lastCall?.[1]).toEqual({ cursor: 'cursor-two', limit: 24 })
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      const status = wrapper.get('[role="status"]')
+      expect(wrapper.findComponent(StateIndicator).exists()).toBe(items.length === 0)
+      expect(status.text()).toBe(items.length ? 'common.noMoreItems' : '')
+      const target = items.length ? wrapper.get('[data-post-id="post-two"]') : status
+      expect(document.activeElement).toBe(target.element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
     { page: 'intermediate', cursor: 'cursor-three', hasMore: true },
     { page: 'final', cursor: null, hasMore: false },
   ])(

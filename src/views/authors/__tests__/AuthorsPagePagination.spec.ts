@@ -651,6 +651,32 @@ describe('Author directory pagination', () => {
     }
   )
 
+  it('keeps an empty directory page retryable until the last cursor is exhausted', async () => {
+    listAuthors
+      .mockResolvedValueOnce(page([], 'next'))
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockResolvedValueOnce(page([]))
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.text()).toBe('common.retry')
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, 'next', 'next'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('common.noMoreItems')
+    const notice = wrapper.get('[role="status"]')
+    expect(notice.get('.state-indicator--empty').text()).toContain('common.noResults')
+    expect(document.activeElement).toBe(notice.element)
+  })
+
   it('focuses the completion notice when the last page adds no authors', async () => {
     listAuthors
       .mockResolvedValueOnce(page([author('only')], 'next'))
