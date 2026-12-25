@@ -101,15 +101,6 @@ vi.mock('@/components/business/PostCardSkeleton.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    props: ['errorMessage'],
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-stub" :data-error-message="errorMessage ?? \'\'" @click="$emit(\'load-more\')">load more</button>',
-  },
-}))
-
 vi.mock('@/components/ui/Skeleton.vue', () => ({
   default: {
     template: '<div class="skeleton-stub" />',
@@ -168,8 +159,9 @@ function createSearchState(overrides: Partial<SearchState> = {}) {
   }
 }
 
-function mountSearchPage() {
+function mountSearchPage(attachTo?: HTMLElement) {
   return mount(SearchPage, {
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -260,14 +252,14 @@ describe('SearchPage', () => {
 
     expect(wrapper.text()).toContain('search.resultsFor')
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(2)
-    expect(wrapper.find('.load-more-stub').exists()).toBe(true)
-    expect(wrapper.find('.load-more-stub').attributes('data-error-message')).toBe('common.error')
+    expect(wrapper.get('.load-more-btn').text()).toBe('common.retry')
+    expect(wrapper.get('.sentinel-error').text()).toBe('common.error')
     expect(wrapper.find('.login-hint').exists()).toBe(true)
 
     await wrapper.find('.back-btn').trigger('click')
     expect(mocks.state.goBack).toHaveBeenCalledTimes(1)
 
-    await wrapper.find('.load-more-stub').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
     expect(mocks.state.loadMore).toHaveBeenCalledTimes(1)
 
     await wrapper.find('.login-hint-btn').trigger('click')
@@ -303,11 +295,125 @@ describe('SearchPage', () => {
     mocks.state.hasMoreAuthors.value = true
     mocks.state.authorLoadMoreError.value = 'common.error'
     await flushPromises()
-    const retry = wrapper.get('.load-more-stub')
-    expect(retry.attributes('data-error-message')).toBe('common.error')
+    const retry = wrapper.get('.load-more-btn')
+    expect(wrapper.get('.sentinel-error').text()).toBe('common.error')
     await retry.trigger('click')
     expect(mocks.state.loadMoreAuthors).toHaveBeenCalledOnce()
     expect(mocks.state.loadMore).not.toHaveBeenCalled()
+  })
+
+  it.each(['posts', 'authors'] as const)(
+    'keeps retry focus and moves to the first appended %s card on success',
+    async (tab) => {
+      const state = createSearchState({ query: ref('cats') })
+      mocks.state = state
+      state.activeTab.value = tab
+      const posts = tab === 'posts'
+      const items = posts ? state.results : state.authors
+      const more = posts ? state.hasMore : state.hasMoreAuthors
+      const busy = posts ? state.isLoadingMore : state.isLoadingAuthors
+      const error = posts ? state.loadMoreError : state.authorLoadMoreError
+      const load = posts ? state.loadMore : state.loadMoreAuthors
+      load.mockImplementation(() => {
+        busy.value = true
+        error.value = null
+      })
+      items.value = [{ id: 'first' }]
+      more.value = true
+      const wrapper = mountSearchPage(document.body)
+      try {
+        const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        button.element.focus()
+        await button.trigger('click')
+        expect(button.element.disabled).toBe(false)
+        expect(button.attributes('aria-busy')).toBe('true')
+        await button.trigger('click')
+        expect(load).toHaveBeenCalledOnce()
+        busy.value = false
+        error.value = 'common.error'
+        await flushPromises()
+        expect(document.activeElement).toBe(button.element)
+        expect(button.text()).toBe('common.retry')
+
+        await button.trigger('click')
+        items.value = [...items.value, { id: 'second' }, { id: 'third' }]
+        more.value = false
+        busy.value = false
+        await flushPromises()
+        expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+        expect(document.activeElement).toBe(
+          wrapper.findAll(posts ? '.post-card-stub' : '.author-card-stub')[1]?.element
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    ['posts', 0],
+    ['posts', 1],
+    ['authors', 0],
+    ['authors', 1],
+  ] as const)(
+    'focuses the final message when a page adds no %s (count: %i)',
+    async (tab, count) => {
+      const state = createSearchState({ query: ref('cats') })
+      mocks.state = state
+      state.activeTab.value = tab
+      const items = tab === 'posts' ? state.results : state.authors
+      const more = tab === 'posts' ? state.hasMore : state.hasMoreAuthors
+      more.value = true
+      if (count) items.value = [{ id: 'first' }]
+      const wrapper = mountSearchPage(document.body)
+      try {
+        const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        button.element.focus()
+        await button.trigger('click')
+        more.value = false
+        await flushPromises()
+        expect(document.activeElement).toBe(
+          wrapper.get(count ? '.load-more-section' : '.state-indicator-stub').element
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('focuses a new result even when another page is available', async () => {
+    const state = createSearchState({ query: ref('cats'), hasMore: ref(true) })
+    mocks.state = state
+    const wrapper = mountSearchPage(document.body)
+    try {
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
+      state.results.value = [{ id: 'post' }]
+      await flushPromises()
+      expect(button.element.isConnected).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('.post-card-stub').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not take focus back from a user who moved away during pagination', async () => {
+    const state = createSearchState({ query: ref('cats'), hasMore: ref(true) })
+    mocks.state = state
+    const wrapper = mountSearchPage(document.body)
+    try {
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
+      const tab = wrapper.get<HTMLButtonElement>('.filter-tab').element
+      tab.focus()
+      state.results.value = [{ id: 'post' }]
+      await flushPromises()
+      expect(document.activeElement).toBe(tab)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('renders search loading, empty, and author loading states across tab switches', async () => {

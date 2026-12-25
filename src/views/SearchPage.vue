@@ -66,7 +66,7 @@
           </div>
         </PageToolbar>
 
-        <div class="search-results">
+        <div ref="searchResults" class="search-results">
           <div
             v-if="activeTab === 'posts' && isLoading && results.length === 0"
             class="results-loading"
@@ -79,6 +79,7 @@
 
             <StateIndicator
               v-else-if="results.length === 0 && !hasMore"
+              tabindex="-1"
               variant="empty"
               :description="$t('search.noResults', { query })"
             />
@@ -101,6 +102,8 @@
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
+              preserve-button-focus
+              :tabindex="hasMore ? undefined : -1"
               :error-message="loadMoreError"
               @load-more="loadMore"
             />
@@ -139,6 +142,7 @@
 
             <StateIndicator
               v-else-if="authors.length === 0 && !hasMoreAuthors"
+              tabindex="-1"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
@@ -155,10 +159,12 @@
             </div>
 
             <LoadMoreSection
-              v-if="hasMoreAuthors"
+              v-if="authors.length > 0 || hasMoreAuthors"
               :count="authors.length"
               :has-more="hasMoreAuthors"
               :loading="isLoadingAuthors"
+              preserve-button-focus
+              :tabindex="hasMoreAuthors ? undefined : -1"
               :error-message="authorLoadMoreError"
               @load-more="loadMoreAuthors"
             />
@@ -367,7 +373,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SearchPage' })
 
-import { computed, markRaw } from 'vue'
+import { computed, markRaw, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   FileText,
@@ -436,6 +442,35 @@ const {
   getPostMemo,
   getAuthorMemo,
 } = useSearchPageState()
+
+const searchResults = useTemplateRef<HTMLDivElement>('searchResults')
+const resultCount = computed(() =>
+  activeTab.value === 'posts' ? results.value.length : authors.value.length
+)
+const moreAvailable = computed(() =>
+  activeTab.value === 'posts' ? hasMore.value : hasMoreAuthors.value
+)
+
+// Check focus before Vue removes the last page's button, then focus the newly rendered result.
+watch(
+  [activeTab, query, resultCount, moreAvailable],
+  async ([tab, term, count, more], [oldTab, oldTerm, previous, hadMore]) => {
+    if (tab !== oldTab || term !== oldTerm || !hadMore || count < previous) return
+    if (tab === 'posts' ? isLoading.value : isLoadingAuthors.value) return
+    const region = searchResults.value
+    if (!region?.querySelector('.load-more-btn:focus')) return
+
+    await nextTick()
+    if (count > previous) {
+      const grid = region.querySelector(tab === 'posts' ? '.posts-masonry' : '.authors-grid')
+      const item = grid?.children.item(previous)
+      const button = item instanceof HTMLButtonElement ? item : item?.querySelector('button')
+      button?.focus()
+    } else if (!more) {
+      region.querySelector<HTMLElement>(':scope > [tabindex="-1"]')?.focus()
+    }
+  }
+)
 
 const tabIcons = {
   posts: markRaw(FileText),
