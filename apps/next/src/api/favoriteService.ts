@@ -1,6 +1,7 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { assertUuidV7String, matchesPublicId, type PublicResourceId } from '@/types/publicId'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { readFeedCursor } from '@/utils/feedCursor'
 
 export interface FavoriteCheckResponse {
   is_favorited: boolean
@@ -159,16 +160,8 @@ export const favoriteService = {
           return true
         }
 
-        if (list.has_more === false) return false
-        const next = list.next_cursor
-        if (
-          list.has_more !== true ||
-          typeof next !== 'string' ||
-          !next.trim() ||
-          seenCursors.has(next)
-        ) {
-          throw new Error('Invalid favorites continuation cursor')
-        }
+        const next = readFeedCursor(list, seenCursors)
+        if (next === null) return false
         seenCursors.add(next)
         cursor = next
       }

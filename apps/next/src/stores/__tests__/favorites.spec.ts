@@ -95,6 +95,31 @@ describe('favorites store', () => {
     }
   )
 
+  it.each([{}, { has_more: 0 }, { has_more: 'false' }])(
+    'keeps the retry cursor when a continuation has invalid pagination %j',
+    async (pagination) => {
+      const first = favoriteFixture(10, 1)
+      const store = await seedFavorites([first])
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({
+          items: [favoriteFixture(11, 2)],
+          next_cursor: 'discard',
+          ...pagination,
+        })
+        .mockResolvedValueOnce({ items: [], has_more: false })
+
+      expect(await store.loadMore()).toBe(false)
+      expect(store.items).toEqual([first])
+      expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(await store.loadMore()).toBe(true)
+      expect(favoriteServiceMocks.list.mock.calls.map(([query]) => query.cursor)).toEqual([
+        null,
+        'opaque:initial-page',
+        'opaque:initial-page',
+      ])
+    }
+  )
+
   it('starts a fresh cursor history on reload and preserves opaque tokens until the last page', async () => {
     const store = await seedFavorites([])
     const opaque = ' opaque:next== '

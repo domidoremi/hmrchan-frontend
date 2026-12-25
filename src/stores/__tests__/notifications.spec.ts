@@ -242,6 +242,23 @@ describe('useNotificationsStore', () => {
     expect(inboxService.getInbox).toHaveBeenCalledTimes(1)
   })
 
+  it('does not merge a continuation with a string flag and a cursor', async () => {
+    const original = createMessage('original')
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [original], has_more: true, next_cursor: 'first' })
+      .mockResolvedValueOnce({
+        items: [createMessage('discard')],
+        has_more: 'false',
+        next_cursor: 'second',
+      })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await expect(store.loadMoreWithAddedIds()).resolves.toBeNull()
+    expect(store.items).toEqual([original])
+    expect(store.nextCursor).toBe('first')
+    expect(store.error).toBe('notification.error.fetchFailed')
+  })
+
   it('rejects a blank first-page cursor and allows reuse after a refresh or filter change', async () => {
     const original = createMessage('original')
     const page = { items: [original], has_more: true, next_cursor: 'first' }
