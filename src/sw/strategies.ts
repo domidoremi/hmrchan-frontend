@@ -272,30 +272,26 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.posts)
+  const cache = await openRuntimeCache(CACHE_NAMES.posts)
   const url = new URL(request.url)
   const normalizedRequest = new Request(`${url.origin}${url.pathname}${url.search}`, {
     method: request.method,
     headers: request.headers,
   })
-  let cached = await cache.match(normalizedRequest)
-  if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= POST_CACHE_CONFIG.maxAge)) {
-    await cache.delete(normalizedRequest)
-    cached = undefined
-  }
+  const cached = await matchRuntimeCache(cache, normalizedRequest, POST_CACHE_CONFIG.maxAge)
 
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
       const response = await fetch(request, {
         signal: getAbortSignalWithTimeout(10000),
       })
+      if (!cache) return response
 
       try {
         if (isCacheableResponse(response)) {
           await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
-          await managePostCache()
+          await managePostCache(cache)
         } else if (invalidatesCachedResponse(response)) {
-          cached = undefined
           await cache.delete(normalizedRequest)
         }
       } catch (error) {
@@ -337,12 +333,13 @@ export async function networkFirstApi(request: Request): Promise<Response> {
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.api)
+  const cache = await openRuntimeCache(CACHE_NAMES.api)
 
   try {
     const response = await fetch(request, {
       signal: getAbortSignalWithTimeout(5000),
     })
+    if (!cache) return response
 
     try {
       if (isCacheableResponse(response)) {
@@ -356,18 +353,8 @@ export async function networkFirstApi(request: Request): Promise<Response> {
 
     return response
   } catch {
-    const cached = await cache.match(request)
-    if (cached && isCacheableResponse(cached) && cacheAge(cached) < POST_CACHE_CONFIG.maxAge) {
-      const headers = new Headers(cached.headers)
-      headers.set('X-From-Cache', 'true')
-      return new Response(cached.body, {
-        status: cached.status,
-        statusText: cached.statusText,
-        headers,
-      })
-    }
-
-    if (cached) await cache.delete(request)
+    const cached = await matchRuntimeCache(cache, request, POST_CACHE_CONFIG.maxAge)
+    if (cached) return addCacheHeader(cached)
 
     return new Response(JSON.stringify({ error: 'Offline' }), {
       status: 503,
@@ -439,8 +426,7 @@ async function cacheStaticAsset(cache: Cache, asset: string): Promise<void> {
   await cache.put(asset, response.clone())
 }
 
-async function managePostCache(): Promise<void> {
-  const cache = await caches.open(CACHE_NAMES.posts)
+async function managePostCache(cache: Cache): Promise<void> {
   const keys = await cache.keys()
 
   if (keys.length <= POST_CACHE_CONFIG.maxItems) {
