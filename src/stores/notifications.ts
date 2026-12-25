@@ -363,7 +363,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      summaryError.value = 'notification.error.summaryFailed'
+      if (liveSummaryRevision === liveSummaryAtStart) {
+        summaryError.value = 'notification.error.summaryFailed'
+      }
       return false
     } finally {
       if (requestToken === fetchSummaryToken) {

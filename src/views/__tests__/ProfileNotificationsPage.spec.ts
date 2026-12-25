@@ -41,6 +41,7 @@ const testState = vi.hoisted(() => ({
     initialize: vi.fn().mockResolvedValue(true),
     stopStream: vi.fn(),
     retryStream: vi.fn().mockResolvedValue(true),
+    fetchSummary: vi.fn().mockResolvedValue(true),
     fetchPreferences: vi.fn().mockResolvedValue(true),
     markAllAsRead: vi.fn().mockResolvedValue(true),
     archiveRead: vi.fn().mockResolvedValue(true),
@@ -136,12 +137,14 @@ describe('ProfileNotificationsPage', () => {
     testState.store.preferencesLoaded = false
     testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
+    testState.store.summaryError = null
     testState.store.streamError = null
     testState.store.streamState = 'live'
 
     testState.store.initialize.mockClear()
     testState.store.stopStream.mockClear()
     testState.store.retryStream.mockClear()
+    testState.store.fetchSummary.mockClear()
     testState.store.fetchPreferences.mockClear()
     testState.store.markAllAsRead.mockClear()
     testState.store.archiveRead.mockClear()
@@ -288,9 +291,44 @@ describe('ProfileNotificationsPage', () => {
     }
   })
 
+  it('retries a failed summary without reconnecting a live stream', async () => {
+    testState.store.summaryError = 'notification.error.summaryFailed'
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    try {
+      const feedback = wrapper.get('.notifications-feedback')
+      expect(feedback.text()).toContain('notification.error.summaryFailed')
+      const retry = feedback.get('button')
+      expect(retry.text()).toBe('common.retry')
+      await retry.trigger('click')
+      expect(testState.store.fetchSummary).toHaveBeenCalledExactlyOnceWith()
+      expect(testState.store.retryStream).not.toHaveBeenCalled()
+      expect(testState.store.initialize).toHaveBeenCalledOnce()
+
+      reactive(testState.store).summaryError = null
+      await flushPromises()
+      expect(wrapper.find('.notifications-feedback').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('hides the summary retry when the private session resets', async () => {
+    testState.store.summaryError = 'notification.error.summaryFailed'
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    try {
+      expect(wrapper.find('.notifications-feedback button').exists()).toBe(true)
+      resetPrivateSessionState()
+      await flushPromises()
+      expect(wrapper.find('.notifications-feedback button').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'
     testState.store.streamError = 'notification.error.streamDegraded'
+    testState.store.summaryError = 'notification.error.summaryFailed'
 
     const wrapper = mount(ProfileNotificationsPage, {
       global: globalConfig,
@@ -310,6 +348,7 @@ describe('ProfileNotificationsPage', () => {
     expect(markAllReadButton).toBeDefined()
     expect(archiveReadButton).toBeDefined()
     expect(retryButton).toBeDefined()
+    expect(wrapper.find('.notifications-feedback button').exists()).toBe(false)
 
     await markAllReadButton!.trigger('click')
     await archiveReadButton!.trigger('click')
