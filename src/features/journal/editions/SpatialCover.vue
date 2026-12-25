@@ -91,6 +91,7 @@
           class="cover-pause"
           :aria-pressed="paused"
           :aria-label="t(paused ? 'video.play' : 'video.pause')"
+          @keydown.enter="guardPauseRepeat"
           @click="paused = !paused"
         >
           <JournalIcon :name="paused ? 'play' : 'pause'" />
@@ -157,7 +158,7 @@ import { journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
 import { computed, nextTick } from 'vue'
-import { isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
+import { guardPauseRepeat, isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
 import MotionTitle from './MotionTitle.vue'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{ posts: JournalPost[] }>()
