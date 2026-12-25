@@ -1738,6 +1738,7 @@
       "eventCount": "{count} events",
       "noneThisMonth": "No events this month",
       "partialLoad": "Some events couldn't be loaded",
+      "removeMissing": "Remove missing events ({count})",
       "taipeiTime": "Taipei time"
     },
     "community": {

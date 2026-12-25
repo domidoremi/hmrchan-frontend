@@ -11,6 +11,7 @@ import {
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { ApiError } from '@/api/client/error-mapping'
 import type { ScheduleResponse } from '@/api/scheduleService'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalEvents } from '../useJournalEvents'
@@ -317,6 +318,84 @@ describe('event dialog language', () => {
     }
   )
 
+  it('removes only missing saved events on request and keeps temporary failures retryable', async () => {
+    const ids = ['missing', 'gone', 'offline', id]
+    values = JSON.stringify(ids)
+    mocks.getById
+      .mockRejectedValueOnce(new ApiError('Not found', 404))
+      .mockRejectedValueOnce(new ApiError('Gone', 410))
+      .mockRejectedValueOnce(new ApiError('Unavailable', 503))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(values).toBe(JSON.stringify(ids))
+    const remove = document.querySelector<HTMLButtonElement>('[data-remove-missing]')
+    expect(remove?.textContent).toBe(i18n.global.t('journal.calendar.removeMissing', { count: 2 }))
+    remove?.focus()
+    i18n.global.locale.value = 'zh-CN'
+    await nextTick()
+    expect(document.activeElement).toBe(remove)
+    expect(remove?.textContent).toBe(i18n.global.t('journal.calendar.removeMissing', { count: 2 }))
+
+    remove?.click()
+    await flushPromises()
+    expect(values).toBe(JSON.stringify(['offline', id]))
+    expect(document.querySelector('[data-remove-missing]')).toBeNull()
+    expect(mocks.getById).toHaveBeenCalledTimes(4)
+    mocks.getById.mockResolvedValueOnce({ ...detailItem(), id: 'offline' })
+    document
+      .querySelector<HTMLButtonElement>('.notifications-dialog [data-action="notifications"]')
+      ?.click()
+    await flushPromises()
+    expect(mocks.getById.mock.calls.map(([requested]) => requested)).toEqual([...ids, 'offline'])
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 2 })
+    )
+    document.querySelector<HTMLButtonElement>('[data-event="' + id + '"]')?.click()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(item().title)
+  })
+
+  it('shows the empty state after removing the last missing reminder and ignores the old action', async () => {
+    values = JSON.stringify([id])
+    mocks.getById.mockRejectedValueOnce(new ApiError('Not found', 404))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    const remove = document.querySelector<HTMLButtonElement>('[data-remove-missing]')
+    remove?.click()
+    expect(values).toBe('[]')
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.states.noEvents')
+    )
+    expect(document.querySelector('.notifications-dialog [data-action="notifications"]')).toBeNull()
+    values = JSON.stringify([id])
+    remove?.click()
+    expect(values).toBe(JSON.stringify([id]))
+    expect(Storage.prototype.setItem).toHaveBeenCalledOnce()
+  })
+
+  it('preserves missing reminders on storage failure or when the calendar finds them', async () => {
+    values = JSON.stringify([id])
+    mocks.getById.mockRejectedValueOnce(new ApiError('Not found', 404))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    const remove = document.querySelector<HTMLButtonElement>('[data-remove-missing]')
+    expect(remove).not.toBeNull()
+    vi.mocked(Storage.prototype.setItem).mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    remove?.click()
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+    expect(values).toBe(JSON.stringify([id]))
+    expect(remove?.isConnected).toBe(true)
+
+    events.remember([item()])
+    remove?.click()
+    expect(values).toBe(JSON.stringify([id]))
+    expect(Storage.prototype.setItem).toHaveBeenCalledOnce()
+    expect(document.querySelector('.notifications-dialog [data-event]')?.textContent).toContain(
+      item().title
+    )
+  })
+
   it.each(['offline', 'wrong ID'])(
     'skips calendar results in later batches and retries only the missing event after %s',
     async (failure) => {
@@ -333,6 +412,7 @@ describe('event dialog language', () => {
 
       expect(mocks.getById).toHaveBeenCalledTimes(3)
       expect(document.querySelectorAll('.notifications-dialog .search-result')).toHaveLength(3)
+      expect(document.querySelector('[data-remove-missing]')).toBeNull()
       expect(document.querySelector('.notification-summary')?.textContent).toBe(
         i18n.global.t('journal.calendar.partialLoad')
       )

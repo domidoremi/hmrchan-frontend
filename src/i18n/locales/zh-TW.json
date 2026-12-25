@@ -1738,6 +1738,7 @@
       "eventCount": "{count} 項活動",
       "noneThisMonth": "本月暫無日程",
       "partialLoad": "部分日程暫時無法載入",
+      "removeMissing": "移除找不到的日程（{count} 項）",
       "taipeiTime": "台北時間"
     },
     "community": {
