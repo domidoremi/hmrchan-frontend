@@ -79,7 +79,18 @@
           v-if="notifStore.summaryError || notifStore.streamError"
           class="notifications-feedback"
         >
-          <p v-if="notifStore.summaryError">{{ $t(notifStore.summaryError) }}</p>
+          <template v-if="notifStore.summaryError">
+            <p role="status">{{ $t(notifStore.summaryError) }}</p>
+            <Button
+              v-if="notifStore.streamState === 'live' && !isSessionInvalidated"
+              class="notifications-feedback__retry"
+              variant="secondary"
+              size="sm"
+              @click="notifStore.fetchSummary()"
+            >
+              {{ $t('common.retry') }}
+            </Button>
+          </template>
           <p v-if="notifStore.streamError">{{ $t(notifStore.streamError) }}</p>
         </div>
       </section>
@@ -674,6 +685,10 @@ async function handlePreferenceChange(
 
 .notifications-feedback p {
   margin: 0;
+}
+
+.notifications-feedback__retry {
+  justify-self: start;
 }
 
 .notifications-filters {

@@ -1066,6 +1066,39 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it.each(['summary.updated', 'snapshot'] as const)(
+    'only suppresses a failed read-all refresh when a live update supersedes it (%s)',
+    async (event) => {
+      const refresh = Promise.withResolvers<InboxSummary>()
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        await store.initialize()
+        const emit = await stream
+        const getSummary = vi.mocked(inboxService.getInboxSummary)
+        getSummary.mockReturnValueOnce(refresh.promise)
+        const pending = store.markAllAsRead()
+        await flushPromises()
+        expect(store.isSummaryLoading).toBe(true)
+
+        const updated = createSummary({ total: 2 })
+        await emit({ event, data: updated })
+        refresh.reject(new Error('summary refresh failed'))
+
+        await expect(pending).resolves.toBe(true)
+        expect(store.summary).toEqual(updated)
+        expect(store.unreadDisplayCount).toBe('2')
+        expect(store.summaryError).toBe(
+          event === 'summary.updated' ? null : 'notification.error.summaryFailed'
+        )
+        expect(store.isSummaryLoading).toBe(false)
+        expect(store.streamState).toBe('live')
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it.each(['stream first', 'page first'])(
     'keeps a live notification across a refresh (%s)',
     async (order) => {
