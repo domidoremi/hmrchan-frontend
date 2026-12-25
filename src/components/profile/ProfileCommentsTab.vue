@@ -297,7 +297,13 @@ async function confirmDelete() {
     if (isUnmounted) return
     abortCommentsRequest()
     abortCommentsSummary()
-    comments.value = comments.value.filter((c) => c.id !== commentId)
+    // A refresh during deletion may have already removed the reply and updated its parent.
+    const parentId = comments.value.find((comment) => comment.id === commentId)?.parent_id
+    comments.value = comments.value.flatMap((comment) => {
+      if (comment.id === commentId) return []
+      if (comment.id !== parentId || !comment.replies_count) return comment
+      return { ...comment, replies_count: Math.max(0, comment.replies_count - 1) }
+    })
     total.value = typeof previousTotal === 'number' ? Math.max(0, previousTotal - 1) : null
     if (comments.value.length === 0 && hasMore.value) {
       clear()
