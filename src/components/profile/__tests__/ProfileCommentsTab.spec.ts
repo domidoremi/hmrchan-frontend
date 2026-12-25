@@ -407,6 +407,73 @@ describe('ProfileCommentsTab', () => {
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
+  it.each([1, 2])(
+    'updates the parent reply count (%i) across pages only after a successful retry',
+    async (count) => {
+      state.getMyComments
+        .mockResolvedValueOnce({
+          items: [{ ...comment('reply'), parent_id: 'parent' }],
+          has_more: true,
+          next_cursor: 'older',
+        })
+        .mockResolvedValueOnce({
+          items: [
+            { ...comment('parent'), reply_count: count },
+            { ...comment('other'), replies_count: 3 },
+          ],
+        })
+      state.getSummary.mockResolvedValue({ comments: 3 })
+      state.apiDelete
+        .mockRejectedValueOnce(new Error('Retry later'))
+        .mockResolvedValueOnce(undefined)
+      const wrapper = mountComments()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+
+      const removeReply = async () => {
+        await wrapper.get('.delete-btn').trigger('click')
+        await wrapper.get('.confirm-dialog-confirm').trigger('click')
+        await flushPromises()
+      }
+      await removeReply()
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(3)
+      expect(wrapper.get('.reply-count').text()).toBe(`${count} comment.replies`)
+
+      await removeReply()
+      expect(wrapper.get('.card-body').text()).toBe('parent')
+      const counts = wrapper.findAll('.reply-count').map((badge) => badge.text())
+      expect(counts).toEqual(
+        count === 1 ? ['3 comment.replies'] : ['1 comment.replies', '3 comment.replies']
+      )
+    }
+  )
+
+  it('preserves a refreshed parent reply count when the reply has already disappeared', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.getMyComments
+      .mockResolvedValueOnce({
+        items: [
+          { ...comment('reply'), parent_id: 'parent' },
+          { ...comment('parent'), replies_count: 2 },
+        ],
+      })
+      .mockResolvedValueOnce({ items: [{ ...comment('parent'), replies_count: 1 }] })
+    state.getSummary.mockResolvedValueOnce({ comments: 2 }).mockResolvedValueOnce({ comments: 1 })
+    state.apiDelete.mockReturnValueOnce(pending.promise)
+    const wrapper = mountComments()
+    await flushPromises()
+    await wrapper.get('.delete-btn').trigger('click')
+    await wrapper.get('.confirm-dialog-confirm').trigger('click')
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('parent')
+
+    pending.resolve()
+    await flushPromises()
+    expect(wrapper.get('.reply-count').text()).toBe('1 comment.replies')
+  })
+
   it('does not restore a deleted comment count from an older summary request', async () => {
     state.getMyComments
       .mockResolvedValueOnce(page(['removed'], 'cursor-2'))
