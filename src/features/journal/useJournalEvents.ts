@@ -11,7 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { scheduleService } from '@/api/scheduleService'
-import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
+import { parseScheduleInstant, resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
@@ -152,7 +152,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       const batch = missing.slice(index, index + 3).filter(isMissing)
       if (!batch.length) continue
       const loaded = await Promise.allSettled(
-        batch.map((id) => scheduleService.getById(id, { signal, skipErrorToast: true }))
+        batch.map(async (id) => {
+          const event = await scheduleService.getById(id, { signal, skipErrorToast: true })
+          if (signal.aborted || event?.id !== id || !parseScheduleInstant(event.start_date))
+            return null
+          const source = resolveScheduleSourceDays(event)
+          return eventModel(source ? { ...event, display_day: source.start } : event)
+        })
       )
       if (
         signal.aborted ||
@@ -160,12 +166,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         !document.querySelector('#app-dialog[open].notifications-dialog')
       )
         return
-      for (const [position, value] of loaded.entries()) {
-        if (value.status !== 'fulfilled') continue
-        const event = value.value
-        if (event.id !== batch[position] || !isMissing(event.id)) continue
-        const source = resolveScheduleSourceDays(event)
-        const item = eventModel(source ? { ...event, display_day: source.start } : event)
+      for (const result of loaded) {
+        if (result.status !== 'fulfilled' || !result.value || !isMissing(result.value.id)) continue
+        const item = result.value
         snapshot.set(item.id, item)
         cacheEvents([item])
       }

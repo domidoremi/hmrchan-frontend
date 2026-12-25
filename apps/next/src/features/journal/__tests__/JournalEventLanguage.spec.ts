@@ -355,6 +355,40 @@ describe('event dialog language', () => {
     }
   )
 
+  it.each([
+    ['empty response', null],
+    ['invalid instant', { start_date: 'not a date' }],
+    ['impossible day', { start_date: '2026-02-30T12:00:00Z' }],
+    ['invalid description', { description: {} }],
+  ] as const)(
+    'keeps later reminders available when a saved detail is malformed (%s)',
+    async (_, change) => {
+      const saved = monthEvents('November', 4)
+      const ids = saved.map((event) => event.id)
+      values = JSON.stringify(ids)
+      const details = new Map(saved.map((event) => [event.id, detailItem(event)]))
+      mocks.getById.mockImplementation(async (eventId: string) => details.get(eventId))
+      mocks.getById.mockResolvedValueOnce(change && { ...detailItem(saved[0]), ...change })
+
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+      const visible = () =>
+        [...document.querySelectorAll<HTMLElement>('.notifications-dialog [data-event]')].map(
+          (button) => button.dataset['event']
+        )
+      expect(visible()).toEqual(ids.slice(1))
+      expect(document.querySelector('.notification-summary')?.textContent).toBe(
+        i18n.global.t('journal.calendar.partialLoad')
+      )
+      document
+        .querySelector<HTMLButtonElement>('.notifications-dialog [data-action="notifications"]')!
+        .click()
+      await flushPromises()
+      expect(mocks.getById.mock.calls.map(([eventId]) => eventId)).toEqual([...ids, ids[0]])
+      expect(visible()).toEqual(ids)
+    }
+  )
+
   it('releases the page lookup on leave and can reload an older saved event', async () => {
     const cleanup = vi.fn<(release: () => void) => void>()
     const August = monthEvents('August', 301)
