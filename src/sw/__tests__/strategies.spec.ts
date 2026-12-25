@@ -106,6 +106,48 @@ describe('service worker cache strategies', () => {
     expect(cache.put).toHaveBeenCalledOnce()
   })
 
+  it.each(['open', 'match', 'put'] as const)(
+    'returns the network script when cache storage fails during %s',
+    async (operation) => {
+      const failure = new Error('storage unavailable')
+      if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
+      else cache[operation].mockRejectedValueOnce(failure)
+      const request = new Request('https://momichan.com/assets/route.js')
+      const script = new Response('export const ready = true', {
+        headers: { 'Content-Type': 'text/javascript' },
+      })
+      const fetchAsset = vi.fn().mockResolvedValue(script)
+      vi.stubGlobal('fetch', fetchAsset)
+      const { cacheFirst } = await loadStrategies()
+
+      const response = await cacheFirst(request, 'static')
+
+      expect(fetchAsset).toHaveBeenCalledExactlyOnceWith(request)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Content-Type')).toBe('text/javascript')
+      expect(await response.text()).toBe('export const ready = true')
+    }
+  )
+
+  it.each(['open', 'match', 'delete'] as const)(
+    'returns fresh media when cache storage fails during %s',
+    async (operation) => {
+      const failure = new Error('storage unavailable')
+      if (operation === 'delete') cache.match.mockResolvedValueOnce(new Response('undated'))
+      if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
+      else cache[operation].mockRejectedValueOnce(failure)
+      const request = new Request('https://momichan.com/photo.webp')
+      const fetchMedia = vi.fn().mockResolvedValue(new Response('network-image'))
+      vi.stubGlobal('fetch', fetchMedia)
+      const { cacheFirstMedia } = await loadStrategies()
+
+      const response = await cacheFirstMedia(request)
+
+      expect(fetchMedia).toHaveBeenCalledExactlyOnceWith(request)
+      expect(await response.text()).toBe('network-image')
+    }
+  )
+
   it('returns cached media even when access metadata fails', async () => {
     const cached = new Response('cached-image', {
       headers: { 'X-Cached-At': new Date().toISOString() },
