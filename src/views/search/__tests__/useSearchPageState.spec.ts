@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     fullPath: '/search?q=editorial',
   },
   routerPush: vi.fn(),
+  routerReplace: vi.fn(),
   routerBack: vi.fn(),
   searchPosts: vi.fn(),
   searchAuthors: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => routeState,
   useRouter: () => ({
     push: mocks.routerPush,
+    replace: mocks.routerReplace,
     back: mocks.routerBack,
   }),
 }))
@@ -146,6 +148,8 @@ describe('useSearchPageState', () => {
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
     mocks.routerPush.mockReset()
+    mocks.routerReplace.mockReset()
+    mocks.routerBack.mockReset()
     mocks.searchPosts.mockReset()
     mocks.searchAuthors.mockReset()
     mocks.listPosts.mockReset()
@@ -179,6 +183,7 @@ describe('useSearchPageState', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -1138,10 +1143,25 @@ describe('useSearchPageState', () => {
       query: { redirect: '/search?q=editorial' },
     })
 
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: '/explore?q=art' })
     state.goBack()
     expect(mocks.routerBack).toHaveBeenCalledTimes(1)
+    expect(mocks.routerReplace).not.toHaveBeenCalled()
 
     wrapper.unmount()
+  })
+
+  it('returns a direct search entry to home with only forward history', async () => {
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: null, forward: '/explore' })
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      state.goBack()
+      expect(mocks.routerReplace).toHaveBeenCalledExactlyOnceWith('/')
+      expect(mocks.routerBack).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['post', 'author', 'login'])(
@@ -1689,6 +1709,48 @@ describe('useSearchPageState', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('common.error')
 
     queryWrapper.unmount()
+  })
+
+  it('searches once per resource when the query and page size change together', async () => {
+    const { wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      mocks.searchPosts.mockClear()
+      mocks.searchAuthors.mockClear()
+
+      routeState.query = { q: 'revised' }
+      pageSizeState.value = 10
+      await flushAsync()
+
+      for (const service of [mocks.searchPosts, mocks.searchAuthors]) {
+        expect(service).toHaveBeenCalledExactlyOnceWith(
+          { q: 'revised', limit: 10, cursor: null },
+          expect.anything()
+        )
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('refreshes discovery once when clearing a query and changing page size together', async () => {
+    authState.value = true
+    const { wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      pageSizeState.value = 10
+      routeState.query = {}
+      await flushAsync()
+
+      expect(mocks.listPosts).toHaveBeenCalledExactlyOnceWith({ limit: 10 }, expect.anything())
+      expect(mocks.getSearchHistory).toHaveBeenCalledExactlyOnceWith(
+        { limit: 10 },
+        expect.anything()
+      )
+      expect(mocks.getStats).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('re-runs searches when page size changes and refreshes discover/history when the query is empty', async () => {
