@@ -109,7 +109,7 @@ import { getAppearancePresetSpec } from '@/config/appearance'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
-import { isUuidV7String, matchesPublicId } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { designEdition } from '@/config/designEdition'
 import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
@@ -284,15 +284,18 @@ const visibleDiscussions = computed(() =>
   )
 )
 const confirmedSaves = ref(new Map<string, boolean>())
-const savedPosts = computed(
-  () =>
-    new Set(
-      [
-        ...favorites.items.map((item) => item.post_id),
-        ...[...confirmedSaves.value].filter(([, saved]) => saved).map(([id]) => id),
-      ].filter((id) => confirmedSaves.value.get(id) !== false)
-    )
+const favoriteKeys = computed(
+  () => new Set(favorites.items.map(({ post_id }) => publicIdKey(post_id)))
 )
+const savedPosts = computed(() => {
+  // Both editions look up the original ID rendered on each card or preview.
+  const saved = new Set<string>()
+  for (const { id } of posts.value) {
+    const key = publicIdKey(id)
+    if (confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)) saved.add(id)
+  }
+  return saved
+})
 const pendingSaves = new Set<string>()
 type FavoriteChange = { id: string; saved: boolean }
 // A queued Undo belongs to one change, even if a later toggle restores the same state.
@@ -485,8 +488,9 @@ function created(item: Discussion) {
 function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<FavoriteChange>).detail
   if (!isUuidV7String(value?.id) || typeof value.saved !== 'boolean') return
-  latestChanges.set(value.id.toLowerCase(), value)
-  confirmedSaves.value.set(value.id, value.saved)
+  const key = value.id.toLowerCase()
+  latestChanges.set(key, value)
+  confirmedSaves.value.set(key, value.saved)
 }
 function storage(event: StorageEvent) {
   if (event.storageArea === localStorage && (event.key === null || event.key === reminderKey.value))
@@ -522,16 +526,19 @@ watch(
           if (!entry.isIntersecting) continue
           const id = saveTargets.get(entry.target)
           observer.unobserve(entry.target)
-          if (!id || !isUuidV7String(id) || confirmedSaves.value.has(id) || checkingSaves.has(id))
-            continue
-          checkingSaves.add(id)
+          if (!isUuidV7String(id)) continue
+          const key = id.toLowerCase()
+          if (confirmedSaves.value.has(key) || checkingSaves.has(key)) continue
+          checkingSaves.add(key)
           void favorites
             .checkFavorited(id)
             .then((saved) => {
-              if (currentSession() && saveObserver === observer) confirmedSaves.value.set(id, saved)
+              if (!currentSession() || saveObserver !== observer || confirmedSaves.value.has(key))
+                return
+              confirmedSaves.value.set(key, saved)
             })
             .finally(() => {
-              checkingSaves.delete(id)
+              checkingSaves.delete(key)
             })
         }
       },

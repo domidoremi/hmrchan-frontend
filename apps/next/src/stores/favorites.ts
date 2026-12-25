@@ -1,4 +1,4 @@
-import { assertUuidV7String, isUuidV7String, matchesPublicId } from '@/types/publicId'
+import { assertUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -26,11 +26,6 @@ function feedbackRequestConfig(
 }
 
 const CHECKED_POST_CACHE_LIMIT = 300
-
-// Keep the original UUID on API requests and rows; share keys across casing variants.
-function publicIdKey(id: string): string {
-  return isUuidV7String(id) ? id.toLowerCase() : id
-}
 
 interface FavoritesListRead {
   deletedFavoriteIds: Set<string>

@@ -7,6 +7,11 @@ export function isUuidV7String(value: unknown): value is UuidV7String {
   return typeof value === 'string' && UUID_V7_PATTERN.test(value)
 }
 
+// Normalize only UUIDv7 keys for lookups; keep original IDs on requests and rows.
+export function publicIdKey(id: string): string {
+  return isUuidV7String(id) ? id.toLowerCase() : id
+}
+
 export function matchesPublicId(value: unknown, expected: string): boolean {
   if (value === expected) return true
   return (

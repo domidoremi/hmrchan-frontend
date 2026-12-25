@@ -1162,6 +1162,72 @@ describe('JournalPage → visible favorites', () => {
     await flushPromises()
   }
 
+  async function reportSaved(id: string, saved: boolean) {
+    document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail: { id, saved } }))
+    await nextTick()
+  }
+
+  it('matches saved UUIDs across casing without folding legacy IDs or rechecking events', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [{ post_id: first }, { post_id: 'legacy' }]
+    const data = controlledData()
+    data.posts.value = [post(first.toUpperCase()), post('LEGACY')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const card = wrapper.get('.post-card')
+    const saved = () => card.get('.post-save').attributes('aria-pressed')
+    expect(card.attributes('data-post')).toBe(first.toUpperCase())
+    expect(saved()).toBe('true')
+    expect(wrapper.get('[data-post="LEGACY"] .post-save').attributes('aria-pressed')).toBe('false')
+
+    await reportSaved(first, false)
+    expect(saved()).toBe('false')
+    await reveal(card.element)
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    await reportSaved(first, true)
+    expect(saved()).toBe('true')
+  })
+
+  it('shares a visible check across UUID spellings and keeps the request ID', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first.toUpperCase())]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const pending = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    await reveal(wrapper.get('.post-card').element)
+    data.posts.value = [post(first)]
+    await nextTick()
+    await reveal(wrapper.get('.post-card').element)
+    pending.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledExactlyOnceWith(first.toUpperCase())
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('does not overwrite a newer preview change with a late visible check', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    const pending = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    await reveal(wrapper.get('.preview-face').element)
+    const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
+    await reportSaved(first, true)
+    expect(saved()).toBe('true')
+    pending.resolve(false)
+    await flushPromises()
+    expect(saved()).toBe('true')
+    await reportSaved(first.toUpperCase(), false)
+    expect(saved()).toBe('false')
+  })
+
   it('checks only visible previews and follows selection and layout changes', async () => {
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
