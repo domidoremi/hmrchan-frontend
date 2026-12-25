@@ -296,8 +296,6 @@ async function fetchAuthor() {
     const firstPosts = mergeById([], postsRes.items)
     author.value = authorRes
     posts.value = firstPosts
-    postsCursor.value = next
-    if (next) seenPostCursors.add(next)
     dataSource.value = 'live'
     syncAuthorMeta(authorRes)
 
@@ -311,7 +309,10 @@ async function fetchAuthor() {
         posts: firstPosts,
       }
     )
-    if (authorController === controller) loadedAuthorId = targetAuthorId
+    if (authorController !== controller) return
+    postsCursor.value = next
+    if (next) seenPostCursors.add(next)
+    loadedAuthorId = targetAuthorId
   } catch (err) {
     if (authorController !== controller) return
     controller.abort()
