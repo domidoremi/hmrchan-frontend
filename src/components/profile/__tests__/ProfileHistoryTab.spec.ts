@@ -915,18 +915,88 @@ describe('ProfileHistoryTab', () => {
     wrapper.unmount()
   })
 
+  async function leaveDuringClear() {
+    const pendingClear = Promise.withResolvers<void>()
+    state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.profile-tab-header__actions button').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    wrapper.unmount()
+    return pendingClear
+  }
+
+  it.each(['resolve', 'reject'] as const)(
+    'waits for the previous history clear to %s before loading a reopened tab',
+    async (completion) => {
+      state.getBrowsingHistory.mockResolvedValue(page(1, 'cursor-2'))
+      const pendingClear = await leaveDuringClear()
+      const reopened = mountHistory(false)
+      await flushPromises()
+      const waiting = reopened.find('.history-skeleton').exists()
+
+      if (completion === 'resolve') {
+        state.getBrowsingHistory.mockResolvedValue({
+          items: [],
+          has_more: false,
+          next_cursor: null,
+        })
+        state.getStats.mockResolvedValue({ history: 0 })
+        pendingClear.resolve()
+      } else {
+        pendingClear.reject(new Error('Clear failed after leaving'))
+      }
+      await flushPromises()
+
+      expect(waiting).toBe(true)
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      expect(reopened.find('.history-card').exists()).toBe(completion === 'reject')
+      expect(reopened.find('.load-more-section').exists()).toBe(completion === 'reject')
+      expect(reopened.find('.state-indicator--empty').exists()).toBe(completion === 'resolve')
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('only requests the latest page size after waiting for a history clear', async () => {
+    const pendingClear = await leaveDuringClear()
+    mountHistory(false)
+    await flushPromises()
+    pageSize.value = 30
+    await flushPromises()
+    expect(state.getBrowsingHistory).toHaveBeenCalledOnce()
+
+    pendingClear.resolve()
+    await flushPromises()
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(state.getBrowsingHistory.mock.calls[1]?.[0]).toEqual({
+      limit: 30,
+      cursor: null,
+      include_preview: true,
+    })
+  })
+
+  it('does not resume an abandoned history load or block the next session during a clear', async () => {
+    const pendingClear = await leaveDuringClear()
+    const abandoned = mountHistory(false)
+    await flushPromises()
+    abandoned.unmount()
+    transitionAuthSessionScope('account-b')
+    state.getBrowsingHistory.mockResolvedValue(page(7))
+    const current = mountHistory(false)
+    await flushPromises()
+    expect(current.get('.history-card').text()).toContain('Page 7')
+
+    pendingClear.resolve()
+    await flushPromises()
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(current.get('.history-card').text()).toContain('Page 7')
+  })
+
   it.each(['resolve', 'reject'] as const)(
     'suppresses history-clear feedback when the request %ss after unmount',
     async (completion) => {
-      const pendingClear = Promise.withResolvers<void>()
-      state.clearBrowsingHistory.mockReturnValueOnce(pendingClear.promise)
-
-      const wrapper = mountHistory()
-
-      await flushPromises()
-      await wrapper.get('.profile-tab-header__actions button').trigger('click')
-      await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
-      wrapper.unmount()
+      const pendingClear = await leaveDuringClear()
       transitionAuthSessionScope('account-b')
 
       if (completion === 'resolve') pendingClear.resolve()

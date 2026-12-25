@@ -92,6 +92,13 @@
   </div>
 </template>
 
+<script lang="ts">
+import type { AuthSessionSnapshot } from '@/services/authSessionScope'
+
+// A confirmed clear continues after the route unmounts.
+let pendingHistoryClear: { session: AuthSessionSnapshot; request: Promise<void> } | undefined
+</script>
+
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -239,6 +246,12 @@ async function fetchHistory(reset = true) {
   const requestToken = ++historyRequestToken
 
   try {
+    const clearing = pendingHistoryClear
+    if (clearing && isAuthSessionSnapshotCurrent(clearing.session)) {
+      // The original tab owns feedback. Reload the actual history after either outcome.
+      await Promise.allSettled([clearing.request])
+      if (controller.signal.aborted || !isAuthSessionSnapshotCurrent(clearing.session)) return
+    }
     const res = await historyService.getBrowsingHistory(
       {
         limit: pageSize.value,
@@ -314,7 +327,9 @@ async function confirmClearHistory() {
   const session = captureAuthSessionSnapshot()
   isClearing.value = true
   try {
-    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+    const request = historyService.clearBrowsingHistory({ skipErrorToast: true })
+    pendingHistoryClear = { session, request }
+    await request
     if (session.principalId) void clearViewRecords(session.principalId)
     if (isUnmounted || !isAuthSessionSnapshotCurrent(session)) return
 
@@ -330,6 +345,7 @@ async function confirmClearHistory() {
 
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
+    if (pendingHistoryClear?.session === session) pendingHistoryClear = undefined
     isClearing.value = false
   }
 }
