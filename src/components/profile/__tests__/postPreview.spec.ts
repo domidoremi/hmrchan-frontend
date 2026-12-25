@@ -53,6 +53,46 @@ describe('profile post preview adapters', () => {
     })
   })
 
+  it.each([
+    { linkedPostId: 'post-1', nestedPostId: 'post-2', usePreview: false },
+    {
+      linkedPostId: '01900000-0000-7000-8000-000000000abc',
+      nestedPostId: '01900000-0000-7000-8000-000000000ABC',
+      usePreview: true,
+    },
+    { linkedPostId: undefined, nestedPostId: 'post-2', usePreview: true },
+  ])(
+    'uses only preview metadata from the linked post',
+    ({ linkedPostId, nestedPostId, usePreview }) => {
+      const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+      const thumbnail = 'https://momichan.com/api/v1/media/' + mediaId + '/thumbnail?size=medium'
+      const preview = buildFavoritePostPreview(
+        {
+          id: 'favorite-1',
+          post_id: linkedPostId,
+          post: {
+            id: nestedPostId,
+            title: 'Preview title',
+            author_name: 'Preview author',
+            thumbnail_url: thumbnail,
+          },
+        } as never,
+        'Unknown favorite'
+      )
+
+      const postId = linkedPostId ?? nestedPostId
+      const target = '/post/' + postId
+      expect(preview).toMatchObject({
+        postId,
+        title: usePreview ? 'Preview title' : 'Unknown favorite',
+        authorName: usePreview ? 'Preview author' : undefined,
+        thumbnailUrl: usePreview ? thumbnail : null,
+        mediaId: usePreview ? mediaId : null,
+        target: usePreview ? target + '?mediaId=' + mediaId : target,
+      })
+    }
+  )
+
   it('prefers history preview thumbnail/title fields before post-level fallbacks', () => {
     const record = buildHistoryPostPreview(
       {

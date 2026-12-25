@@ -1,5 +1,6 @@
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
+import { matchesPublicId } from '@/types/publicId'
 import { resolveMediaSources, type MediaSourceLike } from '@/utils/mediaOptimizer'
 
 export interface PostPreviewModel {
@@ -43,19 +44,20 @@ export function buildFavoritePostPreview(
   fallbackTitle?: string
 ): PostPreviewModel {
   const postId = favorite.post_id || favorite.post?.id || ''
+  const post = matchesPublicId(favorite.post?.id, postId) ? favorite.post : undefined
   const media = {
-    media_id: favorite.post?.media_id,
-    media_type: favorite.post?.media_type,
-    stream_url: favorite.post?.stream_url,
-    thumbnail_url: favorite.post?.thumbnail_url,
+    media_id: post?.media_id,
+    media_type: post?.media_type,
+    stream_url: post?.stream_url,
+    thumbnail_url: post?.thumbnail_url,
   }
   const mediaTarget = buildPostTarget(postId, media)
 
   return {
     id: favorite.id,
     postId,
-    title: normalizeTitle(favorite.post?.title, fallbackTitle),
-    authorName: favorite.post?.author_name?.trim() || undefined,
+    title: normalizeTitle(post?.title, fallbackTitle),
+    authorName: post?.author_name?.trim() || undefined,
     ...mediaTarget,
   }
 }
