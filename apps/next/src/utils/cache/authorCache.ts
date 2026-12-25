@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
@@ -30,6 +31,12 @@ export interface CachedAuthorList {
   etag?: string | undefined
 }
 
+function matchesAuthorData(data: unknown, id: string): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  // Partial metadata may omit the ID. An explicit ID must agree with the cache key.
+  return !('id' in data) || matchesPublicId(data.id, id)
+}
+
 export const authorCache = {
   async getAuthor(id: string): Promise<CachedAuthor | undefined> {
     const startTime = performance.now()
@@ -39,7 +46,11 @@ export const authorCache = {
     const currentMemCached = memoryCache.get<CachedAuthor>(memKey)
     let cached = currentMemCached ?? stored
     if (cached) {
-      if (Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_DETAIL) {
+      if (
+        Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_DETAIL &&
+        matchesPublicId(cached.id, id) &&
+        matchesAuthorData(cached.data, id)
+      ) {
         if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY_EXTENDED)
       } else {
         memoryCache.delete(memKey)
@@ -55,6 +66,7 @@ export const authorCache = {
   },
 
   async setAuthor(id: string, data: unknown, etag?: string): Promise<void> {
+    if (!matchesAuthorData(data, id)) return
     const cached: CachedAuthor = {
       id,
       data,

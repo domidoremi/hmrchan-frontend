@@ -1,4 +1,5 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
+import { matchesPublicId } from '@/types/publicId'
 import { buildQuery } from '@/utils/queryBuilder'
 import type { PostListItem } from './postService'
 
@@ -80,7 +81,10 @@ export const authorService = {
   },
 
   async getAuthor(authorId: string, config?: RequestConfig): Promise<AuthorResponse> {
-    return apiClient.get<AuthorResponse>(`/authors/${authorId}`, config)
+    const author = await apiClient.get<AuthorResponse>(`/authors/${authorId}`, config)
+    if (!matchesPublicId(author?.id, authorId)) throw new Error('Invalid author item')
+    // Avatar lookups compare the returned ID with the requested spelling.
+    return author.id === authorId ? author : { ...author, id: authorId }
   },
 
   async listAuthorPosts(

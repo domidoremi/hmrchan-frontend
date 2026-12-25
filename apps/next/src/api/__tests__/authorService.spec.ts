@@ -17,6 +17,25 @@ describe('authorService', () => {
     vi.clearAllMocks()
   })
 
+  it.each([null, {}, { id: 'author-two' }, { id: 'AUTHOR-ONE' }])(
+    'rejects detail responses that do not identify the requested author: %j',
+    async (response) => {
+      clientMocks.get.mockResolvedValueOnce(response)
+      await expect(authorService.getAuthor('author-one')).rejects.toThrow('Invalid author item')
+    }
+  )
+
+  it('keeps the requested UUID spelling for avatar lookups without mutating the response', async () => {
+    const id = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+    const response = { id: id.toUpperCase(), username: 'writer' }
+    const config = { signal: new AbortController().signal }
+    clientMocks.get.mockResolvedValueOnce(response)
+
+    await expect(authorService.getAuthor(id, config)).resolves.toEqual({ ...response, id })
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(`/authors/${id}`, config)
+    expect(response.id).toBe(id.toUpperCase())
+  })
+
   it('builds cursor-based author list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

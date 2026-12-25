@@ -94,6 +94,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { matchesPublicId } from '@/types/publicId'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
 import { readFeedCursor } from '@/utils/feedCursor'
@@ -315,7 +316,12 @@ async function fetchAuthor() {
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
       if (authorController !== controller) return
 
-      if (cachedSnapshot) {
+      if (
+        cachedSnapshot &&
+        matchesPublicId(cachedSnapshot.author?.id, targetAuthorId) &&
+        Array.isArray(cachedSnapshot.posts) &&
+        cachedSnapshot.posts.every((post) => typeof post?.id === 'string' && post.id.trim())
+      ) {
         author.value = cachedSnapshot.author
         posts.value = mergeById([], cachedSnapshot.posts)
         applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)

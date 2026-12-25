@@ -266,6 +266,27 @@ it.each(['author', 'posts'] as const)(
   }
 )
 
+it.each([
+  { author: { id: 'other', display_name: 'Other' }, posts: [{ id: 'saved', title: 'Wrong' }] },
+  { author: { display_name: 'Missing identity' }, posts: [] },
+  { author: { id: 'author-one', display_name: 'Incomplete' }, posts: null },
+  { author: { id: 'author-one', display_name: 'Incomplete' }, posts: [null] },
+])('does not publish an unrelated or incomplete offline author page: %j', async (snapshot) => {
+  mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+  vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(getPublicSnapshot).toHaveBeenCalledOnce()
+    expect(wrapper.find('h1').exists()).toBe(false)
+    expect(wrapper.find('.test-post').exists()).toBe(false)
+    expect(wrapper.get('state-indicator-stub').attributes('variant')).toBe('error')
+    expect(applyPageMeta).not.toHaveBeenCalled()
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
   const older = {
     author: { id: 'author-one', username: 'first', display_name: 'First author', bio: 'Old bio' },

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { authorCache, type CachedAuthor, type CachedAuthorList } from '../authorCache'
 import { CACHE_TTL, generateCacheKey } from '../config'
-import { idbDelete, idbGet } from '../idb'
+import { idbDelete, idbGet, idbSet } from '../idb'
 import { memoryCache } from '../memoryCache'
 
 vi.mock('../idb', () => ({
@@ -19,6 +19,28 @@ afterEach(() => {
   vi.useRealTimers()
   memoryCache.clear()
   vi.clearAllMocks()
+})
+
+it.each([
+  { id: 'other', data: { id: 'one' } },
+  { id: 'one', data: { id: 'other' } },
+  { id: 'one', data: { id: null } },
+])('does not promote a mismatched stored profile: %j', async (record) => {
+  vi.useFakeTimers()
+  vi.mocked(idbGet).mockResolvedValueOnce({ ...record, cached_at: Date.now() })
+  expect(await authorCache.getAuthor('one')).toBeUndefined()
+  expect(memoryCache.get('author:one')).toBeUndefined()
+})
+
+it('keeps an existing author when a write identifies a different author', async () => {
+  vi.useFakeTimers()
+  const id = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+  const profile = { id: id.toUpperCase(), display_name: 'Current' }
+  await authorCache.setAuthor(id, profile)
+  await authorCache.setAuthor(id, { id: 'other', display_name: 'Unrelated' })
+
+  expect((await authorCache.getAuthor(id))?.data).toEqual(profile)
+  expect(idbSet).toHaveBeenCalledOnce()
 })
 
 it.each([1, CACHE_TTL.AUTHOR_DETAIL])(
