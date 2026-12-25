@@ -60,14 +60,20 @@ describe('ProfilePostPreviewCard', () => {
     expect(wrapper.find('.post-preview-card__placeholder').exists()).toBe(false)
   })
 
-  it.each(['Enter', ' '])('selects the focused card with %s', (key) => {
+  it.each(['Enter', ' '])('selects the focused card once per press of %s', (key) => {
     const wrapper = mount(ProfilePostPreviewCard, { props: { preview } })
-    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    function keydown(repeat = false) {
+      const event = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      wrapper.element.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
 
-    wrapper.element.dispatchEvent(event)
-
+    keydown()
     expect(wrapper.emitted('select')).toEqual([[preview]])
-    expect(event.defaultPrevented).toBe(true)
+    keydown(true)
+    expect(wrapper.emitted('select')).toHaveLength(1)
+    keydown()
+    expect(wrapper.emitted('select')).toEqual([[preview], [preview]])
   })
 
   it.each(['Enter', ' '])('preserves the slotted action button keyboard behavior for %s', (key) => {
