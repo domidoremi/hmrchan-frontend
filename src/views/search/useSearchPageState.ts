@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -73,12 +73,12 @@ export function useSearchPageState() {
   const isStatsLoading = ref(false)
   const historyMutation = shallowRef<AbortController | null>(null)
   const isHistoryMutating = computed(() => historyMutation.value !== null)
-  const error = ref<string | null>(null)
-  const loadMoreError = ref<string | null>(null)
-  const authorError = ref<string | null>(null)
-  const authorLoadMoreError = ref<string | null>(null)
-  const discoverError = ref<string | null>(null)
-  const historyError = ref<string | null>(null)
+  const postsFailed = ref(false)
+  const loadMoreFailed = ref(false)
+  const authorsFailed = ref(false)
+  const authorLoadMoreFailed = ref(false)
+  const discoverFailed = ref(false)
+  const historyFailed = ref(false)
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
   let discoverRequestToken = 0
   let postsRequestToken = 0
@@ -116,6 +116,10 @@ export function useSearchPageState() {
     })
   )
 
+  function commonError(failed: Ref<boolean>) {
+    return computed(() => (failed.value ? t('common.error') : null))
+  }
+
   function goBack() {
     router.back()
   }
@@ -143,7 +147,7 @@ export function useSearchPageState() {
   function resetAuthorPagination() {
     nextAuthorCursor.value = null
     seenAuthorCursors.clear()
-    authorLoadMoreError.value = null
+    authorLoadMoreFailed.value = false
   }
 
   function readSearchContext(limit: number) {
@@ -198,7 +202,7 @@ export function useSearchPageState() {
     }
     const requestSignal = signal ?? controller?.signal
     isDiscoverLoading.value = true
-    discoverError.value = null
+    discoverFailed.value = false
 
     try {
       const res = await postService.listPosts(
@@ -213,7 +217,7 @@ export function useSearchPageState() {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return
       }
-      discoverError.value = t('common.error')
+      discoverFailed.value = true
       discoverPosts.value = []
     } finally {
       if (requestToken === discoverRequestToken) {
@@ -240,8 +244,8 @@ export function useSearchPageState() {
     const requestToken = ++postsRequestToken
     isLoading.value = true
     isLoadingMore.value = false
-    error.value = null
-    loadMoreError.value = null
+    postsFailed.value = false
+    loadMoreFailed.value = false
     nextCursor.value = null
     seenCursors.clear()
 
@@ -271,7 +275,7 @@ export function useSearchPageState() {
       recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
-      error.value = t('common.error')
+      postsFailed.value = true
       results.value = []
       total.value = 0
       settledPostsContext = context
@@ -293,7 +297,7 @@ export function useSearchPageState() {
     postsLoadMoreController = controller
     const requestToken = postsRequestToken
     isLoadingMore.value = true
-    loadMoreError.value = null
+    loadMoreFailed.value = false
 
     let visibility = searchVisibility.value
     try {
@@ -322,7 +326,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
       }
-      loadMoreError.value = t('common.error')
+      loadMoreFailed.value = true
     } finally {
       if (requestToken === postsRequestToken) {
         isLoadingMore.value = false
@@ -358,8 +362,8 @@ export function useSearchPageState() {
     const requestSignal = signal ?? controller?.signal
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
-    authorError.value = null
-    authorLoadMoreError.value = null
+    authorsFailed.value = false
+    authorLoadMoreFailed.value = false
 
     try {
       const res = await searchService.searchAuthors(
@@ -382,10 +386,10 @@ export function useSearchPageState() {
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       if (cursor) {
-        authorLoadMoreError.value = t('common.error')
+        authorLoadMoreFailed.value = true
         return
       }
-      authorError.value = t('common.error')
+      authorsFailed.value = true
       authors.value = []
       authorTotal.value = 0
       settledAuthorContext = context
@@ -448,7 +452,7 @@ export function useSearchPageState() {
     const requestToken = ++historyRequestToken
     isHistoryLoading.value = true
     isStatsLoading.value = true
-    historyError.value = null
+    historyFailed.value = false
     searchStats.value = null
 
     try {
@@ -470,7 +474,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || requestToken !== historyRequestToken) return
       controller.abort()
       searchHistory.value = []
-      historyError.value = t('search.historyLoadFailed')
+      historyFailed.value = true
     } finally {
       if (requestToken === historyRequestToken) {
         isHistoryLoading.value = false
@@ -534,7 +538,7 @@ export function useSearchPageState() {
       abortDiscoverRequest()
       invalidateHistoryContext()
       isDiscoverLoading.value = false
-      discoverError.value = null
+      discoverFailed.value = false
       resumeQuerySearch()
     } else {
       searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
@@ -600,7 +604,7 @@ export function useSearchPageState() {
       abortHistoryMutation()
       searchHistory.value = []
       searchStats.value = null
-      historyError.value = null
+      historyFailed.value = false
 
       if (activeQuery.value) {
         resumeQuerySearch()
@@ -664,12 +668,12 @@ export function useSearchPageState() {
     isHistoryLoading,
     isStatsLoading,
     isHistoryMutating,
-    error,
-    loadMoreError,
-    authorError,
-    authorLoadMoreError,
-    discoverError,
-    historyError,
+    error: commonError(postsFailed),
+    loadMoreError: commonError(loadMoreFailed),
+    authorError: commonError(authorsFailed),
+    authorLoadMoreError: commonError(authorLoadMoreFailed),
+    discoverError: commonError(discoverFailed),
+    historyError: computed(() => (historyFailed.value ? t('search.historyLoadFailed') : null)),
     hasMore,
     hasMoreAuthors,
     loadMoreTotal,
