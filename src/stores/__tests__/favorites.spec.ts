@@ -157,6 +157,43 @@ describe('favorites store', () => {
     expect(store.items).toEqual([first, second])
   })
 
+  describe('equivalent favorite UUIDs in pagination', () => {
+    const first = favoriteFixture(10, 1, {
+      id: assertUuidV7String('01900000-0000-7000-8000-000000000abc'),
+    })
+    const duplicate = {
+      ...first,
+      id: assertUuidV7String(first.id.toUpperCase()),
+      notes: 'Duplicate notes',
+    }
+
+    it('keeps the first record within a page', async () => {
+      favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 7 })
+      const store = await seedFavorites([first, duplicate])
+
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBe('opaque:initial-page')
+      expect(store.hasMore).toBe(true)
+      expect(store.total).toBe(7)
+    })
+
+    it('keeps the first record and advances a duplicate-only continuation', async () => {
+      favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 7 })
+      const store = await seedFavorites([first])
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [duplicate],
+        next_cursor: 'opaque:after-duplicate',
+        has_more: true,
+      })
+
+      expect(await store.loadMore()).toBe(true)
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBe('opaque:after-duplicate')
+      expect(store.hasMore).toBe(true)
+      expect(store.total).toBe(7)
+    })
+  })
+
   it.each(['before', 'after'] as const)(
     'counts a refreshed favorite once when its summary settles %s the create response',
     async (order) => {

@@ -28,7 +28,7 @@ function feedbackRequestConfig(
 const CHECKED_POST_CACHE_LIMIT = 300
 
 // Keep the original UUID on API requests and rows; share keys across casing variants.
-function postKey(id: string): string {
+function publicIdKey(id: string): string {
   return isUuidV7String(id) ? id.toLowerCase() : id
 }
 
@@ -115,7 +115,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   function confirmCheckedPost(postId: string, value: boolean): void {
-    const key = postKey(postId)
+    const key = publicIdKey(postId)
     pendingChecks.get(key)?.forEach((read) => {
       read.confirmedValue = value
     })
@@ -132,7 +132,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   function recordConfirmedFavorite(item: FavoriteResponse): void {
     const read = activeFavoritesRead
     if (!read) return
-    const key = postKey(item.post_id)
+    const key = publicIdKey(item.post_id)
     read.deletedFavoriteIds.delete(item.id)
     read.deletedPostIds.delete(key)
     read.confirmedPostIds.add(key)
@@ -176,7 +176,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
       const next = readFeedCursor(res, seenCursors)
       const incomingItems = res.items.filter((item) => {
-        const key = postKey(item.post_id)
+        const key = publicIdKey(item.post_id)
         return (
           !read.deletedFavoriteIds.has(item.id) &&
           !read.deletedPostIds.has(key) &&
@@ -185,19 +185,19 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
       // Recheck an older negative result when a fresh page includes the post again.
       for (const { post_id } of incomingItems) {
-        const key = postKey(post_id)
+        const key = publicIdKey(post_id)
         if (!read.checkedPostIds.has(key) && checkedPosts.value.get(key) === false) {
           checkedPosts.value.delete(key)
         }
       }
       if (reset) {
         items.value.forEach((item, index) => {
-          if (read.confirmedPostIds.has(postKey(item.post_id)) && matchesCurrentFilter(item)) {
+          if (read.confirmedPostIds.has(publicIdKey(item.post_id)) && matchesCurrentFilter(item)) {
             incomingItems.splice(Math.min(index, incomingItems.length), 0, item)
           }
         })
       }
-      items.value = mergeById(reset ? [] : items.value, incomingItems)
+      items.value = mergeById(reset ? [] : items.value, incomingItems, publicIdKey)
       if (next) seenCursors.add(next)
       else seenCursors.clear()
       nextCursor.value = next
@@ -291,7 +291,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function checkFavorited(postId: string): Promise<boolean> {
-    const key = postKey(postId)
+    const key = publicIdKey(postId)
     const cached = checkedPosts.value.get(key)
     if (cached !== undefined) return cached
 
@@ -403,7 +403,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       favoriteCountRevision += 1
       activeFavoritesRead?.deletedFavoriteIds.add(favoriteId)
-      if (item) activeFavoritesRead?.deletedPostIds.add(postKey(item.post_id))
+      if (item) activeFavoritesRead?.deletedPostIds.add(publicIdKey(item.post_id))
       items.value = items.value.filter((f) => f.id !== favoriteId)
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
@@ -421,7 +421,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     postId: string,
     feedback?: FavoriteFeedbackConfig
   ): Promise<FavoriteRemovalResult> {
-    const key = postKey(postId)
+    const key = publicIdKey(postId)
     const pending = pendingFavoriteRemovals.get(key)
     if (pending) return pending
 
@@ -447,7 +447,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       if (removed) favoriteCountRevision += 1
-      activeFavoritesRead?.deletedPostIds.add(postKey(postId))
+      activeFavoritesRead?.deletedPostIds.add(publicIdKey(postId))
       items.value = items.value.filter((f) => !matchesPublicId(f.post_id, postId))
       if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
