@@ -257,6 +257,39 @@ describe('discussion drafts', () => {
     vi.advanceTimersByTime(350)
     expect(setup().fields.title.value).toBe('Saved elsewhere')
   })
+  it.each(['debounce', 'pagehide'] as const)(
+    'keeps a newer draft when a pending submission saves by %s before publishing',
+    (saveMode) => {
+      const submitted = setup()
+      submitted.fields.title.value = 'Pending submission'
+      const other = setup()
+      other.fields.title.value = 'Saved elsewhere'
+      mounted.pop()?.unmount()
+
+      if (saveMode === 'debounce') vi.advanceTimersByTime(350)
+      else window.dispatchEvent(new Event('pagehide'))
+
+      expect(submitted.draft.status.value).toBe('failed')
+      expect(submitted.fields.title.value).toBe('Pending submission')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(setup().fields.title.value).toBe('Saved elsewhere')
+
+      submitted.draft.discard()
+      expect(setup().fields.title.value).toBe('Saved elsewhere')
+    }
+  )
+  it('does not resurrect a published draft on unmount while a local edit is pending', () => {
+    const published = setup()
+    published.fields.title.value = 'Original'
+    vi.advanceTimersByTime(350)
+    const editing = setup()
+    editing.fields.title.value = 'Pending edit'
+    published.draft.discard()
+
+    mounted.pop()?.unmount()
+    expect(editing.draft.status.value).toBe('failed')
+    expect(setup().draft.hasDraft.value).toBe(false)
+  })
   it('retries an unreadable draft cleanup without deleting a newer saved draft', () => {
     const submitted = setup()
     submitted.fields.title.value = 'Published draft'
