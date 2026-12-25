@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 
 export interface UserRelation {
@@ -109,6 +110,11 @@ export const userRelationsService = {
   },
 
   async getUserProfile(userId: string, config?: RequestConfig): Promise<UserPublicProfile> {
-    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`, config)
+    const profile = await apiClient.get<UserPublicProfile>(
+      `/users/${userId}/public-profile`,
+      config
+    )
+    if (!matchesPublicId(profile?.id, userId)) throw new Error('Invalid user profile')
+    return profile
   },
 }

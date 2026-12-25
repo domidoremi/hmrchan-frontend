@@ -426,6 +426,8 @@ describe('UserPublicProfilePage', () => {
   })
 
   describe('feedback through the real relation service and error mapper', () => {
+    const profileId = '019ab001-0000-7000-8000-000000000001'
+
     function responseFor(endpoint: string) {
       const relation = {
         is_following: false,
@@ -467,6 +469,60 @@ describe('UserPublicProfilePage', () => {
       transport.post.mockReset().mockResolvedValue(undefined)
       transport.delete.mockReset().mockResolvedValue(undefined)
     })
+
+    it('redirects self visits across UUID case without loading a public relation', async () => {
+      state.authStore.user = { id: profileId }
+      transitionAuthSessionScope(profileId)
+      state.route.params.id = profileId.toUpperCase()
+      mountPage()
+      await flushPromises()
+
+      expect(state.router.replace).toHaveBeenCalledExactlyOnceWith('/profile')
+      expect(transport.get).not.toHaveBeenCalled()
+    })
+
+    it.each(['follow', 'block'] as const)(
+      'allows %s for an equivalent UUID profile and keeps the returned ID on writes',
+      async (action) => {
+        state.route.params.id = profileId.toUpperCase()
+        transport.get.mockImplementation(async (url) => responseFor(url.toLowerCase()))
+        const wrapper = mountPage()
+        await flushPromises()
+
+        expect(transport.get.mock.calls.map(([url]) => url)).toEqual([
+          '/users/' + profileId.toUpperCase() + '/public-profile',
+          '/relations/status/' + profileId.toUpperCase(),
+        ])
+        await relationButton(wrapper, action).trigger('click')
+        await flushPromises()
+        expect(transport.post).toHaveBeenCalledExactlyOnceWith(
+          '/relations/' + action + '/' + profileId,
+          undefined,
+          { skipErrorToast: true }
+        )
+      }
+    )
+
+    it.each(['user-3', 'USER-2'])(
+      'does not pair an unrelated profile (%s) with the requested relation and permits retry',
+      async (wrongId) => {
+        transport.get.mockResolvedValueOnce({
+          ...responseFor('/users/user-2/public-profile'),
+          id: wrongId,
+          username: 'Wrong profile',
+        })
+        const wrapper = mountPage()
+        await flushPromises()
+
+        expect(wrapper.text()).not.toContain('Wrong profile')
+        expect(wrapper.find('.action-list').exists()).toBe(false)
+        expect(wrapper.get('.state-indicator-stub').text()).toBe('common.error')
+        wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+        await flushPromises()
+        expect(wrapper.get('.profile-name').text()).toBe('alice')
+        expect(relationButton(wrapper, 'follow').text()).toBe('profile.followAction')
+      }
+    )
 
     it.each(['target', 'viewer', 'renewal', 'away', 'unmount'] as const)(
       'cancels both obsolete reads on %s and gives replacement reads a live signal',

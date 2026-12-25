@@ -136,6 +136,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { ApiError, userRelationsService, type UserPublicProfile, type UserRelation } from '@/api'
+import { matchesPublicId } from '@/types/publicId'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { useAuthStore, useToastStore } from '@/stores'
 import {
@@ -159,7 +160,7 @@ const userId = computed(() =>
   route.name === 'user-public-profile' ? String(route.params['id'] ?? '') : ''
 )
 const currentUserId = computed(() => user.value?.id ?? '')
-const isCurrentUser = computed(() => userId.value === currentUserId.value)
+const isCurrentUser = computed(() => matchesPublicId(userId.value, currentUserId.value))
 
 const profile = ref<UserPublicProfile | null>(null)
 const relation = ref<UserRelation | null>(null)
@@ -252,7 +253,7 @@ async function loadProfile() {
 
 async function toggleFollow() {
   if (!profile.value || actionType.value || isLoading.value || !currentUserId.value) return
-  if (disposed || profile.value.id !== userId.value) return
+  if (disposed || !matchesPublicId(profile.value.id, userId.value)) return
 
   const targetId = profile.value.id
   const isCurrent = captureProfileScope()
@@ -278,7 +279,7 @@ async function toggleFollow() {
 
 async function toggleBlock() {
   if (!profile.value || actionType.value || isLoading.value || !currentUserId.value) return
-  if (disposed || profile.value.id !== userId.value) return
+  if (disposed || !matchesPublicId(profile.value.id, userId.value)) return
 
   const targetId = profile.value.id
   const isCurrent = captureProfileScope()
