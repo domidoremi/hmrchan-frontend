@@ -204,7 +204,7 @@
                     :model-value="row.preference.email_enabled"
                     :label="`${row.label} · ${$t('profile.notificationEmail')}`"
                     size="sm"
-                    :disabled="row.disabled"
+                    :disabled="row.disabled || !row.preference.inbox_enabled"
                     @update:model-value="
                       handlePreferenceChange(row.category, { email_enabled: $event })
                     "
