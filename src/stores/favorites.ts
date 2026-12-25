@@ -323,11 +323,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      favoriteCountRevision += 1
       recordConfirmedFavorite(res)
-      if (matchesCurrentFilter(res)) items.value.unshift(res)
-      if (typeof total.value === 'number') {
-        total.value += 1
+      // A refresh can already include this creation and its updated summary.
+      if (!items.value.some((item) => item.id === res.id)) {
+        favoriteCountRevision += 1
+        if (matchesCurrentFilter(res)) items.value.unshift(res)
+        if (typeof total.value === 'number') total.value += 1
       }
       confirmCheckedPost(postId, true)
       return { success: true, data: res }

@@ -132,6 +132,42 @@ describe('favorites store', () => {
     expect(store.items).toEqual([first, second])
   })
 
+  it.each(['before', 'after'] as const)(
+    'counts a refreshed favorite once when its summary settles %s the create response',
+    async (order) => {
+      const retained = favoriteFixture(10, 1)
+      const added = favoriteFixture(11, 2)
+      const store = await seedFavorites([retained])
+      const created = Promise.withResolvers<FavoriteResponse>()
+      favoriteServiceMocks.create.mockReturnValueOnce(created.promise)
+      const adding = store.addFavorite(added.post_id)
+
+      const summary = Promise.withResolvers<{ total: number }>()
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+      favoriteServiceMocks.list.mockResolvedValueOnce({
+        items: [added, retained],
+        next_cursor: 'more',
+        has_more: true,
+      })
+      expect(await store.fetchFavorites(true)).toBe(true)
+      if (order === 'before') {
+        summary.resolve({ total: 7 })
+        await summary.promise
+      }
+      created.resolve({ id: added.id, post_id: added.post_id, created_at: added.created_at })
+      expect(await adding).toMatchObject({ success: true })
+      if (order === 'after') {
+        summary.resolve({ total: 7 })
+        await summary.promise
+      }
+
+      expect(store.items).toEqual([added, retained])
+      expect(store.total).toBe(7)
+      expect(await store.checkFavorited(added.post_id)).toBe(true)
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+    }
+  )
+
   it('bounds checked post cache and evicts the oldest entries', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
