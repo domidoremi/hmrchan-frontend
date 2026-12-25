@@ -66,6 +66,24 @@ describe('postService', () => {
     })
   })
 
+  it.each([
+    { items: null, has_more: false },
+    { items: [], has_more: 'false', next_cursor: 'next' },
+    { items: [], has_more: 0 },
+    { items: [], has_more: null },
+    { items: [], has_more: true, next_cursor: 1 },
+    { items: [], next_cursor: 'next' },
+    { items: [] },
+  ])(
+    'rejects malformed continuation pages instead of ending or advancing the feed: %j',
+    async (page) => {
+      clientMocks.get.mockResolvedValueOnce(page)
+      await expect(postService.listPosts({ cursor: 'current' })).rejects.toThrow(
+        'Invalid feed page'
+      )
+    }
+  )
+
   it('preserves cursor pagination fields from the normalized post list response', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [
@@ -185,6 +203,8 @@ describe('postService', () => {
 
     await expect(postService.listPosts()).resolves.toMatchObject({
       items: [{ external_links: externalLinks }],
+      has_more: false,
+      next_cursor: null,
     })
     await expect(postService.getPost(id)).resolves.toMatchObject({ external_links: externalLinks })
     await expect(postService.getPost(id)).resolves.toMatchObject({ external_links: [] })

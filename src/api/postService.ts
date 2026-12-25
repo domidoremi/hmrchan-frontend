@@ -1,4 +1,5 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
+import { normalizeFeedPage } from '@/utils/feedCursor'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
@@ -158,9 +159,7 @@ export type RawPostListItem = Omit<PostListItem, 'external_links'> & {
   external_links?: unknown
 }
 
-type RawPostListResponse = CursorCollectionResponse<RawPostListItem> & {
-  items?: RawPostListItem[]
-}
+type RawPostListResponse = Partial<CursorCollectionResponse<RawPostListItem>>
 
 interface RawFile {
   id: string
@@ -434,14 +433,13 @@ export const postService = {
     })
 
     const response = await apiClient.get<RawPostListResponse>(`/posts${query}`, config)
+    const page = normalizeFeedPage(response, params.cursor)
     return {
-      ...response,
-      items: (response.items ?? []).map((item) => ({
+      ...page,
+      items: page.items.map((item) => ({
         ...item,
         external_links: normalizePostExternalLinks(item.external_links, item.id),
       })),
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
     }
   },
 

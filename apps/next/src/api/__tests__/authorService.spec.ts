@@ -36,6 +36,15 @@ describe('authorService', () => {
     expect(response.id).toBe(id.toUpperCase())
   })
 
+  it('does not silently turn invalid author pages into empty or complete lists', async () => {
+    clientMocks.get
+      .mockResolvedValueOnce({ items: null, has_more: false })
+      .mockResolvedValueOnce({ items: [], has_more: 'false', next_cursor: 'next' })
+
+    await expect(authorService.listAuthors()).rejects.toThrow('Invalid feed page')
+    await expect(authorService.listAuthorPosts('author-1')).rejects.toThrow('Invalid feed page')
+  })
+
   it('builds cursor-based author list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
