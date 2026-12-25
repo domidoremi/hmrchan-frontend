@@ -159,6 +159,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   if (reset) {
     abortFetchAuthors()
     needsFirstPageRefresh = true
+    error.value = null
     isLoading.value = true
     if (!hadData) {
       authors.value = []
@@ -170,7 +171,6 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     isLoadingMore.value = true
   }
 
-  error.value = null
   paginationFailed.value = false
 
   const params = buildAuthorsListParams({
