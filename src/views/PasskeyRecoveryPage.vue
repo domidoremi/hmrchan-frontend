@@ -92,6 +92,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
 import { AuthEntryShell } from '@/components/auth/entry'
+import { backOrReplace } from '@/router/backEntry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
@@ -132,12 +133,7 @@ function handleBack() {
   }
 
   recoveryRequests.cancel()
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/login')
+  backOrReplace(router, '/login')
 }
 
 function resetToStart() {
