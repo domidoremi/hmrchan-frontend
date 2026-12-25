@@ -1071,6 +1071,8 @@ describe('favorites store', () => {
     page.resolve({ items: [original, retained], next_cursor: null, has_more: false })
     expect(await read).toBe(true)
     const afterOldRead = [...store.items]
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
 
     favoriteServiceMocks.list.mockResolvedValueOnce({
       items: [authoritative, retained],
@@ -1082,6 +1084,24 @@ describe('favorites store', () => {
       afterOldRead: [retained],
       afterNewRead: [authoritative, retained],
     })
+    favoriteServiceMocks.check.mockResolvedValueOnce({ is_favorited: true })
+    expect(await store.checkFavorited(original.post_id)).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledExactlyOnceWith(original.post_id)
+  })
+
+  it('preserves a newer status check when an earlier list returns the post', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([])
+    const page = Promise.withResolvers<FavoritePage>()
+    favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+    const read = store.loadMore()
+    favoriteServiceMocks.check.mockResolvedValueOnce({ is_favorited: false })
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+
+    page.resolve({ items: [original], next_cursor: null, has_more: false })
+    expect(await read).toBe(true)
+    expect(await store.checkFavorited(original.post_id)).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
   })
 
   it('keeps a confirmed removal when restoring it fails before the old page settles', async () => {

@@ -31,6 +31,7 @@ interface FavoritesListRead {
   deletedFavoriteIds: Set<string>
   deletedPostIds: Set<string>
   confirmedPostIds: Set<string>
+  checkedPostIds: Set<string>
 }
 
 interface FavoriteCheckRead {
@@ -145,6 +146,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       deletedFavoriteIds: new Set(),
       deletedPostIds: new Set(),
       confirmedPostIds: new Set(),
+      checkedPostIds: new Set(),
     }
     activeFavoritesRead = read
 
@@ -172,6 +174,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
           !read.deletedPostIds.has(item.post_id) &&
           !read.confirmedPostIds.has(item.post_id)
       )
+      // Recheck an older negative result when a fresh page includes the post again.
+      for (const { post_id } of incomingItems) {
+        if (!read.checkedPostIds.has(post_id) && checkedPosts.value.get(post_id) === false) {
+          checkedPosts.value.delete(post_id)
+        }
+      }
       if (reset) {
         items.value.forEach((item, index) => {
           if (read.confirmedPostIds.has(item.post_id) && matchesCurrentFilter(item)) {
@@ -294,6 +302,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         if (older === read) break
         older.newerValue = res.is_favorited
       }
+      activeFavoritesRead?.checkedPostIds.add(postId)
       rememberCheckedPost(postId, res.is_favorited)
       return res.is_favorited
     } catch {
