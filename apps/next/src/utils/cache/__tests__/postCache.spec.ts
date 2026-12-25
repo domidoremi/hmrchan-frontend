@@ -60,6 +60,55 @@ describe('postCache', () => {
     memoryCache.clear()
   })
 
+  it.each(['memory', 'idb'])('does not reuse another post’s media from %s', async (tier) => {
+    const summary = { id: 'post-1', title: 'Current post' }
+    const stale = {
+      uuid: 'entity:post-1',
+      data: { id: 'post-2', media_files: [{ id: 'other-media' }] },
+      cached_at: Date.now(),
+    }
+    if (tier === 'memory') memoryCache.set('post_entity:post-1', stale, CACHE_TTL.MEMORY)
+    else storage.records.set('posts/entity:post-1', stale)
+
+    expect.soft(await postCache.getPostEntity(summary.id)).toBeUndefined()
+    await postCache.setList({ limit: 20 }, [summary], 1)
+    expect(await postCache.getPostEntity(summary.id)).toEqual(summary)
+    memoryCache.clear()
+    expect((await postCache.getList({ limit: 20 }))?.data).toEqual([summary])
+  })
+
+  it('keeps a valid detail when a mismatched or unidentified write arrives', async () => {
+    const detail = { id: 'post-1', title: 'Saved detail' }
+    await postCache.setPostEntity(detail.id, detail)
+    await postCache.setPostEntity(detail.id, { id: 'post-2' })
+    await postCache.setPostEntity(detail.id, { title: 'No ID' })
+    expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+  })
+
+  it('does not replace a valid list or entity with a conflicting summary key', async () => {
+    const params = { limit: 20 }
+    const saved = { id: 'post-1', title: 'Saved post' }
+    await postCache.setList(params, [saved], 1)
+    const conflict = { uuid: saved.id, id: 'post-2', title: 'Different post' }
+    await postCache.setPostEntities([conflict])
+    await postCache.setList(params, [{ id: 'post-3' }, conflict], 2)
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(saved.id)).toEqual(saved)
+    expect(await postCache.getList(params)).toMatchObject({ data: [saved], total: 1 })
+  })
+
+  it('accepts legacy uuid entries and UUIDv7 case changes across cache tiers', async () => {
+    const legacy = { uuid: 'post-1', title: 'Legacy' }
+    const detail = { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a003' }
+    await postCache.setPostEntities([legacy])
+    await postCache.setPostEntity(detail.id.toUpperCase(), detail)
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(legacy.uuid)).toEqual(legacy)
+    expect(await postCache.getPostEntity(detail.id.toUpperCase())).toEqual(detail)
+  })
+
   it.each(['memory', 'idb'] as const)(
     'keeps complete detail fields when a list updates an entity cached in %s',
     async (tier) => {

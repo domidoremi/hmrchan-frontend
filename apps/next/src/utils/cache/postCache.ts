@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
@@ -62,6 +63,15 @@ export interface CachedPostEntity {
   cached_at: number
 }
 
+function postEntityKey(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return
+  const id = 'id' in data ? data.id : undefined
+  const key = 'uuid' in data && data.uuid ? data.uuid : id
+  if (!key || typeof key !== 'string') return
+  if (id !== undefined && !matchesPublicId(id, key)) return
+  return key
+}
+
 async function writePostEntity(uuid: string, data: unknown): Promise<void> {
   const cached: CachedPostEntity = { uuid, data, cached_at: Date.now() }
   memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
@@ -84,7 +94,10 @@ export const postCache = {
       const currentMemCached = memoryCache.get<CachedPostEntity>(memKey)
       const cached = currentMemCached ?? (read.isActive() ? stored : undefined)
       if (cached) {
-        if (Date.now() - cached.cached_at < CACHE_TTL.POST_ENTITY) {
+        if (
+          Date.now() - cached.cached_at < CACHE_TTL.POST_ENTITY &&
+          matchesPublicId(postEntityKey(cached.data), uuid)
+        ) {
           if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY)
           cacheStats.recordHit('POST_ENTITY')
           cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
@@ -126,6 +139,7 @@ export const postCache = {
   },
 
   async setPostEntity(uuid: string, data: unknown): Promise<void> {
+    if (!matchesPublicId(postEntityKey(data), uuid)) return
     pendingSummaryReads.delete(uuid)
     return writePostEntity(uuid, data)
   },
@@ -133,8 +147,8 @@ export const postCache = {
   async setPostEntities(posts: Array<{ uuid?: string; id?: string }>): Promise<void> {
     await Promise.all(
       posts.map(async (post) => {
-        const uuid = post.uuid || post.id
-        if (!uuid || typeof uuid !== 'string') return
+        const uuid = postEntityKey(post)
+        if (!uuid) return
 
         const merges = pendingSummaryReads.get(uuid) ?? { started: 0, committed: 0 }
         const version = ++merges.started
@@ -227,9 +241,13 @@ export const postCache = {
   ): Promise<void> {
     const cacheKey = generateCacheKey('post_list', params)
 
-    const uuids = posts
-      .map((post) => post.uuid || post.id)
-      .filter((uuid): uuid is string => typeof uuid === 'string')
+    const uuids: string[] = []
+    for (const post of posts) {
+      const uuid = postEntityKey(post)
+      // An incomplete index can point at an unrelated entity or look like an empty page.
+      if (!uuid) return
+      uuids.push(uuid)
+    }
 
     const listCache: CachedPostList = {
       cache_key: cacheKey,

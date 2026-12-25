@@ -1,6 +1,6 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { buildQuery } from '@/utils/queryBuilder'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -445,7 +445,9 @@ export const postService = {
       skipErrorToast: true,
       ...config,
     })
-    return normalizePostDetail(raw)
+    if (!matchesPublicId(raw?.id, postId)) throw new Error('Invalid post item')
+    // The detail view and favorite summaries compare the requested ID verbatim.
+    return normalizePostDetail(raw.id === postId ? raw : { ...raw, id: postId })
   },
 
   async likePost(postId: string, config?: RequestConfig): Promise<PostLikeResponse> {
