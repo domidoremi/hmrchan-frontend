@@ -1,6 +1,7 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
+import { hasTopLevelMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -127,6 +128,7 @@ export interface PostDetailResponse {
   original_author_username?: string | null
   original_author_avatar_url?: string | null
   media_files?: MediaFile[] | undefined
+  subtitles?: MediaSubtitle[] | undefined
   tags?: string[] | undefined
 
   post_type?: string | undefined
@@ -299,10 +301,8 @@ export function normalizePostExternalLinks(
 
 function resolveFileType(file: RawFile): string {
   if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
-  const type = (file.media_type ?? file.mime_type ?? file.file_type ?? '').trim().toLowerCase()
-  if (type === 'image' || type.startsWith('image/')) return 'image'
-  if (type === 'video' || type.startsWith('video/')) return 'video'
-  return file.file_type ?? 'image'
+  const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
+  return kind === 'unknown' ? (file.file_type ?? 'image') : kind
 }
 
 function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: MediaSubtitle[]): void {
@@ -353,24 +353,12 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   // file_count alone cannot be trusted: text-only posts may report a metadata
   // record in file_count while having no media files, so only use it when a
   // resolvable top-level media source exists.
-  const hasTopLevelMedia = (() => {
-    const type = (raw.media_type ?? raw.media_type_legacy ?? '').trim().toLowerCase()
-    if (
-      type !== 'image' &&
-      type !== 'video' &&
-      !type.startsWith('image/') &&
-      !type.startsWith('video/')
-    ) {
-      return false
-    }
-    if (typeof raw.thumbnail_url === 'string' && raw.thumbnail_url.trim()) return true
-    return mediaFiles?.some((file) => (file.file_path ?? '').trim()) ?? false
-  })()
+  const mediaType = raw.media_type ?? raw.media_type_legacy ?? null
   const fallbackMediaCount =
     mediaFiles && mediaFiles.length > 0
       ? mediaFiles.length
-      : hasTopLevelMedia
-        ? (raw.file_count ?? 0)
+      : hasTopLevelMedia({ ...raw, media_type: mediaType })
+        ? (raw.file_count ?? 1)
         : 0
 
   return {
@@ -402,9 +390,10 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     published_at: raw.published_at,
     created_at: raw.created_at ?? raw.published_at ?? '',
     media_files: mediaFiles,
+    subtitles: raw.subtitles,
     tags: raw.tags,
     post_type: raw.post_type,
-    media_type: raw.media_type ?? raw.media_type_legacy ?? null,
+    media_type: mediaType,
     language: raw.language ?? null,
     author_other_posts: raw.author_other_posts,
     external_links: externalLinks,

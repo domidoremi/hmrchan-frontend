@@ -130,6 +130,7 @@ export interface PostDetailResponse {
   original_author_username?: string | null
   original_author_avatar_url?: string | null
   media_files?: MediaFile[] | undefined
+  subtitles?: MediaSubtitle[] | undefined
   tags?: string[] | undefined
 
   post_type?: string | undefined
@@ -377,7 +378,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     mediaFiles && mediaFiles.length > 0
       ? mediaFiles.length
       : hasTopLevelRenderableMedia(raw)
-        ? (raw.file_count ?? 0)
+        ? (raw.file_count ?? 1)
         : 0
 
   return {
@@ -410,6 +411,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     published_at: raw.published_at,
     created_at: raw.created_at ?? raw.published_at ?? '',
     media_files: mediaFiles,
+    subtitles: raw.subtitles,
     tags: raw.tags,
     post_type: raw.post_type,
     language: raw.language ?? null,

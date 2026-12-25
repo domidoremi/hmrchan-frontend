@@ -22,11 +22,31 @@ export const THUMBNAIL_SIZES: Record<
   original: { width: 0, height: 0, usage: 'Lightbox 全屏、下载' },
 }
 
+export function normalizeMediaUrl(url?: string | null): string | null {
+  if (typeof url !== 'string') return null
+  const source = normalizeToProxyPath(url)
+  return source && normalizeHttpUrl(source) ? source : null
+}
+
+export function hasTopLevelMedia(post: {
+  media_type?: string | null | undefined
+  media_id?: string | null | undefined
+  stream_url?: string | null | undefined
+  thumbnail_url?: string | null | undefined
+}): boolean {
+  return (
+    normalizeMediaKind(post.media_type) !== 'unknown' &&
+    Boolean(
+      (typeof post.media_id === 'string' && post.media_id.trim()) ||
+      normalizeMediaUrl(post.stream_url) ||
+      normalizeMediaUrl(post.thumbnail_url)
+    )
+  )
+}
+
 export function getMediaStreamUrl(mediaId: string, streamUrl?: string | null): string {
-  if (typeof streamUrl === 'string') {
-    const source = normalizeToProxyPath(streamUrl)
-    if (source && normalizeHttpUrl(source)) return source
-  }
+  const source = normalizeMediaUrl(streamUrl)
+  if (source) return source
   const apiBaseUrl =
     import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
   return `${apiBaseUrl}/media/${mediaId}/stream`

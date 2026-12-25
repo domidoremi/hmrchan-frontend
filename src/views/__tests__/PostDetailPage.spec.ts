@@ -264,6 +264,7 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 vi.mock('@/components/ui/VideoPlayer.vue', () => ({
   default: {
     name: 'VideoPlayer',
+    props: ['subtitles'],
     template: '<div data-testid="video-player" />',
   },
 }))
@@ -1501,6 +1502,81 @@ describe('PostDetailPage', () => {
 
     expect(wrapper.find('.post-image').attributes('src')).toContain('thumb.jpg')
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+  })
+
+  it.each([
+    [{ stream_url: '/uploads/clip.mp4' }, '/uploads/clip.mp4'],
+    [{ media_id: 'clip' }, '/media/clip/stream'],
+    [{ media_id: 'clip', stream_url: '/uploads/selected.mp4' }, '/uploads/selected.mp4'],
+  ] as const)(
+    'plays the top-level video when there are no file rows: %o',
+    async (source, expected) => {
+      const subtitles = [{ language: 'en', url: '/en.vtt' }]
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, media_type: ' VIDEO/MP4 ', media_count: 1, subtitles, ...source },
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        const player = wrapper.get('[data-testid="video-player"]')
+        expect(player.attributes('src')).toEqual(expect.stringContaining(expected))
+        expect(wrapper.getComponent({ name: 'VideoPlayer' }).props('subtitles')).toEqual(subtitles)
+        expect(wrapper.find('.post-image.skeleton').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    { media_type: 'text', stream_url: '/uploads/clip.mp4' },
+    { media_type: 'video', media_count: 0, media_id: 'clip' },
+  ])('does not start a fallback player for %o', async (source) => {
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, media_count: 1, ...source },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="video-player"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['thumbnail_url', 'stream_url'])(
+    'shows a video poster in %s without treating it as a stream',
+    async (field) => {
+      const poster = '/api/v1/media/clip/thumbnail'
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, media_type: 'video', media_count: 1, [field]: poster },
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        expect(wrapper.find('[data-testid="video-player"]').exists()).toBe(false)
+        expect(wrapper.get('.post-image').attributes('src')).toContain(poster)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('renders a top-level image stream when both file rows and thumbnail are absent', async () => {
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, media_count: 1, media_type: 'image', stream_url: '/uploads/photo.jpg' },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.post-image').attributes('src')).toBe('/uploads/photo.jpg')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('refreshes cached content and metadata while preserving media selected during the request', async () => {

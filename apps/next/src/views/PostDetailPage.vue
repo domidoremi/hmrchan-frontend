@@ -156,9 +156,21 @@
               <div class="media-skeleton skeleton" />
             </div>
 
+            <div v-else-if="fallbackVideoSrc" class="media-viewer">
+              <VideoPlayer
+                :key="post.id"
+                class="media-viewer-item is-loaded"
+                :src="fallbackVideoSrc"
+                :poster="fallbackMediaSrc || undefined"
+                :subtitles="post.subtitles ?? null"
+                playsinline
+                preload="none"
+              />
+            </div>
+
             <div v-else class="post-media-empty">
               <img
-                v-if="post?.thumbnail_url"
+                v-if="fallbackMediaSrc"
                 class="post-image"
                 :src="fallbackMediaSrc"
                 :srcset="fallbackMediaSrcset || undefined"
@@ -413,6 +425,7 @@ import {
   resolveAutoAdvanceMediaTransition,
   resolveFallbackMediaSource,
   resolveFallbackMediaSrcset,
+  resolveFallbackVideoSource,
   resolvePlaceholderSource,
   resolvePostDetailFallbackCandidate,
   resolvePostDetailFallbackRecoveryFromError,
@@ -569,7 +582,12 @@ const activeMedia = computed(() => mediaState.value.activeMedia)
 const detailMediaImageSizes =
   '(min-width: 1100px) 60rem, (min-width: 900px) calc(100vw - 31rem), 100vw'
 
-const subtitlesAvailable = computed(() => mediaState.value.subtitlesAvailable)
+const fallbackVideoSrc = computed(() => resolveFallbackVideoSource(post.value))
+const subtitlesAvailable = computed(() =>
+  fallbackVideoSrc.value
+    ? Boolean(post.value?.subtitles?.length)
+    : mediaState.value.subtitlesAvailable
+)
 const hasMultipleMedia = computed(() => mediaState.value.hasMultipleMedia)
 const mediaCount = computed(() => mediaState.value.mediaCount)
 const canGoPrevMedia = computed(() => mediaState.value.canGoPrevMedia)

@@ -249,6 +249,29 @@ describe('postService', () => {
     expect(video.subtitles).toEqual([local])
   })
 
+  it.each([
+    [{ stream_url: '/uploads/clip.mp4' }, 1],
+    [{ media_id: 'clip', file_count: 2 }, 2],
+    [{ stream_url: '   ', media_id: '  ', file_count: 2 }, 0],
+    [{ stream_url: '/uploads/clip.mp4', media_count: 0 }, 0],
+  ] as const)('preserves top-level video metadata without file rows: %o', async (source, count) => {
+    const subtitles = [{ language: 'en', url: '/captions.vtt' }]
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      media_type_legacy: ' VIDEO/MP4 ',
+      files: [],
+      subtitles,
+      ...source,
+    })
+
+    await expect(postService.getPost('post-1')).resolves.toMatchObject({
+      media_count: count,
+      media_files: [],
+      subtitles,
+    })
+  })
+
   it('calls the post like and unlike endpoints with request config', async () => {
     vi.mocked(clientMocks.post).mockResolvedValueOnce(undefined)
     vi.mocked(clientMocks.delete).mockResolvedValueOnce(undefined)
