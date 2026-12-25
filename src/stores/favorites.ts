@@ -1,4 +1,4 @@
-import { assertUuidV7String } from '@/types/publicId'
+import { assertUuidV7String, isUuidV7String } from '@/types/publicId'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -137,7 +137,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const retained = initialIds
         ? items.value.filter(({ id }) => !initialIds.has(id))
         : items.value
-      items.value = mergeById(retained, res.items)
+      const merged = mergeById(retained, res.items)
+      for (const { post_id } of res.items) {
+        if (isUuidV7String(post_id)) rememberCheckedPost(post_id, true)
+      }
+      items.value = merged
       if (reset || !next) seenCursors.clear()
       if (next) seenCursors.add(next)
       nextCursor.value = next
