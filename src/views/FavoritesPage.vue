@@ -129,7 +129,10 @@
                     icon-only
                     :title="$t('favorites.remove')"
                     :aria-label="$t('favorites.remove')"
-                    :disabled="!isProtectedDataReady"
+                    :disabled="
+                      !isProtectedDataReady ||
+                      pendingFavoriteRemovals.has(favoriteRemovalKey(favorite.id))
+                    "
                     @click.stop="removeFavorite(favorite.id)"
                   >
                     <template #start>
@@ -224,7 +227,7 @@ import { useI18n } from 'vue-i18n'
 import { Heart, PencilLine, X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
 import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
-import { matchesPublicId } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { formatDate } from '@/utils/date'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -236,6 +239,7 @@ import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstra
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
 } from '@/services/authSessionScope'
 import {
   ControlButton,
@@ -282,6 +286,10 @@ const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
 let metadataRequestToken = 0
+const pendingFavoriteRemovals = ref(new Set<string>())
+const stopTrackingRemovalSession = subscribeAuthSessionScope(() => {
+  pendingFavoriteRemovals.value = new Set()
+})
 
 const filtersDisabled = computed(
   () => !isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value
@@ -340,6 +348,7 @@ const thumbnailSizes =
   '(max-width: 500px) 100vw, (max-width: 900px) 50vw, (max-width: 1200px) 33vw, 25vw'
 
 function nextBootstrapRunId(): number {
+  pendingFavoriteRemovals.value = new Set()
   bootstrapRunId += 1
   return bootstrapRunId
 }
@@ -470,23 +479,34 @@ useInfiniteScroll(sentinelRef, loadMore, {
     isPageActive.value && hasMoreForUi.value && !isLoading.value && !paginationFailed.value,
 })
 
+function favoriteRemovalKey(favoriteId: string): string {
+  return isUuidV7String(favoriteId) ? favoriteId.toLowerCase() : favoriteId
+}
+
 async function removeFavorite(favoriteId: string) {
   const runId = bootstrapRunId
-  if (!isBootstrapRunActive(runId) || !isProtectedDataReady.value) return
+  const pending = pendingFavoriteRemovals.value
+  const key = favoriteRemovalKey(favoriteId)
+  if (!isBootstrapRunActive(runId) || !isProtectedDataReady.value || pending.has(key)) return
   const owner = authStore.user?.id
   const session = captureAuthSessionSnapshot()
-  const result = await favStore.removeFavorite(favoriteId)
-  if (
-    !isBootstrapRunActive(runId) ||
-    owner !== authStore.user?.id ||
-    !isAuthSessionSnapshotCurrent(session)
-  )
-    return
-  if (result.success) {
-    toastStore.success(t('favorites.removed'))
-    await fetchFavoriteMetadata()
-  } else {
-    toastStore.error(t('common.error'))
+  pending.add(key)
+  try {
+    const result = await favStore.removeFavorite(favoriteId)
+    if (
+      !isBootstrapRunActive(runId) ||
+      owner !== authStore.user?.id ||
+      !isAuthSessionSnapshotCurrent(session)
+    )
+      return
+    if (result.success) {
+      toastStore.success(t('favorites.removed'))
+      await fetchFavoriteMetadata()
+    } else {
+      toastStore.error(t('common.error'))
+    }
+  } finally {
+    pending.delete(key)
   }
 }
 
@@ -671,6 +691,7 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
+  stopTrackingRemovalSession()
   isPageActive.value = false
   cancelFavoritesBootstrap()
   window.removeEventListener('auth:logout', handleAuthLogout)

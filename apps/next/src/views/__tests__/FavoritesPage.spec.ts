@@ -743,6 +743,80 @@ describe('FavoritesPage', () => {
     }
   )
 
+  it('ignores repeated removal of a pending row and refreshes metadata once', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(2)
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    store.removeFavorite.mockReturnValue(removal.promise)
+    const wrapper = await mountReadyFavorites()
+    const selector = 'button[aria-label="favorites.remove"]'
+    const buttons = wrapper.findAll(selector)
+    const first = wrapper.get(selector)
+
+    await Promise.all([first.trigger('click'), first.trigger('click')])
+    expect(first.attributes('disabled')).toBeDefined()
+    expect(buttons[1]?.attributes('disabled')).toBeUndefined()
+    expect(store.removeFavorite).toHaveBeenCalledExactlyOnceWith('favorite-1')
+
+    removal.resolve({ success: true })
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.removed')
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(store.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(store.fetchTags).toHaveBeenCalledTimes(2)
+  })
+
+  it('enables retry after a failed removal', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(1)
+    const failure = Promise.withResolvers<{ success: boolean }>()
+    const retry = Promise.withResolvers<{ success: boolean }>()
+    store.removeFavorite.mockReturnValueOnce(failure.promise).mockReturnValueOnce(retry.promise)
+    const wrapper = await mountReadyFavorites()
+    const button = wrapper.get('button[aria-label="favorites.remove"]')
+
+    await button.trigger('click')
+    failure.resolve({ success: false })
+    await flushPromises()
+    expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    expect(store.removeFavorite.mock.calls).toEqual([['favorite-1'], ['favorite-1']])
+    retry.resolve({ success: true })
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.removed')
+  })
+
+  it('keeps the new session removal pending when the old request settles', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(1)
+    const oldRemoval = Promise.withResolvers<{ success: boolean }>()
+    const currentRemoval = Promise.withResolvers<{ success: boolean }>()
+    store.removeFavorite
+      .mockReturnValueOnce(oldRemoval.promise)
+      .mockReturnValueOnce(currentRemoval.promise)
+    const wrapper = await mountReadyFavorites()
+    const button = wrapper.get('button[aria-label="favorites.remove"]')
+    await button.trigger('click')
+
+    transitionAuthSessionScope('alice')
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    expect(store.removeFavorite.mock.calls).toEqual([['favorite-1'], ['favorite-1']])
+
+    oldRemoval.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+
+    currentRemoval.resolve({ success: true })
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledExactlyOnceWith('favorites.removed')
+  })
+
   it('ignores a superseded metadata check without losing removal feedback', async () => {
     const store = testState.favoritesStore
     store.items = createFavorites(3)

@@ -370,6 +370,68 @@ describe('ProfileFavoritesTab', () => {
     expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledWith(original, 0)
   })
 
+  it('offers one undo for repeat clicks and lets other removals fail and retry', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>()
+    const second = Promise.withResolvers<{ success: boolean }>()
+    const remove = state.favoritesStore.removeFavorite
+    remove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    const [firstButton, secondButton] = wrapper.findAll<HTMLButtonElement>('.remove-btn')
+    await Promise.all([firstButton!.trigger('click'), firstButton!.trigger('click')])
+
+    expect(remove).toHaveBeenCalledExactlyOnceWith('fav-1')
+    expect(firstButton!.element.disabled).toBe(true)
+    expect(secondButton!.element.disabled).toBe(false)
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+    await secondButton!.trigger('click')
+    expect(remove.mock.calls).toEqual([['fav-1'], ['fav-2']])
+
+    first.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.info).toHaveBeenCalledOnce()
+    expect(secondButton!.element.disabled).toBe(true)
+
+    second.resolve({ success: false })
+    await flushPromises()
+    expect(secondButton!.element.disabled).toBe(false)
+    expect(state.toastStore.info).toHaveBeenCalledOnce()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+
+    await secondButton!.trigger('click')
+    await flushPromises()
+    expect(remove.mock.calls).toEqual([['fav-1'], ['fav-2'], ['fav-2']])
+    expect(state.toastStore.info).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the new same-ID removal pending when the previous session finishes', async () => {
+    const previous = Promise.withResolvers<{ success: boolean }>()
+    const current = Promise.withResolvers<{ success: boolean }>()
+    const remove = state.favoritesStore.removeFavorite
+    remove.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.remove-btn')
+    await button.trigger('click')
+
+    transitionAuthSessionScope('alice')
+    await flushPromises()
+    expect(button.element.disabled).toBe(false)
+    await button.trigger('click')
+    expect(remove.mock.calls).toEqual([['fav-1'], ['fav-1']])
+
+    previous.resolve({ success: true })
+    await flushPromises()
+    expect(button.element.disabled).toBe(true)
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+
+    current.resolve({ success: true })
+    await flushPromises()
+    expect(button.element.disabled).toBe(false)
+    expect(state.toastStore.info).toHaveBeenCalledOnce()
+  })
+
   it('does not restore a prior account favorite after switching users', async () => {
     const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
     await flushPromises()

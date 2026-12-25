@@ -83,6 +83,7 @@
               class="remove-btn"
               :title="$t('favorites.remove')"
               :aria-label="$t('favorites.remove')"
+              :disabled="pendingFavoriteRemovals.has(favoriteRemovalKey(favorite.id))"
               @click.stop="removeFavorite(favorite.id)"
               @keydown.enter.stop
               @keydown.space.stop
@@ -109,6 +110,7 @@
 
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
+import { isUuidV7String } from '@/types/publicId'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
@@ -188,6 +190,7 @@ let disposed = false
 let scopeVersion = 0
 let activeFavoritesScope: (() => boolean) | null = null
 let hasObservedScope = false
+const pendingFavoriteRemovals = ref(new Set<string>())
 onScopeDispose(() => {
   disposed = true
   activeFavoritesScope = null
@@ -312,13 +315,20 @@ useInfiniteScroll(sentinelRef, loadMore, {
   enabled: () => canAutoLoadMore.value && !isLoading.value && !paginationFailed.value,
 })
 
+function favoriteRemovalKey(favoriteId: string): string {
+  return isUuidV7String(favoriteId) ? favoriteId.toLowerCase() : favoriteId
+}
+
 async function removeFavorite(favoriteId: string) {
   const isCurrent = activeFavoritesScope
-  if (!isCurrent?.()) return
+  const pending = pendingFavoriteRemovals.value
+  const key = favoriteRemovalKey(favoriteId)
+  if (!isCurrent?.() || pending.has(key)) return
   const original = favorites.value.find((item) => item.id === favoriteId)
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
-  const result = await favStore.removeFavorite(favoriteId)
+  pending.add(key)
+  const result = await favStore.removeFavorite(favoriteId).finally(() => pending.delete(key))
   if (!isCurrent() || owner !== authStore.user?.id) return
   if (result.success && original && owner === authStore.user?.id) {
     let restoring = false
@@ -362,6 +372,7 @@ watch(
     hasObservedScope = true
     scopeVersion += 1
     activeFavoritesScope = null
+    pendingFavoriteRemovals.value = new Set()
     bootstrapPromise = null
     bootstrapScope = null
     if (!authenticated || wasObserved) {
