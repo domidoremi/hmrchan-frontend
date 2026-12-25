@@ -182,8 +182,20 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   const requestToken = ++fetchAuthorsToken
 
   try {
+    const live = authorService.listAuthors(params, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
     if (reset && !hadData) {
-      const cached = await authorCache.getList(params)
+      const read = authorCache.getList(params)
+      // Only a successful response supersedes the cache; on failure keep cards for retry.
+      const cached = await Promise.race([
+        read,
+        live.then(
+          () => undefined,
+          () => read
+        ),
+      ])
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
       if (cached) {
         const cursor = cached.meta?.['next_cursor']
@@ -195,10 +207,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       }
     }
 
-    const res = await authorService.listAuthors(params, {
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
+    const res = await live
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
     const cursorState = extractAuthorsCursorState(res)
