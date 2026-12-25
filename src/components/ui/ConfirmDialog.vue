@@ -38,7 +38,10 @@
             </p>
           </div>
 
-          <div class="confirm-dialog__actions">
+          <div
+            class="confirm-dialog__actions"
+            @keydown.enter="$event.repeat && $event.preventDefault()"
+          >
             <Button variant="outline" size="sm" class="confirm-dialog__btn" @click="handleCancel">
               {{ cancelText }}
             </Button>
