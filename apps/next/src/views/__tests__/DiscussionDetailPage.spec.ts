@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionCommentForm from '@/components/community/DiscussionCommentForm.vue'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
 
@@ -624,7 +625,7 @@ describe('DiscussionDetailPage', () => {
     })
 
     it.each(
-      (['navigation', 'return navigation', 'unmount'] as const).flatMap((change) =>
+      (['navigation', 'return navigation', 'session reset', 'unmount'] as const).flatMap((change) =>
         (['success', 'failure'] as const).map((outcome) => ({ change, outcome }))
       )
     )('ignores an old deletion result after $change ($outcome)', async ({ change, outcome }) => {
@@ -640,7 +641,8 @@ describe('DiscussionDetailPage', () => {
       let currentTitle = ''
       if (change === 'unmount') wrapper.unmount()
       else {
-        state.route.params.id = 'discussion-2'
+        if (change === 'session reset') resetPrivateSessionState()
+        else state.route.params.id = 'discussion-2'
         await flushPromises()
         if (change === 'return navigation') {
           state.route.params.id = 'discussion-1'
@@ -651,7 +653,7 @@ describe('DiscussionDetailPage', () => {
       const expectedDiscussionTitle =
         change === 'navigation'
           ? 'Title for discussion-2'
-          : change === 'return navigation'
+          : change === 'return navigation' || change === 'session reset'
             ? 'Title for discussion-1'
             : ''
       expect(currentTitle).toBe(expectedDiscussionTitle)

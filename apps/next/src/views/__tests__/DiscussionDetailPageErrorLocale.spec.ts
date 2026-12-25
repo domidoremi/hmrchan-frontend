@@ -11,6 +11,7 @@ import en from '@/i18n/locales/en.json'
 import ja from '@/i18n/locales/ja.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useDiscussionsStore } from '@/stores/discussions'
 import DiscussionDetailPage from '@/views/DiscussionDetailPage.vue'
 
@@ -179,6 +180,38 @@ function expectNoSideEffects() {
   expect(mocks.router.back).not.toHaveBeenCalled()
   expect(mocks.service.delete).not.toHaveBeenCalled()
 }
+
+describe('Discussion detail session changes with the real store', () => {
+  it.each(['loaded', 'pending'])(
+    'reloads a %s discussion after a same-account reset',
+    async (stage) => {
+      const previous = Promise.withResolvers<Discussion>()
+      const current = Promise.withResolvers<Discussion>()
+      mocks.service.get.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+      const { wrapper, store } = mountPage()
+      if (stage === 'loaded') previous.resolve(recoveredDiscussion)
+      await flushPromises()
+      expect(wrapper.find('.discussion-title').exists()).toBe(stage === 'loaded')
+      const signal = mocks.service.get.mock.calls[0]?.[1]?.signal
+
+      resetPrivateSessionState()
+      await flushPromises()
+      expectReadCounts(2, 0)
+      expect(signal?.aborted).toBe(true)
+      expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+      expect(wrapper.find('.discussion-comments-stub').exists()).toBe(false)
+
+      current.resolve({ ...recoveredDiscussion, title: 'Fresh discussion' })
+      await flushPromises()
+      if (stage === 'pending') previous.resolve(recoveredDiscussion)
+      await flushPromises()
+      expect(store.currentDiscussion?.title).toBe('Fresh discussion')
+      expect(wrapper.get('.discussion-title').text()).toBe('Fresh discussion')
+      expect(wrapper.find('.discussion-comments-stub').exists()).toBe(true)
+      expectNoSideEffects()
+    }
+  )
+})
 
 describe('Discussion detail persistent error language with the real store', () => {
   it.each(failures)(

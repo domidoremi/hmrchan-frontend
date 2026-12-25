@@ -141,6 +141,7 @@ import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -172,6 +173,7 @@ const error = computed(() => {
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 const retryVersion = ref(0)
+const sessionVersion = ref(0)
 let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
 const isNotFound = computed(() => discStore.error === 'common.notFound')
@@ -289,16 +291,26 @@ function resetDiscussionActions() {
   showDeleteDialog.value = false
 }
 
-watch(
-  [discussionId, () => user.value?.id, retryVersion],
-  (
-    [nextDiscussionId, nextUserId, retry],
-    [previousDiscussionId, previousUserId, previousRetry]
-  ) => {
+onScopeDispose(
+  registerPrivateSessionReset(() => {
+    // The store also clears the detail when the same account starts a new session.
     resetDiscussionActions()
+    sessionVersion.value += 1
+  })
+)
+
+watch(
+  [discussionId, () => user.value?.id, retryVersion, sessionVersion],
+  (
+    [nextDiscussionId, nextUserId, retry, session],
+    [previousDiscussionId, previousUserId, previousRetry, previousSession]
+  ) => {
+    const sameSession = session === previousSession
+    if (sameSession) resetDiscussionActions()
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
     const isRetry =
+      sameSession &&
       nextDiscussionId === previousDiscussionId &&
       nextUserId === previousUserId &&
       retry !== previousRetry
