@@ -158,6 +158,34 @@ describe('favorites deferred settlement across native private session resets', (
     }
   )
 
+  it('keeps the new session removal pending when the old request settles', async () => {
+    const store = useFavoritesStore()
+    store.items = [{ ...original }]
+    const oldRemoval = deferred<void>()
+    const currentRemoval = deferred<void>()
+    serviceMocks.remove
+      .mockReturnValueOnce(oldRemoval.promise)
+      .mockReturnValueOnce(currentRemoval.promise)
+    const oldRequest = store.removeFavorite(original.id)
+    const expectedItems = replacePrivateSession(store, 'same-ID reset')
+    const currentRequest = store.removeFavorite(original.id)
+
+    oldRemoval.resolve(undefined)
+    expect(await oldRequest).toEqual({ success: false })
+    expect(snapshotItems(store.items)).toEqual(expectedItems)
+    expect(store.total).toBe(7)
+
+    const duplicateRequest = store.removeFavorite(original.id)
+    expect(serviceMocks.remove.mock.calls).toEqual([[original.id], [original.id]])
+    currentRemoval.resolve(undefined)
+    expect(await Promise.all([currentRequest, duplicateRequest])).toEqual([
+      { success: true },
+      { success: true },
+    ])
+    expect(snapshotItems(store.items)).toEqual(expectedItems.slice(1))
+    expect(store.total).toBe(6)
+  })
+
   it.each(['same-ID reset', 'A→guest→B'] as const)(
     'prevents old check settlement after %s',
     async (resetMode) => {

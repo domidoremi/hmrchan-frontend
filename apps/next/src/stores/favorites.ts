@@ -68,6 +68,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
   const pendingFavoriteRemovals = new Map<string, Promise<FavoriteRemovalResult>>()
+  const pendingRemovalsByFavoriteId = new Map<string, Promise<FavoriteRemovalResult>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -395,7 +396,21 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function removeFavorite(favoriteId: string) {
+  function removeFavorite(favoriteId: string): Promise<FavoriteRemovalResult> {
+    const key = publicIdKey(favoriteId)
+    const pending = pendingRemovalsByFavoriteId.get(key)
+    if (pending) return pending
+
+    const request = removeFavoriteOnce(favoriteId).finally(() => {
+      if (pendingRemovalsByFavoriteId.get(key) === request) {
+        pendingRemovalsByFavoriteId.delete(key)
+      }
+    })
+    pendingRemovalsByFavoriteId.set(key, request)
+    return request
+  }
+
+  async function removeFavoriteOnce(favoriteId: string): Promise<FavoriteRemovalResult> {
     const sessionVersion = restoreSessionVersion
     try {
       const item = items.value.find((f) => matchesPublicId(f.id, favoriteId))
@@ -508,6 +523,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     checkedPosts.value.clear()
     pendingChecks.clear()
     pendingFavoriteRemovals.clear()
+    pendingRemovalsByFavoriteId.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }

@@ -921,6 +921,40 @@ describe('favorites store', () => {
     })
     const uppercaseId = assertUuidV7String(original.id.toUpperCase())
 
+    it('shares a concurrent removal and decrements the summary once', async () => {
+      const store = await seedFavorites([original])
+      store.total = 4
+      const removal = Promise.withResolvers<void>()
+      favoriteServiceMocks.remove.mockReturnValueOnce(removal.promise)
+
+      const first = store.removeFavorite(uppercaseId)
+      const second = store.removeFavorite(original.id)
+      removal.resolve()
+
+      expect(await Promise.all([first, second])).toEqual([{ success: true }, { success: true }])
+      expect(favoriteServiceMocks.remove).toHaveBeenCalledExactlyOnceWith(uppercaseId)
+      expect(store.items).toEqual([])
+      expect(store.total).toBe(3)
+    })
+
+    it('allows another removal after a shared failure', async () => {
+      const store = await seedFavorites([original])
+      const removal = Promise.withResolvers<void>()
+      favoriteServiceMocks.remove.mockReturnValueOnce(removal.promise)
+
+      const first = store.removeFavorite(original.id)
+      const second = store.removeFavorite(uppercaseId)
+      removal.reject(new Error('unavailable'))
+
+      const failed = { success: false, error: 'favorite.error.removeFailed' }
+      expect(await Promise.all([first, second])).toEqual([failed, failed])
+      expect(store.items).toEqual([original])
+      expect(store.total).toBe(1)
+      expect(await store.removeFavorite(uppercaseId)).toEqual({ success: true })
+      expect(favoriteServiceMocks.remove.mock.calls).toEqual([[original.id], [uppercaseId]])
+      expect(store.items).toEqual([])
+    })
+
     it('removes the loaded row and confirms its post is no longer saved', async () => {
       const store = await seedFavorites([original])
 
