@@ -90,8 +90,27 @@ describe('LoadMoreSection', () => {
     expect(host.querySelector('.scroll-sentinel')).toBeNull()
     expect(host.querySelector('[role="status"]')).not.toBeNull()
     host.querySelector<HTMLButtonElement>('.load-more-btn')?.click()
-    expect(loadMore).toHaveBeenCalledOnce()
+    expect(loadMore).toHaveBeenCalledExactlyOnceWith()
   })
+
+  it.each([false, true])(
+    'blocks busy actions with preserveButtonFocus=%s',
+    (preserveButtonFocus) => {
+      const onLoadMore = vi.fn()
+      const host = mountLoadMoreSection({
+        count: 12,
+        hasMore: true,
+        loading: true,
+        preserveButtonFocus,
+        onLoadMore,
+      })
+      const button = host.querySelector<HTMLButtonElement>('.load-more-btn')
+      expect(button?.disabled).toBe(!preserveButtonFocus)
+      expect(button?.getAttribute('aria-busy')).toBe('true')
+      button?.click()
+      expect(onLoadMore).not.toHaveBeenCalled()
+    }
+  )
 
   it('renders a single manual load-more action and a scroll hint for an observed list', () => {
     const sentinelRef = vi.fn()

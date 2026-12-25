@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type AuthorListItem, type CursorCollectionResponse } from '@/api'
@@ -57,8 +57,8 @@ vi.mock('@/components/appearance', () => ({
   PageHeroShell: { template: '<header><slot name="heading" /><slot name="actions" /></header>' },
   ControlButton: { template: '<button><slot /></button>' },
 }))
-vi.mock('@/components/business/AuthorCard.vue', () => ({
-  default: { props: ['author'], template: '<article>{{ author.username }}</article>' },
+vi.mock('@/components/business/PublicAuthorAvatar.vue', () => ({
+  default: { template: '<span />' },
 }))
 
 type Page = CursorCollectionResponse<AuthorListItem>
@@ -109,10 +109,11 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const render = () => mount(AuthorsPage, { global: { mocks: { $t: translate } } })
+const render = () =>
+  mount(AuthorsPage, { attachTo: document.body, global: { mocks: { $t: translate } } })
 
-const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
-  wrapper.findAll('.authors-grid article').map((card) => card.text())
+const visibleAuthors = (wrapper: VueWrapper) =>
+  wrapper.findAll('.author-name').map((name) => name.text())
 
 function intersect(target: Element) {
   intersections.get(target)?.(
@@ -210,7 +211,7 @@ describe('Author directory pagination', () => {
     listAuthors.mockResolvedValueOnce(page([author('first')]))
     const wrapper = render()
     await flushPromises()
-    const card = wrapper.get('.authors-grid article')
+    const card = wrapper.get('.author-card')
     vi.stubGlobal('navigator', { onLine: true, connection: { saveData: true } })
     await card.trigger('mouseenter')
     vi.stubGlobal('navigator', { onLine: false })
@@ -294,7 +295,7 @@ describe('Author directory pagination', () => {
         }),
     })
     const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
-    const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+    const authorNames = () => visibleAuthors(wrapper)
 
     try {
       await flushPromises()
@@ -360,11 +361,11 @@ describe('Author directory pagination', () => {
           }),
       })
       const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
-      const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+      const authorNames = () => visibleAuthors(wrapper)
 
       try {
         await flushPromises()
-        const cachedCard = wrapper.get('.authors-grid article').element
+        const cachedCard = wrapper.get('.author-card').element
         expect(authorNames()).toEqual(['cached'])
         expect(listAuthors).toHaveBeenCalledOnce()
         const firstSignal = listAuthors.mock.calls[0]?.[1].signal as AbortSignal
@@ -377,7 +378,7 @@ describe('Author directory pagination', () => {
         expect(listAuthors).toHaveBeenCalledTimes(2)
         expect(listAuthors.mock.lastCall?.[0]).toEqual({ cursor: null, limit: 24 })
         expect(getAuthorsCache).toHaveBeenCalledOnce()
-        expect(wrapper.get('.authors-grid article').element).toBe(cachedCard)
+        expect(wrapper.get('.author-card').element).toBe(cachedCard)
         const pendingButtons = wrapper.findAll<HTMLButtonElement>('.load-more-btn')
         const expectedButtons = cursor ? [{ disabled: true, ariaBusy: 'true' }] : []
         expect
@@ -392,7 +393,7 @@ describe('Author directory pagination', () => {
         resumed.reject(new Error('First page temporarily unavailable'))
         await flushPromises()
         expect(authorNames()).toEqual(['cached'])
-        expect(wrapper.get('.authors-grid article').element).toBe(cachedCard)
+        expect(wrapper.get('.author-card').element).toBe(cachedCard)
         expect.soft(wrapper.find('.state-indicator--error').exists()).toBe(true)
         expect.soft(wrapper.find('.load-more-btn').exists()).toBe(cursor !== undefined)
         const sentinel = wrapper.find('.scroll-sentinel')
@@ -504,7 +505,7 @@ describe('Author directory pagination', () => {
         }),
     })
     const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
-    const authorNames = () => wrapper.findAll('.authors-grid article').map((card) => card.text())
+    const authorNames = () => visibleAuthors(wrapper)
 
     try {
       await flushPromises()
@@ -569,7 +570,7 @@ describe('Author directory pagination', () => {
     const wrapper = mount(host, { global: { mocks: { $t: (key: string) => key } } })
     try {
       await flushPromises()
-      expect(wrapper.get('.authors-grid article').text()).toBe('first')
+      expect(visibleAuthors(wrapper)).toEqual(['first'])
       isActive.value = false
       await flushPromises()
       isActive.value = true
@@ -598,15 +599,23 @@ describe('Author directory pagination', () => {
     const wrapper = render()
     await flushPromises()
 
-    const button = wrapper.get('.load-more-btn')
-    const visibleCard = wrapper.get('.authors-grid article').element
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    const visibleCard = wrapper.get('.author-card').element
+    button.element.focus()
     await button.trigger('click')
+    expect(button.element.disabled).toBe(false)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.attributes('aria-busy')).toBe('true')
+    await button.trigger('click')
+    expect(listAuthors).toHaveBeenCalledTimes(2)
     pending.reject(new Error('Next page unavailable'))
     await flushPromises()
 
     expect(visibleAuthors(wrapper)).toEqual(['first'])
     expect(wrapper.get('[role="status"]').text()).toContain('journal.browse.moreRetryHint')
     expect(wrapper.get('.load-more-btn').element).toBe(button.element)
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBeUndefined()
     expect(button.text()).toBe('common.retry')
     expect(wrapper.text()).not.toContain('common.scrollToLoad')
 
@@ -618,9 +627,70 @@ describe('Author directory pagination', () => {
       { cursor, limit: 24 },
     ])
     expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
-    expect(wrapper.get('.authors-grid article').element).toBe(visibleCard)
+    expect(wrapper.get('.author-card').element).toBe(visibleCard)
+    expect(document.activeElement).toBe(wrapper.findAll('.author-card')[1]?.element)
     expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
   })
+
+  it.each(['more', undefined])(
+    'focuses the first new author after a manual page (next: %s)',
+    async (cursor) => {
+      listAuthors
+        .mockResolvedValueOnce(page([author('first')], 'start'))
+        .mockResolvedValueOnce(page([author('first'), author('new'), author('last')], cursor))
+      const wrapper = render()
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'new', 'last'])
+      expect(document.activeElement).toBe(wrapper.findAll('.author-card')[1]?.element)
+      expect(wrapper.find('.load-more-btn').exists()).toBe(Boolean(cursor))
+    }
+  )
+
+  it('focuses the completion notice when the last page adds no authors', async () => {
+    listAuthors
+      .mockResolvedValueOnce(page([author('only')], 'next'))
+      .mockResolvedValueOnce(page([author('only')]))
+    const wrapper = render()
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    const notice = wrapper.get('[role="status"]')
+    expect(notice.text()).toBe('common.noMoreItems')
+    expect(document.activeElement).toBe(notice.element)
+  })
+
+  it.each(['automatic', 'moved', 'blurred'])(
+    'does not redirect focus after %s pagination',
+    async (mode) => {
+      const pending = Promise.withResolvers<Page>()
+      listAuthors
+        .mockResolvedValueOnce(page([author('first')], 'next'))
+        .mockReturnValueOnce(pending.promise)
+      const wrapper = render()
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      if (mode === 'automatic') intersect(wrapper.get('.scroll-sentinel').element)
+      else await button.trigger('click')
+      if (mode === 'moved') wrapper.get<HTMLButtonElement>('.author-card').element.focus()
+      if (mode === 'blurred') button.element.blur()
+      const focused = document.activeElement
+      pending.resolve(page([author('new')], 'more'))
+      await flushPromises()
+
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'new'])
+      expect(document.activeElement).toBe(focused)
+    }
+  )
 
   it('does not retry an unsuccessful automatic request just because the sentinel is still visible', async () => {
     listAuthors
