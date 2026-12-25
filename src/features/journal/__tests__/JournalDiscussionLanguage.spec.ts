@@ -599,6 +599,82 @@ describe('discussion dialog loading', () => {
     }
   )
 
+  it.each(['account lookup', 'reply'])(
+    'unlocks the draft on reset before the old %s settles',
+    async (stage) => {
+      const account = Promise.withResolvers<void>()
+      const previous = Promise.withResolvers<typeof reply>()
+      const current = Promise.withResolvers<typeof reply>()
+      if (stage === 'account lookup') mocks.ensureAccount.mockReturnValueOnce(account.promise)
+      else mocks.addComment.mockReturnValueOnce(previous.promise)
+      mocks.addComment.mockReturnValueOnce(current.promise)
+      const entry = item()
+      discussion.open(entry)
+      await flushPromises()
+      const { input, button } = submitReply()
+      await flushPromises()
+      const oldSignal = mocks.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
+      expect(button.disabled).toBe(true)
+
+      resetPrivateSessionState()
+      expect(oldSignal?.aborted).toBe(stage === 'reply' ? true : undefined)
+      expect(button.disabled).toBe(false)
+      expect(input.value).toBe(reply.content)
+
+      input.value = 'New reply'
+      input.form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flushPromises()
+      expect(mocks.addComment.mock.lastCall?.[2]?.signal).toMatchObject({ aborted: false })
+      expect(button.disabled).toBe(true)
+      account.resolve()
+      previous.resolve(reply)
+      await flushPromises()
+      expect(button.disabled).toBe(true)
+      expect(input.value).toBe('New reply')
+      expect(entry.replies).toBe(0)
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.addComment).toHaveBeenCalledTimes(stage === 'reply' ? 2 : 1)
+
+      current.resolve({ ...reply, id: 'new-reply', content: 'New reply' })
+      await flushPromises()
+      expect(document.querySelector('#journal-comments p')?.textContent).toBe('New reply')
+      expect(button.disabled).toBe(false)
+      expect(input.value).toBe('')
+      expect(entry.replies).toBe(1)
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('comment.submitSuccess')
+      )
+    }
+  )
+
+  it('aborts the previous account’s reply even when the dialog was already closed', async () => {
+    const previous = Promise.withResolvers<typeof reply>()
+    mocks.addComment.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(reply)
+    const entry = item()
+    discussion.open(entry)
+    await flushPromises()
+    submitReply()
+    await flushPromises()
+    const oldSignal = mocks.addComment.mock.calls[0]![2].signal as AbortSignal
+    host.dialog.close()
+    expect(oldSignal.aborted).toBe(false)
+    mocks.auth.user = { id: 'another' }
+    expect(oldSignal.aborted).toBe(true)
+
+    discussion.open(entry)
+    previous.resolve(reply)
+    await flushPromises()
+    expect(entry.replies).toBe(0)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(document.querySelector('.comment-entry')).toBeNull()
+
+    submitReply()
+    await flushPromises()
+    expect(mocks.addComment.mock.lastCall?.[2].signal).toMatchObject({ aborted: false })
+    expect(entry.replies).toBe(1)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
+  })
+
   it('uses the list closure until fresh details confirm that replies are open again', async () => {
     const finishDetails = delayDetails()
     discussion.open({ ...item(), closed: true })

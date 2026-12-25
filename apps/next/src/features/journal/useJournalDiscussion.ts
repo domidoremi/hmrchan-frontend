@@ -18,7 +18,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const auth = useAuthStore(),
     router = useRouter(),
     route = useRoute()
-  const operations = useJournalOperationScope(() => auth.user?.id)
+  let replySession: AbortController | undefined
+  useJournalOperationScope(
+    () => auth.user?.id,
+    () => {
+      replySession?.abort()
+      replySession = undefined
+    }
+  )
   const lifetime = new AbortController()
   const countedReplies = new WeakMap<JournalDiscussion, Set<string>>()
   let reads: AbortController | undefined
@@ -152,25 +159,35 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           return
         const content = input.value.trim()
         if (!content || pending || !isUuidV7String(item.id)) return
-        let currentSession = auth.isAuthenticated ? operations.capture() : undefined
+        const finishReply = () => {
+          pending = null
+          syncPending()
+        }
+        const bindSession = () => {
+          replySession ??= new AbortController()
+          replySession.signal.addEventListener('abort', finishReply, { once: true })
+          return replySession.signal
+        }
+        // Guest restoration can establish the very session that will submit the reply.
+        let session = auth.isAuthenticated ? bindSession() : undefined
         pending = 'reply'
         syncPending()
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent() || discussion.closed || (currentSession && !currentSession())) return
+            if (!isCurrent() || discussion.closed || session?.aborted) return
             if (!auth.isAuthenticated) {
               ui.closeDialog(true)
               await router.push({ path: '/login', query: { redirect: route.fullPath } })
               return
             }
-            currentSession ??= operations.capture()
+            session ??= bindSession()
             const response = await discussionService.addComment(
               item.id,
               { content },
-              { signal: lifetime.signal, skipErrorToast: true }
+              { signal: session, skipErrorToast: true }
             )
-            if (!currentSession()) return
+            if (session.aborted) return
             // The first comments page may include this reply before the POST resolves.
             const counted = countedReplies.get(item) ?? new Set<string>()
             if (response.id && !counted.has(response.id)) {
@@ -201,11 +218,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             ui.toast(t('comment.submitSuccess'))
           } catch {
-            if (isCurrent() && (!currentSession || currentSession()))
-              ui.toast(t('comment.error.addFailed'))
+            if (isCurrent() && !session?.aborted) ui.toast(t('comment.error.addFailed'))
           } finally {
-            pending = null
-            syncPending()
+            session?.removeEventListener('abort', finishReply)
+            if (!session?.aborted) finishReply()
           }
         })()
       })
