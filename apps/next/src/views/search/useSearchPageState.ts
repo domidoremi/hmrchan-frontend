@@ -132,7 +132,7 @@ export function useSearchPageState() {
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
   let authorsLoadMoreController: AbortController | null = null
-  let lastRecordedSearchKey = ''
+  let lastSearchRecord: { key: string } | null = null
   let pendingSearchRecordCount: number | null = null
   let disposed = false
   const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
@@ -467,7 +467,7 @@ export function useSearchPageState() {
     if (!isAuthenticated.value) return
 
     const normalizedQuery = buildSearchRecordKey(query.value)
-    if (!normalizedQuery || normalizedQuery === lastRecordedSearchKey) {
+    if (!normalizedQuery || normalizedQuery === lastSearchRecord?.key) {
       return
     }
     if (!isSearchPageActive.value || routeQuery.value !== query.value) {
@@ -476,7 +476,8 @@ export function useSearchPageState() {
     }
 
     pendingSearchRecordCount = null
-    lastRecordedSearchKey = normalizedQuery
+    const record = { key: normalizedQuery }
+    lastSearchRecord = record
     const session = captureAuthSessionSnapshot()
     const operation = session.principalId ? createAuthSessionOperation(session.principalId) : null
     const isCurrent = () => operation?.isCurrent() ?? isAuthSessionSnapshotCurrent(session)
@@ -492,9 +493,8 @@ export function useSearchPageState() {
         if (isCurrent()) void fetchSearchInsights()
       })
       .catch(() => {
-        if (isCurrent() && lastRecordedSearchKey === normalizedQuery) {
-          lastRecordedSearchKey = ''
-        }
+        // Repeating a query can start a new write before the previous one settles.
+        if (isCurrent() && lastSearchRecord === record) lastSearchRecord = null
       })
       .finally(() => operation?.dispose())
   }
@@ -515,7 +515,7 @@ export function useSearchPageState() {
     searchHistory.value = []
     searchStats.value = null
     historyFailed.value = false
-    lastRecordedSearchKey = ''
+    lastSearchRecord = null
     pendingSearchRecordCount = null
   }
 

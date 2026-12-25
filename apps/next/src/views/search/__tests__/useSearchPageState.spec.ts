@@ -576,6 +576,47 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it.each(['previous', 'current'] as const)(
+    'only retries a failed current history write after repeating a query (%s write fails)',
+    async (failed) => {
+      authState.value = true
+      transitionAuthSessionScope('user-a')
+      pageSizeState.value = 30
+      const previous = deferred<void>()
+      const current = deferred<void>()
+      mocks.recordSearch.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+      const { wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        expect(mocks.recordSearch).toHaveBeenCalledTimes(1)
+        routeState.query = {}
+        routeState.fullPath = '/search'
+        await flushAsync()
+        routeState.query = { q: 'editorial' }
+        routeState.fullPath = '/search?q=editorial'
+        await flushAsync()
+        expect(mocks.recordSearch).toHaveBeenCalledTimes(2)
+
+        if (failed === 'previous') current.resolve()
+        else current.reject(new Error('Current write failed'))
+        await flushAsync()
+        if (failed === 'previous') previous.reject(new Error('Previous write failed'))
+        else previous.resolve()
+        await flushAsync()
+
+        pageSizeState.value = 20
+        await flushAsync()
+        expect(mocks.searchPosts).toHaveBeenCalledTimes(3)
+        expect(mocks.recordSearch).toHaveBeenCalledTimes(failed === 'previous' ? 2 : 3)
+      } finally {
+        previous.resolve()
+        current.resolve()
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('refreshes history and stats when a search is recorded after returning to discovery', async () => {
     authState.value = true
     transitionAuthSessionScope('user-a')
