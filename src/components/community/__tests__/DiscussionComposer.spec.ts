@@ -532,6 +532,33 @@ describe('discussion publishing with a saved draft', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
+  it('keeps a newer journal draft saved before the publisher debounce fires', async () => {
+    const request = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(request.promise)
+    const publisher = makeWrapper(true)
+    const other = makeWrapper(true)
+    const key = 'momichan:discussion-draft:v1:alice'
+    await publisher.get('input').setValue('Original title')
+    await publisher.get('textarea').setValue('The original discussion body.')
+    await publisher.get('form').trigger('submit')
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+
+    const content = 'A newer body saved by closing the second editor.'
+    await other.get('textarea').setValue(content)
+    other.unmount()
+    const saved = localStorage.getItem(key)
+    expect(decodeDiscussionDraft(saved)?.content).toBe(content)
+
+    vi.advanceTimersByTime(350)
+    expect.soft(localStorage.getItem(key)).toBe(saved)
+    request.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect(publisher.emitted('created')).toEqual([[{ id: 'discussion-1' }]])
+    publisher.unmount()
+    expect.soft(localStorage.getItem(key)).toBe(saved)
+    expect(makeWrapper(true).get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+  })
+
   it.each(['normal', 'fallback'] as const)(
     'preserves another mounted composer draft when a %s publish succeeds',
     async (requestType) => {

@@ -91,7 +91,8 @@ export function useDiscussionDraft(
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
-  let dirty = false
+  // undefined means no pending edit; null means the draft was absent when editing began.
+  let editBase: string | null | undefined
   let persistedRaw: string | null | undefined
   let publishedCleanup: { owner: string; raw: string | null } | undefined
   const value = computed<DiscussionDraft>(() => ({
@@ -125,6 +126,15 @@ export function useDiscussionDraft(
     fields.category.value = draft.category
     hydrating = false
   }
+  function beginEdit() {
+    if (!owner || typeof window === 'undefined') return
+    try {
+      editBase = localStorage.getItem(draftKey(owner))
+    } catch {
+      // A transient read failure must not authorize replacing an unknown draft.
+      editBase = persistedRaw ?? null
+    }
+  }
   function save() {
     cancel()
     if (!owner || typeof window === 'undefined') return
@@ -140,7 +150,14 @@ export function useDiscussionDraft(
         return
       }
       syncComposingDraft?.()
-      if (!dirty) return
+      if (editBase === undefined) return
+      const key = draftKey(owner)
+      if (localStorage.getItem(key) !== editBase) {
+        // Another editor saved or published during the debounce. Only a fresh edit can retry.
+        editBase = undefined
+        status.value = 'failed'
+        return
+      }
       const raw = hasDraft.value
         ? JSON.stringify({
             ...normalizeDiscussionDraft(value.value),
@@ -148,10 +165,10 @@ export function useDiscussionDraft(
             savedAt: Date.now(),
           })
         : null
-      if (raw === null) localStorage.removeItem(draftKey(owner))
-      else localStorage.setItem(draftKey(owner), raw)
+      if (raw === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, raw)
       persistedRaw = raw
-      dirty = false
+      editBase = undefined
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
       status.value = 'failed'
@@ -165,7 +182,7 @@ export function useDiscussionDraft(
       persistedRaw = undefined
       publishedCleanup = undefined
       invalidateComposingDraft?.()
-      dirty = false
+      editBase = undefined
       undoDraft.value = null
       apply(emptyDraft())
       status.value = 'idle'
@@ -189,7 +206,7 @@ export function useDiscussionDraft(
     () => {
       if (hydrating || !owner) return
       publishedCleanup = undefined
-      dirty = true
+      if (editBase === undefined) beginEdit()
       undoDraft.value = null
       status.value = 'pending'
       cancel()
@@ -204,7 +221,7 @@ export function useDiscussionDraft(
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
     apply(emptyDraft())
-    dirty = true
+    beginEdit()
     save()
   }
   function restore() {
@@ -213,7 +230,7 @@ export function useDiscussionDraft(
     publishedCleanup = undefined
     apply(undoDraft.value)
     undoDraft.value = null
-    dirty = true
+    beginEdit()
     save()
   }
   function discard() {
@@ -221,14 +238,14 @@ export function useDiscussionDraft(
     publishedCleanup = undefined
     apply(emptyDraft())
     undoDraft.value = null
-    dirty = true
+    beginEdit()
     save()
   }
   function discardPublished() {
     invalidateComposingDraft?.()
     apply(emptyDraft())
     undoDraft.value = null
-    dirty = false
+    editBase = undefined
     publishedCleanup =
       owner && persistedRaw !== undefined ? { owner, raw: persistedRaw } : undefined
     status.value = 'idle'
@@ -242,7 +259,7 @@ export function useDiscussionDraft(
     owner = undefined
     persistedRaw = undefined
     publishedCleanup = undefined
-    dirty = false
+    editBase = undefined
     apply(emptyDraft())
     undoDraft.value = null
     status.value = 'idle'

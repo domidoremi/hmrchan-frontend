@@ -77,6 +77,27 @@ describe('discussion drafts', () => {
       expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
     }
   )
+  it('does not restore a published draft on pagehide and allows a later edit to save', () => {
+    const publisher = setup()
+    publisher.fields.title.value = 'About to publish'
+    vi.advanceTimersByTime(350)
+    const editor = setup()
+    editor.fields.title.value = 'Pending change'
+    publisher.draft.discardPublished()
+    const key = 'momichan:discussion-draft:v1:alice'
+    expect(localStorage.getItem(key)).toBeNull()
+
+    window.dispatchEvent(new Event('pagehide'))
+    vi.advanceTimersByTime(350)
+    expect(editor.draft.status.value).toBe('failed')
+    expect(editor.fields.title.value).toBe('Pending change')
+    expect(localStorage.getItem(key)).toBeNull()
+
+    editor.fields.title.value = 'Fresh edit'
+    vi.advanceTimersByTime(350)
+    expect(editor.draft.status.value).toBe('saved')
+    expect(decodeDiscussionDraft(localStorage.getItem(key))?.title).toBe('Fresh edit')
+  })
   it('saves the final unsaved edit when the instance unmounts before the debounce', () => {
     const state = setup()
     state.fields.title.value = 'Last edit'
@@ -402,6 +423,24 @@ describe('discussion drafts', () => {
       expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBe(bobDraft)
     }
   )
+  it('does not replace an unseen draft when storage recovers after editing starts', () => {
+    const editor = setup()
+    const other = setup()
+    other.fields.title.value = 'Saved elsewhere'
+    other.wrapper.unmount()
+    const key = 'momichan:discussion-draft:v1:alice'
+    const saved = localStorage.getItem(key)
+    expect(decodeDiscussionDraft(saved)?.title).toBe('Saved elsewhere')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+
+    editor.fields.content.value = 'Still editing'
+    vi.advanceTimersByTime(350)
+    expect(editor.draft.status.value).toBe('failed')
+    editor.wrapper.unmount()
+    expect(localStorage.getItem(key)).toBe(saved)
+  })
   it('reports storage failure while retaining the unsaved text for a later retry', () => {
     const state = setup()
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
