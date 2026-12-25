@@ -1050,6 +1050,57 @@ describe('SchedulePage', () => {
     }
   )
 
+  it.each(['empty', 'wrong ID'] as const)(
+    'rejects a live detail with %s and only stores the requested event on retry',
+    async (failure) => {
+      const other = raceDetail('event-2', 'Other event', 19)
+      const current = raceDetail('event-1', 'Requested event', 20)
+      scheduleApi.getById.mockResolvedValueOnce(failure === 'empty' ? null : other)
+      scheduleApi.getById.mockResolvedValueOnce(current)
+      const { wrapper } = await mountSchedule()
+      try {
+        expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
+        expect(wrapper.get('.schedule-detail-state').attributes('variant')).toBe('error')
+        expect(vi.mocked(setPublicSnapshot).mock.calls.map(([scope]) => scope)).not.toContain(
+          'schedule/detail'
+        )
+        await wrapper.get('.schedule-detail-state button').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('.schedule-detail-article__title').text()).toBe(current.title)
+        expect(setPublicSnapshot).toHaveBeenCalledWith(
+          'schedule/detail',
+          { id: current.id },
+          current
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([true, false])(
+    'ignores a snapshot of a different event after a 503 (fallback: %s)',
+    async (hasFallback) => {
+      const current = raceDetail('event-1', 'Local event', 20)
+      scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(raceDetail('event-2', 'Other event', 19))
+      vi.mocked(getFallbackScheduleById).mockReturnValue(hasFallback ? current : null)
+      const { wrapper } = await mountSchedule()
+      try {
+        expect(wrapper.find('.schedule-detail-article').exists()).toBe(hasFallback)
+        expect(
+          wrapper.findAll('.schedule-detail-article__title').map((node) => node.text())
+        ).toEqual(hasFallback ? [current.title] : [])
+        expect(
+          wrapper.findAll('.schedule-detail-state').map((node) => node.attributes('variant'))
+        ).toEqual(hasFallback ? [] : ['error'])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it.each(['cached', 'fallback'] as const)(
     'renders the current %s detail after a 503 and preserves its source behavior on return',
     async (source) => {

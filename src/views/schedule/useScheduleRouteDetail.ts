@@ -73,6 +73,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         signal: controller.signal,
       })
       if (!isCurrent()) return
+      if (liveDetail?.id !== eventId) throw new Error('Unexpected schedule detail ID')
       applyReadyScheduleDetail(liveDetail, 'live')
       void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail).catch(
         () => {
@@ -90,7 +91,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       const recoverySource = resolveScheduleDetailRecoverySource({
         serviceUnavailable,
         notFound: err instanceof ApiError && err.status === 404,
-        hasCachedDetail: Boolean(cachedDetail),
+        hasCachedDetail: cachedDetail?.id === eventId,
         hasFallbackDetail: Boolean(fallbackDetail),
       })
 
