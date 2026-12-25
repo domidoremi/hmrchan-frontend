@@ -172,6 +172,34 @@ export async function networkOnly(request: Request): Promise<Response> {
   }
 }
 
+async function openRuntimeCache(name: string): Promise<Cache | undefined> {
+  try {
+    return await caches.open(name)
+  } catch (error) {
+    swWarn('[SW] Cache open failed:', name, error)
+    return undefined
+  }
+}
+
+async function matchRuntimeCache(cache: Cache | undefined, request: Request, maxAge?: number) {
+  if (!cache) return undefined
+  try {
+    const cached = await cache.match(request)
+    if (
+      cached &&
+      maxAge !== undefined &&
+      (!isCacheableResponse(cached) || cacheAge(cached) >= maxAge)
+    ) {
+      await cache.delete(request)
+      return undefined
+    }
+    return cached
+  } catch (error) {
+    swWarn('[SW] Cache lookup failed:', error)
+    return undefined
+  }
+}
+
 function isCacheableStaticResponse(response: Response | undefined): response is Response {
   if (!isCacheableResponse(response)) return false
   const mediaType = response.headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase()
@@ -179,23 +207,29 @@ function isCacheableStaticResponse(response: Response | undefined): response is 
 }
 
 export async function cacheFirst(request: Request, cacheName: string): Promise<Response> {
-  const cache = await caches.open(cacheName)
-  const cached = await cache.match(request)
+  const cache = await openRuntimeCache(cacheName)
+  const cached = await matchRuntimeCache(cache, request)
 
   if (isCacheableStaticResponse(cached)) {
     return cached
   }
 
+  let response: Response
   try {
-    const response = await fetch(request)
-    if (isCacheableStaticResponse(response)) {
-      await cache.put(request, withCacheTimestamp(response.clone()))
-    }
-    return response
+    response = await fetch(request)
   } catch (error) {
     swWarn('[SW] Fetch failed:', request.url, error)
     return new Response('Offline', { status: 503 })
   }
+
+  if (cache && isCacheableStaticResponse(response)) {
+    try {
+      await cache.put(request, withCacheTimestamp(response.clone()))
+    } catch (error) {
+      swWarn('[SW] Static cache update failed:', error)
+    }
+  }
+  return response
 }
 
 export async function cacheFirstMedia(request: Request): Promise<Response> {
@@ -203,13 +237,8 @@ export async function cacheFirstMedia(request: Request): Promise<Response> {
     return fetch(request)
   }
 
-  const cache = await caches.open(CACHE_NAMES.media)
-  let cached = await cache.match(request)
-
-  if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= MEDIA_CACHE_CONFIG.maxAge)) {
-    await cache.delete(request)
-    cached = undefined
-  }
+  const cache = await openRuntimeCache(CACHE_NAMES.media)
+  const cached = await matchRuntimeCache(cache, request, MEDIA_CACHE_CONFIG.maxAge)
 
   if (cached) {
     try {
@@ -223,9 +252,9 @@ export async function cacheFirstMedia(request: Request): Promise<Response> {
   try {
     const response = await fetch(request)
 
-    if (response.ok && response.status === 200 && isCacheableResponse(response)) {
+    if (cache && response.status === 200 && isCacheableResponse(response)) {
       try {
-        await manageMediaCache(request, response.clone())
+        await manageMediaCache(cache, request, response.clone())
       } catch (error) {
         swWarn('[SW] Media cache metadata update failed:', request.url, error)
       }
@@ -423,8 +452,7 @@ async function managePostCache(): Promise<void> {
   swLog(`[SW] Post cache cleanup: removed ${toDelete.length} items`)
 }
 
-async function manageMediaCache(request: Request, response: Response): Promise<void> {
-  const cache = await caches.open(CACHE_NAMES.media)
+async function manageMediaCache(cache: Cache, request: Request, response: Response): Promise<void> {
   const size = await getResponseSize(response)
   const now = Date.now()
 
