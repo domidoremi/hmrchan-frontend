@@ -1,5 +1,5 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
-import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
+import { assertUuidV7String, matchesPublicId, type PublicResourceId } from '@/types/publicId'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 
 export interface FavoriteCheckResponse {
@@ -66,10 +66,12 @@ export interface ListFavoritesParams {
 export const favoriteService = {
   async check(postId: PublicResourceId, config?: RequestConfig): Promise<FavoriteCheckResponse> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
-    return apiClient.get<FavoriteCheckResponse>(`/favorites/check/${publicPostId}`, {
+    const status = await apiClient.get<FavoriteCheckResponse>(`/favorites/check/${publicPostId}`, {
       ...config,
       skipErrorToast: true,
     })
+    if (typeof status?.is_favorited !== 'boolean') throw new Error('Invalid favorite status')
+    return status
   },
 
   async create(
@@ -150,7 +152,7 @@ export const favoriteService = {
       while (true) {
         const list = await this.list({ limit, cursor }, request)
         signal.throwIfAborted()
-        const favorite = list.items.find((item) => item.post_id === publicPostId)
+        const favorite = list.items.find((item) => matchesPublicId(item.post_id, publicPostId))
 
         if (favorite) {
           await this.remove(favorite.id, request)

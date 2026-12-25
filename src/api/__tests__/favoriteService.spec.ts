@@ -46,6 +46,23 @@ describe('favoriteService', () => {
     )
   })
 
+  describe('check', () => {
+    const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+
+    it.each([true, false])('preserves a boolean favorite status of %s', async (is_favorited) => {
+      clientMocks.get.mockResolvedValueOnce({ is_favorited })
+      await expect(favoriteService.check(postId)).resolves.toEqual({ is_favorited })
+    })
+
+    it.each([null, {}, { is_favorited: 'false' }, { is_favorited: 1 }])(
+      'rejects an invalid favorite status %j',
+      async (response) => {
+        clientMocks.get.mockResolvedValueOnce(response)
+        await expect(favoriteService.check(postId)).rejects.toThrow()
+      }
+    )
+  })
+
   describe('removeByPostId', () => {
     const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
     const favoriteId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11')
@@ -128,6 +145,19 @@ describe('favoriteService', () => {
 
       await expect(removal).rejects.toMatchObject({ name: 'AbortError' })
       expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
+
+    it('matches the same UUID regardless of letter case', async () => {
+      clientMocks.get.mockResolvedValueOnce({
+        items: [other, { id: favoriteId, post_id: postId.toUpperCase() }],
+        has_more: false,
+      })
+
+      await expect(favoriteService.removeByPostId(postId)).resolves.toBe(true)
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+        `/favorites/${favoriteId}`,
+        expect.any(Object)
+      )
     })
 
     it('reports no deletion when the final page confirms absence', async () => {
