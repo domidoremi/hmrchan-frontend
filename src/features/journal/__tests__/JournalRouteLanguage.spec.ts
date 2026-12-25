@@ -33,6 +33,18 @@ async function routerAt(path: string) {
 }
 
 describe.each(['editorial', 'archive'] as const)('%s route language', (edition) => {
+  it('labels the matched route when the URL uses different casing and a trailing slash', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/Explore/')
+    const i18n = createJournalTestI18n('en')
+    const wrapper = mount(JournalRouteState, { global: { plugins: [router, i18n] } })
+    wrappers.push(wrapper)
+
+    expect(
+      wrapper.get(edition === 'archive' ? '.route-state-heading h1' : '.route-state-eyebrow').text()
+    ).toBe(i18n.global.t(edition === 'archive' ? 'journal.nav.records' : 'journal.nav.posts'))
+  })
+
   it('keeps the original eight-second slow timer running while language changes', async () => {
     mocks.edition = edition
     const router = await routerAt('/schedule')

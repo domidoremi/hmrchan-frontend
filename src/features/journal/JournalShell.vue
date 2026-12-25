@@ -208,6 +208,7 @@ import { designEdition } from '@/config/designEdition'
 import { createJournalRuntime, type JournalRuntime } from './runtime'
 import { createJournalFeedbackAdapter, useJournalFeedbackScope } from './feedback'
 import { journalKey } from './context'
+import { resolveJournalPage } from './journalRoute'
 import { useJournalDialogs } from './useJournalDialogs'
 import { useJournalEvents } from './useJournalEvents'
 import { useJournalDirectory } from './useJournalDirectory'
@@ -232,8 +233,9 @@ const settingsStore = useSettingsStore()
 useJournalFeedbackScope(() => auth.user?.id, feedback)
 const isNext = designEdition === 'archive'
 const { locale, t } = useI18n({ useScope: 'global' })
+const pageName = computed(() => resolveJournalPage(route) ?? 'other')
 const isAccountPage = computed(
-  () => route.path.startsWith('/profile') && route.path !== '/profile/favorites'
+  () => route.path.startsWith('/profile') && pageName.value !== 'favorites'
 )
 const authRoutes = new Set([
   'login',
@@ -305,11 +307,6 @@ const mobileExtras = [authors, navigation[4]!]
 const isCurrent = (item: { path: string; key: string }) =>
   pageName.value === item.key ||
   (item.key === 'authors' && (route.path === item.path || route.path.startsWith('/authors/')))
-const pageName = computed(() =>
-  import.meta.env.DEV && route.path.startsWith('/__journal/')
-    ? String(route.params['page'])
-    : navigation.find((item) => item.path === route.path)?.key || 'other'
-)
 const isJournalPage = computed(() => pageName.value !== 'other')
 function openAppearance() {
   menuOpen.value = false

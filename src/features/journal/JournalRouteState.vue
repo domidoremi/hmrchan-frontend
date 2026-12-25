@@ -45,16 +45,18 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink, useRoute } from 'vue-router'
 import { designEdition } from '@/config/designEdition'
+import { resolveJournalPage } from './journalRoute'
 
 defineProps<{ error?: Error }>()
 const route = useRoute()
 const { t } = useI18n({ useScope: 'global' })
 const isArchive = designEdition === 'archive'
 const pageLabel = computed(() => {
-  if (route.path === '/schedule') return t(isArchive ? 'journal.nav.calendar' : 'nav.schedule')
-  if (route.path === '/community') return t(isArchive ? 'journal.nav.discussions' : 'nav.community')
-  if (route.path === '/profile/favorites') return t('journal.nav.collection')
-  if (route.path === '/explore') return t(isArchive ? 'journal.nav.records' : 'journal.nav.posts')
+  const page = resolveJournalPage(route)
+  if (page === 'schedule') return t(isArchive ? 'journal.nav.calendar' : 'nav.schedule')
+  if (page === 'community') return t(isArchive ? 'journal.nav.discussions' : 'nav.community')
+  if (page === 'favorites') return t('journal.nav.collection')
+  if (page === 'explore') return t(isArchive ? 'journal.nav.records' : 'journal.nav.posts')
   return t('journal.states.pageLoadingLabel')
 })
 const slow = ref(false)
