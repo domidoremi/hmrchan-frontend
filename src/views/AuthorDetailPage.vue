@@ -201,6 +201,12 @@ function syncAuthorMeta(currentAuthor: AuthorResponse | null | undefined) {
   })
 }
 
+function setPostsCursor(next: string | null) {
+  postsCursor.value = next
+  if (next) seenPostCursors.add(next)
+  else seenPostCursors.clear()
+}
+
 async function loadMorePosts(event: MouseEvent) {
   const targetId = authorId.value
   if (!targetId || isLoadingMore.value || !postsCursor.value) return
@@ -221,9 +227,7 @@ async function loadMorePosts(event: MouseEvent) {
     if (!current()) return
     const next = readFeedCursor(response, seenPostCursors)
     posts.value = mergeById(posts.value, response.items)
-    postsCursor.value = next
-    if (next) seenPostCursors.add(next)
-    else seenPostCursors.clear()
+    setPostsCursor(next)
     postsFinished.value = !next
     await nextTick()
     if (
@@ -272,8 +276,7 @@ async function fetchAuthor() {
     author.value = null
     posts.value = []
   }
-  seenPostCursors.clear()
-  postsCursor.value = null
+  setPostsCursor(null)
 
   try {
     const cached = await authorCache.getAuthor(targetAuthorId)
@@ -307,11 +310,11 @@ async function fetchAuthor() {
       {
         author: authorRes,
         posts: firstPosts,
+        next_cursor: next,
       }
     )
     if (authorController !== controller) return
-    postsCursor.value = next
-    if (next) seenPostCursors.add(next)
+    setPostsCursor(next)
     loadedAuthorId = targetAuthorId
   } catch (err) {
     if (authorController !== controller) return
@@ -322,12 +325,15 @@ async function fetchAuthor() {
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
+        next_cursor?: string | null
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
       if (authorController !== controller) return
 
       if (cachedSnapshot) {
         author.value = cachedSnapshot.author
         posts.value = cachedSnapshot.posts
+        const next = cachedSnapshot.next_cursor
+        setPostsCursor(typeof next === 'string' && next.trim() ? next : null)
         dataSource.value = 'cached'
         error.value = null
         syncAuthorMeta(cachedSnapshot.author)
