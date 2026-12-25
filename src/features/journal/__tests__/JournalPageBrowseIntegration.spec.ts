@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   edition: 'editorial' as Edition,
   route: {
     path: '/explore',
+    matched: [],
     hash: '',
     params: {} as Record<string, string>,
     query: {} as Record<string, string>,
@@ -352,7 +353,7 @@ beforeEach(() => {
   mocks.data = null
   mocks.useRealData = false
   mocks.usedPages.length = 0
-  mocks.route = reactive({ path: '/explore', hash: '', params: {}, query: {} })
+  mocks.route = reactive({ path: '/explore', matched: [], hash: '', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
@@ -1045,6 +1046,30 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  it('uses the matched route for community data and pagination without rewriting the URL', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/community', children: [{ path: '', component: { template: '<div />' } }] },
+      ],
+    })
+    const url = '/Community/?view=list#Latest'
+    await router.push(url)
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second'))
+
+    const { wrapper } = await renderPage(edition, '/community', controlledData(), router)
+    expect(wrapper.get(rows).text()).toContain('Discussion first')
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+
+    expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor })
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(router.currentRoute.value.fullPath).toBe(url)
+  })
 
   it.each(['switch accounts', 'leave', 'late failure'])(
     'ignores a pending compose request after %s',

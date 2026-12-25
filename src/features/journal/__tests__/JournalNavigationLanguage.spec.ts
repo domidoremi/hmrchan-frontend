@@ -88,6 +88,25 @@ async function routerAt(path: string) {
 }
 
 describe.each(['editorial', 'archive'] as const)('%s public navigation language', (edition) => {
+  it('uses the matched route for favorites rather than the account workspace', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/profile/favorites/')
+    const i18n = createJournalTestI18n('en')
+    const wrapper = mount(JournalShell, {
+      global: { plugins: [router, i18n, pinia], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+
+    expect(wrapper.find('.account-workspace').exists()).toBe(false)
+    expect(wrapper.find('.journal-legacy').exists()).toBe(false)
+    expect(document.body.dataset['page']).toBe('favorites')
+    const link =
+      edition === 'archive'
+        ? '.favorites-trigger'
+        : '.desktop-navigation a[href="/profile/favorites"]'
+    expect(wrapper.get(link).attributes('aria-current')).toBe('page')
+  })
+
   it('keeps the intended public destinations reachable from an auth entry', async () => {
     mocks.edition = edition
     mocks.auth.isAuthenticated = false

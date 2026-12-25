@@ -118,6 +118,7 @@ import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
+import { resolveJournalPage } from './journalRoute'
 import { useJournalData } from './useJournalData'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, useJournal } from './context'
@@ -164,17 +165,7 @@ function unmountComposer() {
   if (composerHost) render(null, composerHost)
   composerHost = null
 }
-const page = computed(() =>
-  import.meta.env.DEV && route.path.startsWith('/__journal/')
-    ? String(route.params['page'])
-    : ({
-        '/': 'home',
-        '/explore': 'explore',
-        '/schedule': 'schedule',
-        '/community': 'community',
-        '/profile/favorites': 'favorites',
-      }[route.path] ?? 'home')
-)
+const page = computed(() => resolveJournalPage(route) ?? 'home')
 const {
   posts,
   events,
