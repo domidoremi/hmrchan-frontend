@@ -7,6 +7,7 @@ import {
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
 import { getFallbackScheduleById } from '@/fallbacks/scheduleFallback'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './scheduleDetailDates'
 import { resolveScheduleDetailRecoverySource } from './schedulePageModel'
@@ -18,6 +19,12 @@ interface ScheduleRouteDetailOptions {
 }
 
 const SCHEDULE_DETAIL_SNAPSHOT_SCOPE = 'schedule/detail'
+
+function matchRouteDetail(event: ScheduleResponse | undefined, id: string) {
+  if (!event || !matchesPublicId(event.id, id)) return undefined
+  // Share links, metadata and the return date use the exact route ID.
+  return event.id === id ? event : { ...event, id }
+}
 
 export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
   const route = useRoute()
@@ -62,36 +69,37 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
     const controller = new AbortController()
     detailRequest = controller
     const isCurrent = () => detailRequest === controller && eventId === routeScheduleId.value
+    const snapshotParams = { id: publicIdKey(eventId) }
 
     detailLoading.value = true
     detailStatus.value = 'idle'
     detailErrorSource.value = null
     detailEvent.value = null
     try {
-      const liveDetail = await scheduleService.getById(eventId, {
+      const response = await scheduleService.getById(eventId, {
         skipErrorToast: true,
         signal: controller.signal,
       })
       if (!isCurrent()) return
-      if (liveDetail?.id !== eventId) throw new Error('Unexpected schedule detail ID')
+      const liveDetail = matchRouteDetail(response, eventId)
+      if (!liveDetail) throw new Error('Unexpected schedule detail ID')
       applyReadyScheduleDetail(liveDetail, 'live')
-      void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail).catch(
-        () => {
-          // Snapshot persistence is best effort; keep the successful live response.
-        }
-      )
+      void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, snapshotParams, response).catch(() => {
+        // Snapshot persistence is best effort; keep the successful live response.
+      })
     } catch (err) {
       if (!isCurrent()) return
       const serviceUnavailable = isServiceUnavailableError(err)
-      const cachedDetail = serviceUnavailable
-        ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId })
+      const snapshot = serviceUnavailable
+        ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, snapshotParams)
         : undefined
       if (!isCurrent()) return
+      const cachedDetail = matchRouteDetail(snapshot, eventId)
       const fallbackDetail = serviceUnavailable ? getFallbackScheduleById(eventId) : null
       const recoverySource = resolveScheduleDetailRecoverySource({
         serviceUnavailable,
         notFound: err instanceof ApiError && err.status === 404,
-        hasCachedDetail: cachedDetail?.id === eventId,
+        hasCachedDetail: Boolean(cachedDetail),
         hasFallbackDetail: Boolean(fallbackDetail),
       })
 

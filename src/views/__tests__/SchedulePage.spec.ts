@@ -1050,10 +1050,43 @@ describe('SchedulePage', () => {
     }
   )
 
-  it.each(['empty', 'wrong ID'] as const)(
+  it.each(['live', 'cached'] as const)(
+    'keeps the requested link and return date for an equivalent schedule UUID (%s)',
+    async (source) => {
+      const id = '019ab001-0000-7000-8000-000000000001'
+      const requested = id.toUpperCase()
+      const current = { ...raceDetail(id, 'July live', 20), start_date: '2026-07-20T09:00:00Z' }
+      if (source === 'cached') {
+        scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+        vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+        vi.mocked(getPublicSnapshot).mockResolvedValueOnce(current)
+      } else scheduleApi.getById.mockResolvedValueOnce(current)
+      const path = `/schedule/${requested}`
+      const { wrapper, router } = await mountSchedule(path)
+      try {
+        expect(scheduleApi.getById).toHaveBeenCalledWith(requested, expect.anything())
+        expect(wrapper.get('.schedule-detail-article__title').text()).toBe(current.title)
+        expect(applyPageMeta).toHaveBeenLastCalledWith(
+          expect.objectContaining({ title: current.title, canonicalPath: path })
+        )
+        const snapshots = source === 'cached' ? getPublicSnapshot : setPublicSnapshot
+        expect(
+          vi.mocked(snapshots).mock.calls.map(([scope, params]) => [scope, params])
+        ).toContainEqual(['schedule/detail', { id }])
+        await wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.query).toMatchObject({ month: '2026-07', day: '20' })
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['empty', 'wrong ID', 'case-sensitive schedule slug'] as const)(
     'rejects a live detail with %s and only stores the requested event on retry',
     async (failure) => {
-      const other = raceDetail('event-2', 'Other event', 19)
+      const otherId = failure === 'case-sensitive schedule slug' ? 'EVENT-1' : 'event-2'
+      const other = raceDetail(otherId, 'Other event', 19)
       const current = raceDetail('event-1', 'Requested event', 20)
       scheduleApi.getById.mockResolvedValueOnce(failure === 'empty' ? null : other)
       scheduleApi.getById.mockResolvedValueOnce(current)
