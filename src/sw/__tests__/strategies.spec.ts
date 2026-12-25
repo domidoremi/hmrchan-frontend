@@ -106,12 +106,17 @@ describe('service worker cache strategies', () => {
     expect(cache.put).toHaveBeenCalledOnce()
   })
 
+  function failCacheOperation(operation: 'open' | 'match' | 'put' | 'delete') {
+    const failure = new Error('storage unavailable')
+    if (operation === 'delete') cache.match.mockResolvedValueOnce(new Response('undated'))
+    if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
+    else cache[operation].mockRejectedValueOnce(failure)
+  }
+
   it.each(['open', 'match', 'put'] as const)(
     'returns the network script when cache storage fails during %s',
     async (operation) => {
-      const failure = new Error('storage unavailable')
-      if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
-      else cache[operation].mockRejectedValueOnce(failure)
+      failCacheOperation(operation)
       const request = new Request('https://momichan.com/assets/route.js')
       const script = new Response('export const ready = true', {
         headers: { 'Content-Type': 'text/javascript' },
@@ -132,10 +137,7 @@ describe('service worker cache strategies', () => {
   it.each(['open', 'match', 'delete'] as const)(
     'returns fresh media when cache storage fails during %s',
     async (operation) => {
-      const failure = new Error('storage unavailable')
-      if (operation === 'delete') cache.match.mockResolvedValueOnce(new Response('undated'))
-      if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
-      else cache[operation].mockRejectedValueOnce(failure)
+      failCacheOperation(operation)
       const request = new Request('https://momichan.com/photo.webp')
       const fetchMedia = vi.fn().mockResolvedValue(new Response('network-image'))
       vi.stubGlobal('fetch', fetchMedia)
@@ -180,6 +182,72 @@ describe('service worker cache strategies', () => {
 
     expect(response.headers.get('Content-Type')).toBe('image/svg+xml')
     expect(await response.text()).toContain('Image unavailable')
+  })
+
+  const detailPath = '/api/v1/posts/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+  const listPath = '/api/v1/posts?limit=1'
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'open'],
+    ['staleWhileRevalidatePost', detailPath, 'match'],
+    ['staleWhileRevalidatePost', detailPath, 'delete'],
+    ['networkFirstApi', listPath, 'open'],
+  ] as const)(
+    'returns the network response for %s (%s) when data cache %s fails',
+    async (strategy, path, operation) => {
+      failCacheOperation(operation)
+      cache.keys.mockResolvedValue([])
+      const request = new Request(path)
+      const fetchData = vi.fn().mockResolvedValue(Response.json({ source: 'network' }))
+      vi.stubGlobal('fetch', fetchData)
+      const strategies = await loadStrategies()
+
+      const response = await strategies[strategy](request)
+
+      expect(fetchData).toHaveBeenCalledExactlyOnceWith(request, {
+        signal: expect.any(AbortSignal),
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ source: 'network' })
+    }
+  )
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'open'],
+    ['networkFirstApi', listPath, 'match'],
+    ['networkFirstApi', listPath, 'delete'],
+  ] as const)(
+    'keeps the offline JSON for %s (%s) when data cache %s fails',
+    async (strategy, path, operation) => {
+      failCacheOperation(operation)
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+      const strategies = await loadStrategies()
+
+      const response = await strategies[strategy](new Request(path))
+
+      expect(response.status).toBe(503)
+      expect(response.headers.get('Content-Type')).toBe('application/json')
+      expect(await response.json()).toMatchObject({ error: 'Offline' })
+    }
+  )
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'true'],
+    ['networkFirstApi', listPath, null],
+  ] as const)('preserves cached data and offline headers for %s', async (strategy, path, stale) => {
+    cache.match.mockResolvedValueOnce(
+      new Response('cached', {
+        headers: { 'X-Cached-At': new Date(Date.now() - 360000).toISOString() },
+      })
+    )
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const strategies = await loadStrategies()
+
+    const response = await strategies[strategy](new Request(path))
+
+    expect(response.headers.get('X-From-Cache')).toBe('true')
+    expect(response.headers.get('X-Cache-Stale')).toBe(stale)
+    expect(await response.text()).toBe('cached')
   })
 
   it.each([401, 403, 404, 410])(
