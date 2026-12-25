@@ -239,6 +239,61 @@ describe('favorites store', () => {
     expect(store.total).toBe(3)
   })
 
+  describe('equivalent post UUIDs', () => {
+    const id = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+    const uppercase = assertUuidV7String(id.toUpperCase())
+    const row = favoriteFixture(10, 1, {
+      post_id: uppercase,
+      post: { id: uppercase, title: 'Post' },
+    })
+
+    it('shares the removal and clears the row even when its UUID casing differs', async () => {
+      const store = await seedFavorites([row])
+      const results = await Promise.all([
+        store.removeFavoriteByPostId(id),
+        store.removeFavoriteByPostId(uppercase),
+      ])
+
+      expect(results).toEqual([{ success: true }, { success: true }])
+      expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledExactlyOnceWith(id)
+      expect(store.items).toEqual([])
+      expect(store.total).toBe(0)
+    })
+
+    it('keeps an earlier page and status check from undoing a confirmed removal', async () => {
+      const store = await seedFavorites([row])
+      const page = Promise.withResolvers<FavoritePage>()
+      const status = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      favoriteServiceMocks.check.mockReturnValueOnce(status.promise)
+      const loading = store.loadMore()
+      const checking = store.checkFavorited(uppercase)
+
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+      page.resolve({ items: [row], has_more: false, next_cursor: null })
+      status.resolve({ is_favorited: true })
+      expect(await loading).toBe(true)
+      expect(store.items).toEqual([])
+      expect(await checking).toBe(false)
+      expect(await store.checkFavorited(uppercase)).toBe(false)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+    })
+
+    it('uses the loaded row on a failed check and rechecks a reappearing favorite', async () => {
+      const store = await seedFavorites([row])
+      favoriteServiceMocks.check.mockRejectedValueOnce(new Error('offline'))
+      expect(await store.checkFavorited(id)).toBe(true)
+      await store.removeFavoriteByPostId(id)
+
+      favoriteServiceMocks.list.mockResolvedValueOnce({ items: [row], has_more: false })
+      expect(await store.fetchFavorites(true)).toBe(true)
+      favoriteServiceMocks.check.mockResolvedValueOnce({ is_favorited: true })
+      expect(await store.checkFavorited(id)).toBe(true)
+      expect(await store.checkFavorited(uppercase)).toBe(true)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('clears checked post cache on reset', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
