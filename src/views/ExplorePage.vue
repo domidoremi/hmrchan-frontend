@@ -160,7 +160,11 @@
             </aside>
           </section>
 
-          <StateIndicator v-if="filteredVisiblePosts.length === 0" variant="empty" title-tag="h2" />
+          <StateIndicator
+            v-if="filteredVisiblePosts.length === 0 && !hasMore"
+            variant="empty"
+            title-tag="h2"
+          />
 
           <section
             v-if="feedLayout === 'wall' && masonryVisiblePosts.length > 0"
@@ -209,7 +213,7 @@
           </TransitionGroup>
 
           <LoadMoreSection
-            v-if="posts.length > 0"
+            v-if="posts.length > 0 || hasMore"
             :count="visiblePosts.length"
             :total="loadMoreTotal"
             :has-more="hasMoreForUi"
@@ -274,6 +278,7 @@ import {
   buildExploreListParams,
   extractExploreCursorState,
   mergeUniquePostsById,
+  type ExploreCursorState,
 } from '@/views/explore/exploreFeed'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import PostCard from '@/components/business/PostCard.vue'
@@ -324,7 +329,7 @@ const error = ref<{ message: string | null } | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 const nextCursor = ref<string | null>(null)
-const hasMoreFromCursor = ref(false)
+const seenCursors = new Set<string>()
 
 const total = ref(0)
 let resumeResetOnActivation = false
@@ -361,7 +366,7 @@ const {
 })
 
 const hasKnownTotal = computed(() => false)
-const hasMore = computed(() => hasMoreFromCursor.value)
+const hasMore = computed(() => nextCursor.value !== null)
 
 const skeletonColumnCount = computed(() => columnCount.value)
 const skeletonPerColumn = computed(() => Math.ceil(12 / skeletonColumnCount.value))
@@ -579,6 +584,20 @@ function loadPublicFallbackModule() {
   return publicFallbackModulePromise
 }
 
+function applyExplorePage(items: PostListItem[], state: ExploreCursorState, reset: boolean) {
+  const next = state.hasMore && state.nextCursor?.trim() ? state.nextCursor : null
+  if (next && seenCursors.has(next)) {
+    failedLoadMode.value = 'more'
+    return false
+  }
+
+  posts.value = reset ? items : mergeUniquePostsById(posts.value, items)
+  nextCursor.value = next
+  if (next) seenCursors.add(next)
+  else seenCursors.clear()
+  return true
+}
+
 async function fetchPosts(reset = true) {
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
@@ -595,7 +614,7 @@ async function fetchPosts(reset = true) {
     isLoadingMore.value = false
     total.value = 0
     nextCursor.value = null
-    hasMoreFromCursor.value = false
+    seenCursors.clear()
     if (!hadData) {
       posts.value = []
     }
@@ -631,16 +650,9 @@ async function fetchPosts(reset = true) {
       return false
     }
 
+    if (!applyExplorePage(items, cursorState, reset)) return false
     dataSource.value = result.source === 'network' ? 'live' : 'cached'
     total.value = result.total
-
-    if (reset) {
-      posts.value = items
-    } else {
-      posts.value = mergeUniquePostsById(posts.value, items)
-    }
-    nextCursor.value = cursorState.nextCursor
-    hasMoreFromCursor.value = cursorState.hasMore
 
     await nextTick()
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
@@ -669,16 +681,9 @@ async function fetchPosts(reset = true) {
       })
       const fallbackCursorState = extractExploreCursorState(fallbackResult)
 
+      if (!applyExplorePage(fallbackResult.items, fallbackCursorState, reset)) return false
       dataSource.value = 'fallback'
       error.value = null
-
-      if (reset) {
-        posts.value = fallbackResult.items
-      } else {
-        posts.value = mergeUniquePostsById(posts.value, fallbackResult.items)
-      }
-      nextCursor.value = fallbackCursorState.nextCursor
-      hasMoreFromCursor.value = fallbackCursorState.hasMore
 
       await nextTick()
       if (requestSignal?.aborted || requestToken !== fetchPostsToken) {

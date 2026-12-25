@@ -589,6 +589,79 @@ describe('explore masonry resizing', () => {
   )
 })
 
+describe('explore cursor pagination', () => {
+  it('keeps an empty first page pageable and retries the original cursor after an error', async () => {
+    holdFallbackModule('classifier').resolve()
+    mocks.isUnavailable.mockReturnValue(false)
+    const cursor = 'page+/=:%2B'
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result([], cursor))
+      .mockRejectedValueOnce(new Error('Append failed'))
+      .mockResolvedValueOnce(result(['next']))
+    const { wrapper } = await renderKeptAlive()
+    await flushPromises()
+
+    expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.loadMore')
+    const sentinel = wrapper.get('.scroll-sentinel').element
+    MockIntersectionObserver.instances[0]!.notify(sentinel)
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(mocks.getPublicPostList.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      cursor,
+      cursor,
+    ])
+    expect(visibleIds(wrapper)).toEqual(['next'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
+  it('shows the empty state without pagination when the first page has no cursor', async () => {
+    mocks.getPublicPostList.mockResolvedValueOnce(result([]))
+    const { wrapper } = await renderKeptAlive()
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'StateIndicator' }).props('variant')).toBe('empty')
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+  })
+
+  it('pauses automatic pagination at a cursor cycle and retries from the last good page', async () => {
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(result(['first'], 'A'))
+      .mockResolvedValueOnce(result([], 'B'))
+      .mockResolvedValueOnce(result(['invalid'], 'A'))
+      .mockResolvedValueOnce(result(['last']))
+    const { wrapper } = await renderKeptAlive()
+    await flushPromises()
+    const sentinel = wrapper.get('.scroll-sentinel').element
+    const observer = MockIntersectionObserver.instances[0]!
+    observer.notify(sentinel)
+    await flushPromises()
+    observer.notify(sentinel)
+    await flushPromises()
+
+    expect(visibleIds(wrapper)).toEqual(['first'])
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    observer.notify(sentinel)
+    await flushPromises()
+    expect(mocks.getPublicPostList).toHaveBeenCalledTimes(3)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(mocks.getPublicPostList.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'A',
+      'B',
+      'B',
+    ])
+    expect(visibleIds(wrapper)).toEqual(['first', 'last'])
+  })
+})
+
 describe('explore KeepAlive requests', () => {
   it('resumes automatic pagination after a completed page is reactivated', async () => {
     mocks.getPublicPostList
