@@ -1,5 +1,9 @@
-const activeTracks = new Map<string, Set<Promise<void>>>()
-const activeClears = new Map<string, Promise<void>>()
+export type HistoryMutation =
+  | { kind: 'track'; scope: 'browsing' | 'search' }
+  | { kind: 'clear'; scope: 'browsing' | 'search' | 'all' }
+
+type PendingMutation = HistoryMutation & { completion: Promise<void> }
+const pendingByOwner = new Map<string, Set<PendingMutation>>()
 
 function waitForCompletion<T>(completion: Promise<T>, signal?: AbortSignal | null): Promise<T> {
   if (!signal) return completion
@@ -26,67 +30,49 @@ function waitForCompletion<T>(completion: Promise<T>, signal?: AbortSignal | nul
   })
 }
 
-export async function withHistoryViewTracking<T>(
+export async function withHistoryMutation<T>(
   principalId: string,
-  operation: () => Promise<T>
+  change: HistoryMutation,
+  operation: () => Promise<T>,
+  signal?: AbortSignal | null
 ): Promise<T> {
-  while (activeClears.has(principalId)) {
-    await activeClears.get(principalId)
+  signal?.throwIfAborted()
+  const pending = pendingByOwner.get(principalId) ?? new Set<PendingMutation>()
+  const blockers: Promise<void>[] = []
+  for (const previous of pending) {
+    if (previous.kind === 'track' && change.kind === 'track') continue
+    if (previous.scope === change.scope || previous.scope === 'all' || change.scope === 'all') {
+      blockers.push(previous.completion)
+    }
   }
 
-  let finishTrack!: () => void
-  const trackCompletion = new Promise<void>((resolve) => {
-    finishTrack = resolve
-  })
-  const ownerTracks = activeTracks.get(principalId) ?? new Set<Promise<void>>()
-  ownerTracks.add(trackCompletion)
-  activeTracks.set(principalId, ownerTracks)
-
+  // Reserve both histories for an all-clear before waiting on either one.
+  const completion = Promise.withResolvers<void>()
+  const current = { ...change, completion: completion.promise }
+  pending.add(current)
+  pendingByOwner.set(principalId, pending)
   try {
+    if (blockers.length) await waitForCompletion(Promise.all(blockers), signal)
+    signal?.throwIfAborted()
     return await operation()
   } finally {
-    ownerTracks.delete(trackCompletion)
-    if (ownerTracks.size === 0 && activeTracks.get(principalId) === ownerTracks) {
-      activeTracks.delete(principalId)
-    }
-    finishTrack()
+    pending.delete(current)
+    if (!pending.size) pendingByOwner.delete(principalId)
+    completion.resolve()
   }
 }
 
-export async function withHistoryViewClear<T>(
+export function withHistoryViewTracking<T>(
+  principalId: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  return withHistoryMutation(principalId, { kind: 'track', scope: 'browsing' }, operation)
+}
+
+export function withHistoryViewClear<T>(
   principalId: string,
   operation: () => Promise<T>,
   signal?: AbortSignal | null
 ): Promise<T> {
-  let clearCompletion: Promise<void>
-  let finishClear!: () => void
-
-  while (true) {
-    signal?.throwIfAborted()
-    const activeClear = activeClears.get(principalId)
-    if (activeClear) {
-      await waitForCompletion(activeClear, signal)
-      continue
-    }
-
-    clearCompletion = new Promise<void>((resolve) => {
-      finishClear = resolve
-    })
-    activeClears.set(principalId, clearCompletion)
-    break
-  }
-
-  try {
-    const tracks = activeTracks.get(principalId)
-    if (tracks?.size) {
-      await waitForCompletion(Promise.allSettled([...tracks]), signal)
-    }
-    signal?.throwIfAborted()
-    return await operation()
-  } finally {
-    if (activeClears.get(principalId) === clearCompletion) {
-      activeClears.delete(principalId)
-    }
-    finishClear()
-  }
+  return withHistoryMutation(principalId, { kind: 'clear', scope: 'browsing' }, operation, signal)
 }

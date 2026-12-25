@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { withHistoryViewTracking } from '@/services/historyViewTracking'
+import { captureViewRecordScope } from '@/utils/cache/viewRecords'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -15,6 +16,12 @@ vi.mock('../client', () => ({
     post: clientMocks.post,
     delete: clientMocks.delete,
   },
+}))
+
+vi.mock('@/utils/cache/idb', () => ({
+  STORES: { META: 'meta' },
+  idbGetAllKeys: async () => [],
+  idbDeleteMany: async () => {},
 }))
 
 import { historyService } from '../historyService'
@@ -177,6 +184,91 @@ describe('historyService', () => {
       { query: 'editorial', search_type: 'posts', result_count: 0, filters: { tab: 'posts' } },
       { skipErrorToast: true, signal }
     )
+  })
+
+  it.each(['search', 'all'] as const)(
+    'clears %s history after pending searches and before later searches',
+    async (scope) => {
+      transitionAuthSessionScope('user-a')
+      const viewScope = captureViewRecordScope('user-a')
+      const firstWrite = Promise.withResolvers<void>()
+      const deletion = Promise.withResolvers<void>()
+      const saved: string[] = []
+      clientMocks.post.mockImplementation(async (_url: string, body: { query: string }) => {
+        if (body.query === 'before') await firstWrite.promise
+        saved.push(body.query)
+      })
+      clientMocks.delete.mockImplementationOnce(async () => {
+        await deletion.promise
+        saved.length = 0
+      })
+      const before = historyService.recordSearch('before')
+      const clear =
+        scope === 'all' ? historyService.clearAllHistory() : historyService.clearSearchHistory()
+      const after = historyService.recordSearch('after')
+      const trackView = vi.fn(async () => {})
+      const view = withHistoryViewTracking('user-a', trackView)
+      try {
+        await flushPromises()
+        expect.soft(clientMocks.delete).not.toHaveBeenCalled()
+        expect.soft(trackView).toHaveBeenCalledTimes(scope === 'all' ? 0 : 1)
+        firstWrite.resolve()
+        await before
+        await flushPromises()
+        expect(clientMocks.delete).toHaveBeenCalledOnce()
+        expect(clientMocks.delete.mock.calls[0]?.[0]).toBe('/history/' + scope)
+        expect.soft(clientMocks.post).toHaveBeenCalledTimes(1)
+        deletion.resolve()
+        await Promise.all([clear, after, view])
+        expect(trackView).toHaveBeenCalledOnce()
+        expect(saved).toEqual(['after'])
+        expect(captureViewRecordScope('user-a').generation).toBe(
+          viewScope.generation + (scope === 'all' ? 1 : 0)
+        )
+      } finally {
+        firstWrite.resolve()
+        deletion.resolve()
+        await Promise.allSettled([before, clear, after, view])
+        transitionAuthSessionScope(null)
+        clientMocks.post.mockReset()
+        clientMocks.delete.mockReset()
+      }
+    }
+  )
+
+  it('drops queued searches on cancellation or session change without blocking another account', async () => {
+    transitionAuthSessionScope('user-a')
+    const deletion = Promise.withResolvers<void>()
+    clientMocks.delete.mockReturnValueOnce(deletion.promise)
+    const clearing = historyService.clearSearchHistory()
+    const caller = new AbortController()
+    const cancelled = historyService.recordSearch('cancelled', 'posts', 0, undefined, {
+      signal: caller.signal,
+    })
+    const stale = historyService.recordSearch('stale')
+    const settled = Promise.allSettled([cancelled, stale])
+    try {
+      const reason = new Error('Search cancelled by caller')
+      caller.abort(reason)
+      transitionAuthSessionScope('user-b')
+      await historyService.recordSearch('current')
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+        '/history/search',
+        { query: 'current', search_type: 'posts' },
+        expect.objectContaining({ skipErrorToast: true })
+      )
+      deletion.resolve()
+      await clearing
+      expect(await settled).toEqual([
+        { status: 'rejected', reason },
+        { status: 'rejected', reason: expect.objectContaining({ name: 'AbortError' }) },
+      ])
+      expect(clientMocks.post).toHaveBeenCalledOnce()
+    } finally {
+      deletion.resolve()
+      await Promise.allSettled([clearing, settled])
+      transitionAuthSessionScope(null)
+    }
   })
 
   it('forwards cancellation and error handling options for search history reads and writes', async () => {
