@@ -512,6 +512,7 @@ async function loadReplies() {
       {
         limit: repliesPageSize,
         cursor,
+        discussionId: props.discussionId,
       },
       {
         signal: controller.signal,

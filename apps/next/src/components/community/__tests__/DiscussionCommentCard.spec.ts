@@ -1036,7 +1036,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
       2,
       'discussion-comment-1',
-      { limit: 20, cursor: nextCursor },
+      { limit: 20, cursor: nextCursor, discussionId: 'discussion-1' },
       expect.any(Object)
     )
     expect(replyIds()).toEqual(['comment-reply-a', 'comment-reply-c', 'comment-discussion-reply-1'])
@@ -1099,7 +1099,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
       3,
       'discussion-comment-1',
-      { limit: 20, cursor: lastCursor },
+      { limit: 20, cursor: lastCursor, discussionId: 'discussion-1' },
       expect.any(Object)
     )
     expect(replyIds()).toEqual(['comment-reply-b', 'comment-reply-c', 'comment-reply-d'])
@@ -1130,7 +1130,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
       2,
       'discussion-comment-1',
-      { limit: 20, cursor: null },
+      { limit: 20, cursor: null, discussionId: 'discussion-1' },
       expect.any(Object)
     )
     expect(root.get('#comment-reply-a').text()).toContain('reply-a')
@@ -1166,7 +1166,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(state.discussionService.getCommentReplies).toHaveBeenNthCalledWith(
       3,
       'discussion-comment-1',
-      { limit: 20, cursor },
+      { limit: 20, cursor, discussionId: 'discussion-1' },
       expect.any(Object)
     )
     expect(replyIds()).toEqual(['comment-reply-a', 'comment-reply-b'])

@@ -111,6 +111,8 @@ export type DiscussionCommentListResponse = CursorCollectionResponse<DiscussionC
 export interface GetDiscussionCommentRepliesOptions {
   limit?: number
   cursor?: string | null
+  /** Expected owner for validation only; the endpoint is scoped by comment ID. */
+  discussionId?: string
 }
 
 const toNumber = (value: unknown, fallback = 0) => {
@@ -182,17 +184,37 @@ function normalizeDiscussion(raw: unknown): Discussion {
   }
 }
 
-function normalizeDiscussionComment(raw: unknown): DiscussionComment {
-  const data = (raw || {}) as Record<string, unknown>
+function normalizeCommentId(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value)
+  throw new Error('Invalid discussion comment')
+}
+
+function normalizeDiscussionComment(
+  raw: unknown,
+  expectedDiscussionId?: string
+): DiscussionComment {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid discussion comment')
+  }
+  const data = raw as Record<string, unknown>
+  const id = normalizeCommentId(data['id'] ?? data['uuid'])
+  const discussionId =
+    data['discussion_id'] == null ? expectedDiscussionId : normalizeCommentId(data['discussion_id'])
+  if (expectedDiscussionId !== undefined && !matchesPublicId(discussionId, expectedDiscussionId)) {
+    throw new Error('Invalid discussion comment')
+  }
   const likeCount = toNumber(data['like_count'] ?? data['likes_count'])
   const replyCount = toNumber(data['reply_count'] ?? data['replies_count'])
   const replies = Array.isArray(data['replies'])
-    ? (data['replies'] as unknown[]).map((item) => normalizeDiscussionComment(item))
+    ? (data['replies'] as unknown[]).map((item) =>
+        normalizeDiscussionComment(item, expectedDiscussionId ?? discussionId)
+      )
     : undefined
 
   return {
-    id: toString(data['id'] ?? data['uuid'] ?? ''),
-    discussion_id: toString(data['discussion_id'] ?? ''),
+    id,
+    discussion_id: discussionId ?? '',
     content: toString(data['content'] ?? ''),
     user: normalizeDiscussionAuthor(data['user'] ?? data['author'] ?? {}),
     parent_id: (data['parent_id'] as string | null | undefined) ?? null,
@@ -304,7 +326,7 @@ export const discussionService = {
       `/discussions/${discussionId}/comments?${query.toString()}`,
       config
     )
-    return normalizeCursorCollection(data, normalizeDiscussionComment)
+    return normalizeCursorCollection(data, (item) => normalizeDiscussionComment(item, discussionId))
   },
 
   async addComment(
@@ -312,12 +334,12 @@ export const discussionService = {
     data: CreateCommentRequest,
     config?: RequestConfig
   ): Promise<DiscussionComment> {
-    const response = await apiClient.post<DiscussionComment>(
+    const response = await apiClient.post<unknown>(
       `/discussions/${discussionId}/comments`,
       data,
       config
     )
-    return normalizeDiscussionComment(response)
+    return normalizeDiscussionComment(response, discussionId)
   },
 
   async getCommentReplies(
@@ -333,7 +355,9 @@ export const discussionService = {
       `/discussions/comments/${commentId}/replies?${params.toString()}`,
       config
     )
-    return normalizeCursorCollection(data, normalizeDiscussionComment)
+    return normalizeCursorCollection(data, (item) =>
+      normalizeDiscussionComment(item, options.discussionId)
+    )
   },
 
   async updateComment(commentId: string, content: string): Promise<DiscussionComment> {
