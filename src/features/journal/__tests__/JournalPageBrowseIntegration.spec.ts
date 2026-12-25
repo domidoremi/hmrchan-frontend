@@ -225,20 +225,10 @@ async function renderPage(
     },
   })
   wrappers.push(wrapper)
-  await vi.waitFor(() => {
-    expect(
-      wrapper
-        .find(
-          path === '/'
-            ? edition === 'archive'
-              ? '.archive-home'
-              : '.editorial-home'
-            : `.${edition}-${['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'}`
-        )
-        .exists()
-    ).toBe(true)
-  })
+  await vi.dynamicImportSettled()
   await flushPromises()
+  const view = ['/', '/community', '/schedule'].includes(path) ? path.slice(1) || 'home' : 'browse'
+  expect(wrapper.find(`.${edition}-${view}`).exists()).toBe(true)
   return { wrapper, i18n }
 }
 

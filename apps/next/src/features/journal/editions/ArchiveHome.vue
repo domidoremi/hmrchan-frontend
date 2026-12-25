@@ -144,6 +144,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useSearchDraft } from '../useBrowseSearch'
 import { createSearchComposition } from '../searchComposition'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
@@ -211,8 +212,11 @@ watch(
   { immediate: true }
 )
 const router = useRouter()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>()
+const { search, submitDraft, syncSearch, activeQuery } = useSearchDraft(
+  () => props.query,
+  (value) => emit('change', 'q', value.trim())
+)
+const searchInput = ref<HTMLInputElement>()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.sort],
   searchInput
@@ -229,7 +233,7 @@ const composition = createSearchComposition(
 function commitSearch() {
   clearTimeout(timer)
   if (composition.isComposing()) return
-  if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
+  if (search.value.trim() !== activeQuery()) submitDraft()
 }
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
@@ -246,8 +250,7 @@ function resetFilters(event?: MouseEvent) {
 watch(
   () => props.query,
   async (value, previous) => {
-    clearTimeout(timer)
-    search.value = value
+    if (syncSearch(value, composition.isComposing())) clearTimeout(timer)
     if (Boolean(value.trim()) === Boolean(previous.trim())) return
     await nextTick()
     if (document.activeElement === searchInput.value)

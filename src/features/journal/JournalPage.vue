@@ -117,6 +117,7 @@ import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { useJournalData } from './useJournalData'
 import { journalSaveTargetKey, useJournal } from './context'
+import { journalSearchNavigationKey, type SearchSubmission } from './useBrowseSearch'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { readJournalReminders } from './journalReminders'
@@ -322,32 +323,39 @@ watch(
   },
   { immediate: true }
 )
-let pendingFilterQuery: LocationQueryRaw | undefined
+let pendingFilters: { query: LocationQueryRaw; search: SearchSubmission | undefined } | undefined
+let appliedSearch: SearchSubmission | undefined
+provide(journalSearchNavigationKey, {
+  pending: () => pendingFilters?.search,
+  applied: () => appliedSearch,
+})
 watch(
   () => route.fullPath,
   () => {
-    pendingFilterQuery = undefined
+    // Keep the submitted value for this route update, not for later history navigation.
+    appliedSearch = pendingFilters?.search
+    pendingFilters = undefined
   },
   { flush: 'sync' }
 )
-async function replaceFilters(query: LocationQueryRaw) {
-  pendingFilterQuery = query
+async function replaceFilters(query: LocationQueryRaw, search?: SearchSubmission) {
+  pendingFilters = { query, search }
   try {
     await router.replace({ path: route.path, query })
   } finally {
-    if (pendingFilterQuery === query) pendingFilterQuery = undefined
+    if (pendingFilters?.query === query) pendingFilters = undefined
   }
 }
 function change(key: string, input: string) {
-  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
+  const next: LocationQueryRaw = { ...(pendingFilters?.query ?? route.query) }
   const value = key === 'q' ? input.trim() : input
   if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void replaceFilters(next)
+  void replaceFilters(next, key === 'q' ? { value } : pendingFilters?.search)
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
+  const next: LocationQueryRaw = { ...(pendingFilters?.query ?? route.query) }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
   void replaceFilters(next)
 }

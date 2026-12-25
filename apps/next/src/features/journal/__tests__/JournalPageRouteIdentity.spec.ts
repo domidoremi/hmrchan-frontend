@@ -66,6 +66,24 @@ vi.mock('../asyncView', async () => {
   }
 })
 
+function holdSearch(router: Router) {
+  const pending = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  const removeGuard = router.beforeEach((to) => {
+    if (to.query['q'] !== 'summer') return true
+    removeGuard()
+    started.resolve()
+    return pending.promise
+  })
+  return {
+    started: started.promise,
+    release() {
+      removeGuard()
+      pending.resolve()
+    },
+  }
+}
+
 const wrappers: VueWrapper[] = []
 const routers: Router[] = []
 afterEach(() => {
@@ -89,6 +107,7 @@ async function renderAt(path: string) {
     },
   })
   wrappers.push(wrapper)
+  await vi.dynamicImportSettled()
   await flushPromises()
   return { router, wrapper }
 }
@@ -135,27 +154,86 @@ describe.each(['editorial', 'archive'] as const)('%s matched Journal identity', 
     expect(router.currentRoute.value.fullPath).toBe('/explore?sort=popular')
   })
 
+  it.each(['summer beach', 'summer '])('keeps a newer favorites search draft %j', async (draft) => {
+    mocks.edition = edition
+    const { router, wrapper } = await renderAt('/profile/favorites?platform=official')
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    const { started, release } = holdSearch(router)
+
+    try {
+      await input.setValue(' summer ')
+      await wrapper.get('form').trigger('submit')
+      await started
+      await input.setValue(draft)
+      release()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ platform: 'official', q: 'summer' })
+      expect(input.element.value).toBe(draft)
+
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ platform: 'official', q: draft.trim() })
+      await router.replace('/profile/favorites?q=external')
+      expect(input.element.value).toBe('external')
+    } finally {
+      release()
+      await flushPromises()
+    }
+  })
+
+  it.runIf(edition === 'archive')('clears the input when removing a search chip', async () => {
+    mocks.edition = edition
+    const { router, wrapper } = await renderAt('/explore?q=summer')
+    await wrapper.get('.active-query-summary > button').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({})
+    expect(wrapper.get<HTMLInputElement>('#explore-input').element.value).toBe('')
+  })
+
+  it.runIf(edition === 'archive').each(['summer beach', ''])(
+    'applies a newer home search %j across a late update',
+    async (draft) => {
+      mocks.edition = edition
+      const { router, wrapper } = await renderAt('/')
+      const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+      const { started, release } = holdSearch(router)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await input.setValue('summer')
+        await wrapper.get('.next-searchbar').trigger('submit')
+        await started
+        await input.setValue(draft)
+        if (!draft) await vi.advanceTimersByTimeAsync(300)
+        release()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual(draft ? { q: 'summer' } : {})
+        expect(input.element.value).toBe(draft)
+        await vi.advanceTimersByTimeAsync(300)
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual(draft ? { q: draft } : {})
+      } finally {
+        vi.useRealTimers()
+        release()
+        await flushPromises()
+      }
+    }
+  )
+
   it('keeps a pending search when sorting changes before navigation completes', async () => {
     mocks.edition = edition
     const { router, wrapper } = await renderAt('/explore?platform=official')
-    await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
-    const pending = Promise.withResolvers<void>()
-    let waiting = false
-    const removeGuard = router.beforeEach(async (to) => {
-      if (to.query['q'] === 'summer' && to.query['sort'] !== 'popular') {
-        waiting = true
-        await pending.promise
-      }
-    })
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    const { started, release } = holdSearch(router)
 
     try {
-      await wrapper.get('#explore-input').setValue('summer')
+      await input.setValue('summer')
       await wrapper.get('form').trigger('submit')
-      await vi.waitFor(() => expect(waiting).toBe(true))
+      await started
       expect(router.currentRoute.value.query).toEqual({ platform: 'official' })
+      await input.setValue('summer beach')
       await wrapper.get('select:has(option[value="popular"])').setValue('popular')
       await flushPromises()
-      pending.resolve()
+      release()
       await flushPromises()
 
       expect(router.currentRoute.value.query).toEqual({
@@ -163,9 +241,9 @@ describe.each(['editorial', 'archive'] as const)('%s matched Journal identity', 
         q: 'summer',
         sort: 'popular',
       })
+      expect(input.element.value).toBe('summer beach')
     } finally {
-      pending.resolve()
-      removeGuard()
+      release()
       await flushPromises()
     }
   })
@@ -175,7 +253,9 @@ describe.each(['editorial', 'archive'] as const)('%s matched Journal identity', 
     const { router, wrapper } = await renderAt('/explore?platform=official')
     await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
     const rejected = Promise.withResolvers<unknown>()
-    const removeGuard = router.beforeEach((to) => (to.query['q'] === 'summer' ? false : undefined))
+    const removeGuard = router.beforeEach(
+      (to) => to.query['q'] !== 'summer' || to.query['platform'] !== 'official'
+    )
     const removeAfterEach = router.afterEach((to, _from, failure) => {
       if (to.query['q'] === 'summer') rejected.resolve(failure)
     })
@@ -187,12 +267,18 @@ describe.each(['editorial', 'archive'] as const)('%s matched Journal identity', 
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({ platform: 'official' })
 
+      const input = wrapper.get<HTMLInputElement>('#explore-input')
+      await input.setValue('unsubmitted')
+
       await wrapper.get('select:has(option[value="popular"])').setValue('popular')
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({
         platform: 'official',
         sort: 'popular',
       })
+      expect(input.element.value).toBe('unsubmitted')
+      await router.replace('/explore?q=summer')
+      expect(input.element.value).toBe('summer')
     } finally {
       removeGuard()
       removeAfterEach()
