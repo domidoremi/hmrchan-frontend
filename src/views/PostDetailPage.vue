@@ -28,7 +28,7 @@
       <span class="post-back-fab__pulse" />
     </button>
 
-    <section ref="stageRef" class="post-stage">
+    <section ref="stageRef" class="post-stage" @wheel="handleWheel">
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
@@ -1029,7 +1029,7 @@ function applyPostNavigationDirection(direction: 1 | -1): boolean {
 }
 
 function handleWheel(event: WheelEvent) {
-  if (!canSwipeNavigate.value) return
+  if (!isPageActive || !canSwipeNavigate.value) return
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
@@ -1367,7 +1367,6 @@ function attachStageListeners() {
   window.addEventListener('scroll', handleScroll, { passive: true })
 
   if (stageRef.value) {
-    stageRef.value.addEventListener('wheel', handleWheel, { passive: false })
     stageRef.value.addEventListener('touchstart', handleTouchStart, { passive: true })
     stageRef.value.addEventListener('touchend', handleTouchEnd, { passive: true })
     stageRef.value.addEventListener('touchcancel', cancelTouch, { passive: true })
@@ -1387,7 +1386,6 @@ function detachStageListeners() {
   handleScroll.cancel?.()
 
   if (stageRef.value) {
-    stageRef.value.removeEventListener('wheel', handleWheel)
     stageRef.value.removeEventListener('touchstart', handleTouchStart)
     stageRef.value.removeEventListener('touchend', handleTouchEnd)
     stageRef.value.removeEventListener('touchcancel', cancelTouch)

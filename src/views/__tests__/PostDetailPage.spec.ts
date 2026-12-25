@@ -2244,6 +2244,26 @@ describe('PostDetailPage', () => {
     expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
   })
 
+  it('handles the first wheel gesture before idle or pointer activation', async () => {
+    enablePostNavigation()
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+    const stage = wrapper.get('.post-stage').element
+    const wheel = () => {
+      const event = new WheelEvent('wheel', { deltaX: 160, bubbles: true, cancelable: true })
+      stage.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+
+    wheel()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.post-nav-hint').attributes('data-direction')).toBe('left')
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+
+    wheel()
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+  })
+
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
     enablePostNavigation()
     mocks.mockedRoute = reactive(mocks.mockedRoute)
