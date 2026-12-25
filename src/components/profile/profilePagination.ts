@@ -1,10 +1,6 @@
 import { computed, ref } from 'vue'
+import type { CursorCollectionResponse } from '@/api/client'
 import { publicIdKey } from '@/types/publicId'
-
-interface ProfilePage {
-  has_more: boolean
-  next_cursor?: string | null
-}
 
 function rowKey(row: { id: string | number }) {
   return publicIdKey(String(row.id))
@@ -21,11 +17,16 @@ export function useProfilePagination() {
   }
 
   function applyPage<T extends { id: string | number }>(
-    page: ProfilePage,
+    page: CursorCollectionResponse<unknown>,
     current: readonly T[],
     incoming: readonly T[],
     reset: boolean
   ): T[] {
+    // A malformed response must not replace the current list or consume its retry cursor.
+    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') {
+      throw new Error('Invalid profile pagination response')
+    }
+
     // A missing cursor ends the list even if the endpoint still reports has_more.
     const cursor = page.has_more ? (page.next_cursor ?? null) : null
     if (

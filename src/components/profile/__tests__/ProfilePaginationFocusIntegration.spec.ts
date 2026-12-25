@@ -222,14 +222,25 @@ describe.each([
     expect(document.activeElement).toBe(blur ? document.body : other)
   })
 
-  it.each(['', '   ', 'next-page'])(
-    'rejects cursor %j without adding rows and keeps the retry focused',
-    async (cursor) => {
+  it.each([
+    { reason: 'an empty cursor', fields: { next_cursor: '' } },
+    { reason: 'a blank cursor', fields: { next_cursor: '   ' } },
+    { reason: 'a repeated cursor', fields: { next_cursor: 'next-page' } },
+    { reason: 'null items', fields: { items: null, has_more: false } },
+    { reason: 'missing items', fields: { items: undefined } },
+    { reason: 'missing has_more', fields: { has_more: undefined } },
+    { reason: 'a string has_more', fields: { has_more: 'false' } },
+  ])(
+    'rejects malformed pages with $reason without adding rows and keeps the retry focused',
+    async ({ fields }) => {
       const wrapper = await render()
-      const { pending, button } = await load(wrapper)
-      pending.resolve({ ...page([3], true), next_cursor: cursor })
+      state.list.mockResolvedValueOnce({ ...page([3], true), next_cursor: 'third-page', ...fields })
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
       await flushPromises()
 
+      expect(state.list).toHaveBeenCalledTimes(2)
       expect(wrapper.findAll(selector)).toHaveLength(2)
       expect(button.text()).toContain('common.retry')
       expect(document.activeElement).toBe(button.element)

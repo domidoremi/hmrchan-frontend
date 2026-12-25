@@ -320,6 +320,24 @@ describe.each(['followers', 'following', 'blocked'] as const)(
       expect(document.activeElement).toBe(button.element)
     })
 
+    it('preserves the previous page on a malformed page-size refresh', async () => {
+      const wrapper = await renderRelations(mode)
+      state.list.mockResolvedValueOnce({ items: null, has_more: false })
+      pageSize.value = 30
+      await flushPromises()
+
+      expect(state.toast.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(wrapper.findAll('.relation-name').map((row) => row.text())).toEqual([
+        'User 1',
+        'User 2',
+      ])
+      state.list.mockResolvedValueOnce(relationPage([3]))
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(state.list.mock.lastCall?.[0]).toMatchObject({ limit: 30, cursor: 'next-page' })
+      expect(wrapper.findAll('.relation-card')).toHaveLength(3)
+    })
+
     it('keeps the last valid cursor and focus when a page loops back', async () => {
       const wrapper = await renderRelations(mode)
       const { pending, button } = await loadRelations(wrapper)
