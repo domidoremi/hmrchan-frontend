@@ -1257,7 +1257,7 @@ function handleKeydown(event: KeyboardEvent) {
     case ' ':
     case 'k':
       event.preventDefault()
-      togglePlay()
+      if (!event.repeat) togglePlay()
       break
     case 'ArrowLeft':
     case 'ArrowRight':
@@ -1275,11 +1275,11 @@ function handleKeydown(event: KeyboardEvent) {
       break
     case 'm':
       event.preventDefault()
-      toggleMute()
+      if (!event.repeat) toggleMute()
       break
     case 'f':
       event.preventDefault()
-      toggleFullscreen()
+      if (!event.repeat) toggleFullscreen()
       break
   }
 }

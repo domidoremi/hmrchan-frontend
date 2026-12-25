@@ -448,6 +448,12 @@ describe('VideoPlayer', () => {
   })
 
   describe('Keyboard shortcuts', () => {
+    function pressShortcut(player: HTMLElement, key: string, repeat = false) {
+      const event = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      player.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
     it.each(['.vp', '.vp__progress'])(
       'accumulates seeks before timeupdate on %s',
       async (target) => {
@@ -582,7 +588,59 @@ describe('VideoPlayer', () => {
       }
     })
 
-    it('keeps ordinary playback and seek shortcuts on the focused player', async () => {
+    it.each([' ', 'k'])('toggles playback only once for held %j', async (key) => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const player = wrapper.get<HTMLElement>('.vp').element
+        player.focus()
+        expect(pressShortcut(player, key)).toBe(true)
+        expect(mockPlay).toHaveBeenCalledOnce()
+        await wrapper.get('video').trigger('play')
+        expect(pressShortcut(player, key, true)).toBe(true)
+        expect(mockPause).not.toHaveBeenCalled()
+        expect(pressShortcut(player, key)).toBe(true)
+        expect(mockPause).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not undo mute on a held key', () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        const player = wrapper.get<HTMLElement>('.vp').element
+        player.focus()
+        const muted = video.muted
+        expect(pressShortcut(player, 'm')).toBe(true)
+        expect(pressShortcut(player, 'm', true)).toBe(true)
+        expect(video.muted).toBe(!muted)
+        expect(pressShortcut(player, 'm')).toBe(true)
+        expect(video.muted).toBe(muted)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not exit fullscreen on a held key', () => {
+      const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
+      try {
+        const player = wrapper.get<HTMLElement>('.vp').element
+        player.focus()
+        expect(pressShortcut(player, 'f')).toBe(true)
+        expect(player.requestFullscreen).toHaveBeenCalledOnce()
+        Object.defineProperty(document, 'fullscreenElement', { value: player })
+        expect(pressShortcut(player, 'f', true)).toBe(true)
+        expect(document.exitFullscreen).not.toHaveBeenCalled()
+        expect(pressShortcut(player, 'f')).toBe(true)
+        expect(document.exitFullscreen).toHaveBeenCalledOnce()
+      } finally {
+        Object.defineProperty(document, 'fullscreenElement', { value: null })
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps seeking and adjusting volume with repeated arrows on the focused player', async () => {
       const wrapper = createWrapper({ src: 'https://example.com/video.mp4' }, document.body)
 
       try {
@@ -594,19 +652,13 @@ describe('VideoPlayer', () => {
         const player = wrapper.get<HTMLElement>('.vp').element
         player.focus()
 
-        const play = new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true })
-        player.dispatchEvent(play)
-        expect(play.defaultPrevented).toBe(true)
-        expect(mockPlay).toHaveBeenCalledTimes(1)
-
-        const seek = new KeyboardEvent('keydown', {
-          key: 'ArrowRight',
-          bubbles: true,
-          cancelable: true,
-        })
-        player.dispatchEvent(seek)
-        expect(seek.defaultPrevented).toBe(true)
+        expect(pressShortcut(player, 'ArrowRight')).toBe(true)
         expect(video.element.currentTime).toBe(35)
+        expect(pressShortcut(player, 'ArrowRight', true)).toBe(true)
+        expect(video.element.currentTime).toBe(40)
+        video.element.volume = 0.5
+        expect(pressShortcut(player, 'ArrowDown', true)).toBe(true)
+        expect(video.element.volume).toBeCloseTo(0.4)
       } finally {
         wrapper.unmount()
       }
