@@ -276,6 +276,62 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
   })
 
+  it('replaces a cached absence only for posts returned by an accepted favorites page', async () => {
+    const store = useFavoritesStore()
+    const item = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+    favoriteServiceMocks.check
+      .mockResolvedValueOnce({ is_favorited: false })
+      .mockResolvedValueOnce({ is_favorited: true })
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [item], has_more: true, next_cursor: null })
+      .mockResolvedValueOnce({ items: [item], has_more: false })
+
+    expect(await store.getFavoriteStatus(item.post_id)).toBe(false)
+    expect(await store.getFavoriteStatus(postId(2))).toBe(true)
+    expect(await store.fetchFavorites(true)).toBe(false)
+    expect(await store.getFavoriteStatus(item.post_id)).toBe(false)
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(await store.getFavoriteStatus(item.post_id)).toBe(true)
+    expect(await store.getFavoriteStatus(postId(2))).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a stale negative check after the next page confirms a favorite', async () => {
+    const store = useFavoritesStore()
+    const first = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }
+    const second = { ...first, id: postId(20), post_id: postId(2) }
+    const pending = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check.mockReturnValueOnce(pending.promise)
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'page-2' })
+      .mockResolvedValueOnce({ items: [second], has_more: false })
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    const check = store.getFavoriteStatus(second.post_id)
+    await Promise.resolve()
+    expect(favoriteServiceMocks.check).toHaveBeenCalledExactlyOnceWith(second.post_id)
+    expect(await store.loadMore()).toBe(true)
+    pending.resolve({ is_favorited: false })
+
+    expect(await check).toBe(true)
+    expect(await store.getFavoriteStatus(second.post_id)).toBe(true)
+    expect(await store.getFavoriteStatus(first.post_id)).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+  })
+
+  it('does not turn an invalid post ID from a list into a confirmed favorite', async () => {
+    const store = useFavoritesStore()
+    favoriteServiceMocks.list.mockResolvedValueOnce({
+      items: [{ id: postId(10), post_id: 'invalid', created_at: '2026-11-07' }],
+      has_more: false,
+    })
+
+    await store.fetchFavorites(true)
+    expect(await store.getFavoriteStatus('invalid')).toBeUndefined()
+    expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+  })
+
   it('bounds checked post cache and evicts the oldest entries', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
