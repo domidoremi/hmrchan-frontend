@@ -5,8 +5,7 @@
     role="button"
     tabindex="0"
     @click="$emit('select', preview)"
-    @keydown.enter.self.prevent="$emit('select', preview)"
-    @keydown.space.self.prevent="$emit('select', preview)"
+    @keydown.enter.space.self.prevent="!$event.repeat && $emit('select', preview)"
   >
     <div class="post-preview-card__media">
       <ThumbnailImage
