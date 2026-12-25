@@ -45,7 +45,7 @@
         </div>
 
         <h2 class="author-section-title">{{ $t('author.posts') }}</h2>
-        <div ref="postsGrid" class="posts-grid">
+        <div v-if="isLoading || posts.length" ref="postsGrid" class="posts-grid">
           <template v-if="isLoading">
             <div v-for="i in 6" :key="i" class="post-card page-list-card">
               <Skeleton variant="image" width="100%" />
@@ -65,20 +65,19 @@
               :preload-large-image-on-hover="false"
               @click="goToPost"
             />
-
-            <StateIndicator v-if="posts.length === 0" variant="empty" />
           </template>
         </div>
-        <p
+        <div
           ref="postsStatus"
           class="author-pagination-status"
-          :class="{ 'sr-only': !postsFinished }"
+          :class="{ 'sr-only': !postsFinished && !showEmptyPosts }"
           role="status"
           aria-atomic="true"
           tabindex="-1"
         >
-          {{ postsFinished ? $t('common.noMoreItems') : '' }}
-        </p>
+          <StateIndicator v-if="showEmptyPosts" variant="empty" />
+          <template v-else-if="postsFinished">{{ $t('common.noMoreItems') }}</template>
+        </div>
         <div v-if="postsCursor || isLoadingMore" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError.message ?? $t('common.error') }}</p>
           <Button
@@ -140,7 +139,7 @@ const navigate = useNavigationFeedback(() => t('author.posts'), [authorId, () =>
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsGrid = useTemplateRef<HTMLDivElement>('postsGrid')
-const postsStatus = useTemplateRef<HTMLParagraphElement>('postsStatus')
+const postsStatus = useTemplateRef<HTMLDivElement>('postsStatus')
 const postsFinished = ref(false)
 const postsCursor = ref<string | null>(null)
 const seenPostCursors = new Set<string>()
@@ -148,6 +147,7 @@ const isLoadingMore = ref(false)
 const postsError = ref<{ message: string | null } | null>(null)
 let paginationController: AbortController | null = null
 const isLoading = ref(false)
+const showEmptyPosts = computed(() => !isLoading.value && !postsCursor.value && !posts.value.length)
 const error = ref<{ message: string | null } | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
