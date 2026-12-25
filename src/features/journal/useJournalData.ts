@@ -221,7 +221,7 @@ export function useJournalData(page: Ref<string>) {
               start: `${selectedMonth}-01T00:00:00+08:00`,
               end: `${selectedMonth}-${lastDay}T23:59:59.999999+08:00`,
             }
-            const collected: JournalEvent[] = []
+            const collected = new Map<string, JournalEvent>()
             const cursors = new Set<string>()
             let legacy = false
             let next: string | null = null
@@ -268,11 +268,16 @@ export function useJournalData(page: Ref<string>) {
               ) {
                 throw new Error('Invalid schedule display day')
               }
-              collected.push(...response.items.map(eventModel))
+              for (const item of response.items) {
+                if (typeof item.id !== 'string' || !item.id.trim()) {
+                  throw new Error('Invalid schedule event ID')
+                }
+                if (!collected.has(item.id)) collected.set(item.id, eventModel(item))
+              }
               next = nextCursor
               if (!next) break
             } while (true)
-            events.value = collected
+            events.value = [...collected.values()]
           })
         )
       if (page.value === 'community' || (page.value === 'home' && !more))

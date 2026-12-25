@@ -231,6 +231,36 @@ describe('journal live data', () => {
     }
   )
 
+  it.each(['projected', 'legacy'])(
+    'keeps the first copy of each event across overlapping %s pages',
+    async (mode) => {
+      mocks.route.query['month'] = '2026-07'
+      const projected = mode === 'projected'
+      const month = projected ? { calendar_month: '2026-07' } : {}
+      const day = projected ? { display_day: '2026-07-01' } : {}
+      const first = { id: 'first', title: 'Original event', ...day }
+      const second = { id: 'second', title: 'Another event', ...day }
+      if (!projected) mocks.schedules.mockResolvedValueOnce(response('probe'))
+      mocks.schedules
+        .mockResolvedValueOnce({
+          ...month,
+          items: [first, first],
+          has_more: true,
+          next_cursor: 'p2',
+        })
+        .mockResolvedValueOnce({
+          ...month,
+          items: [{ ...first, title: 'Duplicate' }, second, second],
+          has_more: false,
+        })
+
+      const data = start(projected ? 'home' : 'schedule')
+      await flushPromises()
+      expect(data.events.value).toEqual([first, second])
+      expect(data.resourceStates.value.events).toBe('ready')
+    }
+  )
+
   it('accepts a projected empty month without a legacy request', async () => {
     mocks.route.query['month'] = '2026-07'
     mocks.schedules.mockResolvedValueOnce({ calendar_month: '2026-07', items: [], has_more: false })
@@ -267,6 +297,11 @@ describe('journal live data', () => {
 
   it.each([
     ['missing marker', response('old')],
+    ['blank event ID', projectedPage('2026-07', '   ', '2026-07-02')],
+    [
+      'missing event ID',
+      { calendar_month: '2026-07', items: [{ display_day: '2026-07-02' }], has_more: false },
+    ],
     ['repeated cursor', projectedPage('2026-07', 'old', '2026-07-02', 'second')],
   ])('does not publish partial data when a later page has a %s', async (_failure, invalidPage) => {
     mocks.route.query['month'] = '2026-07'
