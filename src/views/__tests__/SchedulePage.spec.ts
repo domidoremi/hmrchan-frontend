@@ -368,6 +368,52 @@ describe('SchedulePage', () => {
       }
     }
 
+    it.each(['two fingers', 'pinch', 'cancel', 'different finger', 'finger still down'])(
+      'ignores an interrupted calendar swipe (%s) and accepts the next single swipe',
+      async (interruption) => {
+        const { wrapper, router } = await mountSchedule(
+          '/schedule?view=month&month=2026-10',
+          plannerStubs
+        )
+        const calendar = wrapper.get('.calendar-wrapper').element
+        const start = { identifier: 0, clientX: 240, clientY: 100 }
+        const end = { ...start, clientX: 120 }
+        const second = { ...end, identifier: 1 }
+        function touch(
+          type: 'touchstart' | 'touchend' | 'touchcancel',
+          touches: (typeof start)[],
+          changed: typeof start
+        ) {
+          const event = new Event(type, { bubbles: true })
+          Object.assign(event, { touches, changedTouches: [changed] })
+          calendar.dispatchEvent(event)
+        }
+
+        touch('touchstart', [start], start)
+        if (interruption === 'two fingers' || interruption === 'pinch') {
+          touch('touchstart', [start, second], second)
+          touch('touchend', [start], second)
+          touch('touchend', [], interruption === 'pinch' ? end : start)
+        } else {
+          if (interruption === 'cancel') touch('touchcancel', [], start)
+          touch(
+            'touchend',
+            interruption === 'finger still down' ? [second] : [],
+            interruption === 'different finger' ? second : end
+          )
+        }
+        await flushPromises()
+        expect(router.currentRoute.value.query.month).toBe('2026-10')
+        expect(wrapper.get('.month-nav-title').text()).toBe('October 2026')
+
+        touch('touchstart', [start], start)
+        touch('touchend', [], end)
+        await flushPromises()
+        expect(router.currentRoute.value.query.month).toBe('2026-11')
+        expect(wrapper.get('.month-nav-title').text()).toBe('November 2026')
+      }
+    )
+
     it.each([
       ['1970-01-02', '1970-01-01', '1969-12-31'],
       ['2100-12-30', '2100-12-31', '2101-01-01'],
