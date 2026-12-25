@@ -133,7 +133,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const read = activeFavoritesRead
     if (!read) return
     const key = publicIdKey(item.post_id)
-    read.deletedFavoriteIds.delete(item.id)
+    read.deletedFavoriteIds.delete(publicIdKey(item.id))
     read.deletedPostIds.delete(key)
     read.confirmedPostIds.add(key)
   }
@@ -178,7 +178,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const incomingItems = res.items.filter((item) => {
         const key = publicIdKey(item.post_id)
         return (
-          !read.deletedFavoriteIds.has(item.id) &&
+          !read.deletedFavoriteIds.has(publicIdKey(item.id)) &&
           !read.deletedPostIds.has(key) &&
           !read.confirmedPostIds.has(key)
         )
@@ -398,13 +398,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function removeFavorite(favoriteId: string) {
     const sessionVersion = restoreSessionVersion
     try {
-      const item = items.value.find((f) => f.id === favoriteId)
+      const item = items.value.find((f) => matchesPublicId(f.id, favoriteId))
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       favoriteCountRevision += 1
-      activeFavoritesRead?.deletedFavoriteIds.add(favoriteId)
+      activeFavoritesRead?.deletedFavoriteIds.add(publicIdKey(favoriteId))
       if (item) activeFavoritesRead?.deletedPostIds.add(publicIdKey(item.post_id))
-      items.value = items.value.filter((f) => f.id !== favoriteId)
+      items.value = items.value.filter((f) => !matchesPublicId(f.id, favoriteId))
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }

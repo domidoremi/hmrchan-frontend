@@ -904,6 +904,43 @@ describe('favorites store', () => {
     }
   )
 
+  describe('removing equivalent favorite UUIDs', () => {
+    const original = favoriteFixture(10, 1, {
+      id: assertUuidV7String('01900000-0000-7000-8000-000000000abc'),
+    })
+    const uppercaseId = assertUuidV7String(original.id.toUpperCase())
+
+    it('removes the loaded row and confirms its post is no longer saved', async () => {
+      const store = await seedFavorites([original])
+
+      expect(await store.removeFavorite(uppercaseId)).toEqual({ success: true })
+      expect(favoriteServiceMocks.remove).toHaveBeenCalledWith(uppercaseId)
+      expect(store.items).toEqual([])
+      expect(store.total).toBe(0)
+      expect(await store.checkFavorited(original.post_id)).toBe(false)
+      expect(favoriteServiceMocks.check).not.toHaveBeenCalled()
+    })
+
+    it('omits an unloaded favorite from an older continuation', async () => {
+      const retained = favoriteFixture(20, 2)
+      const store = await seedFavorites([retained])
+      const page = Promise.withResolvers<FavoritePage>()
+      favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
+      const read = store.loadMore()
+
+      expect(await store.removeFavorite(uppercaseId)).toEqual({ success: true })
+      page.resolve({
+        items: [original],
+        next_cursor: 'opaque:past-removed-favorite',
+        has_more: true,
+      })
+      expect(await read).toBe(true)
+      expect(store.items).toEqual([retained])
+      expect(store.nextCursor).toBe('opaque:past-removed-favorite')
+      expect(store.hasMore).toBe(true)
+    })
+  })
+
   it('omits a removed post from an unloaded page and follows its opaque cursor even when empty', async () => {
     const retained = favoriteFixture(20, 2)
     const unloaded = favoriteFixture(10, 1)
