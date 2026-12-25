@@ -74,7 +74,7 @@
                   title: post.title,
                 })
               "
-              @click="$emit('save', post, $event)"
+              v-on="{ click: createSaveHandler(post) }"
             >
               <JournalIcon name="bookmark" />{{
                 t(saved ? 'journal.actions.saved' : 'post.favorite')
@@ -122,7 +122,14 @@ const props = defineProps<{
   followingScroll?: boolean
   state?: JournalResourceState
 }>()
-defineEmits<{ save: [post: JournalPost, event: MouseEvent]; previewEnter: [element: Element] }>()
+const emit = defineEmits<{
+  save: [post: JournalPost, event: MouseEvent]
+  previewEnter: [element: Element]
+}>()
+
+function createSaveHandler(post: JournalPost) {
+  return (event: MouseEvent) => emit('save', post, event)
+}
 
 const media = useTemplateRef<HTMLButtonElement>('media')
 let fade: Animation | undefined
