@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { assertUuidV7String } from '@/types/publicId'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -51,7 +52,8 @@ describe('favoriteService', () => {
     const other = { post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12' }
 
     it('follows an empty page and removes only the matching favorite', async () => {
-      const config = { signal: new AbortController().signal }
+      const controller = new AbortController()
+      const config = { signal: controller.signal, skipErrorToast: false }
       clientMocks.get
         .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'a+/=' })
         .mockResolvedValueOnce({
@@ -61,14 +63,71 @@ describe('favoriteService', () => {
 
       await expect(favoriteService.removeByPostId(postId, config)).resolves.toBe(true)
 
+      const signal: AbortSignal = clientMocks.get.mock.calls[0]?.[1].signal
+      expect(signal).toBeInstanceOf(AbortSignal)
       expect(clientMocks.get.mock.calls).toEqual([
-        ['/favorites?limit=100', config],
-        ['/favorites?limit=100&cursor=a%2B%2F%3D', config],
+        ['/favorites?limit=100', { ...config, signal }],
+        ['/favorites?limit=100&cursor=a%2B%2F%3D', { ...config, signal }],
       ])
       expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(`/favorites/${favoriteId}`, {
-        ...config,
+        signal,
         skipErrorToast: true,
       })
+      expect(clientMocks.get.mock.calls[1]?.[1].signal).toBe(signal)
+      expect(clientMocks.delete.mock.calls[0]?.[1].signal).toBe(signal)
+      transitionAuthSessionScope(null)
+      expect(signal.aborted).toBe(false)
+      controller.abort()
+      expect(signal.aborted).toBe(true)
+    })
+
+    it.each(['next page', 'matching row'] as const)(
+      'stops a pending lookup on session replacement before processing the %s',
+      async (result) => {
+        transitionAuthSessionScope('reader')
+        try {
+          const page = Promise.withResolvers<unknown>()
+          clientMocks.get.mockReturnValueOnce(page.promise)
+          const removal = favoriteService.removeByPostId(postId)
+          transitionAuthSessionScope('reader')
+          page.resolve(
+            result === 'next page'
+              ? { items: [], has_more: true, next_cursor: 'next' }
+              : { items: [{ id: favoriteId, post_id: postId }], has_more: false }
+          )
+
+          await expect(removal).rejects.toMatchObject({ name: 'AbortError' })
+          expect(clientMocks.get).toHaveBeenCalledOnce()
+          expect(clientMocks.get.mock.calls[0]?.[1].signal.aborted).toBe(true)
+          expect(clientMocks.delete).not.toHaveBeenCalled()
+        } finally {
+          transitionAuthSessionScope(null)
+        }
+      }
+    )
+
+    it('does not start an already canceled lookup', async () => {
+      const controller = new AbortController()
+      controller.abort()
+      await expect(
+        favoriteService.removeByPostId(postId, { signal: controller.signal })
+      ).rejects.toMatchObject({
+        name: 'AbortError',
+      })
+      expect(clientMocks.get).not.toHaveBeenCalled()
+    })
+
+    it('honors caller cancellation even when the lookup still returns a match', async () => {
+      const controller = new AbortController()
+      clientMocks.get.mockResolvedValueOnce({
+        items: [{ id: favoriteId, post_id: postId }],
+        has_more: false,
+      })
+      const removal = favoriteService.removeByPostId(postId, { signal: controller.signal })
+      controller.abort()
+
+      await expect(removal).rejects.toMatchObject({ name: 'AbortError' })
+      expect(clientMocks.delete).not.toHaveBeenCalled()
     })
 
     it('reports no deletion when the final page confirms absence', async () => {

@@ -1,5 +1,6 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 
 export interface FavoriteCheckResponse {
   is_favorited: boolean
@@ -140,27 +141,37 @@ export const favoriteService = {
     let cursor: string | null = null
     const limit = 100
 
-    while (true) {
-      const list = await this.list({ limit, cursor }, config)
-      const favorite = list.items.find((item) => item.post_id === publicPostId)
+    const session = new AbortController()
+    const signal = config.signal ? AbortSignal.any([config.signal, session.signal]) : session.signal
+    const request = { ...config, signal }
+    const unsubscribe = subscribeAuthSessionScope(() => session.abort())
+    try {
+      signal.throwIfAborted()
+      while (true) {
+        const list = await this.list({ limit, cursor }, request)
+        signal.throwIfAborted()
+        const favorite = list.items.find((item) => item.post_id === publicPostId)
 
-      if (favorite) {
-        await this.remove(favorite.id, config)
-        return true
-      }
+        if (favorite) {
+          await this.remove(favorite.id, request)
+          return true
+        }
 
-      if (list.has_more === false) return false
-      const next = list.next_cursor
-      if (
-        list.has_more !== true ||
-        typeof next !== 'string' ||
-        !next.trim() ||
-        seenCursors.has(next)
-      ) {
-        throw new Error('Invalid favorites continuation cursor')
+        if (list.has_more === false) return false
+        const next = list.next_cursor
+        if (
+          list.has_more !== true ||
+          typeof next !== 'string' ||
+          !next.trim() ||
+          seenCursors.has(next)
+        ) {
+          throw new Error('Invalid favorites continuation cursor')
+        }
+        seenCursors.add(next)
+        cursor = next
       }
-      seenCursors.add(next)
-      cursor = next
+    } finally {
+      unsubscribe()
     }
   },
 
