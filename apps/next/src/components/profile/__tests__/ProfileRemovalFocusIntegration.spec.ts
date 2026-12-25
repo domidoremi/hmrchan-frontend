@@ -53,6 +53,7 @@ async function flushFrame() {
 }
 
 beforeEach(() => {
+  pageSize.value = 20
   state.auth = reactive({ user: { id: 'reader' } })
   transitionAuthSessionScope('reader')
   state.remove.mockReset()
@@ -86,21 +87,30 @@ describe.each([
   ['comment favorites', ProfileCommentFavoritesTab, '.unfav-btn'],
   ['comments', ProfileCommentsTab, '.delete-btn'],
 ] as const)('Profile %s removal focus', (_name, component, selector) => {
-  async function render(count = 2, hasMore = false) {
-    state.list.mockResolvedValue({
-      items: Array.from({ length: count }, (_, index) => ({
-        id: String(index + 1),
-        comment_id: String(index + 1),
-        content: 'Comment ' + (index + 1),
-        post_uuid: 'source-' + (index + 1),
-        post_id: 'source-' + (index + 1),
-        post_title: 'Source ' + (index + 1),
+  function page(ids: (string | number)[], hasMore = false) {
+    return {
+      items: ids.map((id) => ({
+        id,
+        comment_id: id,
+        content: 'Comment ' + id,
+        post_uuid: 'source-' + id,
+        post_id: 'source-' + id,
+        post_title: 'Source ' + id,
         created_at: '2026-12-18T00:00:00Z',
         favorited_at: '2026-12-18T00:00:00Z',
       })),
       has_more: hasMore,
       next_cursor: hasMore ? 'next-page' : null,
-    })
+    }
+  }
+
+  async function render(count = 2, hasMore = false) {
+    state.list.mockResolvedValue(
+      page(
+        Array.from({ length: count }, (_, i) => String(i + 1)),
+        hasMore
+      )
+    )
     state.summary.mockResolvedValue({ likes: count, commentFavorites: count, comments: count })
     const wrapper = mount(component, {
       attachTo: document.body,
@@ -130,6 +140,56 @@ describe.each([
     await nextTick()
     return source
   }
+
+  const uuid = '019AB001-0000-7000-8000-000000000001'
+  it.each([
+    { first: 'removal', original: uuid, refreshed: uuid.toLowerCase() },
+    { first: 'refresh', original: uuid, refreshed: uuid.toLowerCase() },
+    { first: 'refresh', original: 7, refreshed: '7' },
+  ])(
+    'keeps removal tied to the same comment across equivalent IDs ($original, $first first)',
+    async ({ first, original, refreshed }) => {
+      const removal = Promise.withResolvers<void>()
+      const refresh = Promise.withResolvers<ReturnType<typeof page>>()
+      state.list
+        .mockResolvedValueOnce(page([original, 'other']))
+        .mockReturnValueOnce(refresh.promise)
+      state.remove.mockReturnValueOnce(removal.promise)
+      const wrapper = await render()
+      await confirm(wrapper)
+      await flushFrame()
+      pageSize.value = 30
+      await nextTick()
+      expect(state.list).toHaveBeenCalledTimes(2)
+
+      if (first === 'removal') {
+        removal.resolve()
+        await flushPromises()
+      }
+      refresh.resolve(page([refreshed, 'other'], true))
+      await flushPromises()
+      const action = wrapper.get(selector)
+      expect.soft(action.attributes('aria-disabled')).toBe(first === 'refresh' ? 'true' : undefined)
+      expect.soft(document.activeElement === action.element).toBe(true)
+      if (first === 'refresh') {
+        await action.trigger('click')
+        await flushFrame()
+        removal.resolve()
+        await flushPromises()
+      }
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(state.remove.mock.calls.map(([id]) => id)).toEqual([String(original)])
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+      expect(wrapper.get('.timeline-item').text()).toContain('Comment other')
+      expect(document.activeElement === wrapper.get(selector).element).toBe(true)
+
+      state.list.mockResolvedValueOnce(page(['later']))
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(state.list.mock.lastCall?.[0]).toMatchObject({ limit: 30, cursor: 'next-page' })
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+    }
+  )
 
   it.each([0, 1, 2])(
     'keeps focus during removal and hands it to a neighbor (index %i)',

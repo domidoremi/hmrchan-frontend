@@ -30,12 +30,12 @@
       <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
-          :key="comment.id"
+          :key="profileRowKey(comment.id)"
           v-memo="getUserCommentMemo(comment)"
           class="timeline-item"
-          :data-pagination-id="comment.id"
+          :data-pagination-id="profileRowKey(comment.id)"
           tabindex="-1"
-          :class="{ 'timeline-item--deleting': deletingIds.has(comment.id) }"
+          :class="{ 'timeline-item--deleting': isDeleting(comment.id) }"
           :style="{ '--i': idx }"
         >
           <div class="timeline-rail">
@@ -55,7 +55,7 @@
                 <button
                   type="button"
                   class="delete-btn"
-                  :aria-disabled="deletingIds.has(comment.id) || undefined"
+                  :aria-disabled="isDeleting(comment.id) || undefined"
                   :aria-label="$t('common.delete')"
                   @click.stop="handleDelete(comment.id, $event)"
                 >
@@ -127,7 +127,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
-import { useProfilePagination } from './profilePagination'
+import { profileRowKey, removeProfileRow, useProfilePagination } from './profilePagination'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -259,7 +259,7 @@ async function fetchComments(reset = true): Promise<boolean> {
       return false
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeUserComment)
-      .filter((comment) => !removedIds.has(comment.id))
+      .filter((comment) => !removedIds.has(profileRowKey(comment.id)))
     const rows = applyPage(res, comments.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
     comments.value = rows
@@ -335,11 +335,15 @@ async function refreshCommentsSummary() {
   }
 }
 
+function isDeleting(id: string) {
+  return deletingIds.value.has(profileRowKey(id))
+}
+
 function getUserCommentMemo(comment: UserComment) {
   return [
     comment.id,
     locale.value,
-    deletingIds.value.has(comment.id),
+    isDeleting(comment.id),
     comment.content,
     comment.created_at,
     comment.likes_count ?? 0,
@@ -364,7 +368,7 @@ function goToPost(postId: string) {
 
 function handleDelete(commentId: string, event?: MouseEvent) {
   const isCurrent = activeCommentsScope
-  if (!isCurrent?.() || deletingIds.value.has(commentId)) return
+  if (!isCurrent?.() || isDeleting(commentId)) return
   removalFocus.remember(event)
   pendingDeleteScope = isCurrent
   pendingDeleteId.value = commentId
@@ -375,11 +379,12 @@ async function confirmDelete() {
   const isCurrent = pendingDeleteScope
   if (!pendingDeleteId.value || !isCurrent?.()) return
   const commentId = pendingDeleteId.value
-  if (deleteControllers.has(commentId)) return
+  const key = profileRowKey(commentId)
+  if (deleteControllers.has(key)) return
   const restoreFocus = removalFocus.prepareRemoval()
   const controller = new AbortController()
-  deleteControllers.set(commentId, controller)
-  deletingIds.value.add(commentId)
+  deleteControllers.set(key, controller)
+  deletingIds.value.add(key)
   if (summaryController) summaryQueued = true
   cancelCommentsSummary()
 
@@ -389,9 +394,7 @@ async function confirmDelete() {
       skipErrorToast: true,
     })
     if (!isCurrent() || controller.signal.aborted) return
-    pendingCommentRemovals?.add(commentId)
-    const index = comments.value.findIndex((c) => c.id === commentId)
-    comments.value = comments.value.filter((c) => c.id !== commentId)
+    const index = removeProfileRow(comments.value, commentId, pendingCommentRemovals)
     void restoreFocus(index, () => isCurrent() && !controller.signal.aborted)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
@@ -402,13 +405,13 @@ async function confirmDelete() {
     if (!isCurrent() || controller.signal.aborted) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    if (isCurrent() && deleteControllers.get(commentId) === controller) {
+    if (isCurrent() && deleteControllers.get(key) === controller) {
       if (pendingDeleteId.value === commentId) {
         pendingDeleteId.value = null
         pendingDeleteScope = null
       }
-      deletingIds.value.delete(commentId)
-      deleteControllers.delete(commentId)
+      deletingIds.value.delete(key)
+      deleteControllers.delete(key)
       if (summaryQueued && deleteControllers.size === 0) void refreshCommentsSummary()
     }
   }

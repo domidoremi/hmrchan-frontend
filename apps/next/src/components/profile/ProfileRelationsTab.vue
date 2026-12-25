@@ -135,7 +135,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
-import { useProfilePagination } from './profilePagination'
+import { removeProfileRow, useProfilePagination } from './profilePagination'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
 
@@ -362,9 +362,7 @@ function openUserProfile(userId: string) {
 }
 
 function removeConfirmedRelation(userId: string) {
-  pendingRelationRemovals?.add(publicIdKey(userId))
-  const index = users.value.findIndex((item) => matchesPublicId(item.id, userId))
-  if (index >= 0) users.value.splice(index, 1)
+  const index = removeProfileRow(users.value, userId, pendingRelationRemovals)
   if (typeof total.value === 'number') {
     total.value = Math.max(0, total.value - 1)
   }

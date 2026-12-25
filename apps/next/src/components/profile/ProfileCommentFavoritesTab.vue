@@ -41,10 +41,10 @@
       <div v-else-if="items.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(item, idx) in items"
-          :key="item.id"
+          :key="profileRowKey(item.id)"
           v-memo="getCommentFavoriteMemo(item)"
           class="timeline-item"
-          :data-pagination-id="item.id"
+          :data-pagination-id="profileRowKey(item.id)"
           tabindex="-1"
           :style="{ '--stagger': idx }"
         >
@@ -81,7 +81,7 @@
                 <button
                   type="button"
                   class="unfav-btn"
-                  :aria-disabled="unfavoritingId === item.id || undefined"
+                  :aria-disabled="isUnfavoriting(item) || undefined"
                   @click.stop="handleUnfavorite(item, $event)"
                 >
                   <BookmarkMinus :size="12" />
@@ -145,7 +145,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
-import { useProfilePagination } from './profilePagination'
+import { profileRowKey, removeProfileRow, useProfilePagination } from './profilePagination'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
 
@@ -279,7 +279,7 @@ async function fetchFavorites(reset = true): Promise<boolean> {
         content: item.content ?? item.comment_content ?? '',
         author_username: item.author_username ?? item.comment_author ?? '',
       }))
-      .filter((item) => !removedIds.has(String(item.id)))
+      .filter((item) => !removedIds.has(profileRowKey(item.id)))
     const rows = applyPage(res, items.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
     items.value = rows
@@ -365,11 +365,17 @@ function getSourcePostId(item: MyCommentFavoriteItem) {
   return item.post_uuid || item.post_id
 }
 
-function getCommentFavoriteMemo(item: MyCommentFavoriteItem) {
+function isUnfavoriting(item: CommentFavorite) {
+  return (
+    unfavoritingId.value !== null && profileRowKey(unfavoritingId.value) === profileRowKey(item.id)
+  )
+}
+
+function getCommentFavoriteMemo(item: CommentFavorite) {
   return [
     item.id,
     locale.value,
-    unfavoritingId.value === item.id,
+    isUnfavoriting(item),
     item.content,
     item.created_at,
     item.likes_count ?? 0,
@@ -421,7 +427,7 @@ function goToPost(postId?: string) {
 }
 
 function handleUnfavorite(item: CommentFavorite, event?: MouseEvent) {
-  if (!activeFavoritesScope?.() || unfavoritingId.value === item.id) return
+  if (!activeFavoritesScope?.() || isUnfavoriting(item)) return
   removalFocus.remember(event)
   pendingUnfavoriteItem.value = item
   pendingUnfavoriteScope = activeFavoritesScope
@@ -448,9 +454,7 @@ async function confirmUnfavorite() {
       skipErrorToast: true,
     })
     if (!isCurrent() || controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
-    pendingFavoriteRemovals?.add(String(item.id))
-    const index = items.value.findIndex((c) => c.id === item.id)
-    items.value = items.value.filter((c) => c.id !== item.id)
+    const index = removeProfileRow(items.value, item.id, pendingFavoriteRemovals)
     void restoreFocus(index, () => isCurrent() && requestToken === unfavoriteRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)

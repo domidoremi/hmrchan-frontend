@@ -32,10 +32,10 @@
       <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
-          :key="comment.id"
+          :key="profileRowKey(comment.id)"
           v-memo="getLikedCommentMemo(comment)"
           class="timeline-item"
-          :data-pagination-id="comment.id"
+          :data-pagination-id="profileRowKey(comment.id)"
           tabindex="-1"
           :style="{ '--stagger': idx }"
         >
@@ -128,7 +128,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
-import { useProfilePagination } from './profilePagination'
+import { profileRowKey, removeProfileRow, useProfilePagination } from './profilePagination'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -273,7 +273,7 @@ async function fetchLikes(reset = true): Promise<boolean> {
       return false
     const nextItems = (Array.isArray(res.items) ? res.items : [])
       .map(normalizeLikedComment)
-      .filter((comment) => !removedIds.has(String(comment.id)))
+      .filter((comment) => !removedIds.has(profileRowKey(comment.id)))
     const rows = applyPage(res, comments.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
     comments.value = rows
@@ -429,10 +429,7 @@ async function confirmUnlike() {
       skipErrorToast: true,
     })
     if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
-    const removedId = String(comment.id)
-    const index = comments.value.findIndex((c) => String(c.id) === removedId)
-    pendingLikeRemovals?.add(removedId)
-    comments.value = comments.value.filter((c) => String(c.id) !== removedId)
+    const index = removeProfileRow(comments.value, comment.id, pendingLikeRemovals)
     void restoreFocus(index, () => isCurrent() && requestToken === unlikeRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
