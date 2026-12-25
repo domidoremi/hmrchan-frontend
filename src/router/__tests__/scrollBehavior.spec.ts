@@ -69,6 +69,8 @@ describe('router scroll preservation', () => {
     ['/profile/security', '#activity', 'activity'],
     ['/profile/security', '#email', 'credentials'],
     ['/profile/security', '#MFA', 'mfa'],
+    ['/community/discussions/discussion-1', '#comment-root', 'comment-root'],
+    ['/post/post-1', '#comment-reply', 'comment-reply'],
   ] as const)('waits only on the navigation that requested %s%s', (path, hash, id) => {
     const scroll = createScrollBehavior()
     const target = route(path, hash)
@@ -96,9 +98,13 @@ describe('router scroll preservation', () => {
     }
   })
 
-  it('does not turn an unrelated fragment into a credentials scroll request', () => {
-    const other = route('/profile/security', '#other')
-    expect(createScrollBehavior()(other, route('/profile'), null)).toMatchObject({ el: '#other' })
+  it.each([
+    ['/profile/security', '#other'],
+    ['/community/discussions/discussion-1', '#comment-'],
+    ['/post/post-1', '#comments'],
+  ])('does not defer unrelated fragments on %s%s', (path, hash) => {
+    const other = route(path, hash)
+    expect(createScrollBehavior()(other, route('/profile'), null)).toMatchObject({ el: hash })
     expect(other.meta.onAnchorMounted).toBeUndefined()
   })
 
@@ -138,6 +144,8 @@ describe('router scroll preservation', () => {
 
   it.each([
     ['/feed', ''],
+    ['/community/discussions/discussion-1', '#comment-root'],
+    ['/post/post-1', '#comment-reply'],
     ['/profile/settings', '#basic-info'],
     ['/profile/security', '#devices'],
   ] as const)(

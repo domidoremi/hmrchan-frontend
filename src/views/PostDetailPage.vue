@@ -349,6 +349,7 @@ import {
   nextTick,
 } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
+import { resolveCommentAnchor } from '@/composables/useCommentAnchor'
 import { storeToRefs } from 'pinia'
 import {
   createLazyObserver,
@@ -1252,9 +1253,18 @@ watch(postId, (nextId, prevId) => {
 })
 
 watch(
-  [commentsSectionRef, () => post.value?.id ?? null, shouldLoadComments],
-  ([section, currentPostId, commentsLoaded]) => {
+  [
+    commentsSectionRef,
+    () => post.value?.id ?? null,
+    shouldLoadComments,
+    () => resolveCommentAnchor(route.hash),
+  ],
+  ([section, currentPostId, commentsLoaded, anchor]) => {
     if (!section || !currentPostId || commentsLoaded) return
+    if (anchor) {
+      loadCommentsWhenVisible()
+      return
+    }
     void nextTick(() => {
       observeCommentsSection()
     })

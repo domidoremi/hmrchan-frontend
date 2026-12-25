@@ -1253,6 +1253,28 @@ describe('PostDetailPage', () => {
     )
   })
 
+  it('loads offscreen comments immediately when opening a shared link', async () => {
+    mocks.mockedRoute.hash = '#comment-123'
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+
+    expect(wrapper.get('.comment-list-stub').text()).toContain(basePost.id)
+    expect(mocks.createLazyObserver).not.toHaveBeenCalled()
+  })
+
+  it('loads offscreen comments when a shared hash is added to the current post', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const wrapper = mountDetailPage({ attachToBody: true })
+    await flushPromises()
+    expect(wrapper.find('.post-comments__placeholder').exists()).toBe(true)
+
+    mocks.mockedRoute.hash = '#comment-123'
+    await flushPromises()
+
+    expect(wrapper.get('.comment-list-stub').text()).toContain(basePost.id)
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(1)
+  })
+
   it('loads the comment list branch once the comments section becomes visible', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: basePost,

@@ -1,5 +1,5 @@
 <template>
-  <div :id="`comment-${comment.id}`" class="discussion-comment-card">
+  <div :id="`comment-${comment.id}`" ref="commentAnchor" class="discussion-comment-card">
     <CommentItemShell
       class="discussion-comment-card__shell"
       :author="comment.user.username"
@@ -244,6 +244,7 @@ import { discussionService, type DiscussionComment, ApiError } from '@/api'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
+import { useCommentAnchor } from '@/composables/useCommentAnchor'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
@@ -273,6 +274,8 @@ const props = withDefaults(defineProps<Props>(), {
   isReply: false,
   depth: 0,
 })
+
+useCommentAnchor('discussion-detail', props.discussionId)
 
 const { t } = useI18n()
 const authStore = useAuthStore()

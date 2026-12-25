@@ -13,6 +13,7 @@ import {
 import i18n from '@/i18n'
 import { prefersReducedMotion } from '@/utils/performance'
 import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
+import { resolveCommentAnchor } from '@/composables/useCommentAnchor'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -143,6 +144,7 @@ const routes: RouteRecordRaw[] = [
     component: journalLegacyView(() => import('@/views/PostDetailPage.vue')),
     meta: {
       title: 'nav.postDetail',
+      deferredAnchor: resolveCommentAnchor,
       securityLevel: 'public',
       dataSensitivity: 'none',
       extendContentUnderNavbar: true,
@@ -175,6 +177,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/DiscussionDetailPage.vue')),
         meta: {
           title: 'community.recentDiscussions',
+          deferredAnchor: resolveCommentAnchor,
           appUpdateMode: 'auto',
           securityLevel: 'public',
           dataSensitivity: 'none',

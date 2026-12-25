@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { h, reactive, toRefs } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -937,6 +938,37 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     unmountList?.()
     unmountList = undefined
   })
+
+  it.each(['discussion-1', 'discussion-2'])(
+    'notifies only the current discussion when a shared comment arrives on %s',
+    async (id) => {
+      const page = Promise.withResolvers<ReturnType<typeof replyPage>>()
+      state.discussionService.getComments.mockReturnValueOnce(page.promise)
+      const onAnchorMounted = vi.fn()
+      const route = {
+        name: 'discussion-detail',
+        params: { id },
+        hash: '#comment-shared',
+        meta: { onAnchorMounted },
+      }
+      const wrapper = mount(DiscussionCommentList, {
+        attachTo: document.body,
+        props: { discussionId: 'discussion-1' },
+        global: {
+          provide: { [routeLocationKey]: route },
+          directives: { clickOutside: {} },
+          mocks: { $t: (key: string) => key },
+        },
+      })
+      unmountList = () => wrapper.unmount()
+      expect(onAnchorMounted).not.toHaveBeenCalled()
+      page.resolve(replyPage([reply('shared')]))
+      await flushPromises()
+
+      const card = wrapper.get('#comment-shared').element
+      expect(onAnchorMounted.mock.calls).toEqual(id === 'discussion-1' ? [[card]] : [])
+    }
+  )
 
   it('focuses the first preloaded reply on expansion', async () => {
     const { root } = await mountList(2, [reply('a'), reply('b')])

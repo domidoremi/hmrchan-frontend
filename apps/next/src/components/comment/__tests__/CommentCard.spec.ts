@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { h, reactive, toRefs } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Comment, CommentAttachment } from '@/types'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -500,6 +501,29 @@ describe('CommentCard', () => {
       expect(state.toastStore.success).not.toHaveBeenCalled()
     }
   )
+
+  it('notifies the pending post anchor with the mounted comment element', () => {
+    const onAnchorMounted = vi.fn()
+    const route = {
+      name: 'post-detail',
+      params: { id: 'post-1' },
+      hash: '#comment-comment-1',
+      meta: { onAnchorMounted },
+    }
+    const wrapper = mount(CommentCard, {
+      attachTo: document.body,
+      props: { comment: createComment(), postId: 'post-1' },
+      global: {
+        provide: { [routeLocationKey]: route },
+        directives: { clickOutside: {} },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    onTestFinished(() => wrapper.unmount())
+    expect(onAnchorMounted).toHaveBeenCalledExactlyOnceWith(
+      wrapper.get('#comment-comment-1').element
+    )
+  })
 
   it('shares a direct comment link and reports copy failures', async () => {
     const { wrapper } = mountCommentCard()

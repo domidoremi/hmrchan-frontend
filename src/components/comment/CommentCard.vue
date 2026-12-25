@@ -1,5 +1,5 @@
 <template>
-  <div :id="`comment-${comment.id}`" class="comment-card">
+  <div :id="`comment-${comment.id}`" ref="commentAnchor" class="comment-card">
     <CommentItemShell
       class="comment-card__shell"
       :author="getUserDisplayName(comment.user)"
@@ -289,6 +289,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
+import { useCommentAnchor } from '@/composables/useCommentAnchor'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
@@ -328,6 +329,8 @@ const props = withDefaults(defineProps<Props>(), {
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
 const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+
+useCommentAnchor('post-detail', props.postId)
 
 const { t } = useI18n()
 const authStore = useAuthStore()
