@@ -13,6 +13,7 @@ import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { backOrReplace } from '@/router/backEntry'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
@@ -121,7 +122,7 @@ export function useSearchPageState() {
   }
 
   function goBack() {
-    router.back()
+    backOrReplace(router, '/')
   }
 
   function abortDiscoverRequest() {
@@ -523,7 +524,11 @@ export function useSearchPageState() {
     return mutateSearchHistory('clear')
   }
 
-  watch(activeQuery, (nextQuery) => {
+  watch([activeQuery, pageSize], ([nextQuery], [previousQuery, previousSize]) => {
+    if (nextQuery === previousQuery) {
+      refreshForPageSize(previousSize)
+      return
+    }
     if (nextQuery === null) {
       cancelPageRequests()
       return
@@ -577,7 +582,7 @@ export function useSearchPageState() {
     }
   })
 
-  watch(pageSize, (_size, previousSize) => {
+  function refreshForPageSize(previousSize: number) {
     if (activeQuery.value === null) return
     if (query.value) {
       void search()
@@ -592,7 +597,7 @@ export function useSearchPageState() {
 
     void fetchDiscoverPosts()
     void fetchSearchInsights()
-  })
+  }
 
   watch(
     () => authStore.user?.id,
