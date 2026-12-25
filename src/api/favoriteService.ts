@@ -69,6 +69,17 @@ export interface ListFavoritesParams {
   tags?: string[]
 }
 
+function matchFavoriteResponse(
+  favorite: FavoriteResponse,
+  expectedId: PublicResourceId
+): FavoriteResponse {
+  if (!favorite || !matchesPublicId(favorite.id, expectedId)) {
+    throw new Error('Invalid favorite response')
+  }
+  // Editors and list rows use the requested ID as their key.
+  return favorite.id === expectedId ? favorite : { ...favorite, id: expectedId }
+}
+
 export const favoriteService = {
   async check(postId: PublicResourceId, config?: RequestConfig): Promise<FavoriteCheckResponse> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
@@ -134,7 +145,8 @@ export const favoriteService = {
 
   async get(favoriteId: PublicResourceId, config?: RequestConfig): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
+    const favorite = await apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
+    return matchFavoriteResponse(favorite, publicFavoriteId)
   },
 
   async update(
@@ -142,7 +154,8 @@ export const favoriteService = {
     data: FavoriteUpdateRequest
   ): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return apiClient.patch<FavoriteResponse>(`/favorites/${publicFavoriteId}`, data)
+    const favorite = await apiClient.patch<FavoriteResponse>(`/favorites/${publicFavoriteId}`, data)
+    return matchFavoriteResponse(favorite, publicFavoriteId)
   },
 
   async remove(favoriteId: PublicResourceId, config: RequestConfig = {}): Promise<void> {

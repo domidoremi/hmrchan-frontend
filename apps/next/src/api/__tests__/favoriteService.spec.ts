@@ -5,6 +5,7 @@ import { transitionAuthSessionScope } from '@/services/authSessionScope'
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  patch: vi.fn(),
   delete: vi.fn(),
 }))
 
@@ -12,6 +13,7 @@ vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
     post: clientMocks.post,
+    patch: clientMocks.patch,
     delete: clientMocks.delete,
   },
 }))
@@ -61,6 +63,38 @@ describe('favoriteService', () => {
         await expect(favoriteService.check(postId)).rejects.toThrow()
       }
     )
+  })
+
+  describe.each(['get', 'update'] as const)('%s favorite', (method) => {
+    const id = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11')
+    const data = { notes: 'Updated notes' }
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    const call = () =>
+      method === 'get' ? favoriteService.get(id, config) : favoriteService.update(id, data)
+    const request = method === 'get' ? clientMocks.get : clientMocks.patch
+
+    it.each([null, {}, { id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12' }])(
+      'rejects a response that does not identify the requested favorite: %j',
+      async (response) => {
+        request.mockResolvedValueOnce(response)
+        await expect(call()).rejects.toThrow('Invalid favorite response')
+      }
+    )
+
+    it('keeps the requested UUID spelling without changing the response object', async () => {
+      const response = {
+        id: id.toUpperCase(),
+        post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
+        notes: 'Saved notes',
+      }
+      request.mockResolvedValueOnce(response)
+      await expect(call()).resolves.toEqual({ ...response, id })
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        '/favorites/' + id,
+        method === 'get' ? config : data
+      )
+      expect(response.id).toBe(id.toUpperCase())
+    })
   })
 
   describe('removeByPostId', () => {
