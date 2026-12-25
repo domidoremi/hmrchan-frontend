@@ -42,6 +42,7 @@
               type="button"
               class="ui-dialog__close"
               :aria-label="closeLabel"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
               @click="close"
             >
               <AnimatedIcon

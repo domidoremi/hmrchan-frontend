@@ -256,6 +256,39 @@ describe('Dialog', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it.each([
+    { action: 'close', selector: '.ui-dialog__close' },
+    { action: 'cancel', selector: '.confirm-dialog__btn:first-child' },
+    { action: 'confirm', selector: '.confirm-dialog__btn:last-child' },
+  ])(
+    'prevents held Enter from triggering $action but allows a fresh press',
+    async ({ action, selector }) => {
+      vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockReturnValue(document.body)
+      const wrapper = action === 'close' ? createWrapper({ isOpen: true }) : createConfirmWrapper()
+      await flushAnimationFrame()
+      const button = wrapper.get<HTMLButtonElement>(selector).element
+      if (action === 'confirm') button.focus()
+      expect(document.activeElement).toBe(button)
+
+      const pressEnter = (repeat: boolean) => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+          repeat,
+        })
+        // jsdom does not synthesize the native button click for an uncancelled Enter.
+        if (button.dispatchEvent(event)) button.click()
+      }
+      pressEnter(true)
+      expect(wrapper.emitted(action)).toBeUndefined()
+      expect(wrapper.emitted('update:isOpen')).toBeUndefined()
+      pressEnter(false)
+      expect(wrapper.emitted(action)).toHaveLength(1)
+      expect(wrapper.emitted('update:isOpen')).toEqual([[false]])
+    }
+  )
+
   it.each([false, true])(
     'keeps the outer dialog focused on held Escape (opener disabled: %s)',
     async (disabled) => {
