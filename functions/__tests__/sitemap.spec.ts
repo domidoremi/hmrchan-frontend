@@ -49,6 +49,27 @@ describe('dynamic sitemap function', () => {
     expect(body).toContain('https://momichan.com/schedule/schedule-1')
   })
 
+  it('cancels a failed collection stream without discarding successful sources', async () => {
+    const cancel = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/authors?')) {
+          return new Response(new ReadableStream({ cancel }), { status: 503 })
+        }
+        return Response.json({ items: url.includes('/posts?') ? [{ id: postId }] : [] })
+      })
+    )
+
+    const response = await onRequest(createContext())
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(response.headers.get('x-sitemap-degraded-sources')).toBe('authors')
+    expect(response.headers.get('x-sitemap-detail-count')).toBe('1')
+    expect(await response.text()).toContain(`https://momichan.com/post/${postId}`)
+  })
+
   it('returns the static sitemap when upstream collections are unavailable', async () => {
     vi.stubGlobal(
       'fetch',

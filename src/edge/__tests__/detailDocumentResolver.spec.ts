@@ -266,6 +266,24 @@ describe('resolveHtmlDocumentWithEdgeData', () => {
     expect(config.title).toBe('Page not found')
   })
 
+  it('discards a failed gateway stream and keeps the static detail fallback', async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error('upstream disconnected'))
+    const config = await resolveHtmlDocumentWithEdgeData(
+      new URL(`https://momichan.com/post/${SAMPLE_POST_ID}`),
+      {
+        API_BASE_URL: BACKEND_ORIGIN,
+        INTERNAL_API_GATEWAY_SHARED_SECRET: 'gateway-test-secret',
+        INTERNAL_API_GATEWAY: {
+          fetch: async () => new Response(new ReadableStream({ cancel }), { status: 503 }),
+        },
+      }
+    )
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(config.status).toBe(200)
+    expect(config.title).toBe('Post detail')
+  })
+
   it('falls back to static route semantics when upstream lookup fails', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')))
 

@@ -12,6 +12,7 @@ import {
   withInternalApiGatewayAuth,
   type InternalApiGatewayRuntimeEnv,
 } from '../src/edge/internalApiGateway'
+import { cancelUnusedResponseBody } from '../src/edge/proxyResponse'
 import {
   resolveConfiguredApiBaseUrl,
   resolveVpcOriginForPath,
@@ -77,6 +78,7 @@ async function fetchCollectionPage(
     }
 
     if (!response.ok) {
+      cancelUnusedResponseBody(response)
       throw new Error(`Sitemap collection ${source.name} returned ${response.status}`)
     }
     return unwrapCollectionPage(await response.json())

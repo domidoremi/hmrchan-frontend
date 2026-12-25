@@ -17,6 +17,7 @@ import {
   type UpstreamRuntimeEnv,
 } from './upstream'
 import * as internalApiGateway from './internalApiGateway'
+import { cancelUnusedResponseBody } from './proxyResponse'
 import { buildTitle, SITE_NAME } from './documentTitle'
 
 export type EdgeRuntimeEnv = UpstreamRuntimeEnv & internalApiGateway.InternalApiGatewayRuntimeEnv
@@ -387,6 +388,7 @@ async function fetchEdgeJson<T>(
   }
 
   if (!response.ok) {
+    cancelUnusedResponseBody(response)
     return {
       status: response.status,
       data: null,
