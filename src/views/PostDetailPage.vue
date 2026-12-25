@@ -392,6 +392,7 @@ import {
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
+import { hasKnownRouterBackEntry } from '@/router/backEntry'
 import { getLinkedCommentId } from '@/router/commentAnchor'
 import {
   ArrowLeft,
@@ -1087,7 +1088,11 @@ function handleTouchEnd(event: TouchEvent) {
 }
 
 function goBack() {
-  router.back()
+  if (hasKnownRouterBackEntry()) {
+    router.back()
+  } else {
+    void router.replace('/')
+  }
 }
 
 const navigateToAuthor = useNavigationFeedback(
