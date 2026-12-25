@@ -194,6 +194,44 @@ describe('publicContentCache', () => {
     expect(result.data).toEqual([firstPost])
   })
 
+  it.each(['list', 'snapshot', 'both'] as const)(
+    'keeps the fresh post page on cache write failure: %s',
+    async (failure) => {
+      const params = { limit: 20, cursor: null }
+      const page = { items: [firstPost], next_cursor: 'fresh', has_more: true }
+      if (failure !== 'both') {
+        vi.mocked(postCache.getList).mockResolvedValueOnce({ data: [], total: 0, fromCache: true })
+      }
+      if (failure !== 'snapshot') {
+        vi.mocked(postCache.setList).mockRejectedValueOnce(new Error('List write failed'))
+      }
+      if (failure !== 'list') {
+        vi.mocked(setPublicSnapshot).mockRejectedValueOnce(
+          new DOMException('Clone failed', 'DataCloneError')
+        )
+      }
+
+      const result = await getPublicPostList(params, async () => page)
+
+      expect(result).toMatchObject({
+        data: page.items,
+        total: 1,
+        meta: { next_cursor: 'fresh', has_more: true },
+        source: 'network',
+        stale: false,
+      })
+      expect(postCache.setList).toHaveBeenCalledOnce()
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(result.key, params, page)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordLayerHit).toHaveBeenCalledExactlyOnceWith(
+        'PUBLIC_POST_LIST',
+        'network'
+      )
+      expect(cacheStats.recordFallback).not.toHaveBeenCalled()
+      expect(cacheStats.recordStale).not.toHaveBeenCalled()
+    }
+  )
+
   describe('post list refresh ordering', () => {
     const params = { limit: 20, cursor: null }
     const olderPage = {
@@ -569,6 +607,18 @@ describe('publicContentCache', () => {
       expect(getPublicSnapshot).not.toHaveBeenCalled()
     })
 
+    it('preserves an AbortError from a list write without trying another cache', async () => {
+      const error = new DOMException('Operation cancelled', 'AbortError')
+      vi.mocked(cache.setList).mockRejectedValueOnce(error)
+      const fetcher = vi.fn().mockResolvedValue({ items: [] })
+
+      await expect(load({}, fetcher)).rejects.toBe(error)
+
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+      expect(cacheStats.recordLayerHit).not.toHaveBeenCalled()
+    })
+
     it('does not publish a result or start another write after cancellation during a cache write', async () => {
       vi.mocked(cache.getList).mockResolvedValueOnce(undefined)
       const write = Promise.withResolvers<void>()
@@ -608,6 +658,30 @@ describe('publicContentCache', () => {
     const newerAuthor: AuthorListItem = { ...olderAuthor, id: 'newer-author', username: 'newer' }
     const olderPage = { items: [olderAuthor], next_cursor: null, has_more: false }
     const newerPage = { items: [newerAuthor], next_cursor: 'newer-cursor', has_more: true }
+
+    it('keeps the fresh author page and cursor if the list write fails', async () => {
+      vi.mocked(authorCache.getList).mockResolvedValueOnce({
+        cache_key: 'authors',
+        cached_at: Date.now(),
+        data: olderPage.items,
+        total: 1,
+      })
+      vi.mocked(authorCache.setList).mockRejectedValueOnce(new Error('List write failed'))
+
+      await expect(getPublicAuthorList(params, async () => newerPage)).resolves.toMatchObject({
+        data: newerPage.items,
+        next_cursor: newerPage.next_cursor,
+        has_more: true,
+        source: 'network',
+        stale: false,
+      })
+      expect(cacheStats.recordLayerHit).toHaveBeenCalledExactlyOnceWith(
+        'PUBLIC_AUTHOR_LIST',
+        'network'
+      )
+      expect(cacheStats.recordFallback).not.toHaveBeenCalled()
+      expect(cacheStats.recordStale).not.toHaveBeenCalled()
+    })
 
     it('keeps newer data and pagination available offline after an older prewarm finishes', async () => {
       let cached: Awaited<ReturnType<typeof authorCache.getList>>

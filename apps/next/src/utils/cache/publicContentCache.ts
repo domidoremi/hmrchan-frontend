@@ -83,6 +83,15 @@ function canUseStale(error: unknown): boolean {
   return true
 }
 
+async function tryListWrite(write: Promise<void>): Promise<void> {
+  try {
+    await write
+  } catch (error) {
+    // Optional persistence must not replace a fresh network page with stale data.
+    if (!canUseStale(error)) throw error
+  }
+}
+
 function isCacheablePublicData(data: unknown): boolean {
   if (data === null || data === undefined) return false
   return typeof data !== 'object' || (!('token' in data) && !('session' in data))
@@ -144,18 +153,17 @@ export async function getPublicPostList(
       const response = await fetcher(params, config)
       config?.signal?.throwIfAborted()
       const items = response.items ?? []
+      const meta = {
+        next_cursor: response.next_cursor ?? null,
+        has_more: Boolean(response.has_more),
+      }
       if (postListRefreshes.get(key) === refreshToken) {
-        await postCache.setList(normalizedParams, items, items.length, undefined, {
-          next_cursor: response.next_cursor ?? null,
-          has_more: Boolean(response.has_more),
-        })
+        await tryListWrite(
+          postCache.setList(normalizedParams, items, items.length, undefined, meta)
+        )
         config?.signal?.throwIfAborted()
         if (postListRefreshes.get(key) === refreshToken) {
-          await setPublicSnapshot(key, normalizedParams, {
-            items,
-            next_cursor: response.next_cursor ?? null,
-            has_more: Boolean(response.has_more),
-          })
+          await tryListWrite(setPublicSnapshot(key, normalizedParams, { items, ...meta }))
           config?.signal?.throwIfAborted()
         }
       }
@@ -163,12 +171,8 @@ export async function getPublicPostList(
       return {
         data: items,
         total: items.length,
-        next_cursor: response.next_cursor ?? null,
-        has_more: Boolean(response.has_more),
-        meta: {
-          next_cursor: response.next_cursor ?? null,
-          has_more: Boolean(response.has_more),
-        },
+        ...meta,
+        meta,
         source: 'network',
         stale: false,
         key,
@@ -309,23 +313,22 @@ export async function getPublicAuthorList(
       const response = await fetcher(params, config)
       config?.signal?.throwIfAborted()
       const items = response.items ?? []
+      const meta = {
+        next_cursor: response.next_cursor ?? null,
+        has_more: Boolean(response.has_more),
+      }
       if (authorListRefreshes.get(key) === refreshToken) {
-        await authorCache.setList(normalizedParams, items, items.length, undefined, {
-          next_cursor: response.next_cursor ?? null,
-          has_more: Boolean(response.has_more),
-        })
+        await tryListWrite(
+          authorCache.setList(normalizedParams, items, items.length, undefined, meta)
+        )
       }
       config?.signal?.throwIfAborted()
       cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
       return {
         data: items,
         total: items.length,
-        next_cursor: response.next_cursor ?? null,
-        has_more: Boolean(response.has_more),
-        meta: {
-          next_cursor: response.next_cursor ?? null,
-          has_more: Boolean(response.has_more),
-        },
+        ...meta,
+        meta,
         source: 'network',
         stale: false,
         key,
