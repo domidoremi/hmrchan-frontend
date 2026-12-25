@@ -11,6 +11,7 @@ const SAMPLE_USER_ID = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a15'
 
 describe('resolveHtmlDocumentWithEdgeData', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -282,6 +283,54 @@ describe('resolveHtmlDocumentWithEdgeData', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(config.status).toBe(200)
     expect(config.title).toBe('Post detail')
+  })
+
+  it('falls back on a stalled gateway and cancels a late response without reading it', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<Response>()
+    const fetch = vi.fn<(request: Request) => Promise<Response>>().mockReturnValue(pending.promise)
+    const config = resolveHtmlDocumentWithEdgeData(
+      new URL(`https://momichan.com/post/${SAMPLE_POST_ID}`),
+      {
+        API_BASE_URL: BACKEND_ORIGIN,
+        INTERNAL_API_GATEWAY_SHARED_SECRET: 'gateway-test-secret',
+        INTERNAL_API_GATEWAY: { fetch },
+      }
+    )
+
+    const signal = fetch.mock.calls[0]?.[0].signal
+    expect(signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(signal?.aborted).toBe(true)
+    await expect(config).resolves.toMatchObject({ status: 200, title: 'Post detail' })
+
+    const cancel = vi.fn()
+    pending.resolve(new Response(new ReadableStream({ cancel })))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the public fetch deadline active until the JSON body is read', async () => {
+    vi.useFakeTimers()
+    const pendingBody = Promise.withResolvers<unknown>()
+    const response = Response.json({})
+    const read = vi.spyOn(response, 'json').mockReturnValue(pendingBody.promise)
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(response)
+    vi.stubGlobal('fetch', fetch)
+
+    const config = resolveHtmlDocumentWithEdgeData(
+      new URL(`https://momichan.com/post/${SAMPLE_POST_ID}`),
+      { API_BASE_URL: BACKEND_ORIGIN }
+    )
+
+    await vi.advanceTimersByTimeAsync(3499)
+    expect(read).toHaveBeenCalledOnce()
+    const signal = fetch.mock.calls[0]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal?.aborted).toBe(true)
+    await expect(config).resolves.toMatchObject({ status: 200, title: 'Post detail' })
+    pendingBody.resolve({})
   })
 
   it('falls back to static route semantics when upstream lookup fails', async () => {
