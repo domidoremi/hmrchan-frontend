@@ -1128,13 +1128,14 @@ describe('VideoPlayer', () => {
     it.each([
       { language: 'en', format: 'srt', url: '/captions.srt' },
       { language: 'en', url: '/captions.srt?version=2#track' },
+      { language: 'en', format: 'srt', url: '/captions' },
     ])(
-      'keeps the selected subtitle after conversion and revokes its blob on removal (%j)',
+      'keeps the selected subtitle after conversion and shares its blob until the last track is removed (%j)',
       async (subtitle) => {
-        vi.stubGlobal(
-          'fetch',
-          vi.fn().mockResolvedValue({ ok: true, text: () => Promise.resolve('subtitle text') })
-        )
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValue({ ok: true, text: () => Promise.resolve('subtitle text') })
+        vi.stubGlobal('fetch', fetchMock)
         const originalCreateObjectURL = URL.createObjectURL
         const originalRevokeObjectURL = URL.revokeObjectURL
         const createObjectURL = vi.fn().mockReturnValue('blob:active-subtitle')
@@ -1150,18 +1151,28 @@ describe('VideoPlayer', () => {
 
         const wrapper = createWrapper({
           src: 'https://example.com/video.mp4',
-          subtitles: [subtitle],
+          subtitles: [{ language: 'en-US', url: subtitle.url }, subtitle],
         })
 
         try {
           await flushPromises()
+          expect(fetchMock).toHaveBeenCalledOnce()
           expect(createObjectURL).toHaveBeenCalledOnce()
+          expect(wrapper.findAll('track').map((track) => track.attributes('src'))).toEqual([
+            'blob:active-subtitle',
+            'blob:active-subtitle',
+          ])
           expect(wrapper.get('track[default]').attributes('src')).toBe('blob:active-subtitle')
           expect(wrapper.get('[aria-label="Subtitles"]').attributes('aria-pressed')).toBe('true')
 
+          await wrapper.setProps({ subtitles: [subtitle] })
+          expect(fetchMock).toHaveBeenCalledOnce()
+          expect(revokeObjectURL).not.toHaveBeenCalled()
+          expect(wrapper.get('track[default]').attributes('src')).toBe('blob:active-subtitle')
+
           await wrapper.setProps({ subtitles: [] })
 
-          expect(revokeObjectURL).toHaveBeenCalledWith('blob:active-subtitle')
+          expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:active-subtitle')
         } finally {
           wrapper.unmount()
           vi.unstubAllGlobals()
