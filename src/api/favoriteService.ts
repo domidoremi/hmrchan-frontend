@@ -1,5 +1,10 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
-import { assertUuidV7String, matchesPublicId, type PublicResourceId } from '@/types/publicId'
+import {
+  assertUuidV7String,
+  isUuidV7String,
+  matchesPublicId,
+  type PublicResourceId,
+} from '@/types/publicId'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { readFeedCursor } from '@/utils/feedCursor'
 
@@ -80,13 +85,23 @@ export const favoriteService = {
     data: Omit<FavoriteCreateRequest, 'post_id'> = {},
     config?: RequestConfig
   ): Promise<FavoriteResponse> {
+    const publicPostId = assertUuidV7String(postId, 'favorite post id')
     const payload = {
-      post_id: assertUuidV7String(postId, 'favorite post id'),
+      post_id: publicPostId,
       ...data,
     }
-    return config === undefined
-      ? apiClient.post<FavoriteResponse>('/favorites', payload)
-      : apiClient.post<FavoriteResponse>('/favorites', payload, config)
+    const favorite =
+      config === undefined
+        ? await apiClient.post<FavoriteResponse>('/favorites', payload)
+        : await apiClient.post<FavoriteResponse>('/favorites', payload, config)
+    if (
+      !favorite ||
+      !isUuidV7String(favorite.id) ||
+      !matchesPublicId(favorite.post_id, publicPostId)
+    ) {
+      throw new Error('Invalid favorite creation response')
+    }
+    return favorite
   },
 
   async list(

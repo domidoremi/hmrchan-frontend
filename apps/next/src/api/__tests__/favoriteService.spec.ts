@@ -190,14 +190,35 @@ describe('favoriteService', () => {
     })
   })
 
-  it('forwards a stable idempotency key for offline favorite creation', async () => {
-    vi.mocked(clientMocks.post).mockResolvedValueOnce({})
+  it.each([
+    { id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11', post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12' },
+    { post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10' },
+    { id: 'invalid', post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10' },
+    null,
+  ])(
+    'rejects a creation response without a valid favorite for the requested post: %j',
+    async (response) => {
+      const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+      clientMocks.post.mockResolvedValueOnce(response)
+      await expect(favoriteService.create(postId)).rejects.toThrow(
+        'Invalid favorite creation response'
+      )
+      expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/favorites', { post_id: postId })
+    }
+  )
 
-    await favoriteService.create(
-      assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'),
-      {},
-      { idempotencyKey: 'offline-favorite-1' }
-    )
+  it('accepts the same post UUID with different casing and forwards the offline idempotency key', async () => {
+    const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+    const response = {
+      id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11',
+      post_id: postId.toUpperCase(),
+      created_at: '2026-12-25T12:00:00Z',
+    }
+    clientMocks.post.mockResolvedValueOnce(response)
+
+    await expect(
+      favoriteService.create(postId, {}, { idempotencyKey: 'offline-favorite-1' })
+    ).resolves.toEqual(response)
 
     expect(clientMocks.post).toHaveBeenCalledWith(
       '/favorites',
