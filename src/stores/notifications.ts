@@ -347,7 +347,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
     fetchSummaryController = controller
     const requestToken = ++fetchSummaryToken
     const requestRevision = ++summaryRevision
-    const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
     const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true
     summaryError.value = null
@@ -359,12 +358,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      // Neither transport supplies a revision. Keep updates received during a read on the same live stream.
-      const hasInterveningLiveUpdate =
-        liveConnectionAtStart === streamConnectionToken &&
-        streamState.value === 'live' &&
-        liveSummaryRevision !== liveSummaryAtStart
-      if (!hasInterveningLiveUpdate) setSummary(response, requestRevision)
+      // Shared reads can outlive the stream. Only summary.updated, not its opening snapshot, takes priority.
+      if (liveSummaryRevision === liveSummaryAtStart) setSummary(response, requestRevision)
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false

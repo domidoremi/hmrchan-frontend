@@ -1000,7 +1000,13 @@ describe('useNotificationsStore', () => {
     }
   })
 
-  it.each(['stream first', 'http first', 'opening snapshot first'])(
+  it.each([
+    'stream first',
+    'http first',
+    'opening snapshot first',
+    'stream then stop',
+    'connect during refresh',
+  ])(
     'keeps unread badges consistent when a read refresh overlaps a live update (%s)',
     async (order) => {
       const unread = createMessage('read-1')
@@ -1016,23 +1022,31 @@ describe('useNotificationsStore', () => {
       })
       const getSummary = vi.mocked(inboxService.getInboxSummary)
       getSummary.mockResolvedValueOnce(beforeRead).mockReturnValueOnce(refresh.promise)
+      const opening = order === 'connect during refresh' ? Promise.withResolvers<Response>() : null
+      if (opening) {
+        vi.mocked(inboxService.openInboxStreamResponse).mockReturnValueOnce(opening.promise)
+      }
       const stream = mockLiveInbox()
       const store = useNotificationsStore()
       try {
         await expect(store.initialize()).resolves.toBe(true)
-        const emit = await stream
+        if (!opening) await stream
         const pending = store.markAsRead(unread.id)
         await flushPromises()
         expect(getSummary).toHaveBeenCalledTimes(2)
         expect(store.isSummaryLoading).toBe(true)
         expect(store.summary).toEqual(afterRead)
 
+        expect(store.streamState).toBe(opening ? 'connecting' : 'live')
+        opening?.resolve(new Response('ok'))
+        const emit = await stream
         const isSnapshot = order === 'opening snapshot first'
         const event: InboxStreamEvent = isSnapshot
           ? { event: 'snapshot', data: beforeRead }
           : { event: 'summary.updated', data: live }
         if (order !== 'http first') await emit(event)
         expect(store.summary).toEqual(order === 'http first' ? afterRead : event.data)
+        if (order === 'stream then stop') store.stopStream()
         refresh.resolve(afterRead)
         await expect(pending).resolves.toBe(true)
         if (order === 'http first') await emit(event)
