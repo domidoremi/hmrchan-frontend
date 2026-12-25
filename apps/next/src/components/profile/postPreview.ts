@@ -58,12 +58,17 @@ function normalizeTitle(candidate?: string | null, fallbackTitle?: string): stri
   return candidate?.trim() || fallbackTitle || 'Untitled post'
 }
 
+export function getLinkedFavoritePost(favorite: FavoriteResponse): FavoriteResponse['post'] {
+  const post = favorite.post
+  return matchesPublicId(post?.id, favorite.post_id || post?.id || '') ? post : undefined
+}
+
 export function buildFavoritePostPreview(
   favorite: FavoriteResponse,
   fallbackTitle?: string
 ): PostPreviewModel {
-  const postId = favorite.post_id || favorite.post?.id || ''
-  const post = matchesPublicId(favorite.post?.id, postId) ? favorite.post : undefined
+  const post = getLinkedFavoritePost(favorite)
+  const postId = favorite.post_id || post?.id || ''
   const { target, mediaId, thumbnailUrl } = buildPostTarget(postId, {
     media_id: post?.media_id,
     media_type: post?.media_type,

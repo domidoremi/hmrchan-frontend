@@ -132,7 +132,11 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfilePostPreviewCard from '@/components/profile/ProfilePostPreviewCard.vue'
-import { buildFavoritePostPreview, type PostPreviewModel } from '@/components/profile/postPreview'
+import {
+  buildFavoritePostPreview,
+  getLinkedFavoritePost,
+  type PostPreviewModel,
+} from '@/components/profile/postPreview'
 
 withDefaults(
   defineProps<{
@@ -162,11 +166,12 @@ const favorites = computed(() => favStore.items)
 const filteredFavorites = computed(() => {
   const query = favoriteQuery.value
   if (!query) return favorites.value
-  return favorites.value.filter((favorite) =>
-    `${favorite.post?.title ?? ''} ${favorite.post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
+  return favorites.value.filter((favorite) => {
+    const post = getLinkedFavoritePost(favorite)
+    return `${post?.title ?? ''} ${post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
       .toLocaleLowerCase()
       .includes(query)
-  )
+  })
 })
 const isLoading = computed(() => favStore.isLoading)
 const total = computed(() => favStore.total ?? (favStore.items.length || undefined))

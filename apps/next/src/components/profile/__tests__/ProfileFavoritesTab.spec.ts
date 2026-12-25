@@ -250,6 +250,45 @@ describe('ProfileFavoritesTab', () => {
     expect(wrapper.find('[data-testid="load-more"]').exists()).toBe(true)
   })
 
+  it.each([
+    { query: 'unrelated title', title: undefined },
+    { query: 'unrelated author', title: undefined },
+    { query: 'saved folder', title: 'favorites.unknownPost' },
+    { query: 'saved tag', title: 'favorites.unknownPost' },
+    { query: 'linked TITLE', title: 'Linked title' },
+    { query: 'linked author', title: 'Linked title' },
+    { query: 'legacy author', title: 'Legacy title' },
+  ])('uses only the linked post metadata when searching for $query', async ({ query, title }) => {
+    state.favoritesStore.items = [
+      {
+        ...createFavorites(1)[0],
+        folder_name: 'Saved folder',
+        tags: ['Saved tag'],
+        post: { id: 'unrelated-post', title: 'Unrelated title', author_name: 'Unrelated author' },
+      },
+      {
+        ...createFavorites(1, 2)[0],
+        post_id: '01900000-0000-7000-8000-000000000abc',
+        post: {
+          id: '01900000-0000-7000-8000-000000000ABC',
+          title: 'Linked title',
+          author_name: 'Linked author',
+        },
+      },
+      {
+        ...createFavorites(1, 3)[0],
+        post_id: undefined,
+        post: { id: 'legacy-post', title: 'Legacy title', author_name: 'Legacy author' },
+      },
+    ]
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('input[type="search"]').setValue(query)
+
+    const cards = wrapper.findAll('.profile-post-preview-card-stub')
+    expect(cards.map((card) => card.text().split('|')[0])).toEqual(title ? [title] : [])
+  })
+
   it('only auto-reveals loaded matches while filtering favorites', async () => {
     const store = state.favoritesStore
     store.items = createFavorites(25)
