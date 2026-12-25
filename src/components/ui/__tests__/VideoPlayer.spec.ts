@@ -1743,7 +1743,7 @@ describe('VideoPlayer', () => {
       }
     )
 
-    it('keeps a mouse seek independent of unrelated touch events and stops on release', async () => {
+    it('keeps seeking until the primary mouse button is released', async () => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
       const video = wrapper.get('video')
       const progress = wrapper.get('.vp__progress')
@@ -1755,10 +1755,11 @@ describe('VideoPlayer', () => {
         await video.trigger('loadedmetadata')
         await progress.trigger('mousedown', { button: 2, clientX: 90 })
         expect(video.element.currentTime).toBe(0)
-        await progress.trigger('mousedown', { clientX: 20 })
+        await progress.trigger('mousedown', { clientX: 20, buttons: 1 })
         expect(video.element.currentTime).toBe(20)
         document.dispatchEvent(new Event('touchend'))
-        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }))
+        document.dispatchEvent(new MouseEvent('mouseup', { button: 1, buttons: 1 }))
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 50, buttons: 1 }))
         expect(video.element.currentTime).toBe(50)
         document.dispatchEvent(new MouseEvent('mouseup'))
         document.dispatchEvent(new MouseEvent('mousemove', { clientX: 80 }))
