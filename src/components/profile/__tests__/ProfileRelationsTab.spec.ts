@@ -3,6 +3,7 @@ import { reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
 import type { UserListItem } from '@/api/userRelationsService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -828,6 +829,77 @@ describe('ProfileRelationsTab', () => {
       expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.unblockSuccess')
     }
   )
+
+  async function startRemovalAndLeave(mode: 'following' | 'blocked' = 'following') {
+    const pending = Promise.withResolvers<void>()
+    const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+    const remove = mode === 'following' ? state.unfollowUser : state.unblockUser
+    getList.mockResolvedValue(list('target-user'))
+    state.getSummary.mockResolvedValue({ [mode]: 1 })
+    remove.mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+    const first = mountRelations(mode)
+    await flushPromises()
+    await first.get('.relation-actions button:last-child').trigger('click')
+    first.unmount()
+    return { pending, remove }
+  }
+
+  it.each(['following', 'blocked'] as const)(
+    'shares a pending removal when the same %s action is requested after remount',
+    async (mode) => {
+      const { pending, remove } = await startRemovalAndLeave(mode)
+      const current = mountRelations(mode)
+      await flushPromises()
+      const action = current.get('.relation-actions button:last-child')
+      await action.trigger('click')
+      expect(remove).toHaveBeenCalledOnce()
+      expect(action.attributes('data-loading')).toBe('true')
+      pending.resolve()
+      await flushPromises()
+
+      expect(current.find('.relation-card').exists()).toBe(false)
+      expect(state.toastStore.success).toHaveBeenCalledOnce()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('allows a retry after a repeated removal fails in the new view', async () => {
+    const { pending, remove } = await startRemovalAndLeave()
+    const current = mountRelations()
+    await flushPromises()
+    const action = current.get('.relation-actions button:last-child')
+    await action.trigger('click')
+    pending.reject(new Error('Temporary failure'))
+    await flushPromises()
+
+    expect(remove).toHaveBeenCalledOnce()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(action.attributes('disabled')).toBeUndefined()
+    await action.trigger('click')
+    await flushPromises()
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(current.find('.relation-card').exists()).toBe(false)
+  })
+
+  it('keeps removal requests separate across sessions for the same account', async () => {
+    transitionAuthSessionScope('self-user')
+    try {
+      const { pending, remove } = await startRemovalAndLeave()
+      transitionAuthSessionScope('self-user')
+      const current = mountRelations()
+      await flushPromises()
+      await current.get('.relation-actions button:last-child').trigger('click')
+      await flushPromises()
+      expect(remove).toHaveBeenCalledTimes(2)
+      expect(current.find('.relation-card').exists()).toBe(false)
+      pending.reject(new Error('Previous session'))
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.toastStore.success).toHaveBeenCalledOnce()
+    } finally {
+      transitionAuthSessionScope(null)
+    }
+  })
 
   it('ignores an old action after leaving and returning to the same mode', async () => {
     const pending = Promise.withResolvers<void>()
