@@ -12,8 +12,9 @@ export function useHistoryPagination<RecordType, Item extends { id: string }>(
   const seenCursors = new Set<string>()
 
   function applyPage(page: CursorCollectionResponse<RecordType>, reset: boolean) {
+    if (!Array.isArray(page.items)) throw new Error('Invalid history items')
     const next = readFeedCursor(page, reset ? undefined : seenCursors)
-    const incoming = Array.isArray(page.items) ? page.items.map(normalize) : []
+    const incoming = page.items.map(normalize)
     items.value = mergeById(reset ? [] : items.value, incoming)
     if (reset || !next) seenCursors.clear()
     if (next) seenCursors.add(next)

@@ -624,6 +624,52 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('retries a malformed history page without skipping or consuming its cursor', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockResolvedValueOnce({ items: null, has_more: true, next_cursor: 'cursor-3' })
+      .mockResolvedValueOnce(page(2, 'cursor-3'))
+      .mockResolvedValueOnce(page(3))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.history-card').text()).toContain('Page 1')
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls.map(([query]) => query.cursor)).toEqual([
+      null,
+      'cursor-2',
+      'cursor-2',
+      'cursor-3',
+    ])
+    expect(wrapper.findAll('.history-card')).toHaveLength(3)
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it('keeps history and pagination when a page size refresh omits items', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockResolvedValueOnce({ has_more: false })
+      .mockResolvedValueOnce(page(2))
+    const wrapper = mountHistory(false)
+    await flushPromises()
+
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.get('.history-card').text()).toContain('Page 1')
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls[2]?.[0]?.cursor).toBe('cursor-2')
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+  })
+
   it('ignores a repeated browsing cursor and deduplicates visits by history record on retry', async () => {
     state.getBrowsingHistory
       .mockResolvedValueOnce(page(1, 'cursor-2'))
