@@ -398,10 +398,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      // Neither transport supplies a revision. Keep updates received during a read on the same live stream.
+      // Keep any live update received during the read even if the page has since closed the stream.
       const hasInterveningLiveUpdate =
         liveConnectionAtStart === streamConnectionToken &&
-        streamState.value === 'live' &&
         liveSummaryRevision !== liveSummaryAtStart
       if (!hasInterveningLiveUpdate) setSummary(response)
       return true

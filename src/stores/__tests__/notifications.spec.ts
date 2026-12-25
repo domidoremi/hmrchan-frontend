@@ -912,7 +912,7 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
-  it.each(['stream first', 'http first', 'opening snapshot first'])(
+  it.each(['stream first', 'stream then leave', 'http first', 'opening snapshot first'])(
     'keeps unread badges consistent when a read refresh overlaps a live update (%s)',
     async (order) => {
       const unread = createMessage('read-1')
@@ -944,13 +944,19 @@ describe('useNotificationsStore', () => {
           ? { event: 'snapshot', data: beforeRead }
           : { event: 'summary.updated', data: live }
         if (order !== 'http first') await emit(event)
-        expect(store.summary).toEqual(order === 'stream first' ? live : afterRead)
+        const leaving = order === 'stream then leave'
+        if (leaving) {
+          store.stopStream()
+          await store.fetchSummary()
+        }
+        expect(store.summary).toEqual(isSnapshot || order === 'http first' ? afterRead : live)
         expect(getSummary).toHaveBeenCalledTimes(2)
         expect(getSummary.mock.calls[1]?.[0]?.signal?.aborted).toBe(false)
         refresh.resolve(afterRead)
         await expect(pending).resolves.toBe(true)
         if (order === 'http first') await emit(event)
 
+        expect(store.streamState).toBe(leaving ? 'idle' : 'live')
         expect(store.items).toEqual([read])
         expect(store.summary).toEqual(isSnapshot ? afterRead : live)
         expect(store.unreadDisplayCount).toBe(isSnapshot ? '1' : '2')
