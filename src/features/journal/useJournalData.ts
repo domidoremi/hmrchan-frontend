@@ -51,10 +51,11 @@ export function useJournalData(page: Ref<string>) {
     events: 'idle',
     discussions: 'idle',
   })
-  const requestLoading = ref(false),
+  const fixtureLoading = ref(false),
     requestFailed = ref(false),
     feedCursor = ref<string | null>(null)
   let controller: AbortController | undefined
+  let calendarController: AbortController | undefined
   const feedCursors = new Set<string>()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
@@ -64,7 +65,11 @@ export function useJournalData(page: Ref<string>) {
   )
   const favoritePosts = useJournalFavoritePosts(liveFavorites)
   // A page-size change can replace the request started here. Follow the store's latest list.
-  const loading = computed(() => (liveFavorites.value ? favorites.isLoading : requestLoading.value))
+  const loading = computed(() =>
+    liveFavorites.value
+      ? favorites.isLoading
+      : fixtureLoading.value || Object.values(requestStates.value).includes('loading')
+  )
   const resourceStates = computed<JournalResourceStates>(() => {
     if (!liveFavorites.value) return requestStates.value
     return {
@@ -119,24 +124,32 @@ export function useJournalData(page: Ref<string>) {
     const keepDiscussions = keepHomePanels && requestStates.value.discussions === 'ready'
     const homeSection = (resource: JournalResource) =>
       page.value === 'home' && (!only || only === resource)
-    // Home retries and pagination share the current page's cancellation signal.
+    // A month change replaces only the calendar, even during a feed request.
     if (refresh || !loading.value || !controller) {
       controller?.abort()
+      calendarController?.abort()
       controller = new AbortController()
     }
-    const { signal } = controller
-    const valid = () => !signal.aborted
-    const config = { signal, skipErrorToast: true }
-    async function track(resource: JournalResource, task: () => Promise<void>) {
+    const pageSignal = controller.signal
+    async function track(
+      resource: JournalResource,
+      task: (config: { signal: AbortSignal; skipErrorToast: true }) => Promise<void>
+    ) {
+      let signal = pageSignal
+      if (resource === 'events') {
+        calendarController?.abort()
+        calendarController = new AbortController()
+        signal = calendarController.signal
+      }
       requestStates.value[resource] = 'loading'
       try {
-        await task()
-        if (valid()) requestStates.value[resource] = 'ready'
+        await task({ signal, skipErrorToast: true })
+        if (!signal.aborted) requestStates.value[resource] = 'ready'
       } catch {
-        if (valid()) requestStates.value[resource] = 'error'
+        if (!signal.aborted) requestStates.value[resource] = 'error'
       }
     }
-    requestLoading.value = true
+    fixtureLoading.value = fixture.value
     requestFailed.value = false
     if (refresh) {
       feedCursors.clear()
@@ -157,7 +170,7 @@ export function useJournalData(page: Ref<string>) {
       }
       if (import.meta.env.DEV && fixture.value) {
         const reference = await import('./reference-data.json')
-        if (!valid()) return
+        if (pageSignal.aborted) return
         posts.value =
           page.value === 'favorites'
             ? []
@@ -181,12 +194,12 @@ export function useJournalData(page: Ref<string>) {
       const jobs: Promise<void>[] = []
       if (homeSection('posts') || page.value === 'explore')
         jobs.push(
-          track('posts', async () => {
+          track('posts', async (config) => {
             const cursor = feedCursor.value
             const response = query.value
               ? await searchService.searchPosts({ q: query.value, limit: 24, cursor }, config)
               : await postService.listPosts({ limit: 24, cursor }, config)
-            if (!valid()) return
+            if (config.signal.aborted) return
             const next = readFeedCursor(response, feedCursors)
             posts.value = mergeById(more ? posts.value : [], response.items.map(postModel))
             applyFeedCursor(next)
@@ -194,7 +207,7 @@ export function useJournalData(page: Ref<string>) {
         )
       if (!more && !keepEvents && (page.value === 'schedule' || homeSection('events')))
         jobs.push(
-          track('events', async () => {
+          track('events', async (config) => {
             const selectedMonth = month.value
             const monthStart = new Date(`${selectedMonth}-01T00:00:00Z`)
             monthStart.setUTCMonth(monthStart.getUTCMonth() + 1, 0)
@@ -217,7 +230,7 @@ export function useJournalData(page: Ref<string>) {
                 },
                 config
               )
-              if (!valid()) return
+              if (config.signal.aborted) return
               const nextCursor = checkSchedulePage(response, cursors)
               const hasProjection = Object.hasOwn(response, 'calendar_month')
               if (
@@ -259,13 +272,13 @@ export function useJournalData(page: Ref<string>) {
         )
       if (page.value === 'community' || (homeSection('discussions') && !more && !keepDiscussions))
         jobs.push(
-          track('discussions', async () => {
+          track('discussions', async (config) => {
             const cursor = feedCursor.value
             const response = await discussionService.list(
               { limit: 20, ...(more && cursor ? { cursor } : {}) },
               config
             )
-            if (!valid()) return
+            if (config.signal.aborted) return
             const paginated = page.value === 'community'
             const next = paginated ? readFeedCursor(response, feedCursors) : null
             discussions.value = mergeById(
@@ -277,9 +290,9 @@ export function useJournalData(page: Ref<string>) {
         )
       await Promise.all(jobs)
     } catch {
-      if (valid()) requestFailed.value = true
+      if (!pageSignal.aborted) requestFailed.value = true
     } finally {
-      if (valid()) requestLoading.value = Object.values(requestStates.value).includes('loading')
+      if (!pageSignal.aborted) fixtureLoading.value = false
     }
   }
   watch(
@@ -291,15 +304,19 @@ export function useJournalData(page: Ref<string>) {
       () => (page.value === 'favorites' ? auth.user?.id : undefined),
     ],
     ([view, q, calendar, reference], [lastView, lastQ, lastCalendar, lastReference]) => {
+      const sameHome = view === 'home' && lastView === 'home' && !reference && !lastReference
+      if (sameHome && q === lastQ && calendar !== lastCalendar) {
+        // Keep the initial request or usable results. A continuation belongs to the previous
+        // month for focus/feedback, and empty or failed feeds still need a fresh first page.
+        const state = requestStates.value.posts
+        if ((state === 'loading' && !hasMore.value) || (state === 'ready' && posts.value.length)) {
+          events.value = []
+          void request({ only: 'events' })
+          return
+        }
+      }
       // A post search doesn't change the calendar or discussions. Restart unfinished requests only.
-      const keepHomePanels =
-        view === 'home' &&
-        lastView === 'home' &&
-        q !== lastQ &&
-        calendar === lastCalendar &&
-        !reference &&
-        !lastReference
-      void request({ keepHomePanels })
+      void request({ keepHomePanels: sameHome && q !== lastQ && calendar === lastCalendar })
     },
     { immediate: true }
   )
@@ -307,7 +324,10 @@ export function useJournalData(page: Ref<string>) {
     if (page.value === 'favorites' && !fixture.value)
       posts.value = auth.isAuthenticated ? items : []
   })
-  onScopeDispose(() => controller?.abort())
+  onScopeDispose(() => {
+    controller?.abort()
+    calendarController?.abort()
+  })
   return {
     posts,
     events,
