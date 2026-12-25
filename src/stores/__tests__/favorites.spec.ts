@@ -3,6 +3,7 @@ import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore } from '../favorites'
 import { useSettingsStore } from '../settings'
+import type { CursorCollectionResponse } from '@/api/client'
 import type { FavoriteResponse } from '@/api/favoriteService'
 
 const favoriteServiceMocks = vi.hoisted(() => ({
@@ -1367,39 +1368,54 @@ describe('favorites store', () => {
     expect(pendingPageSignal?.aborted).toBe(true)
   })
 
-  it('does not restore a removed post favorite from a pending page load', async () => {
+  it('allows retrying a cancelled page immediately without restoring a removed post favorite', async () => {
     const store = useFavoritesStore()
     const favorite = {
       id: postId(10),
       post_id: postId(1),
       created_at: '2026-11-07',
     } as FavoriteResponse
-    const pendingPage = Promise.withResolvers<{
-      items: FavoriteResponse[]
-      has_more: boolean
-      next_cursor: string | null
-    }>()
+    const kept = { ...favorite, id: postId(20), post_id: postId(2) }
+    const next = { ...favorite, id: postId(30), post_id: postId(3) }
+    type FavoritePage = CursorCollectionResponse<FavoriteResponse>
+    const pendingPage = Promise.withResolvers<FavoritePage>()
+    const retryPage = Promise.withResolvers<FavoritePage>()
     favoriteServiceMocks.list
-      .mockResolvedValueOnce({ items: [favorite], has_more: true, next_cursor: 'cursor-2' })
+      .mockResolvedValueOnce({ items: [favorite, kept], has_more: true, next_cursor: 'cursor-2' })
       .mockReturnValueOnce(pendingPage.promise)
-    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 1 })
+      .mockReturnValueOnce(retryPage.promise)
+    favoriteServiceMocks.getSummary.mockResolvedValue({ total: 3 })
     favoriteServiceMocks.removeByPostId.mockResolvedValue(undefined)
 
     await store.fetchFavorites(true)
-    const pendingLoad = store.loadMore()
+    const settled = vi.fn()
+    const pendingLoad = store.loadMore().then(settled)
     expect(favoriteServiceMocks.list).toHaveBeenCalledTimes(2)
 
     const pendingPageSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
     expect(await store.removeFavoriteByPostId(favorite.post_id)).toEqual({ success: true })
+    expect(pendingPageSignal?.aborted).toBe(true)
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith(false))
+    expect(store.isLoading).toBe(false)
+
+    const retry = store.loadMore()
+    expect(favoriteServiceMocks.list.mock.calls[2]?.[0]).toMatchObject({ cursor: 'cursor-2' })
 
     pendingPage.resolve({ items: [favorite], has_more: false, next_cursor: null })
-    expect(await pendingLoad).toBe(false)
+    await pendingLoad
 
-    expect(store.items).toEqual([])
-    expect(pendingPageSignal?.aborted).toBe(true)
+    expect(store.isLoading).toBe(true)
+    expect(store.items).toEqual([kept])
+    expect(await store.getFavoriteStatus(favorite.post_id)).toBe(false)
     expect(store.error).toBeNull()
     expect(store.nextCursor).toBe('cursor-2')
+
+    retryPage.resolve({ items: [next], has_more: false, next_cursor: null })
+    expect(await retry).toBe(true)
+    expect(store.items).toEqual([kept, next])
+    expect(store.isLoading).toBe(false)
+    expect(store.hasMore).toBe(false)
   })
 
   it.each([

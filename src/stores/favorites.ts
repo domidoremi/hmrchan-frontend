@@ -113,6 +113,16 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchFavoritesReset = reset
     const requestToken = ++fetchFavoritesToken
     const initialIds = reset ? new Set(items.value.map(({ id }) => id)) : null
+    let cancelled: Promise<never> | undefined
+    let detachAbort: (() => void) | undefined
+    if (!reset) {
+      // Release the pagination button even if a cancelled response is still being read.
+      cancelled = new Promise<never>((_, reject) => {
+        const abort = () => reject(controller.signal.reason)
+        controller.signal.addEventListener('abort', abort, { once: true })
+        detachAbort = () => controller.signal.removeEventListener('abort', abort)
+      })
+    }
 
     isLoading.value = true
     error.value = null
@@ -126,10 +136,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ...(currentTag.value !== undefined ? { tag: currentTag.value } : {}),
       }
 
-      const res = await favoriteService.list(params, {
+      const request = favoriteService.list(params, {
         signal: controller.signal,
         skipErrorToast: true,
       })
+      const res = await (cancelled ? Promise.race([request, cancelled]) : request)
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
       const next = readFeedCursor(res, reset ? undefined : seenCursors)
@@ -155,6 +166,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       hasPaginationError.value = !reset
       return false
     } finally {
+      detachAbort?.()
       if (requestToken === fetchFavoritesToken) {
         isLoading.value = false
         if (fetchFavoritesController === controller) {
