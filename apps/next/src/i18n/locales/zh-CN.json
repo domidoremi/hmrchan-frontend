@@ -1059,6 +1059,7 @@
     "newPassword": "新密码",
     "confirmPassword": "确认新密码",
     "updateSuccess": "个人资料更新成功",
+    "unsavedChanges": "个人资料还有未保存的修改。",
     "passwordChanged": "密码修改成功",
     "passwordMismatch": "两次输入的密码不一致",
     "passwordTooShort": "密码至少需要8个字符",

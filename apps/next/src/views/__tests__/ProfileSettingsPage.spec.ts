@@ -1678,6 +1678,46 @@ describe('ProfileSettingsPage', () => {
     }
   )
 
+  it('keeps edits made during a save and reports them as unsaved until resubmitted', async () => {
+    const response = Promise.withResolvers<typeof baseProfile>()
+    const saved = { ...baseProfile, full_name: 'Saved name', bio: 'First bio' }
+    profileMocks.updateProfile
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce({ ...saved, bio: 'Second bio' })
+    const wrapper = createWrapper()
+    try {
+      await flushPromises()
+      const form = wrapper.get('form.settings-form')
+      const name = form.get<HTMLInputElement>('#full_name')
+      const bio = form.get<HTMLTextAreaElement>('textarea')
+      await name.setValue('Submitted name')
+      await bio.setValue('First bio')
+      await form.trigger('submit')
+      await bio.setValue('Second bio')
+      response.resolve(saved)
+      await flushPromises()
+
+      expect(authStoreState.user).toMatchObject({ full_name: 'Saved name', bio: 'First bio' })
+      expect(bio.element.value).toBe('Second bio')
+      expect.soft(toastStoreState.success).not.toHaveBeenCalled()
+      expect.soft(name.element.value).toBe('Saved name')
+      expect(form.get('[role="status"]').text()).toBe('profile.unsavedChanges')
+
+      await form.trigger('submit')
+      await flushPromises()
+      expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+        { username: undefined, full_name: 'Saved name', bio: 'Second bio' },
+        { skipErrorToast: true }
+      )
+      expect(authStoreState.user).toMatchObject({ bio: 'Second bio' })
+      expect(form.text()).not.toContain('profile.unsavedChanges')
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+    } finally {
+      response.resolve(saved)
+      wrapper.unmount()
+    }
+  })
+
   it('does not reload profile data while a save is pending', async () => {
     const updateRequest = Promise.withResolvers<typeof baseProfile>()
     profileMocks.updateProfile.mockReturnValueOnce(updateRequest.promise)

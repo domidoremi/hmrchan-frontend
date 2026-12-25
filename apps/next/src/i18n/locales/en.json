@@ -1059,6 +1059,7 @@
     "newPassword": "New Password",
     "confirmPassword": "Confirm New Password",
     "updateSuccess": "Profile updated successfully",
+    "unsavedChanges": "You have unsaved profile changes.",
     "passwordChanged": "Password changed successfully",
     "passwordMismatch": "Passwords do not match",
     "passwordTooShort": "Use 8 or more characters for your password",

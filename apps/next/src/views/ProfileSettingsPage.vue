@@ -275,6 +275,11 @@
                         {{ $t('common.reset') }}
                       </Button>
                     </div>
+                    <div role="status">
+                      <p v-if="hasUnsavedProfileChanges && !isSaving" class="field-hint">
+                        {{ $t('profile.unsavedChanges') }}
+                      </p>
+                    </div>
                   </section>
                 </form>
               </div>
@@ -651,6 +656,11 @@ const form = ref({
   full_name: '',
   bio: '',
 })
+const hasUnsavedProfileChanges = computed(
+  () =>
+    form.value.full_name !== (profile.value?.full_name ?? '') ||
+    form.value.bio !== (profile.value?.bio ?? '')
+)
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({
@@ -871,7 +881,8 @@ async function saveProfile() {
   const generation = captureGeneration()
   if (isSaving.value || !isCurrentSettingsSession(userId, generation)) return
 
-  const validation = userService.validateUsername(form.value.username)
+  const submitted = { ...form.value }
+  const validation = userService.validateUsername(submitted.username)
   if (!validation.valid) {
     toastStore.error(t(validation.error!))
     return
@@ -883,19 +894,20 @@ async function saveProfile() {
   try {
     const updated = await userService.updateProfile(
       {
-        username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-        full_name: form.value.full_name,
-        bio: form.value.bio,
+        ...submitted,
+        username: submitted.username !== profile.value?.username ? submitted.username : undefined,
       },
       { skipErrorToast: true }
     )
     if (!isCurrentSettingsSession(userId, generation)) return
     applyProfileResponse(updated, avatarAtStart)
-    if (authStore.user) {
-      authStore.user.full_name = updated.full_name ?? ''
-      authStore.user.bio = updated.bio ?? ''
+    form.value.username = updated.username
+    for (const field of ['full_name', 'bio'] as const) {
+      const saved = updated[field] ?? ''
+      if (form.value[field] === submitted[field]) form.value[field] = saved
+      if (authStore.user) authStore.user[field] = saved
     }
-    toastStore.success(t('profile.updateSuccess'))
+    if (!hasUnsavedProfileChanges.value) toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
     if (!isCurrentSettingsSession(userId, generation)) return
     showAccountOperationError(err)

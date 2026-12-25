@@ -1059,6 +1059,7 @@
     "newPassword": "新しいパスワード",
     "confirmPassword": "新しいパスワード（確認）",
     "updateSuccess": "プロフィールが更新されました",
+    "unsavedChanges": "プロフィールに未保存の変更があります。",
     "passwordChanged": "パスワードが変更されました",
     "passwordMismatch": "パスワードが一致しません",
     "passwordTooShort": "パスワードは8文字以上で入力できます",
