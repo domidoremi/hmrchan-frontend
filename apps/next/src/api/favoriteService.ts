@@ -69,6 +69,16 @@ export interface ListFavoritesParams {
   tags?: string[]
 }
 
+function normalizeFavoritePost(favorite: FavoriteResponse): FavoriteResponse {
+  // Legacy rows may only identify the post in the nested summary.
+  if (!favorite.post || !favorite.post_id || matchesPublicId(favorite.post.id, favorite.post_id)) {
+    return favorite
+  }
+  const row = { ...favorite }
+  delete row.post
+  return row
+}
+
 function matchFavoriteResponse(
   favorite: FavoriteResponse,
   expectedId: PublicResourceId
@@ -77,7 +87,9 @@ function matchFavoriteResponse(
     throw new Error('Invalid favorite response')
   }
   // Editors and list rows use the requested ID as their key.
-  return favorite.id === expectedId ? favorite : { ...favorite, id: expectedId }
+  return normalizeFavoritePost(
+    favorite.id === expectedId ? favorite : { ...favorite, id: expectedId }
+  )
 }
 
 export const favoriteService = {
@@ -112,7 +124,7 @@ export const favoriteService = {
     ) {
       throw new Error('Invalid favorite creation response')
     }
-    return favorite
+    return normalizeFavoritePost(favorite)
   },
 
   async list(
@@ -137,10 +149,11 @@ export const favoriteService = {
       query.set('tag', params.tags[0]!)
     }
 
-    return apiClient.get<CursorCollectionResponse<FavoriteResponse>>(
+    const page = await apiClient.get<CursorCollectionResponse<FavoriteResponse>>(
       `/favorites?${query.toString()}`,
       config
     )
+    return { ...page, items: page.items.map(normalizeFavoritePost) }
   },
 
   async get(favoriteId: PublicResourceId, config?: RequestConfig): Promise<FavoriteResponse> {

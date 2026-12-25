@@ -48,6 +48,48 @@ describe('favoriteService', () => {
     )
   })
 
+  describe('linked post summaries', () => {
+    const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+    const id = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11')
+    const favorite = { id, post_id: postId, notes: 'My note', tags: ['Saved'] }
+    const unrelated = {
+      id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12',
+      title: 'Other post',
+      author_name: 'Other author',
+      thumbnail_url: '/other.webp',
+    }
+
+    it('drops only the mismatched summary while keeping pagination and legacy rows', async () => {
+      const first = { ...favorite, post: unrelated }
+      const matching = { post_id: postId, post: { id: postId.toUpperCase(), title: 'Same post' } }
+      const legacy = { post: { id: 'legacy', title: 'Legacy post' } }
+      const page = { items: [first, matching, legacy], has_more: true, next_cursor: 'more' }
+      clientMocks.get.mockResolvedValueOnce(page)
+
+      await expect(favoriteService.list()).resolves.toStrictEqual({
+        ...page,
+        items: [favorite, matching, legacy],
+      })
+      expect(first.post).toBe(unrelated)
+    })
+
+    it('keeps a creation without importing the wrong post into the list', async () => {
+      clientMocks.post.mockResolvedValueOnce({ ...favorite, post: unrelated })
+      await expect(favoriteService.create(postId)).resolves.toStrictEqual(favorite)
+    })
+
+    it('does not import another post when loading or editing a favorite', async () => {
+      const response = { ...favorite, id: id.toUpperCase(), post: unrelated }
+      clientMocks.get.mockResolvedValueOnce(response)
+      clientMocks.patch.mockResolvedValueOnce(response)
+      await expect(favoriteService.get(id)).resolves.toStrictEqual(favorite)
+      await expect(favoriteService.update(id, { notes: favorite.notes })).resolves.toStrictEqual(
+        favorite
+      )
+      expect(response.post).toBe(unrelated)
+    })
+  })
+
   describe('check', () => {
     const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
 
