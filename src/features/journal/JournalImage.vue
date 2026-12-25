@@ -23,7 +23,16 @@
   </span>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import {
+  computed,
+  ref,
+  watch,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createResizeObserver } from '@/utils/modernAPIs'
 import JournalIcon from './JournalIcon.vue'
@@ -43,6 +52,7 @@ const props = withDefaults(
   { loading: 'lazy', fetchpriority: 'auto', fit: 'cover', upgrade: true }
 )
 const failed = ref(false)
+const isActive = ref(true)
 const upgraded = ref(false)
 const originalFailed = ref(false)
 const thumbnailFailed = ref(false)
@@ -70,7 +80,8 @@ function checkResolution() {
     props.fit === 'contain' ? Math.min(widthScale, heightScale) : Math.max(widthScale, heightScale)
   if (scale * (window.devicePixelRatio || 1) > 1.05) upgraded.value = true
 }
-function handleError() {
+function handleError(event: Event) {
+  if (event.currentTarget !== imageRef.value) return
   if (upgraded.value) {
     originalFailed.value = true
     upgraded.value = false
@@ -82,16 +93,35 @@ function handleError() {
     failed.value = true
   }
 }
+function resetImage() {
+  failed.value = false
+  upgraded.value = false
+  originalFailed.value = false
+  thumbnailFailed.value = false
+}
+function retryImage() {
+  if (failed.value) resetImage()
+}
+watch(() => [props.src, props.originalSrc], resetImage)
 watch(
-  () => [props.src, props.originalSrc],
-  () => {
-    failed.value = false
-    upgraded.value = false
-    originalFailed.value = false
-    thumbnailFailed.value = false
-  }
+  [failed, isActive],
+  ([imageFailed, active], _, onCleanup) => {
+    if (!imageFailed || !active) return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { flush: 'sync' }
 )
-watch(() => props.upgrade, checkResolution, { flush: 'post' })
+onActivated(() => {
+  retryImage()
+  isActive.value = true
+})
+onDeactivated(() => {
+  isActive.value = false
+})
+watch(() => [props.src, props.originalSrc, props.upgrade, props.fit], checkResolution, {
+  flush: 'post',
+})
 watch(imageRef, (image, previous) => {
   if (previous) observer?.unobserve(previous)
   if (image) observer?.observe(image)

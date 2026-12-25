@@ -47,8 +47,8 @@
             <p class="field-hint">{{ $t('auth.passkeyRecovery.passwordHint') }}</p>
           </div>
 
-          <p v-if="successMessage" class="auth-helper auth-helper--emphasis">
-            {{ successMessage }}
+          <p v-if="codeSent" class="auth-helper auth-helper--emphasis">
+            {{ $t('auth.passkeyRecovery.codeSent') }}
           </p>
           <p v-if="errorMessage" class="field-error">{{ errorMessage }}</p>
 
@@ -77,7 +77,7 @@
       <template #footer>
         <p class="auth-footer">
           {{ $t('auth.passkeyRecovery.loginHint') }}
-          <RouterLink to="/login">{{ $t('nav.login') }}</RouterLink>
+          <RouterLink to="/login" @click="requests.cancel">{{ $t('nav.login') }}</RouterLink>
         </p>
       </template>
     </AuthEntryShell>
@@ -87,15 +87,18 @@
 <script setup lang="ts">
 defineOptions({ name: 'PasskeyRecoveryPage' })
 
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
 import { AuthEntryShell } from '@/components/auth/entry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 type Step = 'start' | 'verify'
+type RecoveryError =
+  ApiError | 'auth.emailRequired' | 'auth.error.codeRequired' | 'auth.error.unknown' | null
 
 const router = useRouter()
 const { t } = useI18n()
@@ -104,9 +107,24 @@ const step = ref<Step>('start')
 const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
-const errorMessage = ref('')
-const successMessage = ref('')
-const isSubmitting = ref(false)
+const recoveryError = shallowRef<RecoveryError>(null)
+const errorMessage = computed(() => {
+  const error = recoveryError.value
+  return error instanceof ApiError ? error.message : error ? t(error) : ''
+})
+const codeSent = ref(false)
+const requests = useAuthEntryAttempt()
+const isSubmitting = requests.busy
+
+watch(
+  email,
+  () => {
+    requests.cancel()
+    recoveryError.value = null
+    codeSent.value = false
+  },
+  { flush: 'sync' }
+)
 
 const pageTitle = computed(() =>
   step.value === 'start' ? t('auth.passkeyRecovery.title') : t('auth.passkeyRecovery.verifyTitle')
@@ -121,6 +139,7 @@ function handleBack() {
     return
   }
 
+  requests.cancel()
   if (window.history.length > 1) {
     router.back()
     return
@@ -130,54 +149,63 @@ function handleBack() {
 }
 
 function resetToStart() {
+  requests.cancel()
   step.value = 'start'
   verificationCode.value = ''
   password.value = ''
-  errorMessage.value = ''
+  recoveryError.value = null
 }
 
 async function handleSubmit() {
   if (isSubmitting.value) return
 
-  errorMessage.value = ''
-  successMessage.value = ''
+  recoveryError.value = null
+  codeSent.value = false
 
   if (!email.value.trim()) {
-    errorMessage.value = t('auth.emailRequired')
+    recoveryError.value = 'auth.emailRequired'
     return
   }
 
-  isSubmitting.value = true
+  const attempt = requests.begin()
+  if (!attempt) return
 
   try {
     if (step.value === 'start') {
-      await authService.startPasskeyRecovery({
-        identifier: email.value.trim(),
-      })
+      await authService.startPasskeyRecovery(
+        { identifier: email.value.trim() },
+        { signal: attempt.signal }
+      )
+      if (!attempt.isCurrent()) return
       step.value = 'verify'
-      successMessage.value = t('auth.passkeyRecovery.codeSent')
+      codeSent.value = true
       return
     }
 
     if (!verificationCode.value.trim()) {
-      errorMessage.value = t('auth.error.codeRequired')
+      recoveryError.value = 'auth.error.codeRequired'
       return
     }
 
-    const result = await authService.verifyPasskeyRecovery({
-      identifier: email.value.trim(),
-      verification_code: verificationCode.value.trim(),
-      ...(password.value ? { password: password.value } : {}),
-    })
+    const result = await authService.verifyPasskeyRecovery(
+      {
+        identifier: email.value.trim(),
+        verification_code: verificationCode.value.trim(),
+        ...(password.value ? { password: password.value } : {}),
+      },
+      { signal: attempt.signal }
+    )
+    if (!attempt.isCurrent()) return
 
     await router.push({
       name: 'passkey-recovery-detail',
       params: { id: result.recovery_id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
+    if (!attempt.isCurrent()) return
+    recoveryError.value = error instanceof ApiError ? error : 'auth.error.unknown'
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 </script>

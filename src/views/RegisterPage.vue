@@ -184,9 +184,9 @@
               <label>{{ $t('auth.verificationCode') }}</label>
               <EmailCodeInput
                 ref="codeInputRef"
+                v-model="verificationCode"
                 :disabled="isLoading"
                 :error="codeError"
-                @complete="handleCodeComplete"
               />
               <div class="resend-row">
                 <button
@@ -270,10 +270,13 @@
                 maxlength="8"
                 :placeholder="$t('auth.riskVerificationCodePlaceholder')"
                 autocomplete="one-time-code"
+                :aria-describedby="riskError ? 'register-risk-code-error' : undefined"
               />
             </div>
 
-            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+            <p v-if="riskError" id="register-risk-code-error" class="field-error" role="alert">
+              {{ riskError }}
+            </p>
 
             <AuthTurnstileStatus
               v-if="turnstileEnabled"
@@ -535,15 +538,24 @@ const riskPendingToken = ref('')
 const riskVerificationCode = ref('')
 const riskMessage = ref('')
 const riskExpiresIn = ref<number | null>(null)
-const riskError = ref('')
+const riskErrorKey = ref('')
+const riskError = computed(() => (riskErrorKey.value ? t(riskErrorKey.value) : ''))
 
 const pendingMfaLoginToken = ref('')
 const mfaMethods = ref<string[]>([])
 const mfaMessage = ref('')
-const mfaError = ref('')
+const mfaErrorKey = ref('')
+const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
-const emailError = ref('')
+type EmailErrorState = { kind: 'key'; key: string } | { kind: 'message'; message: string } | null
+
+const emailErrorState = ref<EmailErrorState>(null)
+const emailError = computed(() => {
+  const error = emailErrorState.value
+  if (!error) return ''
+  return error.kind === 'key' ? t(error.key) : error.message
+})
 const serverPasswordErrors = ref<string[]>([])
 type TurnstileWidgetHandle = {
   reset: () => void
@@ -557,7 +569,7 @@ const {
   googlePopupErrorKey,
   pendingGoogleHandoffCode,
   googleClientChallengeSiteKey,
-  googleClientChallengeError,
+  googleClientChallengeErrorKey,
   googleClientChallengeDetail,
   googleClientChallengeStatus,
   googleBusy,
@@ -570,6 +582,9 @@ const {
   finishGoogleChallenge,
   listenForGooglePopup,
 } = useGooglePopupState(googleClientChallengeRef, () => route.query)
+const googleClientChallengeError = computed(() =>
+  googleClientChallengeErrorKey.value ? t(googleClientChallengeErrorKey.value) : ''
+)
 const riskTurnstileRef = useTemplateRef<TurnstileWidgetHandle>('riskTurnstileRef')
 
 const passwordStrengthResult = computed(() => checkPasswordStrength(password.value))
@@ -633,7 +648,7 @@ watch(
   () => {
     cancelRegistrationRequests()
     setRegisterToken()
-    emailError.value = ''
+    emailErrorState.value = null
   },
   { flush: 'sync' }
 )
@@ -647,9 +662,9 @@ if (isAuthenticated.value) {
 }
 
 function clearInlineErrors() {
-  emailError.value = ''
-  riskError.value = ''
-  mfaError.value = ''
+  emailErrorState.value = null
+  riskErrorKey.value = ''
+  mfaErrorKey.value = ''
 }
 
 function rememberPrimaryStep() {
@@ -664,11 +679,11 @@ function returnToPrimaryStep() {
   riskVerificationCode.value = ''
   riskMessage.value = ''
   riskExpiresIn.value = null
-  riskError.value = ''
+  riskErrorKey.value = ''
   pendingMfaLoginToken.value = ''
   mfaMethods.value = []
   mfaMessage.value = ''
-  mfaError.value = ''
+  mfaErrorKey.value = ''
   resetRiskTurnstile()
   resetGooglePopupState()
 }
@@ -699,10 +714,11 @@ function handleBack() {
 }
 
 function startCooldown() {
+  const deadline = Date.now() + 60_000
   resendCooldown.value = 60
   if (cooldownTimer) clearInterval(cooldownTimer)
   cooldownTimer = setInterval(() => {
-    resendCooldown.value -= 1
+    resendCooldown.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
     if (resendCooldown.value <= 0 && cooldownTimer) {
       clearInterval(cooldownTimer)
       cooldownTimer = null
@@ -790,14 +806,12 @@ function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
   const validation = validateMainstreamEmailDomain(email.value)
 
   if (!validation.valid) {
-    const message =
-      validation.reason === 'domain'
-        ? t('auth.error.mainstreamEmailOnly')
-        : t('auth.error.invalidEmail')
+    const messageKey =
+      validation.reason === 'domain' ? 'auth.error.mainstreamEmailOnly' : 'auth.error.invalidEmail'
 
-    emailError.value = message
+    emailErrorState.value = { kind: 'key', key: messageKey }
     if (showToast) {
-      toastStore.warning(message)
+      toastStore.warning(t(messageKey))
     }
 
     return {
@@ -806,7 +820,7 @@ function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
     }
   }
 
-  emailError.value = ''
+  emailErrorState.value = null
   return {
     valid: true,
     normalizedEmail: validation.normalizedEmail,
@@ -879,7 +893,7 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       riskVerificationCode.value = ''
       riskMessage.value = result.message || ''
       riskExpiresIn.value = result.expiresIn ?? null
-      riskError.value = ''
+      riskErrorKey.value = ''
       resetRiskTurnstile()
       return
     case 'mfa':
@@ -889,13 +903,13 @@ async function applyAuthFlowResult(result: AuthFlowResult) {
       pendingMfaLoginToken.value = result.pendingMfaLoginToken
       mfaMethods.value = result.methods
       mfaMessage.value = result.message || ''
-      mfaError.value = ''
+      mfaErrorKey.value = ''
       return
     case 'error':
       if (step.value === 'risk-verification') {
-        riskError.value = t(result.error)
+        riskErrorKey.value = result.error
       } else if (step.value === 'mfa') {
-        mfaError.value = t(result.error)
+        mfaErrorKey.value = result.error
       } else {
         toastStore.error(t(result.error))
       }
@@ -911,7 +925,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
   if (message.status === 'success' && message.handoffCode) {
     nextRedirectTarget.value = resolveAuthRedirectTarget(message.redirectTo, redirectTo.value)
     pendingGoogleHandoffCode.value = message.handoffCode
-    googleClientChallengeError.value = ''
+    googleClientChallengeErrorKey.value = ''
     googleClientChallengeDetail.value = ''
 
     const handoffPreparation = await prepareGoogleAuthHandoff(
@@ -943,7 +957,11 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       resetGooglePopupState()
       return
     }
-    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      attempt.observeSession()
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', result.error)
+    }
     await applyAuthFlowResult(result)
     return
   }
@@ -957,7 +975,7 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
 }
 
 function handleGoogleClientChallengeExpire() {
-  googleClientChallengeError.value = t('auth.error.turnstileRequired')
+  googleClientChallengeErrorKey.value = 'auth.error.turnstileRequired'
   googleClientChallengeDetail.value = ''
 }
 
@@ -994,7 +1012,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
         setGooglePopupStatus('error', 'auth.error.googleLoginExpired')
         return
       }
-      googleClientChallengeError.value = t(result.error)
+      googleClientChallengeErrorKey.value = result.error
       googleClientChallengeDetail.value = result.detail || ''
       return
     }
@@ -1002,7 +1020,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
   } catch (error) {
     if (!attempt.isCurrent()) return
     const resolvedError = resolveGoogleAuthSecurityError(error)
-    googleClientChallengeError.value = t(resolvedError.messageKey)
+    googleClientChallengeErrorKey.value = resolvedError.messageKey
     googleClientChallengeDetail.value = resolvedError.detail
     googleClientChallengeRef.value?.reset?.()
   } finally {
@@ -1013,7 +1031,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
 async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {}) {
   formRequests.cancel()
   if (!GOOGLE_AUTH_ENABLED) {
-    emailError.value = t('auth.error.googleLoginFailed')
+    emailErrorState.value = { kind: 'key', key: 'auth.error.googleLoginFailed' }
     return
   }
 
@@ -1064,7 +1082,7 @@ async function requestRegistrationCode(resend: boolean) {
   clearInlineErrors()
   if (!email.value.trim()) {
     if (resend) toastStore.warning(t('auth.emailRequired'))
-    else emailError.value = t('auth.emailRequired')
+    else emailErrorState.value = { kind: 'key', key: 'auth.emailRequired' }
     return
   }
   const validation = validateRegistrationEmail({ showToast: resend })
@@ -1107,9 +1125,11 @@ async function requestRegistrationCode(resend: boolean) {
       } else if (error.status === 429) {
         toastStore.error(t('emailCode.tooManyRequests'))
       } else if (!resend && (error.code === 'EMAIL_EXISTS' || error.status === 409)) {
-        emailError.value = t('auth.error.emailExists')
+        emailErrorState.value = { kind: 'key', key: 'auth.error.emailExists' }
       } else if (!resend && error.status === 400) {
-        emailError.value = error.message || t('error.badRequest')
+        emailErrorState.value = error.message
+          ? { kind: 'message', message: error.message }
+          : { kind: 'key', key: 'error.badRequest' }
       } else {
         toastStore.error(error.message)
       }
@@ -1133,10 +1153,6 @@ function handleResendCodeClick() {
 
 function handleChangeEmailClick() {
   goBackToEmail()
-}
-
-function handleCodeComplete(code: string) {
-  verificationCode.value = code
 }
 
 function goBackToEmail() {
@@ -1268,7 +1284,7 @@ async function handleRiskVerificationSubmit() {
   clearInlineErrors()
   const code = riskVerificationCode.value.trim()
   if (!code) {
-    riskError.value = t('auth.error.codeRequired')
+    riskErrorKey.value = 'auth.error.codeRequired'
     return
   }
   const attempt = formRequests.begin()
@@ -1279,7 +1295,7 @@ async function handleRiskVerificationSubmit() {
       const token = await executeTurnstileChallenge(riskTurnstileRef.value)
       if (!attempt.isCurrent()) return
       if (!token) {
-        riskError.value = t('auth.error.turnstileRequired')
+        riskErrorKey.value = 'auth.error.turnstileRequired'
         return
       }
       riskTurnstileToken.value = token
@@ -1296,7 +1312,7 @@ async function handleRiskVerificationSubmit() {
     if (turnstileEnabled.value) resetRiskTurnstile()
     await applyAuthFlowResult(result)
   } catch (error) {
-    if (attempt.isCurrent()) riskError.value = t(getTurnstileErrorMessageKey(error))
+    if (attempt.isCurrent()) riskErrorKey.value = getTurnstileErrorMessageKey(error)
   } finally {
     attempt.dispose()
   }

@@ -62,14 +62,16 @@ export const SECURITY_PANEL_DEFINITIONS: readonly [
 
 const DEFAULT_SECURITY_PANEL: SecurityPanelId = 'credentials'
 
-export function resolveSecurityPanelFromHash(hash: string): SecurityPanelId {
+export function findSecurityPanelByHash(hash: string): SecurityPanelDefinition | undefined {
   const normalizedHash = hash.trim().toLowerCase()
-  const panel = SECURITY_PANEL_DEFINITIONS.find(
+  return SECURITY_PANEL_DEFINITIONS.find(
     (definition) =>
       definition.hash === normalizedHash || definition.aliases?.includes(normalizedHash)
   )
+}
 
-  return panel?.id ?? DEFAULT_SECURITY_PANEL
+export function resolveSecurityPanelFromHash(hash: string): SecurityPanelId {
+  return findSecurityPanelByHash(hash)?.id ?? DEFAULT_SECURITY_PANEL
 }
 
 export function getSecurityPanelHash(panelId: SecurityPanelId): string {

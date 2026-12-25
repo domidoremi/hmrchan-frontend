@@ -1,20 +1,55 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
-import { createAuthSessionOperation, type AuthSessionOperation } from './authSessionScope'
+import type { AnimationIntensity } from '@/stores/settings'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  subscribeAuthSessionScope,
+  type AuthSessionOperation,
+} from './authSessionScope'
 
 const isLoadingPreferences = ref(false)
 const isSavingPreferences = ref(false)
 const hasLoadedPreferences = ref(false)
 
+const preferenceKeys = [
+  'show_hero_section',
+  'enable_animations',
+  'posts_per_page',
+  'cookie_consent',
+  'analytics_enabled',
+  'functional_cookies_enabled',
+  'performance_cookies_enabled',
+  'data_collection',
+  'personalized_content',
+] as const
+
+function getLocalChanges<State extends object>(
+  baseline: State,
+  current: State,
+  keys: readonly (keyof State)[] = Object.keys(baseline) as (keyof State)[]
+): Partial<State> {
+  const changes: Partial<State> = {}
+  for (const key of keys) {
+    if (!Object.is(current[key], baseline[key])) changes[key] = current[key]
+  }
+  return changes
+}
+
 let loadedUserId: string | null = null
+let initialLoad:
+  { userId: string; baseline: UserPreferences; animationIntensity: AnimationIntensity } | undefined
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
 let installed = false
 let operationGeneration = 0
+let retryPreferencesOnReconnect = false
+let retrySaveOnReconnect = false
+let reconnectGeneration = 0
 
 function clearSyncTimer() {
   if (syncTimer === null) return
@@ -66,6 +101,7 @@ export function usePreferencesSyncService() {
     generation: number
     operation: AuthSessionOperation
   } {
+    retrySaveOnReconnect = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
     return {
@@ -91,10 +127,20 @@ export function usePreferencesSyncService() {
     operationGeneration += 1
     clearSyncTimer()
     loadedUserId = null
+    initialLoad = undefined
     lastSyncedSnapshot = ''
     hasLoadedPreferences.value = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
+    retryPreferencesOnReconnect = false
+    retrySaveOnReconnect = false
+  }
+
+  function markPreferencesLoaded(userId: string) {
+    initialLoad = undefined
+    loadedUserId = userId
+    hasLoadedPreferences.value = true
+    retryPreferencesOnReconnect = false
   }
 
   function schedulePreferencesPush() {
@@ -137,6 +183,16 @@ export function usePreferencesSyncService() {
     }
   }
 
+  function resumeInitialPreferencesLoad(
+    userId: string,
+    generation: number,
+    operation: AuthSessionOperation
+  ) {
+    if (!hasLoadedPreferences.value && isOperationCurrent(userId, generation, operation)) {
+      void loadPreferences({ force: true, silent: true })
+    }
+  }
+
   async function loadPreferences(options: { force?: boolean; silent?: boolean } = {}) {
     const { force = false, silent = false } = options
     const userId = currentUserId.value
@@ -149,29 +205,61 @@ export function usePreferencesSyncService() {
       return
     }
 
+    if (loadedUserId !== null && loadedUserId !== userId) resetSyncState()
+    clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
       resetSyncState()
       return
     }
+    retryPreferencesOnReconnect = false
     isLoadingPreferences.value = true
+    const reconnectAtStart = reconnectGeneration
+    const loadBaseline =
+      initialLoad?.userId === userId
+        ? initialLoad
+        : {
+            userId,
+            baseline: settingsStore.exportPreferences(),
+            animationIntensity: settingsStore.settings.animationIntensity,
+          }
+    if (!hasLoadedPreferences.value) initialLoad = loadBaseline
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      const localPreferences = settingsStore.exportPreferences()
+      const localOverrides = getLocalChanges(
+        loadBaseline.baseline,
+        localPreferences,
+        preferenceKeys
+      )
+      if (settingsStore.settings.animationIntensity !== loadBaseline.animationIntensity) {
+        localOverrides.enable_animations = settingsStore.settings.enableAnimations
+      }
+      if (
+        (localOverrides.analytics_enabled === true ||
+          localOverrides.performance_cookies_enabled === true) &&
+        localPreferences.cookie_consent === true
+      ) {
+        localOverrides.cookie_consent = true
+      }
       suspendRemoteSync = true
       settingsStore.applyPreferences(remotePreferences)
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
-      loadedUserId = userId
-      hasLoadedPreferences.value = true
+      const hasLocalEdits = Object.keys(localOverrides).length > 0
+      if (hasLocalEdits) settingsStore.applyPreferences(localOverrides)
+      markPreferencesLoaded(userId)
+      if (hasLocalEdits) schedulePreferencesPush()
     } catch (error) {
-      if (
-        isOperationCurrent(userId, generation, operation) &&
-        !(error instanceof ApiError && [401, 403].includes(error.status)) &&
-        !silent
-      ) {
-        toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
+      if (isOperationCurrent(userId, generation, operation)) {
+        retryPreferencesOnReconnect = !(
+          error instanceof ApiError && [401, 403].includes(error.status)
+        )
+        if (retryPreferencesOnReconnect && !silent) {
+          toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
+        }
       }
     } finally {
       if (generation === operationGeneration) {
@@ -179,6 +267,14 @@ export function usePreferencesSyncService() {
         isLoadingPreferences.value = false
       }
       operation.dispose()
+      if (
+        retryPreferencesOnReconnect &&
+        !hasLoadedPreferences.value &&
+        reconnectGeneration !== reconnectAtStart &&
+        isOperationCurrent(userId, generation, operation)
+      ) {
+        void loadPreferences({ force: true, silent: true })
+      }
     }
   }
 
@@ -197,6 +293,7 @@ export function usePreferencesSyncService() {
     const payload = settingsStore.exportPreferences()
     const snapshot = serializePreferences(payload)
     if (snapshot === lastSyncedSnapshot) {
+      retrySaveOnReconnect = false
       return
     }
 
@@ -207,6 +304,7 @@ export function usePreferencesSyncService() {
       return
     }
     isSavingPreferences.value = true
+    const reconnectAtStart = reconnectGeneration
 
     try {
       const remotePreferences = await preferencesService.update(payload, {
@@ -215,11 +313,18 @@ export function usePreferencesSyncService() {
       if (!isOperationCurrent(userId, generation, operation)) return
       acceptSavedPreferences(remotePreferences, snapshot)
     } catch (error) {
-      if (
-        isOperationCurrent(userId, generation, operation) &&
-        !(error instanceof ApiError && [401, 403].includes(error.status))
-      ) {
+      if (!isOperationCurrent(userId, generation, operation)) return
+      retrySaveOnReconnect =
+        error instanceof ApiError &&
+        (error.status === 0 ||
+          error.status === 408 ||
+          error.status === 429 ||
+          (error.status >= 500 && error.status < 600))
+      if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
+      }
+      if (retrySaveOnReconnect && reconnectGeneration !== reconnectAtStart) {
+        schedulePreferencesPush()
       }
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
@@ -227,15 +332,10 @@ export function usePreferencesSyncService() {
     }
   }
 
-  async function replacePreferences() {
+  async function replacePreferences(): Promise<boolean> {
     const userId = currentUserId.value
-    if (
-      !isAuthenticated.value ||
-      !userId ||
-      loadedUserId !== userId ||
-      !hasLoadedPreferences.value
-    ) {
-      return
+    if (!isAuthenticated.value || !userId) {
+      return false
     }
 
     const payload = settingsStore.exportPreferences()
@@ -244,69 +344,96 @@ export function usePreferencesSyncService() {
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
-      return
+      return false
     }
     isSavingPreferences.value = true
+    let shouldResumeInitialLoad = false
 
     try {
       const remotePreferences = await preferencesService.replace(payload, {
         signal: operation.signal,
       })
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       acceptSavedPreferences(remotePreferences, snapshot)
+      markPreferencesLoaded(userId)
+      return true
     } catch (error) {
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
+        shouldResumeInitialLoad = true
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
       throw error
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
+      if (shouldResumeInitialLoad) resumeInitialPreferencesLoad(userId, generation, operation)
     }
   }
 
-  async function resetPreferences() {
+  async function resetPreferences(): Promise<boolean> {
     const userId = currentUserId.value
     if (!isAuthenticated.value || !userId) {
       settingsStore.resetSettings()
-      return
+      return true
     }
 
-    const snapshot = localSnapshot.value
+    let snapshot = localSnapshot.value
+    const resetBaseline = { ...settingsStore.settings }
     clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
       operation.dispose()
-      return
+      return false
     }
     isSavingPreferences.value = true
+    let shouldResumeInitialLoad = false
 
     try {
       await preferencesService.reset({ signal: operation.signal })
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
+      const localSettings = settingsStore.settings
+      const localOverrides = getLocalChanges(resetBaseline, localSettings)
+      if (
+        localOverrides.analyticsEnabled === true ||
+        localOverrides.performanceCookiesEnabled === true
+      ) {
+        localOverrides.cookieConsent = localSettings.cookieConsent
+      }
+      if (localOverrides.animationIntensity !== undefined) {
+        localOverrides.enableAnimations = localSettings.enableAnimations
+      }
       suspendRemoteSync = true
       settingsStore.resetSettings()
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
-      loadedUserId = userId
-      hasLoadedPreferences.value = true
+      snapshot = lastSyncedSnapshot
+      settingsStore.applySettings(localOverrides)
+      markPreferencesLoaded(userId)
+      return true
     } catch (error) {
-      if (!isOperationCurrent(userId, generation, operation)) return
+      if (!isOperationCurrent(userId, generation, operation)) return false
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
+        shouldResumeInitialLoad = true
         toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
       }
       throw error
     } finally {
       finishSavingPreferences(userId, generation, operation, snapshot)
       operation.dispose()
+      if (shouldResumeInitialLoad) resumeInitialPreferencesLoad(userId, generation, operation)
     }
   }
 
   if (!installed) {
     installed = true
+    const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+    const unsubscribeSession = subscribeAuthSessionScope((session) => {
+      sessionEpoch.value = session.epoch
+    })
+    onScopeDispose(unsubscribeSession)
 
     watch(
-      [isAuthenticated, currentUserId],
+      [isAuthenticated, currentUserId, sessionEpoch],
       ([authenticated, userId]) => {
         if (!authenticated || !userId) {
           resetSyncState()
@@ -328,6 +455,38 @@ export function usePreferencesSyncService() {
 
       schedulePreferencesPush()
     })
+
+    if (typeof window !== 'undefined') {
+      const retryPreferencesAfterReconnect = () => {
+        reconnectGeneration++
+        if (
+          !isAuthenticated.value ||
+          !currentUserId.value ||
+          isLoadingPreferences.value ||
+          isSavingPreferences.value
+        ) {
+          return
+        }
+
+        if (retryPreferencesOnReconnect && !hasLoadedPreferences.value) {
+          void loadPreferences({ force: true, silent: true })
+        } else if (retrySaveOnReconnect) {
+          void pushPreferences()
+        }
+      }
+
+      window.addEventListener('online', retryPreferencesAfterReconnect)
+      onScopeDispose(() => {
+        window.removeEventListener('online', retryPreferencesAfterReconnect)
+        resetSyncState()
+        installed = false
+      })
+    } else {
+      onScopeDispose(() => {
+        resetSyncState()
+        installed = false
+      })
+    }
   }
 
   return {

@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
@@ -30,34 +31,42 @@ export interface CachedAuthorList {
   etag?: string | undefined
 }
 
+function matchesAuthorData(data: unknown, id: string): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  // Partial metadata may omit the ID. An explicit ID must agree with the cache key.
+  return !('id' in data) || matchesPublicId(data.id, id)
+}
+
 export const authorCache = {
   async getAuthor(id: string): Promise<CachedAuthor | undefined> {
     const startTime = performance.now()
     const memKey = `author:${id}`
     const memCached = memoryCache.get<CachedAuthor>(memKey)
-    if (memCached) {
-      cacheStats.recordHit('AUTHOR_DETAIL')
-      cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-      return memCached
-    }
-
-    const idbCached = await idbGet<CachedAuthor>(STORES.META, `author:${id}`)
-    if (idbCached) {
-      if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_DETAIL) {
-        memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY_EXTENDED)
-        cacheStats.recordHit('AUTHOR_DETAIL')
-        cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-        return idbCached
+    const stored = memCached ?? (await idbGet<CachedAuthor>(STORES.META, memKey))
+    const currentMemCached = memoryCache.get<CachedAuthor>(memKey)
+    let cached = currentMemCached ?? stored
+    if (cached) {
+      if (
+        Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_DETAIL &&
+        matchesPublicId(cached.id, id) &&
+        matchesAuthorData(cached.data, id)
+      ) {
+        if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY_EXTENDED)
+      } else {
+        memoryCache.delete(memKey)
+        await idbDelete(STORES.META, memKey)
+        cached = undefined
       }
-      await idbDelete(STORES.META, `author:${id}`)
     }
 
-    cacheStats.recordMiss('AUTHOR_DETAIL')
+    if (cached) cacheStats.recordHit('AUTHOR_DETAIL')
+    else cacheStats.recordMiss('AUTHOR_DETAIL')
     cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-    return undefined
+    return cached
   },
 
   async setAuthor(id: string, data: unknown, etag?: string): Promise<void> {
+    if (!matchesAuthorData(data, id)) return
     const cached: CachedAuthor = {
       id,
       data,
@@ -82,20 +91,17 @@ export const authorCache = {
     const cacheKey = generateCacheKey('author_list', params)
 
     const memCached = memoryCache.get<CachedAuthorList>(cacheKey)
-    if (memCached) {
-      cacheStats.recordHit('AUTHOR_LIST')
-      cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-      return memCached
-    }
-
-    const idbCached = await idbGet<CachedAuthorList>(STORES.META, cacheKey)
-    if (idbCached) {
-      if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_LIST) {
-        memoryCache.set(cacheKey, idbCached, CACHE_TTL.MEMORY_EXTENDED)
+    const stored = memCached ?? (await idbGet<CachedAuthorList>(STORES.META, cacheKey))
+    const currentMemCached = memoryCache.get<CachedAuthorList>(cacheKey)
+    const cached = currentMemCached ?? stored
+    if (cached) {
+      if (Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_LIST) {
+        if (!currentMemCached) memoryCache.set(cacheKey, cached, CACHE_TTL.MEMORY_EXTENDED)
         cacheStats.recordHit('AUTHOR_LIST')
         cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-        return idbCached
+        return cached
       }
+      memoryCache.delete(cacheKey)
       await idbDelete(STORES.META, cacheKey)
     }
 
@@ -132,7 +138,11 @@ export const authorCache = {
   },
 
   async cleanup(): Promise<number> {
-    return idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_DETAIL)
+    const [authors, lists] = await Promise.all([
+      idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_DETAIL, 'author:'),
+      idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_LIST, 'author_list:'),
+    ])
+    return authors + lists
   },
 
   clearAll(): void {

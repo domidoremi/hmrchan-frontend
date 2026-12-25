@@ -242,16 +242,49 @@ describe('modernAPIs', () => {
     await expect(cancellable.promise).resolves.toBe('ok')
   })
 
-  it('falls back to document.execCommand when clipboard writes are unavailable', async () => {
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: undefined,
-    })
-    const execCommand = vi.fn<Document['execCommand']>(() => true)
-    document.execCommand = execCommand
-    const { copyToClipboard } = await loadModernApis()
+  it.each([true, false, 'throw'] as const)(
+    'cleans up and restores focus after fallback copy with execCommand outcome %s',
+    async (outcome) => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      const button = document.createElement('button')
+      document.body.append(button)
+      button.focus()
+      document.execCommand = vi.fn<Document['execCommand']>(() => {
+        if (outcome === 'throw') throw new Error('copy failed')
+        return outcome
+      })
+      const { copyToClipboard } = await loadModernApis()
 
-    await expect(copyToClipboard('fallback-copy')).resolves.toBe(true)
-    expect(execCommand).toHaveBeenCalledWith('copy')
-  })
+      await expect(copyToClipboard('fallback-copy')).resolves.toBe(outcome === true)
+      expect(document.execCommand).toHaveBeenCalledExactlyOnceWith('copy')
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(document.activeElement).toBe(button)
+    }
+  )
+
+  it.each(['focus moved', 'button removed'] as const)(
+    'leaves the original button alone after a rejected clipboard write and %s',
+    async (change) => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: vi.fn().mockRejectedValue(new Error('clipboard unavailable')) },
+      })
+      const button = document.createElement('button')
+      const input = document.createElement('input')
+      document.body.append(button, input)
+      button.focus()
+      const focus = vi.spyOn(button, 'focus')
+      document.execCommand = () => {
+        if (change === 'focus moved') input.focus()
+        else button.remove()
+        return true
+      }
+      const { copyToClipboard } = await loadModernApis()
+
+      await expect(copyToClipboard('fallback-copy')).resolves.toBe(true)
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(focus).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(change === 'focus moved' ? input : document.body)
+    }
+  )
 })

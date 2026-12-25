@@ -19,8 +19,13 @@
       :platform="platform"
       :sort="sort"
       :month="month"
-      v-bind="designEdition === 'archive' ? { query, layout, hasMore, retry: retryBrowse } : {}"
-      v-on="designEdition === 'archive' ? { change, reset: resetFilters } : {}"
+      v-bind="
+        designEdition === 'archive'
+          ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
+          : {}
+      "
+      v-on="designEdition === 'archive' ? { change } : {}"
+      @reset="resetFilters"
       @save="save"
       @open="dialogs.openPost($event)"
       @platform="change('platform', $event)"
@@ -30,6 +35,7 @@
     />
     <JournalBrowse
       v-else-if="page === 'explore' || page === 'favorites'"
+      :key="page === 'favorites' ? (auth.user?.id ?? 'guest') : 'explore'"
       :posts="visiblePosts"
       :all-posts="posts"
       :saved-posts="savedPosts"
@@ -55,18 +61,19 @@
       v-else-if="page === 'schedule'"
       :events="events"
       :month="month"
-      :selected-day="param('day', 'all')"
-      :view="param('calendar', 'week')"
+      :selected-day="selectedDay"
+      :view="param('calendar')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
       :loading="loading"
+      :failed="Boolean(error)"
       @change="change"
       ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
     ></JournalSchedule>
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
-      :category="param('category', '全部')"
+      :category="selectedCategory"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
@@ -83,6 +90,7 @@
 import {
   computed,
   inject,
+  provide,
   getCurrentInstance,
   createVNode,
   render,
@@ -101,21 +109,21 @@ import { getAppearancePresetSpec } from '@/config/appearance'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { designEdition } from '@/config/designEdition'
 import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { useJournalData } from './useJournalData'
-import { useJournal } from './context'
+import { journalSaveTargetKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
+import { readJournalReminders } from './journalReminders'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
-import { discussionModel } from './models'
-import type { JournalPost } from './models'
+import { discussionCategories, type JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -147,6 +155,7 @@ const runtime = useJournal(),
   root = ref<HTMLElement>()
 const discussionDialog = useJournalDiscussion(runtime)
 const appContext = getCurrentInstance()!.appContext
+let disposed = false
 let composerHost: HTMLElement | null = null
 function unmountComposer() {
   if (composerHost) render(null, composerHost)
@@ -167,6 +176,7 @@ const {
   posts,
   events,
   discussions,
+  addDiscussion,
   resourceStates,
   loading,
   error,
@@ -196,7 +206,7 @@ async function loadBrowseMore() {
   browseContinuationStarted.value = true
   await load(true)
   return (
-    browseState.value === 'ready' &&
+    resourceStates.value.posts === 'ready' &&
     route.path === path &&
     route.query === query &&
     (page.value !== 'favorites' || auth.user?.id === account)
@@ -214,15 +224,31 @@ async function loadCommunityMore() {
     return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
-const param = (key: string, fallback = '') =>
-  typeof route.query[key] === 'string' ? (route.query[key] as string) : fallback
-const query = computed(() => param('q')),
-  platform = computed(() => param('platform', 'all')),
-  sort = computed(() => param('sort', 'latest'))
+const queryDefaults: Readonly<Record<string, string>> = {
+  platform: 'all',
+  sort: 'latest',
+  type: '全部',
+  category: '全部',
+  day: 'all',
+  calendar: 'week',
+}
+function param(key: string) {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
+}
+const selectedDay = computed(() => {
+  const value = param('day')
+  if (!/^\d{1,2}$/.test(value)) return 'all'
+  const day = new Date(`${month.value}-${value.padStart(2, '0')}`).getUTCDate()
+  return day === Number(value) ? String(day) : 'all'
+})
+const query = computed(() => param('q').trim()),
+  platform = computed(() => param('platform')),
+  sort = computed(() => param('sort'))
 const defaultLayout = computed(
   () => getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
 )
-const contentType = computed(() => param('type', '全部')),
+const contentType = computed(() => param('type')),
   layout = computed(() =>
     ['grid', 'list', 'wall'].includes(param('view')) ? param('view') : defaultLayout.value
   )
@@ -241,48 +267,51 @@ const visiblePosts = computed(() => {
     ? values.toSorted((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
     : values
 })
+const selectedCategory = computed(() => {
+  const category = param('category')
+  return discussionCategories.get(category) ?? category
+})
 const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
-      (param('category', '全部') === '全部' || item.category === param('category')) &&
+      (selectedCategory.value === '全部' || item.category === selectedCategory.value) &&
       (!query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
 )
 const confirmedSaves = ref(new Map<string, boolean>())
-const savedPosts = computed(
-  () =>
-    new Set(
-      [
-        ...favorites.items.map((item) => item.post_id),
-        ...[...confirmedSaves.value].filter(([, saved]) => saved).map(([id]) => id),
-      ].filter((id) => confirmedSaves.value.get(id) !== false)
-    )
+const favoriteKeys = computed(
+  () => new Set(favorites.items.map(({ post_id }) => publicIdKey(post_id)))
 )
+const savedPosts = computed(() => {
+  // Both editions look up the original ID rendered on each card or preview.
+  const saved = new Set<string>()
+  for (const { id } of posts.value) {
+    const key = publicIdKey(id)
+    if (confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)) saved.add(id)
+  }
+  return saved
+})
 const pendingSaves = new Set<string>()
+type FavoriteChange = { id: string; saved: boolean }
+// A queued Undo belongs to one change, even if a later toggle restores the same state.
+const latestChanges = new Map<string, FavoriteChange>()
+const saveSession = ref(0)
+const saveTargets = new Map<Element, string>()
 let saveObserver: IntersectionObserver | undefined
-const checkingSaves = new Set<string>()
 const operations = useJournalOperationScope(
   () => auth.user?.id,
   () => {
     pendingSaves.clear()
-    checkingSaves.clear()
+    latestChanges.clear()
     confirmedSaves.value.clear()
-    saveObserver?.disconnect()
-    saveObserver = undefined
+    saveSession.value++
   }
 )
 const reminders = ref(new Set<string>())
 const reminderKey = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
 function readReminders() {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(reminderKey.value) || '[]')
-    reminders.value = new Set(
-      Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
-    )
-  } catch {
-    reminders.value = new Set()
-  }
+  reminders.value = readJournalReminders(reminderKey.value) ?? new Set()
 }
 watch(
   reminderKey,
@@ -293,69 +322,94 @@ watch(
   },
   { immediate: true }
 )
-function change(key: string, value: string) {
-  const next: LocationQueryRaw = { ...route.query }
-  if (!value || ['all', 'latest', '全部', 'week'].includes(value)) delete next[key]
+let pendingFilterQuery: LocationQueryRaw | undefined
+watch(
+  () => route.fullPath,
+  () => {
+    pendingFilterQuery = undefined
+  },
+  { flush: 'sync' }
+)
+async function replaceFilters(query: LocationQueryRaw) {
+  pendingFilterQuery = query
+  try {
+    await router.replace({ path: route.path, query })
+  } finally {
+    if (pendingFilterQuery === query) pendingFilterQuery = undefined
+  }
+}
+function change(key: string, input: string) {
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
+  const value = key === 'q' ? input.trim() : input
+  if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...route.query }
+  const next: LocationQueryRaw = { ...(pendingFilterQuery ?? route.query) }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void router.replace({ path: route.path, query: next })
+  void replaceFilters(next)
 }
 async function requireAccount() {
+  const user = auth.user?.id
+  const currentSession = operations.capture()
+  const isCurrent = () => !disposed && (!user || currentSession())
   try {
     await ensureAuthStoreLoaded({ initialize: true })
   } catch {
-    runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-    return false
+    if (isCurrent())
+      runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
+    return null
   }
-  if (auth.isAuthenticated) return true
+  if (!isCurrent()) return null
+  if (auth.isAuthenticated) return user ? currentSession : operations.capture()
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
-  return false
+  return null
 }
-async function save(post: JournalPost, event: MouseEvent) {
-  if (!isUuidV7String(post.id)) {
+function announceFavorite(id: string, saved: boolean) {
+  const detail = { id, saved }
+  document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail }))
+  return detail
+}
+async function save({ id }: JournalPost, event: MouseEvent) {
+  if (!isUuidV7String(id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
-  if (!(await requireAccount()) || pendingSaves.has(post.id)) return
-  const currentSession = operations.capture()
+  const currentSession = await requireAccount()
+  const key = id.toLowerCase()
+  if (!currentSession?.() || pendingSaves.has(key)) return
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
       : event.target instanceof Element
         ? event.target.closest('button')
         : null
-  pendingSaves.add(post.id)
+  pendingSaves.add(key)
   try {
-    const wasSaved = await favorites.checkFavorited(post.id)
+    const wasSaved = await favorites.checkFavorited(id)
     if (!currentSession()) return
-    const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
+    const originalPosition = favorites.items.findIndex((item) => matchesPublicId(item.post_id, id))
     const original = favorites.items[originalPosition]
     const result = wasSaved
-      ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-      : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
+      ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+      : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
     if (!currentSession()) return
     if (!result.success) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
     }
-    confirmedSaves.value.set(post.id, !wasSaved)
-    document.dispatchEvent(
-      new CustomEvent('journalfavoritechange', { detail: { id: post.id, saved: !wasSaved } })
-    )
-    if (button) runtime.value?.Experience.savedFeedback(button, post.id, !wasSaved)
+    const change = announceFavorite(id, !wasSaved)
+    if (button) runtime.value?.Experience.savedFeedback(button, id, !wasSaved)
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
       {
         label: t('spatial.undo'),
         run: async () => {
-          if (!currentSession()) return
-          if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-          pendingSaves.add(post.id)
+          if (!currentSession() || latestChanges.get(key) !== change) return
+          if (pendingSaves.has(key)) throw new Error('journal-action-busy')
+          pendingSaves.add(key)
           try {
             const restored = wasSaved
               ? original
@@ -364,25 +418,20 @@ async function save(post: JournalPost, event: MouseEvent) {
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
-                : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-              : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-            if (!currentSession()) return
+                : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
+              : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+            if (!currentSession() || latestChanges.get(key) !== change) return
             if (!restored.success) throw new Error('journal-action-failed')
-            confirmedSaves.value.set(post.id, wasSaved)
-            document.dispatchEvent(
-              new CustomEvent('journalfavoritechange', {
-                detail: { id: post.id, saved: wasSaved },
-              })
-            )
+            announceFavorite(id, wasSaved)
           } finally {
-            if (currentSession()) pendingSaves.delete(post.id)
+            if (currentSession()) pendingSaves.delete(key)
           }
         },
       },
       { type: 'success' }
     )
   } finally {
-    if (currentSession()) pendingSaves.delete(post.id)
+    if (currentSession()) pendingSaves.delete(key)
   }
 }
 function handleClick(event: MouseEvent) {
@@ -409,7 +458,11 @@ function documentClick(event: MouseEvent) {
   handleClick(event)
 }
 async function compose() {
-  if ((!fixture.value && !(await requireAccount())) || !runtime.value) return
+  if (!fixture.value) {
+    const currentSession = await requireAccount()
+    if (!currentSession?.()) return
+  }
+  if (!runtime.value) return
   renderComposer()
 }
 function renderComposer() {
@@ -426,52 +479,73 @@ function renderComposer() {
   render(vnode, composerHost)
 }
 function created(item: Discussion) {
-  discussionDialog.open(discussionModel(item))
+  discussionDialog.open(addDiscussion(item))
 }
 function favoriteChanged(event: Event) {
-  const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
-  confirmedSaves.value.set(value.id, value.saved)
+  const value = (event as CustomEvent<FavoriteChange>).detail
+  if (!isUuidV7String(value?.id) || typeof value.saved !== 'boolean') return
+  const key = value.id.toLowerCase()
+  latestChanges.set(key, value)
+  confirmedSaves.value.set(key, value.saved)
 }
 function storage(event: StorageEvent) {
-  if (event.key === reminderKey.value) readReminders()
+  if (event.storageArea === localStorage && (event.key === null || event.key === reminderKey.value))
+    readReminders()
 }
+// Async views and the archive preview can change cards without changing visiblePosts.
+provide(journalSaveTargetKey, {
+  mounted(card, { value }) {
+    saveTargets.set(card, value)
+    saveObserver?.observe(card)
+  },
+  updated(card, { value, oldValue }) {
+    if (value === oldValue) return
+    saveTargets.set(card, value)
+    saveObserver?.unobserve(card)
+    saveObserver?.observe(card)
+  },
+  beforeUnmount(card) {
+    saveTargets.delete(card)
+    saveObserver?.unobserve(card)
+  },
+})
 watch(
-  [visiblePosts, () => auth.user?.id],
-  async (_value, _previous, onCleanup) => {
-    const currentSession = operations.capture()
-    let currentWatch = true
-    onCleanup(() => {
-      currentWatch = false
-    })
-    saveObserver?.disconnect()
-    saveObserver = undefined
+  [saveSession, () => auth.isAuthenticated, fixture],
+  (_value, _previous, onCleanup) => {
     if (!auth.isAuthenticated || fixture.value) return
-    await nextTick()
-    if (!currentSession() || !currentWatch) return
+    const currentSession = operations.capture()
+    const checkingSaves = new Set<string>()
     const observer = createVisibilityObserver(
       (entries) => {
         if (!currentSession() || saveObserver !== observer) return
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
-          const id = (entry.target as HTMLElement).dataset['post']
+          const id = saveTargets.get(entry.target)
           observer.unobserve(entry.target)
-          if (!id || !isUuidV7String(id) || confirmedSaves.value.has(id) || checkingSaves.has(id))
-            continue
-          checkingSaves.add(id)
+          if (!isUuidV7String(id)) continue
+          const key = id.toLowerCase()
+          if (confirmedSaves.value.has(key) || checkingSaves.has(key)) continue
+          checkingSaves.add(key)
           void favorites
             .checkFavorited(id)
             .then((saved) => {
-              if (currentSession()) confirmedSaves.value.set(id, saved)
+              if (!currentSession() || saveObserver !== observer || confirmedSaves.value.has(key))
+                return
+              confirmedSaves.value.set(key, saved)
             })
             .finally(() => {
-              if (currentSession()) checkingSaves.delete(id)
+              checkingSaves.delete(key)
             })
         }
       },
       { rootMargin: '100px' }
     )
     saveObserver = observer
-    root.value?.querySelectorAll('.post-card').forEach((card) => observer.observe(card))
+    for (const card of saveTargets.keys()) observer.observe(card)
+    onCleanup(() => {
+      observer.disconnect()
+      saveObserver = undefined
+    })
   },
   { immediate: true }
 )
@@ -490,15 +564,17 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
+  document.addEventListener('dialogclosed', unmountComposer)
   window.addEventListener('storage', storage)
   document.addEventListener('journalreminderschange', readReminders)
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
-  saveObserver?.disconnect()
+  disposed = true
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
+  document.removeEventListener('dialogclosed', unmountComposer)
   window.removeEventListener('storage', storage)
   document.removeEventListener('journalreminderschange', readReminders)
   document.removeEventListener('journalfavoritechange', favoriteChanged)

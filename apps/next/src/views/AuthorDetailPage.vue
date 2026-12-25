@@ -66,14 +66,20 @@
               @click="goToPost"
             />
 
-            <StateIndicator v-if="posts.length === 0" variant="empty" />
+            <StateIndicator
+              v-if="posts.length === 0 && !hasMorePosts && !postsError && !needsPostsRefresh"
+              variant="empty"
+            />
           </template>
         </div>
-        <div v-if="hasMorePosts || postsError" class="author-load-more">
+        <div v-if="hasMorePosts || postsError || needsPostsRefresh" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError }}</p>
-          <Button :loading="isLoadingMore" :disabled="isLoadingMore" @click="loadMorePosts">{{
-            $t('common.loadMore')
-          }}</Button>
+          <Button
+            :loading="isLoadingMore || isLoading"
+            :disabled="isLoadingMore || isLoading"
+            @click="needsPostsRefresh ? fetchAuthor() : loadMorePosts()"
+            >{{ $t(needsPostsRefresh || postsError ? 'common.retry' : 'common.loadMore') }}</Button
+          >
         </div>
       </template>
     </div>
@@ -83,11 +89,16 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onBeforeUnmount } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { matchesPublicId } from '@/types/publicId'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
+import { readFeedCursor } from '@/utils/feedCursor'
+import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -111,20 +122,33 @@ const authorId = computed(() =>
   route.name === 'author-detail' ? (route.params['id'] as string) : ''
 )
 
+type AuthorRequestError = ApiError | 'common.error' | null
+
 const author = ref<AuthorResponse | null>(null)
 const posts = ref<PostListItem[]>([])
 const postsCursor = ref<string | null>(null)
-const hasMorePosts = ref(false)
+const hasMorePosts = computed(() => postsCursor.value !== null)
+const needsPostsRefresh = ref(false)
 const isLoadingMore = ref(false)
-const postsError = ref('')
+const postsRequestError = shallowRef<AuthorRequestError>(null)
+const postsError = computed(() => resolveRequestError(postsRequestError.value) ?? '')
 let paginationController: AbortController | null = null
+const seenPostCursors = new Set<string>()
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<AuthorRequestError>(null)
+const error = computed(() => resolveRequestError(requestError.value))
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
-let latestRequestId = 0
+let liveAuthorId = ''
 let authorController: AbortController | null = null
 const AUTHOR_DETAIL_SNAPSHOT_SCOPE = 'author/detail'
+
+function resolveRequestError(failure: AuthorRequestError): string | null {
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+}
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
@@ -132,12 +156,13 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-function abortAuthorRequest() {
+function abortAuthorRequests() {
   paginationController?.abort()
   paginationController = null
   isLoadingMore.value = false
   authorController?.abort()
   authorController = null
+  isLoading.value = false
 }
 
 function getPostMemo(post: PostListItem) {
@@ -154,7 +179,9 @@ function getPostMemo(post: PostListItem) {
   ] as const
 }
 
-function syncAuthorMeta(currentAuthor: AuthorResponse | null | undefined) {
+function syncAuthorMeta(targetAuthorId: string, currentAuthor: AuthorResponse | null) {
+  if (targetAuthorId !== authorId.value) return
+
   const title =
     currentAuthor?.display_name?.trim() ||
     currentAuthor?.name?.trim() ||
@@ -172,26 +199,28 @@ function syncAuthorMeta(currentAuthor: AuthorResponse | null | undefined) {
 }
 
 async function loadMorePosts() {
-  if (isLoadingMore.value || !hasMorePosts.value || !postsCursor.value) return
   const targetId = authorId.value
+  const requestCursor = postsCursor.value
+  if (!targetId || isLoading.value || isLoadingMore.value || !requestCursor) return
+
   const controller = new AbortController()
   paginationController = controller
   isLoadingMore.value = true
-  postsError.value = ''
+  postsRequestError.value = null
   try {
     const response = await authorService.listAuthorPosts(
       targetId,
-      { cursor: postsCursor.value, limit: 24 },
+      { cursor: requestCursor, limit: 24 },
       { signal: controller.signal, skipErrorToast: true }
     )
-    if (controller.signal.aborted || targetId !== authorId.value) return
-    const seen = new Set(posts.value.map((post) => post.id))
-    posts.value = [...posts.value, ...response.items.filter((post) => !seen.has(post.id))]
-    postsCursor.value = response.next_cursor ?? null
-    hasMorePosts.value = Boolean(response.has_more && postsCursor.value)
+    if (controller.signal.aborted) return
+    const nextCursor = readFeedCursor(response, seenPostCursors)
+    posts.value = mergeById(posts.value, response.items)
+    postsCursor.value = nextCursor
+    if (nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
-    if (!controller.signal.aborted && targetId === authorId.value)
-      postsError.value = err instanceof ApiError ? err.message : t('common.error')
+    if (!controller.signal.aborted)
+      postsRequestError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (paginationController === controller) {
       isLoadingMore.value = false
@@ -200,80 +229,105 @@ async function loadMorePosts() {
   }
 }
 
-async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal) {
-  const requestId = ++latestRequestId
+function applyFirstPageCursor(cursor: unknown, hasMore: unknown) {
+  const next = hasMore === true && typeof cursor === 'string' && cursor.trim() ? cursor : null
+  postsCursor.value = next
+  needsPostsRefresh.value = hasMore !== false && !next
+  if (next) seenPostCursors.add(next)
+  return next
+}
+
+async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal) {
+  try {
+    const cached = await authorCache.getAuthor(targetAuthorId)
+    if (!signal.aborted && !liveAuthorId && cached) {
+      syncAuthorMeta(targetAuthorId, cached.data as AuthorResponse)
+    }
+  } catch (readError) {
+    reportClientError('author.cache_read_failed', readError)
+  }
+}
+
+async function fetchAuthor() {
+  const targetAuthorId = authorId.value
   if (!targetAuthorId) return
-  const controller = signal ? null : new AbortController()
-  const requestSignal = signal ?? controller?.signal
+  abortAuthorRequests()
+  const controller = new AbortController()
+  const { signal } = controller
+  authorController = controller
 
-  if (signal) {
-    abortAuthorRequest()
-  } else if (controller) {
-    abortAuthorRequest()
-    authorController = controller
-  }
-
+  liveAuthorId = ''
   isLoading.value = true
-  error.value = null
-  postsError.value = ''
-  hasMorePosts.value = false
+  requestError.value = null
+  dataSource.value = 'live'
+  postsRequestError.value = null
+  needsPostsRefresh.value = false
   postsCursor.value = null
+  seenPostCursors.clear()
 
-  const cached = await authorCache.getAuthor(targetAuthorId)
-  if (requestSignal?.aborted || requestId !== latestRequestId) return
-
-  if (cached) {
-    author.value = cached.data as AuthorResponse
-    syncAuthorMeta(author.value)
-  }
-
+  void loadCachedAuthorMeta(targetAuthorId, signal)
   try {
     const [authorRes, postsRes] = await Promise.all([
-      authorService.getAuthor(
-        targetAuthorId,
-        requestSignal ? { signal: requestSignal, skipErrorToast: true } : { skipErrorToast: true }
-      ),
+      authorService.getAuthor(targetAuthorId, { signal, skipErrorToast: true }),
       authorService.listAuthorPosts(
         targetAuthorId,
         { cursor: null, limit: 24 },
-        requestSignal ? { signal: requestSignal, skipErrorToast: true } : { skipErrorToast: true }
+        { signal, skipErrorToast: true }
       ),
     ])
 
-    if (requestSignal?.aborted || requestId !== latestRequestId) return
+    if (signal.aborted) return
 
     author.value = authorRes
-    posts.value = postsRes.items
-    postsCursor.value = postsRes.next_cursor ?? null
-    hasMorePosts.value = Boolean(postsRes.has_more && postsCursor.value)
-    dataSource.value = 'live'
-    syncAuthorMeta(authorRes)
+    const firstPagePosts = mergeById([], postsRes.items)
+    posts.value = firstPagePosts
+    const firstPageCursor = applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
+    liveAuthorId = targetAuthorId
+    syncAuthorMeta(targetAuthorId, authorRes)
+    isLoading.value = false
 
-    await authorCache.setAuthor(targetAuthorId, authorRes)
-    await setPublicSnapshot(
-      AUTHOR_DETAIL_SNAPSHOT_SCOPE,
-      targetAuthorId ? { id: targetAuthorId } : {},
-      {
-        author: authorRes,
-        posts: postsRes.items,
-      }
-    )
+    try {
+      await authorCache.setAuthor(targetAuthorId, authorRes)
+      if (signal.aborted) return
+      await setPublicSnapshot(
+        AUTHOR_DETAIL_SNAPSHOT_SCOPE,
+        { id: targetAuthorId },
+        {
+          author: authorRes,
+          posts: firstPagePosts,
+          next_cursor: firstPageCursor,
+          has_more: Boolean(postsRes.has_more),
+        }
+      )
+    } catch (writeError) {
+      reportClientError('author.cache_write_failed', writeError)
+    }
   } catch (err) {
-    if (requestSignal?.aborted || isAbortError(err) || requestId !== latestRequestId) return
+    if (signal.aborted || isAbortError(err)) return
+    liveAuthorId = ''
 
     if (isServiceUnavailableError(err)) {
+      controller.abort()
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
+        next_cursor?: string | null
+        has_more?: boolean
       }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
-      if (requestSignal?.aborted || requestId !== latestRequestId) return
+      if (authorController !== controller) return
 
-      if (cachedSnapshot) {
+      if (
+        cachedSnapshot &&
+        matchesPublicId(cachedSnapshot.author?.id, targetAuthorId) &&
+        Array.isArray(cachedSnapshot.posts) &&
+        cachedSnapshot.posts.every((post) => typeof post?.id === 'string' && post.id.trim())
+      ) {
         author.value = cachedSnapshot.author
-        posts.value = cachedSnapshot.posts
+        posts.value = mergeById([], cachedSnapshot.posts)
+        applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)
         dataSource.value = 'cached'
-        error.value = null
-        syncAuthorMeta(cachedSnapshot.author)
+        requestError.value = null
+        syncAuthorMeta(targetAuthorId, cachedSnapshot.author)
         return
       }
 
@@ -284,24 +338,19 @@ async function fetchAuthor(targetAuthorId = authorId.value, signal?: AbortSignal
           limit: 24,
         })
         author.value = fallbackAuthor
-        posts.value = fallbackPosts.items
+        posts.value = mergeById([], fallbackPosts.items)
         dataSource.value = 'fallback'
-        error.value = null
-        syncAuthorMeta(fallbackAuthor)
+        requestError.value = null
+        syncAuthorMeta(targetAuthorId, fallbackAuthor)
         return
       }
     }
 
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    requestError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
-    if (!requestSignal?.aborted && requestId === latestRequestId) {
-      isLoading.value = false
-    }
+    controller.abort()
     if (authorController === controller) {
+      isLoading.value = false
       authorController = null
     }
   }
@@ -316,17 +365,30 @@ function goToPost(postId: string, thumbnailSrc: string | null) {
 watch(
   authorId,
   (nextAuthorId) => {
-    const controller = new AbortController()
-    void fetchAuthor(nextAuthorId, controller.signal)
-    onWatcherCleanup(() => controller.abort())
+    if (!nextAuthorId) {
+      if (authorController && !liveAuthorId) abortAuthorRequests()
+      return
+    }
+    if (nextAuthorId === liveAuthorId) {
+      syncAuthorMeta(nextAuthorId, author.value)
+      return
+    }
+    void fetchAuthor()
   },
   { immediate: true }
 )
 
+const stopSessionObservation = subscribeAuthSessionScope(() => {
+  liveAuthorId = ''
+  author.value = null
+  posts.value = []
+  if (authorId.value) void fetchAuthor()
+  else abortAuthorRequests()
+})
+
 onBeforeUnmount(() => {
-  latestRequestId += 1
-  abortAuthorRequest()
-  isLoading.value = false
+  stopSessionObservation()
+  abortAuthorRequests()
 })
 </script>
 

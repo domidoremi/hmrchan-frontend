@@ -32,6 +32,11 @@
       "refactorQueued": true,
       "reason": "Post detail title/description, published meta, media state, image sources, placeholders, media transition rules, adjacent preload indexes, not-found route params, comments viewport preload checks, adjacent post navigation gesture rules, fallback recovery decisions, and text modal lifecycle bindings were extracted; API orchestration remains queued."
     },
+    "src/views/ProfileSettingsPage.vue": {
+      "maxLines": 1100,
+      "refactorQueued": false,
+      "reason": "Session generation checks, resets, scope observation, and lifecycle cleanup are extracted into useProfileSettingsSession. Keep the existing ceiling while the page owns account data and avatar workflows."
+    },
     "src/views/RegisterPage.vue": {
       "maxLines": 1427,
       "refactorQueued": false,

@@ -8,16 +8,24 @@
       <label class="field compose-title"
         ><span>标题</span
         ><input
+          :key="titleInput.key.value"
           ref="journalTitle"
-          v-model="title"
+          :value="titleInput.read()"
+          v-on="titleInput.events.value"
           class="composer-title-input"
           name="title"
           placeholder="聊点什么？"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
+          :aria-invalid="titleTooLong ? 'true' : undefined"
+          :aria-describedby="titleTooLong ? titleErrorId : undefined"
           required
           autofocus
-      /></label>
+        />
+        <span v-if="titleTooLong" :id="titleErrorId" class="composer-field-error" role="status">
+          {{ t('community.titleLengthExceeded', { max: TITLE_MAX }) }}
+        </span>
+      </label>
       <label class="field compose-category"
         ><span>分类</span
         ><select v-model="category" name="category">
@@ -29,14 +37,22 @@
       <label class="field compose-body"
         ><span>正文</span
         ><textarea
-          v-model="content"
+          :key="bodyInput.key.value"
+          ref="journalBody"
+          :value="bodyInput.read()"
+          v-on="bodyInput.events.value"
           class="composer-textarea"
           name="body"
           placeholder="写在这里"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
+          :aria-invalid="contentTooLong ? 'true' : undefined"
+          :aria-describedby="contentTooLong ? contentErrorId : undefined"
           required
         />
+        <span v-if="contentTooLong" :id="contentErrorId" class="composer-field-error" role="status">
+          {{ t('community.contentLengthExceeded', { max: CONTENT_MAX }) }}
+        </span>
       </label>
       <div class="draft-meta">
         <span class="draft-status" role="status">{{
@@ -111,7 +127,12 @@
         :placeholder="$t('community.discussionTitle')"
         :minlength="TITLE_MIN"
         :maxlength="TITLE_MAX"
+        :aria-invalid="titleTooLong ? 'true' : undefined"
+        :aria-describedby="titleTooLong ? titleErrorId : undefined"
       />
+      <p v-if="titleTooLong" :id="titleErrorId" class="composer-field-error" role="status">
+        {{ t('community.titleLengthExceeded', { max: TITLE_MAX }) }}
+      </p>
 
       <div class="category-selector">
         <button
@@ -136,10 +157,19 @@
         :placeholder="$t('community.discussionPlaceholder')"
         :minlength="CONTENT_MIN"
         :maxlength="CONTENT_MAX"
+        :aria-invalid="contentTooLong ? 'true' : undefined"
+        :aria-describedby="contentTooLong ? contentErrorId : undefined"
         rows="4"
         @update:modelValue="handleInput"
         @keydown="handleKeydown"
+        @keyup="handleMentionSelectionChange"
+        @click="handleMentionSelectionChange"
+        @select="handleMentionSelectionChange"
       />
+
+      <p v-if="contentTooLong" :id="contentErrorId" class="composer-field-error" role="status">
+        {{ t('community.contentLengthExceeded', { max: CONTENT_MAX }) }}
+      </p>
 
       <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
         <div v-if="isSearching" class="mentions-loading">
@@ -193,9 +223,9 @@
           v-model="tagInput"
           type="text"
           class="tag-input"
+          maxlength="100"
           :placeholder="$t('community.addTags')"
-          @keydown.enter.prevent="addTag"
-          @keydown.space.prevent="addTag"
+          @keydown="handleTagKeydown"
         />
         <div v-if="tags.length > 0" class="tags-list">
           <span v-for="tag in tags" :key="tag" class="tag-badge">
@@ -227,7 +257,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef, nextTick } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+  onUnmounted,
+  onDeactivated,
+  useTemplateRef,
+  useId,
+  nextTick,
+  type Ref,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -238,9 +280,15 @@ import {
 } from '@/api'
 import { useToastStore, useAuthStore } from '@/stores'
 import { useDiscussionDraft } from '@/composables/useDiscussionDraft'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
+import { createTextComposition } from '@/utils/textComposition'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -249,6 +297,7 @@ import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 
 const props = defineProps<{ journal?: boolean }>()
 const journalTitle = useTemplateRef<HTMLInputElement>('journalTitle')
+const journalBody = useTemplateRef<HTMLTextAreaElement>('journalBody')
 onMounted(() => {
   if (props.journal) journalTitle.value?.focus({ preventScroll: true })
 })
@@ -268,30 +317,100 @@ const title = ref('')
 const category = ref<'general' | 'question' | 'sharing' | 'feedback'>('general')
 
 const authStore = useAuthStore()
-const draft = useDiscussionDraft(() => authStore.user?.id, {
-  title,
-  content,
-  tagInput,
-  tags,
-  selectedPosts,
-  category,
-})
 
 const showMentions = ref(false)
 const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
-const isSubmitting = ref(false)
+const mentionEnd = ref(-1)
+const submission = useAuthEntryAttempt()
+const isSubmitting = submission.busy
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
 const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
+const composerId = useId()
+const titleErrorId = `${composerId}-title-error`
+const contentErrorId = `${composerId}-content-error`
+const titleTooLong = computed(() => title.value.length > TITLE_MAX)
+const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
 
+function journalInput(
+  field: Ref<string>,
+  editor: Readonly<Ref<HTMLInputElement | HTMLTextAreaElement | null>>
+) {
+  const key = ref(0)
+  const composing = ref(false)
+  let session: ReturnType<typeof captureAuthSessionSnapshot> | undefined
+  let owner = authStore.user?.id
+  const isCurrent = () =>
+    owner === authStore.user?.id && session !== undefined && isAuthSessionSnapshotCurrent(session)
+
+  function invalidate() {
+    // An IME can send a trailing input after compositionend on the previous account's node.
+    if (!composing.value && owner === authStore.user?.id) return
+    owner = authStore.user?.id
+    composing.value = false
+    key.value += 1
+  }
+
+  const events = computed(() => {
+    // Retire both the native IME target and its handlers, including before Vue patches the DOM.
+    const generation = key.value
+    const composition = createTextComposition(
+      () => {
+        if (composing.value) return
+        session = captureAuthSessionSnapshot()
+        composing.value = true
+      },
+      (value) => {
+        composing.value = false
+        field.value = value
+      }
+    )
+    function handle(event: Event) {
+      if (generation !== key.value || event.currentTarget !== editor.value) return
+      if (composing.value && !isCurrent()) return invalidate()
+      composition.handle(event)
+    }
+    return { compositionstart: handle, input: handle, compositionend: handle, change: handle }
+  })
+
+  // Do not overwrite preedit text on an unrelated render or commit it via native v-model.
+  const read = () => (composing.value && editor.value ? editor.value.value : field.value)
+  return { key, composing, events, isCurrent, invalidate, read }
+}
+const titleInput = journalInput(title, journalTitle)
+const bodyInput = journalInput(content, journalBody)
+onDeactivated(preserveComposingDraft)
+onBeforeUnmount(preserveComposingDraft)
+const draft = useDiscussionDraft(
+  () => authStore.user?.id,
+  {
+    title,
+    content,
+    tagInput,
+    tags,
+    selectedPosts,
+    category,
+  },
+  preserveComposingDraft,
+  () => {
+    titleInput.invalidate()
+    bodyInput.invalidate()
+  }
+)
 const canSubmit = computed(
-  () => title.value.trim().length >= TITLE_MIN && content.value.trim().length >= CONTENT_MIN
+  () =>
+    !titleInput.composing.value &&
+    !bodyInput.composing.value &&
+    !titleTooLong.value &&
+    !contentTooLong.value &&
+    title.value.trim().length >= TITLE_MIN &&
+    content.value.trim().length >= CONTENT_MIN
 )
 const shouldBlockUpdate = computed(() => {
   return (
@@ -344,10 +463,28 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   }
 }, 300)
 
-onUnmounted(() => {
+function cancelMentionSearch() {
+  mentionSearchToken += 1
   mentionSearchController?.abort()
   mentionSearchController = null
   debouncedSearchPosts.cancel?.()
+  isSearching.value = false
+  searchResults.value = []
+  showMentions.value = false
+  mentionStart.value = -1
+  mentionEnd.value = -1
+}
+
+watch(content, cancelMentionSearch, { flush: 'sync' })
+watch(() => authStore.user?.id, submission.cancel, { flush: 'sync' })
+
+onDeactivated(() => {
+  submission.cancel()
+  cancelMentionSearch()
+})
+
+onUnmounted(() => {
+  cancelMentionSearch()
 })
 
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
@@ -363,37 +500,61 @@ function handleInput() {
 
   if (atMatch && atMatch[1] !== undefined) {
     mentionStart.value = cursorPos - atMatch[0].length
+    mentionEnd.value = cursorPos
     const query = atMatch[1]
 
     if (query.length > 0) {
       showMentions.value = true
       debouncedSearchPosts(query)
     } else {
-      mentionSearchController?.abort()
       showMentions.value = true
-      searchResults.value = []
     }
   } else {
-    mentionSearchController?.abort()
     showMentions.value = false
   }
 }
 
+function isCurrentMentionRange(textarea: HTMLTextAreaElement | null | undefined): boolean {
+  return Boolean(
+    textarea &&
+    mentionStart.value >= 0 &&
+    textarea.selectionStart === mentionEnd.value &&
+    textarea.selectionEnd === mentionEnd.value
+  )
+}
+
+function handleMentionSelectionChange() {
+  if (showMentions.value && !isCurrentMentionRange(textareaRef.value?.el)) {
+    cancelMentionSearch()
+  }
+}
+
 function handleKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
+  handleMentionSelectionChange()
   if (!showMentions.value) return
 
-  if (e.key === 'ArrowDown') {
+  if (e.key === 'ArrowDown' && searchResults.value.length > 0) {
     e.preventDefault()
     selectedIndex.value = Math.min(selectedIndex.value + 1, searchResults.value.length - 1)
-  } else if (e.key === 'ArrowUp') {
+  } else if (e.key === 'ArrowUp' && searchResults.value.length > 0) {
     e.preventDefault()
     selectedIndex.value = Math.max(selectedIndex.value - 1, 0)
   } else if (e.key === 'Enter' && searchResults.value.length > 0) {
     e.preventDefault()
     selectMention(searchResults.value[selectedIndex.value]!)
   } else if (e.key === 'Escape') {
-    showMentions.value = false
+    cancelMentionSearch()
   }
+}
+
+function setInsertedContent(value: string): boolean {
+  if (value.length > CONTENT_MAX) {
+    toastStore.error(t('community.contentTooLong', { max: CONTENT_MAX }))
+    return false
+  }
+  content.value = value
+  return true
 }
 
 function handleToolbarAction(action: PlainTextToolAction | 'media') {
@@ -405,7 +566,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionStart,
     textarea?.selectionEnd
   )
-  content.value = result.value
+  if (!setInsertedContent(result.value)) return
   nextTick(() => {
     textareaRef.value?.el?.focus()
     textareaRef.value?.el?.setSelectionRange(result.caretStart, result.caretEnd)
@@ -413,20 +574,28 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
+  const textarea = textareaRef.value?.el
+  if (!textarea || !isCurrentMentionRange(textarea)) {
+    cancelMentionSearch()
+    return
+  }
+  const before = content.value.slice(0, mentionStart.value)
+  const after = content.value.slice(mentionEnd.value)
+  const insertion = before + `@${post.title} `
+  if (!setInsertedContent(insertion + after)) return
+  const caretPosition = insertion.length
+
+  cancelMentionSearch()
   if (!selectedPosts.value.some((p) => p.id === post.id)) {
     selectedPosts.value.push(post)
   }
 
-  const textarea = textareaRef.value?.el
-  if (textarea && mentionStart.value >= 0) {
-    const before = content.value.slice(0, mentionStart.value)
-    const after = content.value.slice(textarea.selectionStart)
-    content.value = before + `@${post.title} ` + after
-  }
-
-  showMentions.value = false
   selectedIndex.value = 0
-  textareaRef.value?.el?.focus()
+  nextTick(() => {
+    const input = textareaRef.value?.el
+    input?.focus()
+    input?.setSelectionRange(caretPosition, caretPosition)
+  })
 }
 
 function removePost(postId: string) {
@@ -448,6 +617,14 @@ function extractTagsFromContent(text: string): string[] {
   return extracted
 }
 
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' && event.key !== ' ') return
+
+  event.preventDefault()
+  addTag()
+}
+
 function addTag() {
   if (tags.value.length >= 5) {
     tagInput.value = ''
@@ -464,10 +641,27 @@ function removeTag(tag: string) {
   tags.value = tags.value.filter((t) => t !== tag)
 }
 
+function preserveComposingDraft(): boolean {
+  // Publishing can replace the dialog before the current composition ends.
+  let preserved = false
+  if (titleInput.composing.value && titleInput.isCurrent() && journalTitle.value) {
+    title.value = journalTitle.value.value
+    preserved = true
+  }
+  if (bodyInput.composing.value && bodyInput.isCurrent() && journalBody.value) {
+    content.value = journalBody.value.value
+    preserved = true
+  }
+  return preserved
+}
+
 async function handleSubmit() {
   if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
-  const submittingOwner = authStore.user.id
+  const attempt = submission.begin()
+  if (!attempt) return
+  const isCurrentSubmission = attempt.isCurrent
+  const config = { signal: attempt.signal, skipErrorToast: true }
   const readForm = () =>
     JSON.stringify([
       title.value,
@@ -478,8 +672,6 @@ async function handleSubmit() {
       category.value,
     ])
   const submittedForm = readForm()
-
-  isSubmitting.value = true
 
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
@@ -499,17 +691,22 @@ async function handleSubmit() {
   }
 
   try {
-    const discussion = await discussionService.create(payload)
+    const discussion = await discussionService.create(payload, config)
 
-    if (authStore.user?.id !== submittingOwner) return
-    if (readForm() === submittedForm) draft.discard()
+    if (!isCurrentSubmission()) return
+    preserveComposingDraft()
+    if (readForm() === submittedForm) draft.discardPublished()
 
     toastStore.success(t('community.publishSuccess'))
     emit('created', discussion)
   } catch (err) {
-    if (authStore.user?.id !== submittingOwner) return
-    const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
-    const canRetry = status === 422 && (payload.tags?.length || payload.referenced_post_id)
+    if (!isCurrentSubmission()) return
+    let publishError = err
+    const canRetry =
+      err instanceof Error &&
+      'status' in err &&
+      err.status === 422 &&
+      (payload.tags?.length || payload.referenced_post_id)
     if (canRetry) {
       try {
         const fallbackPayload: CreateDiscussionRequest = {
@@ -517,28 +714,32 @@ async function handleSubmit() {
           content: payload.content,
           category: payload.category,
         }
-        const discussion = await discussionService.create(fallbackPayload)
+        const discussion = await discussionService.create(fallbackPayload, config)
 
-        if (authStore.user?.id !== submittingOwner) return
-        if (readForm() === submittedForm) draft.discard()
+        if (!isCurrentSubmission()) return
+        preserveComposingDraft()
+        if (readForm() === submittedForm) draft.discardPublished()
 
         toastStore.success(t('community.publishSuccess'))
         emit('created', discussion)
         return
-      } catch {
-        // fall through to error handling
+      } catch (fallbackError) {
+        if (!isCurrentSubmission()) return
+        publishError = fallbackError
       }
     }
 
+    const status =
+      publishError instanceof Error && 'status' in publishError ? publishError.status : 0
     if (status === 422) {
-      const apiErr = err as { details?: { detail?: string }; message?: string }
+      const apiErr = publishError as { details?: { detail?: string }; message?: string }
       const errorMsg = apiErr.details?.detail || apiErr.message || t('error.validationError')
       toastStore.error(errorMsg)
     } else {
       toastStore.error(t('community.publishFailed'))
     }
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 
@@ -548,6 +749,12 @@ watch(searchResults, () => {
 </script>
 
 <style scoped>
+.composer-field-error {
+  margin: 0;
+  color: var(--color-error);
+  font-size: var(--text-sm);
+}
+
 .discussion-composer {
   display: grid;
   gap: var(--spacing-4);

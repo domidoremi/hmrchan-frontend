@@ -1,10 +1,11 @@
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
+import type { LocationQuery } from 'vue-router'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useJournalData } from '../useJournalData'
 
 const mocks = vi.hoisted(() => ({
-  route: { query: {} as Record<string, string> },
+  route: { query: {} as LocationQuery },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
   favorites: { items: [], hasMore: false, fetchFavorites: vi.fn() },
   posts: vi.fn(),
@@ -29,12 +30,19 @@ vi.mock('../models', () => ({
 }))
 let scope: EffectScope
 const response = (id: string) => ({ items: [{ id }], has_more: false, next_cursor: null })
+function heldPage<T = ReturnType<typeof response>>() {
+  let complete!: (value: T) => void
+  const promise = new Promise<T>((resolve) => {
+    complete = resolve
+  })
+  return { promise, complete }
+}
 function start(name: string) {
   scope = effectScope()
   return scope.run(() => useJournalData(ref(name)))!
 }
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   mocks.route = reactive({ query: {} })
   mocks.auth = reactive({ user: undefined, isAuthenticated: false })
   mocks.favorites = reactive({
@@ -50,6 +58,81 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it.each(['home', 'explore'])(
+    'loads ordinary %s posts for a whitespace-only route query',
+    async (page) => {
+      mocks.route.query['q'] = ' \t\u3000 '
+      const data = start(page)
+      await flushPromises()
+
+      expect(mocks.search).not.toHaveBeenCalled()
+      expect(mocks.posts).toHaveBeenCalledOnce()
+      expect(mocks.posts.mock.calls[0]![0]).toEqual({ limit: 24, cursor: null })
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+    }
+  )
+
+  it.each(['home', 'explore'])(
+    'trims a %s route query without changing internal spaces',
+    async (page) => {
+      mocks.route.query['q'] = ' \twinter  festival\u3000 '
+      const data = start(page)
+      await flushPromises()
+
+      expect(mocks.posts).not.toHaveBeenCalled()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(mocks.search.mock.calls[0]![0]).toEqual({
+        q: 'winter  festival',
+        limit: 24,
+        cursor: null,
+      })
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['search'])
+    }
+  )
+
+  it.each(['home', 'explore'])(
+    'reuses the current %s request and result when only route query padding changes',
+    async (page) => {
+      const pending = heldPage()
+      mocks.search.mockReturnValueOnce(pending.promise)
+      mocks.route.query['q'] = 'winter  festival'
+      const data = start(page)
+      const signal = mocks.search.mock.calls[0]![1].signal
+
+      mocks.route.query['q'] = ' \twinter  festival\u3000 '
+      await nextTick()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(signal.aborted).toBe(false)
+      expect(data.resourceStates.value.posts).toBe('loading')
+
+      pending.complete(response('match'))
+      await flushPromises()
+      const posts = data.posts.value
+      expect(posts.map(({ id }) => id)).toEqual(['match'])
+
+      mocks.route.query['q'] = '\u3000winter  festival\t'
+      await nextTick()
+      await flushPromises()
+      expect(mocks.search).toHaveBeenCalledOnce()
+      expect(signal.aborted).toBe(false)
+      expect(data.posts.value).toBe(posts)
+    }
+  )
+
+  it.each([
+    { name: 'null', query: null },
+    { name: 'a repeated parameter', query: ['winter', 'festival'] },
+    { name: 'an empty array', query: [] },
+  ])('ignores a non-string route query ($name)', async ({ query }) => {
+    mocks.route.query['q'] = query
+    const data = start('explore')
+    await flushPromises()
+
+    expect(mocks.search).not.toHaveBeenCalled()
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+  })
+
   it('never replaces backend data with a legacy static collection', async () => {
     mocks.route.query['collection'] = 'letters'
     const data = start('explore')
@@ -85,6 +168,26 @@ describe('journal live data', () => {
     await flushPromises()
     expect(mocks.posts).toHaveBeenCalledTimes(1)
     expect(data.posts.value).toBe(cards)
+  })
+
+  it('does not reload explore posts when the schedule month changes', async () => {
+    const pendingPosts = heldPage()
+    mocks.posts.mockReturnValueOnce(pendingPosts.promise)
+
+    const data = start('explore')
+    const signal = mocks.posts.mock.calls[0]![1].signal
+
+    mocks.route.query['month'] = '2026-07'
+    await nextTick()
+
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(signal.aborted).toBe(false)
+    expect(data.resourceStates.value.posts).toBe('loading')
+
+    pendingPosts.complete({ items: [{ id: 'explore-post' }], has_more: false, next_cursor: null })
+    await flushPromises()
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['explore-post'])
   })
 
   it('discards an old-service probe and loads the complete bounded leap-year month', async () => {
@@ -128,6 +231,36 @@ describe('journal live data', () => {
     }
   )
 
+  it.each(['projected', 'legacy'])(
+    'keeps the first copy of each event across overlapping %s pages',
+    async (mode) => {
+      mocks.route.query['month'] = '2026-07'
+      const projected = mode === 'projected'
+      const month = projected ? { calendar_month: '2026-07' } : {}
+      const day = projected ? { display_day: '2026-07-01' } : {}
+      const first = { id: 'first', title: 'Original event', ...day }
+      const second = { id: 'second', title: 'Another event', ...day }
+      if (!projected) mocks.schedules.mockResolvedValueOnce(response('probe'))
+      mocks.schedules
+        .mockResolvedValueOnce({
+          ...month,
+          items: [first, first],
+          has_more: true,
+          next_cursor: 'p2',
+        })
+        .mockResolvedValueOnce({
+          ...month,
+          items: [{ ...first, title: 'Duplicate' }, second, second],
+          has_more: false,
+        })
+
+      const data = start(projected ? 'home' : 'schedule')
+      await flushPromises()
+      expect(data.events.value).toEqual([first, second])
+      expect(data.resourceStates.value.events).toBe('ready')
+    }
+  )
+
   it('accepts a projected empty month without a legacy request', async () => {
     mocks.route.query['month'] = '2026-07'
     mocks.schedules.mockResolvedValueOnce({ calendar_month: '2026-07', items: [], has_more: false })
@@ -164,6 +297,11 @@ describe('journal live data', () => {
 
   it.each([
     ['missing marker', response('old')],
+    ['blank event ID', projectedPage('2026-07', '   ', '2026-07-02')],
+    [
+      'missing event ID',
+      { calendar_month: '2026-07', items: [{ display_day: '2026-07-02' }], has_more: false },
+    ],
     ['repeated cursor', projectedPage('2026-07', 'old', '2026-07-02', 'second')],
   ])('does not publish partial data when a later page has a %s', async (_failure, invalidPage) => {
     mocks.route.query['month'] = '2026-07'
@@ -238,6 +376,192 @@ describe('journal live data', () => {
     resolveEvents(response('calendar'))
     await flushPromises()
     expect(data.resourceStates.value.events).toBe('ready')
+    expect(data.loading.value).toBe(false)
+  })
+
+  it('only fetches another post page when loading more on home', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+      .mockResolvedValueOnce(response('next'))
+    const data = start('home')
+    await flushPromises()
+    const initialScheduleCalls = mocks.schedules.mock.calls.length
+
+    await data.load(true)
+
+    expect(mocks.posts.mock.calls[1]![0].cursor).toBe('post-cursor')
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(mocks.schedules).toHaveBeenCalledTimes(initialScheduleCalls)
+  })
+
+  it.each(['posts first', 'other sections first'])(
+    'loads another home post page while other sections are pending (%s)',
+    async (order) => {
+      mocks.route.query['month'] = '2026-07'
+      const nextPosts = heldPage()
+      const events = heldPage<ReturnType<typeof projectedPage>>()
+      const discussions = heldPage()
+      mocks.posts
+        .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+        .mockReturnValueOnce(nextPosts.promise)
+      mocks.schedules.mockReturnValueOnce(events.promise)
+      mocks.discussions.mockReturnValueOnce(discussions.promise)
+      const data = start('home')
+      await flushPromises()
+      expect(data.resourceStates.value.posts).toBe('ready')
+      expect(data.loading.value).toBe(true)
+
+      const pagination = data.load(true)
+      await data.load(true)
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+      expect(mocks.posts.mock.calls[1]![0].cursor).toBe('post-cursor')
+      const signal = mocks.posts.mock.calls[0]![1].signal
+      expect(mocks.posts.mock.calls[1]![1].signal).toBe(signal)
+      expect(mocks.schedules.mock.calls[0]![1].signal).toBe(signal)
+      expect(mocks.discussions.mock.calls[0]![1].signal).toBe(signal)
+      expect(signal.aborted).toBe(false)
+
+      if (order === 'posts first') {
+        nextPosts.complete(response('second'))
+        await pagination
+      } else {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        discussions.complete(response('discussion'))
+        await flushPromises()
+      }
+      expect(data.resourceStates.value.posts).toBe(order === 'posts first' ? 'ready' : 'loading')
+      expect(data.resourceStates.value.events).toBe(order === 'posts first' ? 'loading' : 'ready')
+      expect(data.loading.value).toBe(true)
+
+      if (order === 'posts first') {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        discussions.complete(response('discussion'))
+        await flushPromises()
+      } else {
+        nextPosts.complete(response('second'))
+        await pagination
+      }
+
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.events.value.map(({ id }) => id)).toEqual(['calendar'])
+      expect(data.discussions.value.map(({ id }) => id)).toEqual(['discussion'])
+      expect(data.resourceStates.value).toEqual({
+        posts: 'ready',
+        events: 'ready',
+        discussions: 'ready',
+      })
+      expect(data.loading.value).toBe(false)
+      expect(data.hasMore.value).toBe(false)
+      expect(mocks.schedules).toHaveBeenCalledOnce()
+      expect(mocks.discussions).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('retains another home section error while posts continue successfully', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+      .mockResolvedValueOnce(response('second'))
+    mocks.schedules.mockRejectedValueOnce(new Error('calendar unavailable'))
+    const data = start('home')
+    await flushPromises()
+    expect(data.error.value).toBeTruthy()
+
+    const pagination = data.load(true)
+    expect(data.error.value).toBeTruthy()
+    await pagination
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.resourceStates.value.events).toBe('error')
+    expect(data.error.value).toBeTruthy()
+    expect(data.loading.value).toBe(false)
+  })
+
+  it.each([false, true])(
+    'clears a home pagination error on retry (other sections pending: %s)',
+    async (pending) => {
+      mocks.route.query['month'] = '2026-07'
+      const events = heldPage<ReturnType<typeof projectedPage>>()
+      mocks.posts
+        .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+        .mockRejectedValueOnce(new Error('next page unavailable'))
+        .mockResolvedValueOnce(response('second'))
+      mocks.schedules.mockReturnValueOnce(events.promise)
+      const data = start('home')
+      await flushPromises()
+
+      await data.load(true)
+      expect(data.resourceStates.value.posts).toBe('error')
+      expect(data.error.value).toBeTruthy()
+      expect(data.loading.value).toBe(true)
+      if (!pending) {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        await flushPromises()
+      }
+      expect(data.loading.value).toBe(pending)
+      expect(data.error.value).toBeTruthy()
+
+      await data.load(true)
+      expect(mocks.posts.mock.calls[2]![0].cursor).toBe('post-cursor')
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.error.value).toBe('')
+      expect(data.loading.value).toBe(pending)
+      if (pending) {
+        events.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+        await flushPromises()
+      }
+      expect(data.loading.value).toBe(false)
+      expect(data.error.value).toBe('')
+    }
+  )
+
+  it('isolates a reload from pending home sections and pagination', async () => {
+    mocks.route.query['month'] = '2026-07'
+    const oldPosts = heldPage()
+    const oldEvents = heldPage<ReturnType<typeof projectedPage>>()
+    const oldDiscussions = heldPage()
+    const newPosts = heldPage()
+    mocks.posts
+      .mockResolvedValueOnce({
+        ...response('old-first'),
+        has_more: true,
+        next_cursor: 'old-cursor',
+      })
+      .mockReturnValueOnce(oldPosts.promise)
+      .mockReturnValueOnce(newPosts.promise)
+    mocks.schedules
+      .mockReturnValueOnce(oldEvents.promise)
+      .mockResolvedValueOnce(projectedPage('2026-07', 'new-calendar', '2026-07-01'))
+    mocks.discussions
+      .mockReturnValueOnce(oldDiscussions.promise)
+      .mockResolvedValueOnce(response('new-discussion'))
+    const data = start('home')
+    await flushPromises()
+    const pagination = data.load(true)
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    const oldSignal = mocks.posts.mock.calls[0]![1].signal
+
+    const reload = data.load()
+    expect(oldSignal.aborted).toBe(true)
+    const newSignal = mocks.posts.mock.calls[2]![1].signal
+    expect(newSignal.aborted).toBe(false)
+    oldPosts.complete(response('old-next'))
+    oldEvents.complete(projectedPage('2026-07', 'old-calendar', '2026-07-01'))
+    oldDiscussions.complete(response('old-discussion'))
+    await pagination
+    await flushPromises()
+    expect(data.posts.value).toEqual([])
+    expect(data.events.value.map(({ id }) => id)).toEqual(['new-calendar'])
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['new-discussion'])
+    expect(data.resourceStates.value.posts).toBe('loading')
+    expect(data.loading.value).toBe(true)
+    expect(data.hasMore.value).toBe(false)
+    expect(data.error.value).toBe('')
+
+    newPosts.complete(response('new-post'))
+    await reload
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['new-post'])
+    expect(data.resourceStates.value.posts).toBe('ready')
     expect(data.loading.value).toBe(false)
   })
 
@@ -317,27 +641,36 @@ describe('journal live data', () => {
     expect(data.hasMore.value).toBe(false)
   })
 
-  it('ignores another next-page request while the current page is pending', async () => {
-    let finish!: (value: ReturnType<typeof response>) => void
-    mocks.posts
-      .mockResolvedValueOnce({ items: [{ id: 'first' }], has_more: true, next_cursor: 'cursor-2' })
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          finish = resolve
+  it.each(['explore', 'community'])(
+    'ignores another next-page request while the current %s page is pending',
+    async (page) => {
+      let finish!: (value: ReturnType<typeof response>) => void
+      const service = page === 'community' ? mocks.discussions : mocks.posts
+      service
+        .mockResolvedValueOnce({
+          items: [{ id: 'first' }],
+          has_more: true,
+          next_cursor: 'cursor-2',
         })
-      )
-    const data = start('explore')
-    await flushPromises()
-    const pending = data.load(true)
-    const signal = mocks.posts.mock.calls[1]![1].signal
-    await data.load(true)
-    expect(mocks.posts).toHaveBeenCalledTimes(2)
-    expect(signal.aborted).toBe(false)
-    expect(data.posts.value.map((post) => post.id)).toEqual(['first'])
-    finish(response('second'))
-    await pending
-    expect(data.posts.value.map((post) => post.id)).toEqual(['first', 'second'])
-  })
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve
+          })
+        )
+      const data = start(page)
+      await flushPromises()
+      const pending = data.load(true)
+      const signal = service.mock.calls[1]![1].signal
+      await data.load(true)
+      expect(service).toHaveBeenCalledTimes(2)
+      expect(signal.aborted).toBe(false)
+      const items = page === 'community' ? data.discussions : data.posts
+      expect(items.value.map((item) => item.id)).toEqual(['first'])
+      finish(response('second'))
+      await pending
+      expect(items.value.map((item) => item.id)).toEqual(['first', 'second'])
+    }
+  )
 
   it.each([
     { label: 'explore', page: 'explore', resource: 'posts', service: mocks.posts },

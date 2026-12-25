@@ -36,7 +36,7 @@ interface Props {
   size?: 'default' | 'compact' | 'square'
   iconOnly?: boolean
   active?: boolean
-  pressed?: boolean
+  pressed?: boolean | undefined
   current?: boolean
 }
 
@@ -46,7 +46,7 @@ const props = withDefaults(defineProps<Props>(), {
   size: 'default',
   iconOnly: false,
   active: false,
-  pressed: false,
+  pressed: undefined,
   current: false,
 })
 
@@ -59,8 +59,8 @@ const resolvedType = computed(() => (isNativeButton.value ? props.type : undefin
 const forwardedAttrs = computed(() => {
   const nextAttrs = { ...attrs }
 
-  if (props.pressed && nextAttrs['aria-pressed'] === undefined) {
-    nextAttrs['aria-pressed'] = 'true'
+  if (props.pressed !== undefined && nextAttrs['aria-pressed'] === undefined) {
+    nextAttrs['aria-pressed'] = String(props.pressed)
   }
 
   if (props.current && nextAttrs['aria-current'] === undefined) {

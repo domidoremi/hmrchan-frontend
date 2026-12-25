@@ -52,7 +52,7 @@
             v-if="phase === 'empty' && hasFilters"
             type="button"
             class="button button-outline browse-state-action"
-            @click="$emit('reset')"
+            @click="$emit('reset', $event)"
           >
             {{ t('journal.states.resetFilters') }}
           </button>
@@ -81,7 +81,7 @@ const emit = defineEmits<{
   retry: []
   adjust: []
   explore: []
-  reset: []
+  reset: [event: MouseEvent]
   settled: [trigger: HTMLButtonElement]
 }>()
 const { t } = useI18n({ useScope: 'global' })
@@ -92,12 +92,18 @@ const action = ref<HTMLButtonElement>()
 const pending = ref(false)
 const eventPending = ref(false)
 const retryFailed = ref(false)
+const hadPosts = ref(props.hasPosts)
 const busy = computed(() => pending.value || props.state === 'idle' || props.state === 'loading')
 const phase = computed(() =>
   busy.value ? 'loading' : retryFailed.value || props.state === 'error' ? 'error' : 'empty'
 )
-const visible = computed(() => !props.hasPosts || busy.value || phase.value === 'error')
 const emptyFavorites = computed(() => props.favorites && !props.hasAnyPosts)
+const continuationAfterRows = computed(
+  () => emptyFavorites.value && props.continuation && hadPosts.value
+)
+const visible = computed(
+  () => phase.value !== 'empty' || (!props.hasPosts && !continuationAfterRows.value)
+)
 const emptyActionKey = computed(() =>
   emptyFavorites.value ? 'journal.nav.posts' : 'journal.browse.adjustSearch'
 )
@@ -122,13 +128,20 @@ const description = computed(() =>
     phase.value === 'loading'
       ? 'journal.browse.loadingHint'
       : phase.value === 'error'
-        ? props.hasAnyPosts
+        ? props.continuation && props.hasAnyPosts
           ? 'journal.browse.moreRetryHint'
           : 'journal.browse.retryHint'
         : emptyFavorites.value
           ? 'journal.browse.favoritesHint'
           : 'journal.browse.emptyHint'
   )
+)
+watch(
+  [() => props.hasPosts, () => props.state, () => props.continuation],
+  ([hasPosts, state, continuation]) => {
+    if ((state === 'idle' || state === 'loading') && !continuation) hadPosts.value = false
+    else if (hasPosts) hadPosts.value = true
+  }
 )
 watch(
   () => props.state,

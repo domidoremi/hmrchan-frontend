@@ -72,8 +72,36 @@ export function buildCacheKey(method: string, url: string): string {
   return `api:${method}:${url}`
 }
 
+function parseRetryAfterDate(value: string): number {
+  const utcDate = /GMT$/i.test(value) ? value : `${value} GMT`
+  const shortYear = /-(\d{2}) (?=\d{2}:\d{2}:\d{2} GMT$)/i
+  const match = shortYear.exec(utcDate)
+  if (!match) return Date.parse(utcDate)
+
+  // RFC 850 uses a rolling fifty-year window instead of Date.parse's fixed pivot.
+  const latestDate = new Date()
+  latestDate.setUTCFullYear(latestDate.getUTCFullYear() + 50)
+  let fullYear = Math.floor(latestDate.getUTCFullYear() / 100) * 100 + Number(match[1])
+  const withYear = () => utcDate.replace(shortYear, `-${fullYear} `)
+  if (Date.parse(withYear()) > latestDate.getTime()) fullYear -= 100
+  return Date.parse(withYear())
+}
+
+function parseRetryAfterMs(retryAfter: string | null): number {
+  const value = retryAfter?.trim()
+  let waitMs = 5000
+  if (value && /^\d+$/.test(value)) {
+    waitMs = Number(value) * 1000
+  } else if (value && /^[a-z]/i.test(value)) {
+    // HTTP dates start with a weekday; other numeric values are invalid.
+    const retryAt = parseRetryAfterDate(value)
+    if (!Number.isNaN(retryAt)) waitMs = retryAt - Date.now()
+  }
+  return Math.min(Math.max(waitMs, 0), 60_000)
+}
+
 export function setRateLimitCooldown(waitMs: number): void {
-  rateLimitedUntil = Date.now() + waitMs
+  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + waitMs)
 }
 
 export async function fetchWithTransportGuards(url: string, init: RequestInit): Promise<Response> {
@@ -82,7 +110,11 @@ export async function fetchWithTransportGuards(url: string, init: RequestInit): 
   try {
     await waitForRateLimit(init.signal)
     if (init.signal?.aborted) throw init.signal.reason
-    return await fetch(url, init)
+    const response = await fetch(url, init)
+    if (response.status === 429 && !init.signal?.aborted) {
+      setRateLimitCooldown(parseRetryAfterMs(response.headers.get('Retry-After')))
+    }
+    return response
   } finally {
     releaseSlot()
   }

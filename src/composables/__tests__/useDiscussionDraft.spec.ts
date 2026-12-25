@@ -6,6 +6,7 @@ import {
   useDiscussionDraft,
   type DiscussionDraft,
 } from '../useDiscussionDraft'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const mounted: Array<ReturnType<typeof mount>> = []
@@ -51,6 +52,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   mounted.splice(0).forEach((wrapper) => wrapper.unmount())
+  transitionAuthSessionScope(null)
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -155,6 +157,47 @@ describe('discussion drafts', () => {
     expect(second.fields.category.value).toBe('sharing')
     expect(second.fields.selectedPosts.value[0]?.id).toBe('post-1')
   })
+  it.each(['pending', 'confirmed'] as const)(
+    'restores the rest of a saved draft after an oversized %s tag',
+    (tagState) => {
+      const first = setup()
+      first.fields.title.value = 'A title worth keeping'
+      first.fields.content.value = 'The discussion body must survive reopening.'
+      const tag = 'x'.repeat(100000)
+      if (tagState === 'pending') first.fields.tagInput.value = tag
+      else first.fields.tags.value = [tag]
+
+      vi.advanceTimersByTime(350)
+
+      expect(first.draft.status.value).toBe('saved')
+      const second = setup()
+      expect(second.fields.title.value).toBe('A title worth keeping')
+      expect(second.fields.content.value).toBe('The discussion body must survive reopening.')
+      expect(second.fields.tagInput.value).toBe(tagState === 'pending' ? tag.slice(0, 200) : '')
+      expect(second.fields.tags.value).toEqual(tagState === 'confirmed' ? [tag.slice(0, 100)] : [])
+    }
+  )
+  it('restores supported field lengths when JSON escaping expands the saved record', () => {
+    const first = setup()
+    const escaped = '\u0001'
+    first.fields.title.value = escaped.repeat(200)
+    first.fields.content.value = escaped.repeat(10000)
+    first.fields.tagInput.value = escaped.repeat(200)
+    first.fields.tags.value = Array.from({ length: 5 }, () => escaped.repeat(100))
+    first.fields.selectedPosts.value = Array.from({ length: 5 }, () => ({
+      id: escaped.repeat(100),
+      title: escaped.repeat(200),
+    }))
+    first.fields.category.value = 'sharing'
+
+    vi.advanceTimersByTime(350)
+
+    expect(first.draft.status.value).toBe('saved')
+    const second = setup()
+    for (const field of Object.keys(first.fields) as Array<keyof DiscussionDraft>) {
+      expect(second.fields[field].value).toEqual(first.fields[field].value)
+    }
+  })
   it('keeps drafts isolated when the account changes', () => {
     const state = setup()
     state.fields.title.value = 'Alice draft'
@@ -166,6 +209,40 @@ describe('discussion drafts', () => {
     resetPrivateSessionState()
     expect(state.fields.title.value).toBe('')
     expect(state.draft.canUndo.value).toBe(false)
+  })
+  it.each(['bob', null])('detaches the old draft before the store switches to %s', (next) => {
+    transitionAuthSessionScope('alice')
+    const state = setup()
+    state.fields.title.value = 'Alice draft'
+
+    transitionAuthSessionScope(next)
+    resetPrivateSessionState()
+    expect(state.fields.title.value).toBe('')
+    state.fields.title.value = 'Edit during transition'
+    state.owner.value = next ?? undefined
+    vi.advanceTimersByTime(350)
+
+    expect(state.fields.title.value).toBe('')
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.title
+    ).toBe('Alice draft')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBeNull()
+  })
+  it('keeps the current draft editable when the same account renews its session', () => {
+    transitionAuthSessionScope('alice')
+    const state = setup()
+    state.fields.title.value = 'In progress'
+
+    transitionAuthSessionScope('alice')
+    resetPrivateSessionState()
+
+    expect(state.fields.title.value).toBe('In progress')
+    expect(state.draft.status.value).toBe('saved')
+    state.fields.content.value = 'Next edit'
+    vi.advanceTimersByTime(350)
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({ title: 'In progress', content: 'Next edit' })
   })
   it('clears and restores reactive arrays without cloning errors', () => {
     const state = setup()
@@ -199,6 +276,132 @@ describe('discussion drafts', () => {
 
     expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
   })
+  it.each(['pending', 'saved'] as const)(
+    'removes its own published %s draft without saving it again on pagehide',
+    (stateBeforePublish) => {
+      const state = setup()
+      state.fields.title.value = 'Published title'
+      state.fields.content.value = 'Published content'
+      if (stateBeforePublish === 'saved') vi.advanceTimersByTime(350)
+
+      state.draft.discardPublished()
+      vi.advanceTimersByTime(400)
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(state.fields.title.value).toBe('')
+      expect(state.fields.content.value).toBe('')
+      expect(state.draft.canUndo.value).toBe(false)
+      expect(state.draft.status.value).toBe('idle')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+    }
+  )
+  it.each(['empty', 'saved'] as const)(
+    'preserves another draft after repeated publishing from a previously %s instance',
+    (initialState) => {
+      const previous = setup()
+      if (initialState === 'saved') {
+        previous.fields.title.value = 'Original draft'
+        vi.advanceTimersByTime(350)
+      }
+      const current = setup()
+      current.fields.title.value = 'Newer draft in another editor'
+      vi.advanceTimersByTime(350)
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+
+      previous.draft.discardPublished()
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+      previous.fields.title.value = 'Another quickly published title'
+      previous.draft.discardPublished()
+      vi.advanceTimersByTime(400)
+      window.dispatchEvent(new Event('pagehide'))
+      previous.wrapper.unmount()
+
+      expect(previous.fields.title.value).toBe('')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+    }
+  )
+  it.each([
+    ['getItem', false],
+    ['getItem', true],
+    ['removeItem', false],
+    ['removeItem', true],
+  ] as const)(
+    'retries published cleanup after %s fails while another editor updated: %s',
+    (operation, replaced) => {
+      const state = setup()
+      state.fields.title.value = 'Published draft'
+      vi.advanceTimersByTime(350)
+      vi.spyOn(Storage.prototype, operation).mockImplementationOnce(() => {
+        throw new Error('Storage unavailable')
+      })
+
+      state.draft.discardPublished()
+
+      expect(state.draft.status.value).toBe('failed')
+      expect(state.fields.title.value).toBe('')
+      if (replaced) {
+        const current = setup()
+        current.fields.title.value = 'Newer draft during storage failure'
+        vi.advanceTimersByTime(350)
+      }
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(state.draft.status.value).toBe('idle')
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(
+        replaced ? saved : null
+      )
+    }
+  )
+  it('preserves saved data when the initial read failed before publishing', () => {
+    const current = setup()
+    current.fields.title.value = 'Saved in another editor'
+    vi.advanceTimersByTime(350)
+    const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    const state = setup()
+    expect(state.draft.status.value).toBe('failed')
+    state.fields.title.value = 'Quickly published without autosaving'
+
+    state.draft.discardPublished()
+    vi.advanceTimersByTime(400)
+    window.dispatchEvent(new Event('pagehide'))
+    state.wrapper.unmount()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+  })
+  it.each(['account change', 'session reset'] as const)(
+    'stops retrying failed published cleanup after %s',
+    (event) => {
+      transitionAuthSessionScope('alice')
+      const state = setup()
+      state.fields.title.value = 'Published Alice draft'
+      vi.advanceTimersByTime(350)
+      const aliceDraft = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      const bob = setup(ref<string | undefined>('bob'))
+      bob.fields.title.value = 'Bob draft'
+      vi.advanceTimersByTime(350)
+      const bobDraft = localStorage.getItem('momichan:discussion-draft:v1:bob')
+      const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+        throw new Error('Storage unavailable')
+      })
+      state.draft.discardPublished()
+      expect(state.draft.status.value).toBe('failed')
+
+      if (event === 'account change') state.owner.value = 'bob'
+      else {
+        transitionAuthSessionScope('bob')
+        resetPrivateSessionState()
+      }
+      remove.mockRestore()
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(aliceDraft)
+      expect(localStorage.getItem('momichan:discussion-draft:v1:bob')).toBe(bobDraft)
+    }
+  )
   it('reports storage failure while retaining the unsaved text for a later retry', () => {
     const state = setup()
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -219,7 +422,16 @@ describe('discussion drafts', () => {
   })
   it('ignores malformed, expired, and oversized records', () => {
     expect(decodeDiscussionDraft('{')).toBeNull()
-    expect(decodeDiscussionDraft('x'.repeat(60001))).toBeNull()
+    expect(
+      decodeDiscussionDraft(
+        JSON.stringify({
+          version: 1,
+          savedAt: Date.now(),
+          title: 'Draft',
+          content: 'x'.repeat(80001),
+        })
+      )
+    ).toBeNull()
     expect(
       decodeDiscussionDraft(
         JSON.stringify({ version: 1, savedAt: 1, title: 'old', content: 'old' })

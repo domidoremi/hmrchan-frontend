@@ -1,5 +1,5 @@
 <template>
-  <section class="sketch-uploader surface-paper-sketch" :data-mode="mode">
+  <section ref="rootRef" class="sketch-uploader surface-paper-sketch" :data-mode="mode">
     <input
       ref="inputRef"
       type="file"
@@ -87,20 +87,33 @@
             v-if="item.status === 'uploading'"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="`${t('common.cancel')}: ${item.name}`"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
           </button>
           <button
-            v-else-if="item.status === 'error' && Boolean(uploadFn)"
+            v-else-if="(item.status === 'error' || item.status === 'canceled') && Boolean(uploadFn)"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="`${t('common.retry')}: ${item.name}`"
             @click="retryUpload(item.id)"
           >
             <RotateCcw :size="16" />
           </button>
-          <button type="button" class="sketch-uploader__action" @click="removeItem(item.id)">
-            <Trash2 :size="16" />
+          <button
+            type="button"
+            class="sketch-uploader__action sketch-uploader__remove"
+            :data-upload-id="item.id"
+            :disabled="disabled || removingIds.has(item.id)"
+            :aria-busy="removingIds.has(item.id)"
+            :aria-label="`${t('common.remove')}: ${item.name}`"
+            @click="removeItem(item.id, $event)"
+          >
+            <LoaderCircle v-if="removingIds.has(item.id)" :size="16" class="is-spinning" />
+            <Trash2 v-else :size="16" />
           </button>
         </div>
       </li>
@@ -109,7 +122,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, shallowRef, useTemplateRef } from 'vue'
+import {
+  computed,
+  nextTick,
+  onUnmounted,
+  ref,
+  shallowReactive,
+  shallowRef,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -124,6 +145,7 @@ import {
   X,
 } from '@lucide/vue'
 import type { UploadQueueItem, UploadSurfaceMode } from '@/types'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 
 interface UploadResponseShape {
   id?: string
@@ -170,13 +192,16 @@ const emit = defineEmits<{
 }>()
 
 const items = shallowRef<UploadQueueItem[]>([])
+const rootRef = useTemplateRef<HTMLElement>('rootRef')
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
 const isDragActive = ref(false)
 const controllers = new Map<string, AbortController>()
 const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
+const removingIds = shallowReactive(new Set<string>())
 const { t } = useI18n()
 
 const canUpload = computed(() => props.autoUpload && typeof props.uploadFn === 'function')
+const isRemoving = computed(() => removingIds.size > 0)
 
 function openPicker() {
   inputRef.value?.click()
@@ -221,13 +246,15 @@ function clearProgressTimer(itemId: string) {
 
 function setProgressPulse(itemId: string) {
   clearProgressTimer(itemId)
+  const progressLimit = 86
   const timer = setInterval(() => {
     const item = items.value.find((entry) => entry.id === itemId)
     if (!item || item.status !== 'uploading') {
       clearProgressTimer(itemId)
       return
     }
-    const nextProgress = Math.min(item.progress + 9, 86)
+    const nextProgress = Math.min(item.progress + 9, progressLimit)
+    if (nextProgress === progressLimit) clearProgressTimer(itemId)
     patchItem(itemId, { progress: nextProgress })
   }, 180)
   progressTimers.set(itemId, timer)
@@ -239,7 +266,25 @@ function updateQueue(next: UploadQueueItem[]) {
 }
 
 function patchItem(itemId: string, patch: Partial<UploadQueueItem>) {
+  if (
+    patch.status &&
+    items.value.some((item) => item.id === itemId && item.status !== patch.status)
+  ) {
+    focusItemRemoveAction(itemId)
+  }
   updateQueue(items.value.map((item) => (item.id === itemId ? { ...item, ...patch } : item)))
+}
+
+function focusItemRemoveAction(itemId: string) {
+  const source = document.activeElement
+  if (!(source instanceof HTMLButtonElement) || !rootRef.value?.contains(source)) return
+  const remove = source
+    .closest('.sketch-uploader__actions')
+    ?.querySelector<HTMLButtonElement>('.sketch-uploader__remove')
+  if (!remove || remove === source || remove.dataset['uploadId'] !== itemId) return
+  const dialog = getTopFocusTrap()?.container
+  if (dialog && !dialog.contains(source)) return
+  remove.focus({ preventScroll: true })
 }
 
 function formatFileSize(size: number): string {
@@ -256,22 +301,30 @@ function resolveStatusLabel(item: UploadQueueItem): string {
   return t('uploader.status.ready')
 }
 
-function validateFiles(files: File[]): File[] {
+function validateFiles(files: File[]): UploadQueueItem[] {
   const availableSlots = Math.max(props.maxFiles - items.value.length, 0)
-  const nextFiles = availableSlots > 0 ? files.slice(0, availableSlots) : []
+  const acceptedItems: UploadQueueItem[] = []
 
-  if (files.length > availableSlots) {
-    emit('error', t('uploader.errors.queueLimit', { count: props.maxFiles }))
-  }
+  try {
+    for (const file of files) {
+      if (acceptedItems.length >= availableSlots) {
+        emit('error', t('uploader.errors.queueLimit', { count: props.maxFiles }))
+        break
+      }
+      const customError = props.validateFn?.(file, [...items.value, ...acceptedItems]) ?? null
+      if (customError) {
+        emit('error', customError)
+        continue
+      }
 
-  return nextFiles.filter((file) => {
-    const customError = props.validateFn?.(file, items.value) ?? null
-    if (customError) {
-      emit('error', customError)
-      return false
+      acceptedItems.push(createItem(file))
     }
-    return true
-  })
+
+    return acceptedItems
+  } catch (error) {
+    acceptedItems.forEach(cleanupPreview)
+    throw error
+  }
 }
 
 function handleDragEnter() {
@@ -292,10 +345,9 @@ function handleDragLeave(event: DragEvent) {
 
 async function queueFiles(fileList: FileList | File[]) {
   const files = Array.from(fileList)
-  const validFiles = validateFiles(files)
-  if (validFiles.length === 0) return
+  const nextItems = validateFiles(files)
+  if (nextItems.length === 0) return
 
-  const nextItems = validFiles.map(createItem)
   updateQueue([...items.value, ...nextItems])
   emit('selected', nextItems)
 
@@ -361,6 +413,7 @@ async function startUpload(itemId: string) {
 }
 
 function cancelUpload(itemId: string) {
+  if (props.disabled) return
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)
   clearProgressTimer(itemId)
@@ -372,31 +425,80 @@ function cancelUpload(itemId: string) {
 }
 
 function retryUpload(itemId: string) {
+  if (props.disabled) return
   void startUpload(itemId)
 }
 
-async function removeItem(itemId: string) {
+function prepareRemovalFocus(event: MouseEvent) {
+  const container = rootRef.value
+  const source = event.currentTarget
+  if (
+    !(source instanceof HTMLButtonElement) ||
+    source !== document.activeElement ||
+    !container?.contains(source)
+  )
+    return
+
+  const dialog = getTopFocusTrap()?.container
+  if (dialog && !dialog.contains(source)) return
+  const ownsFocus = () =>
+    getTopFocusTrap()?.container === dialog &&
+    (document.activeElement === source || document.activeElement === document.body)
+
+  return async () => {
+    if (!container.contains(source) || !ownsFocus()) return
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.sketch-uploader__remove')
+    )
+    const index = buttons.indexOf(source)
+    const candidates = [...buttons.slice(index + 1), ...buttons.slice(0, index).reverse()]
+    await nextTick()
+    if (!container.isConnected || props.disabled || !ownsFocus()) return
+    const currentIds = new Set(items.value.map((item) => item.id))
+    const target =
+      candidates.find(
+        (button) =>
+          currentIds.has(button.dataset['uploadId'] ?? '') &&
+          container.contains(button) &&
+          !button.disabled
+      ) ?? container.querySelector<HTMLButtonElement>('.sketch-uploader__dropzone:not(:disabled)')
+    target?.focus()
+  }
+}
+
+async function removeItem(itemId: string, event: MouseEvent) {
+  if (props.disabled || removingIds.has(itemId)) return
   const item = items.value.find((entry) => entry.id === itemId)
   if (!item) return
+  const restoreFocus = prepareRemovalFocus(event)
 
   controllers.get(itemId)?.abort()
   controllers.delete(itemId)
   clearProgressTimer(itemId)
 
   if (item.status === 'success' && props.deleteFn) {
+    removingIds.add(itemId)
     try {
       await props.deleteFn(item)
     } catch (error) {
-      emit(
-        'error',
-        error instanceof Error && error.message ? error.message : t('uploader.errors.removeFailed')
-      )
+      if (items.value.includes(item)) {
+        emit(
+          'error',
+          error instanceof Error && error.message
+            ? error.message
+            : t('uploader.errors.removeFailed')
+        )
+      }
+    } finally {
+      removingIds.delete(itemId)
     }
   }
 
+  if (!items.value.includes(item)) return
   cleanupPreview(item)
   updateQueue(items.value.filter((entry) => entry.id !== itemId))
   emit('removed', itemId)
+  await restoreFocus?.()
 }
 
 function clear() {
@@ -407,10 +509,11 @@ function clear() {
   }
   controllers.clear()
   progressTimers.clear()
+  removingIds.clear()
   updateQueue([])
 }
 
-defineExpose({ openPicker, clear })
+defineExpose({ openPicker, clear, isRemoving })
 
 onUnmounted(() => {
   clear()

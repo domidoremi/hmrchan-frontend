@@ -221,6 +221,46 @@ describe('syncManager', () => {
     expect(favoriteCreate).toHaveBeenCalledTimes(1)
   })
 
+  it('runs a same-owner direct sync again after the current lease is released', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const secondWrite = Promise.withResolvers<void>()
+    claimNext
+      .mockResolvedValueOnce({
+        id: 'favorite-reauth',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: '01900000-0000-7000-8000-000000000004',
+        leaseId: 'lease-reauth',
+      })
+      .mockResolvedValueOnce({
+        id: 'favorite-reauth-followup',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: '01900000-0000-7000-8000-000000000005',
+        leaseId: 'lease-reauth-followup',
+      })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+    favoriteCreate.mockReturnValueOnce(firstWrite.promise).mockReturnValueOnce(secondWrite.promise)
+    vi.stubGlobal('navigator', { onLine: true })
+
+    const originalSync = triggerSync('user-a')
+    await vi.waitFor(() => expect(favoriteCreate).toHaveBeenCalledTimes(1))
+    transitionAuthSessionScope('user-a')
+    const refreshedSync = triggerSync('user-a')
+    const additionalSync = triggerSync('user-a')
+    expect(claimNext).toHaveBeenCalledTimes(1)
+
+    firstWrite.resolve()
+    await vi.waitFor(() => expect(favoriteCreate).toHaveBeenCalledTimes(2))
+    expect(claimNext).toHaveBeenCalledTimes(2)
+    secondWrite.resolve()
+    await Promise.all([originalSync, refreshedSync, additionalSync])
+
+    expect(releaseClaim).toHaveBeenCalledWith('favorite-reauth', 'lease-reauth')
+    expect(claimNext).toHaveBeenCalledTimes(4)
+  })
+
   it('releases an in-flight claim without completing it after the authenticated principal changes', async () => {
     let resolveFavorite: (() => void) | undefined
     favoriteCreate.mockReturnValueOnce(

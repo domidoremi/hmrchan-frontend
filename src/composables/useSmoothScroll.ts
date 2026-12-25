@@ -41,7 +41,7 @@ function resolveMode(
 function nativeScrollTo(target: number | string | HTMLElement, options: ScrollToOptions = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-  const behavior: ScrollBehavior = options.immediate ? 'auto' : 'smooth'
+  const behavior: ScrollBehavior = options.immediate ? 'instant' : 'smooth'
   const offset = options.offset ?? 0
 
   if (typeof target === 'number') {
@@ -121,6 +121,8 @@ async function bindScrollTrigger(nextLenis: Lenis) {
     import('gsap/ScrollTrigger'),
   ])
 
+  if (lenis !== nextLenis) return
+
   gsap.registerPlugin(ScrollTrigger)
 
   const onScroll = () => ScrollTrigger.update()
@@ -150,14 +152,17 @@ export async function ensureSmoothScrollTriggerBridge(): Promise<void> {
 
   if (!scrollTriggerBridgePromise) {
     const activeLenis = lenis
-    scrollTriggerBridgePromise = bindScrollTrigger(activeLenis)
+    const bridgePromise = bindScrollTrigger(activeLenis)
       .catch((error) => {
-        startFallbackRafLoop(activeLenis)
+        if (lenis === activeLenis) startFallbackRafLoop(activeLenis)
         throw error
       })
       .finally(() => {
-        scrollTriggerBridgePromise = null
+        if (scrollTriggerBridgePromise === bridgePromise) {
+          scrollTriggerBridgePromise = null
+        }
       })
+    scrollTriggerBridgePromise = bridgePromise
   }
 
   await scrollTriggerBridgePromise
@@ -269,14 +274,15 @@ export function scrollWithSmoothScroll(
   target: number | string | HTMLElement,
   options: ScrollToOptions = {}
 ) {
+  const immediate = options.immediate || prefersReducedMotion()
   if (!lenis || activeMode === 'disabled') {
-    nativeScrollTo(target, options)
+    nativeScrollTo(target, { ...options, immediate })
     return
   }
 
   lenis.scrollTo(target, {
     offset: options.offset ?? 0,
-    immediate: options.immediate ?? false,
+    immediate,
     lock: options.lock ?? false,
   })
 }
@@ -295,12 +301,12 @@ export function useSmoothScroll(
 ) {
   const sync = () => {
     const nextMode = resolveMode(enableAnimations.value, animationIntensity.value)
-    if (nextMode === activeMode) return
 
     if (nextMode === 'disabled') {
       destroyLenis()
       return
     }
+    if (nextMode === activeMode) return
 
     desiredMode = nextMode
 

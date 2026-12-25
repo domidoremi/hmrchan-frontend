@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { journalFavoriteFeedback } from '../feedback'
@@ -20,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   getPost: vi.fn(),
   listPosts: vi.fn(),
   searchPosts: vi.fn(),
+  searchAuthors: vi.fn(),
   getAuthor: vi.fn(),
   listAuthorPosts: vi.fn(),
 }))
@@ -35,7 +37,9 @@ vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAc
 vi.mock('@/api/postService', () => ({
   postService: { getPost: mocks.getPost, listPosts: mocks.listPosts },
 }))
-vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.searchPosts } }))
+vi.mock('@/api/searchService', () => ({
+  searchService: { searchPosts: mocks.searchPosts, searchAuthors: mocks.searchAuthors },
+}))
 vi.mock('@/api/authorService', () => ({
   authorService: { getAuthor: mocks.getAuthor, listAuthorPosts: mocks.listAuthorPosts },
 }))
@@ -176,7 +180,174 @@ function holdSearch() {
   return { resolve, reject }
 }
 
+describe('search input composition', () => {
+  beforeEach(() => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  it('keeps the open search query and debounce when invoking the shortcut again', async () => {
+    dialogs.openSearch('original query')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited query'
+    input.dispatchEvent(new Event('input'))
+    const event = new KeyboardEvent('keydown', {
+      key: 'k',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    document.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('#global-search')).toBe(input)
+    expect(input.value).toBe('edited query')
+    expect(document.activeElement).toBe(input)
+    await vi.advanceTimersByTimeAsync(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual([
+      'original query',
+      'edited query',
+    ])
+  })
+
+  it.each([true, false])(
+    'searches only the committed text with a trailing input event: %s',
+    async (trailing) => {
+      dialogs.openSearch()
+      await flushPromises()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = '春'
+      input.dispatchEvent(new Event('input'))
+      input.dispatchEvent(new Event('compositionstart'))
+      vi.advanceTimersByTime(300)
+      input.value = '春tian'
+      input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      vi.advanceTimersByTime(300)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      input.value = '春天'
+      input.dispatchEvent(new Event('compositionend'))
+      if (trailing) input.dispatchEvent(new Event('input'))
+      vi.advanceTimersByTime(249)
+      expect(mocks.searchPosts).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      await flushPromises()
+      expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['春天'])
+      expect(document.activeElement).toBe(input)
+    }
+  )
+
+  it('resumes the pending query when composition is cancelled after the old request settles', async () => {
+    const previous = holdSearch()
+    dialogs.openSearch('原文')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '原文か'
+    input.dispatchEvent(new Event('input'))
+    expect(mocks.searchPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    previous.resolve({ items: [post('Old result')], has_more: false })
+    await flushPromises()
+    input.value = '原文'
+    input.dispatchEvent(new Event('compositionend'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['原文', '原文'])
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+  })
+
+  it('does not submit candidates through retry or a late composition event from a closed dialog', async () => {
+    const { input, retry } = await failedSearch()
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '候補'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    retry.click()
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    runtime.UI.closeDialog(true)
+    input.dispatchEvent(new Event('compositionend'))
+    vi.advanceTimersByTime(300)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+  })
+
+  it('resumes on committed input when only the input event reports composition', async () => {
+    const { input, retry } = await failedSearch()
+    input.value = 'ho'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    retry.click()
+    vi.advanceTimersByTime(300)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    input.value = '本'
+    input.dispatchEvent(new InputEvent('input'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual([
+      'keyboard retry',
+      '本',
+    ])
+  })
+
+  it('ignores late input from a replaced search without cancelling the new debounce', async () => {
+    dialogs.openSearch()
+    await flushPromises()
+    const previous = document.querySelector<HTMLInputElement>('#global-search')!
+    previous.dispatchEvent(new Event('compositionstart'))
+    dialogs.openSearch()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'current'
+    input.dispatchEvent(new Event('input'))
+    previous.value = 'stale'
+    previous.dispatchEvent(new Event('compositionend'))
+    previous.dispatchEvent(new Event('input'))
+    vi.advanceTimersByTime(250)
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['current'])
+  })
+})
+
 describe('search result focus handoff', () => {
+  it('keeps the edited search running when returning from a previous result', async () => {
+    dialogs.openSearch('previous query')
+    await flushPromises()
+    const pending = holdSearch()
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    await flushPromises()
+    expect(dialog.classList.contains('detail-dialog')).toBe(true)
+
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    const restored = document.querySelector<HTMLInputElement>('#global-search')!
+    expect(restored.value).toBe('edited query')
+    expect(mocks.searchPosts.mock.calls[1]?.[0].q).toBe('edited query')
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Edited query result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Edited query result')
+  })
+
+  it('keeps an immediate retry for an edited query active past the debounce delay', async () => {
+    const { input, retry } = await failedSearch()
+    const pending = holdSearch()
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    input.value = 'new query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    retry.focus()
+    retry.click()
+    expect(mocks.searchPosts.mock.calls[1]?.[0].q).toBe('new query')
+
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Retried result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Retried result')
+    expect(document.activeElement).toBe(input)
+  })
+
   it.each([
     { outcome: 'results', selector: '.search-result', fail: false },
     { outcome: 'another error', selector: '[data-search-retry]', fail: true },
@@ -238,7 +409,8 @@ describe('search result focus handoff', () => {
     dialogs.openSearch('cached query')
     await flushPromises()
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Other result')], has_more: false })
+    const other = { ...post('Other result'), id: '019ab001-0000-7000-8000-000000000002' }
+    mocks.searchPosts.mockResolvedValueOnce({ items: [other], has_more: false })
     input.value = 'other query'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => {
@@ -277,6 +449,46 @@ describe('search result focus handoff', () => {
 })
 
 describe('cached search results', () => {
+  it('shows recent posts for blank input and shares the empty search cache', async () => {
+    dialogs.openSearch(' 　')
+    await flushPromises()
+    expect(document.querySelector('.results-count')?.textContent).toBe(
+      i18n.global.t('journal.search.recent')
+    )
+    await language('ja')
+    expect(document.querySelector('.results-count')?.textContent).toBe(
+      i18n.global.t('journal.search.recent')
+    )
+    dialogs.openSearch()
+    await flushPromises()
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+  })
+
+  it('preserves input spacing and shares pending and cached results for the same search', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = holdSearch()
+    dialogs.openSearch('  summer sky')
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = ' summer sky  '
+    input.setSelectionRange(2, 5)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    vi.advanceTimersByTime(250)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts.mock.calls[0]?.[0].q).toBe('summer sky')
+    expect(mocks.searchPosts.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    pending.resolve({ items: [post('Summer result')], has_more: false })
+    await flushPromises()
+    expect(input.value).toBe(' summer sky  ')
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+    expect(document.querySelector('.search-result')?.textContent).toContain('Summer result')
+    dialogs.openSearch('summer sky')
+    await flushPromises()
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(document.querySelector('.search-result')?.textContent).toContain('Summer result')
+  })
+
   it.each([
     { state: 'all results have been evicted', pageCount: 120, selected: [0] },
     { state: 'some results remain in the article cache', pageCount: 117, selected: [3, 0] },
@@ -333,7 +545,7 @@ describe('cached author results', () => {
       `019ab002-0000-7000-8000-${value.toString(16).padStart(12, '0')}`
     const first = { ...post('Cached author result'), id: uuid(1), authorId: id }
     dialogs.remember([
-      first,
+      { ...first, title: 'Outdated preview' },
       ...Array.from({ length: 119 }, (_, index) => ({
         ...post(`Page result ${index + 1}`),
         id: uuid(index + 100),
@@ -351,9 +563,12 @@ describe('cached author results', () => {
     mocks.listAuthorPosts.mockResolvedValueOnce({ items: recent })
     mocks.getPost.mockImplementation(async (postId: string) => {
       const preview = recent.find((value) => value.id === postId)!
-      return { ...preview, title: `Full ${preview.title}` }
+      return { ...preview, title: `Full ${preview.title}`, image: '/full.webp', time: 'Updated' }
     })
     await dialogs.openAuthor(id, '作者原名')
+    expect(document.querySelector('.author-dialog .search-result')?.textContent).toContain(
+      first.title
+    )
     expect(
       [...document.querySelectorAll<HTMLButtonElement>('.author-dialog .search-result')].map(
         (button) => button.dataset['dialogPost']
@@ -371,6 +586,10 @@ describe('cached author results', () => {
     document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
     expect(dialog.classList.contains('author-dialog')).toBe(true)
     expect(document.querySelectorAll('.author-dialog .search-result')).toHaveLength(12)
+    const restored = document.querySelector(`[data-dialog-post="${second.id}"]`)!
+    expect(restored.textContent).toContain(`Full ${second.title}`)
+    expect(restored.querySelector('img')?.getAttribute('src')).toBe('/full.webp')
+    expect(restored.querySelector('[data-post-time]')?.textContent).toBe('Updated')
     expect(mocks.getAuthor).toHaveBeenCalledOnce()
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
     document.querySelector<HTMLButtonElement>(`[data-dialog-post="${first.id}"]`)!.click()
@@ -387,6 +606,62 @@ describe('cached author results', () => {
     await flushPromises()
     expect(mocks.getPost).toHaveBeenCalledTimes(3)
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+  })
+})
+
+describe('dialog read cancellation', () => {
+  it('discards a late liked detail after a same-account session reset', async () => {
+    const detail = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    const opening = dialogs.openPost({ ...post('Preview'), likes: 3 })
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    resetPrivateSessionState()
+    detail.resolve({ ...post('Older session'), liked: true, likes: 3 })
+    await opening
+
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    expect(signal.aborted).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    await dialogs.openPost(post('New preview'))
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledOnce()
+  })
+
+  it('cancels an author name lookup when leaving for a different view', async () => {
+    const lookup = Promise.withResolvers<unknown>()
+    mocks.searchAuthors.mockReturnValueOnce(lookup.promise)
+    const opening = dialogs.openAuthor('', 'Author')
+    const signal = mocks.searchAuthors.mock.calls[0]![1].signal as AbortSignal
+    dialogs.openSearch('another view')
+    lookup.resolve({ items: [{ id, name: 'Author' }] })
+    await opening
+    expect(signal.aborted).toBe(true)
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(mocks.listAuthorPosts).not.toHaveBeenCalled()
+    expect(mocks.searchPosts.mock.calls[0]![1].signal.aborted).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('keeps both author reads during translation and cancels them on close', async () => {
+    const profile = Promise.withResolvers<unknown>()
+    const recent = Promise.withResolvers<unknown>()
+    mocks.getAuthor.mockReturnValueOnce(profile.promise)
+    mocks.listAuthorPosts.mockReturnValueOnce(recent.promise)
+    const opening = dialogs.openAuthor(id, 'Author')
+    const signals = [
+      mocks.getAuthor.mock.calls[0]![1].signal,
+      mocks.listAuthorPosts.mock.calls[0]![2].signal,
+    ] as AbortSignal[]
+    await language('ja')
+    expect(signals.every((signal) => !signal.aborted)).toBe(true)
+    runtime.UI.closeDialog(true)
+    profile.reject(new Error('Cancelled'))
+    recent.reject(new Error('Cancelled'))
+    await opening
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(false)
   })
 })
 
@@ -434,15 +709,21 @@ describe('gallery opening while post details load', () => {
     }
   )
 
-  it.each(['close', 'search'])(
+  it.each(['close', 'native close', 'search'])(
     'does not reopen a pending gallery after choosing %s',
     async (destination) => {
       const finishDetails = holdPost(),
         finishGallery = holdPost()
       const opening = dialogs.openPost(post('Preview'))
       document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      const detailSignal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+      const gallerySignal = mocks.getPost.mock.calls[1]![1].signal as AbortSignal
+      expect(detailSignal.aborted).toBe(true)
+      expect(gallerySignal.aborted).toBe(false)
       if (destination === 'close') runtime.UI.closeDialog(true)
+      else if (destination === 'native close') dialog.close()
       else dialogs.openSearch('another view')
+      expect(gallerySignal.aborted).toBe(true)
       finishGallery(galleryResponse())
       finishDetails(post('Initial detail'))
       await opening
@@ -453,6 +734,18 @@ describe('gallery opening while post details load', () => {
       expect(dialog.classList.contains('search-dialog')).toBe(destination === 'search')
     }
   )
+
+  it('does not reopen a gallery while the native close event is still queued', async () => {
+    await dialogs.openPost(post())
+    const finishGallery = holdPost()
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    dialog.open = false
+    finishGallery(galleryResponse())
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+    dialog.dispatchEvent(new Event('close'))
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
 })
 
 describe('imperative dialog language changes', () => {
@@ -506,6 +799,41 @@ describe('imperative dialog language changes', () => {
     expect(mocks.searchPosts.mock.calls[1]![0].q).toBe('作者の検索')
   })
 
+  it('keeps a pending save on the current detail and gallery controls until it finishes', async () => {
+    const detail = Promise.withResolvers<JournalPost>()
+    const save = Promise.withResolvers<{ success: boolean }>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    mocks.favorites.addFavorite.mockReturnValueOnce(save.promise)
+    const feedback = vi.spyOn(runtime.Experience, 'savedFeedback')
+    const saveButton = () => document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    const opening = dialogs.openPost(post('Preview'))
+    const original = saveButton()
+    original.click()
+    await flushPromises()
+    expect(original.getAttribute('aria-busy')).toBe('true')
+
+    detail.resolve({ ...post('Loaded detail'), likes: 2 })
+    await opening
+    expect(saveButton()).not.toBe(original)
+    expect(saveButton().getAttribute('aria-busy')).toBe('true')
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-disabled')).toBe('true')
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const galleryButton = saveButton()
+    expect(dialog.classList.contains('journal-real-gallery')).toBe(true)
+    expect(galleryButton.getAttribute('aria-busy')).toBe('true')
+    galleryButton.click()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+
+    save.resolve({ success: true })
+    await flushPromises()
+    expect(galleryButton.hasAttribute('aria-busy')).toBe(false)
+    expect(galleryButton.hasAttribute('aria-disabled')).toBe(false)
+    expect(galleryButton.getAttribute('aria-pressed')).toBe('true')
+    expect(feedback).toHaveBeenCalledExactlyOnceWith(galleryButton, id, true)
+  })
+
   it('preserves safe named favorite controls through locale, pending saves and Undo', async () => {
     const title = '<img id="injected-title" src=x onerror=alert(1)> 作者原題'
     mocks.getPost.mockResolvedValueOnce(post(title))
@@ -553,6 +881,7 @@ describe('imperative dialog language changes', () => {
     expect(vi.mocked(runtime.UI.toast).mock.calls).toHaveLength(announcements)
     const undoing = action.run()
     expect(undoing).toBeInstanceOf(Promise)
+    expect(button.getAttribute('aria-busy')).toBe('true')
     await undoing
     await flushPromises()
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
@@ -560,6 +889,40 @@ describe('imperative dialog language changes', () => {
       journalFavoriteFeedback
     )
     expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('preserves zoom and keyboard focus when a single photo has no adjacent image', async () => {
+    mocks.getPost.mockResolvedValue({ ...post(), media_files: [] })
+    await dialogs.openPost(post())
+    dialog.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(dialog.querySelectorAll('[data-real-gallery-step]:disabled')).toHaveLength(2)
+    const zoom = dialog.querySelector<HTMLElement>('[data-gallery-zoom]')!
+    zoom.focus()
+    zoom.click()
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      zoom.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(document.activeElement).toBe(zoom)
+      expect(dialog.classList.contains('gallery-zoomed')).toBe(true)
+      expect(zoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomOut'))
+    }
+  })
+
+  it('preserves zoom when selecting the current gallery thumbnail again', async () => {
+    await dialogs.openPost(post())
+    dialog.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    dialog.querySelector<HTMLElement>('[data-real-gallery-index="1"]')!.click()
+    dialog.querySelector<HTMLElement>('[data-gallery-zoom]')!.click()
+    const thumbnail = dialog.querySelector<HTMLElement>('[data-real-gallery-index="1"]')!
+    thumbnail.focus()
+    thumbnail.click()
+    expect(document.activeElement).toBe(thumbnail)
+    expect(dialog.classList.contains('gallery-zoomed')).toBe(true)
+    expect(dialog.querySelector('[data-gallery-zoom]')!.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {

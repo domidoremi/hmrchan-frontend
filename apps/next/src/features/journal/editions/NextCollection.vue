@@ -142,6 +142,7 @@
       <article
         v-for="(post, index) in posts"
         :key="post.id"
+        v-save-target="post.id"
         class="post-card next-gallery-card"
         data-reveal
         :class="{ 'next-gallery-text': !post.image }"
@@ -292,7 +293,7 @@
       @retry="$emit('retry')"
       @adjust="$emit('adjust')"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="$emit('reset', $event)"
       @settled="focusResults"
     />
     <JournalBrowsePagination
@@ -335,7 +336,7 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey } from '../context'
+import { journalKey, useJournalSaveTarget } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { sourceGroups } from '../presentation'
@@ -396,12 +397,15 @@ const emit = defineEmits<{
   save: [post: JournalPost, event: MouseEvent]
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const headingId = useId()
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
-const compact = ref(readDisplayPreference('density') === 'compact')
+const compact = ref(
+  (document.body.dataset['archiveDensity'] ?? readDisplayPreference('density')) === 'compact'
+)
 const sources = computed(() => {
   const values = sourceGroups(props.allPosts)
   if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))

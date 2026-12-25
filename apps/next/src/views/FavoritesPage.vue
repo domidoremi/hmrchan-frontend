@@ -31,7 +31,10 @@
           @action="() => fetchFavorites(true)"
         />
 
-        <div v-else-if="isLoading && favorites.length === 0" class="posts-grid">
+        <div
+          v-else-if="(isBootstrapping || isLoading) && favorites.length === 0"
+          class="posts-grid"
+        >
           <div v-for="i in 6" :key="i" class="post-card page-list-card">
             <Skeleton variant="image" width="100%" />
             <div class="post-content">
@@ -50,6 +53,7 @@
             <div class="favorites-toolbar__controls">
               <Select
                 v-model="selectedFolder"
+                :disabled="filtersDisabled"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allFolders')"
               >
@@ -65,6 +69,7 @@
 
               <Select
                 v-model="selectedTag"
+                :disabled="filtersDisabled"
                 class="favorites-filter"
                 :aria-label="$t('favorites.allTags')"
               >
@@ -77,12 +82,12 @@
           </PageToolbar>
 
           <StateIndicator
-            v-if="favorites.length === 0"
+            v-if="favorites.length === 0 && !hasMore"
             variant="empty"
             :description="$t('favorites.empty')"
           />
 
-          <div v-else class="posts-masonry">
+          <div v-else-if="favorites.length > 0" class="posts-masonry">
             <ProfilePostPreviewCard
               v-for="{ favorite, preview } in visibleFavoriteCards"
               :key="favorite.id"
@@ -124,6 +129,10 @@
                     icon-only
                     :title="$t('favorites.remove')"
                     :aria-label="$t('favorites.remove')"
+                    :disabled="
+                      !isProtectedDataReady ||
+                      pendingFavoriteRemovals.has(favoriteRemovalKey(favorite.id))
+                    "
                     @click.stop="removeFavorite(favorite.id)"
                   >
                     <template #start>
@@ -141,6 +150,7 @@
             :total="total"
             :has-more="hasMoreForUi"
             :loading="isLoadingMore"
+            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -153,7 +163,7 @@
       :title="$t('favorites.editTitle')"
       :description="editingFavoriteTitle"
       size="sm"
-      @update:isOpen="showEditDialog = $event"
+      @update:isOpen="handleEditorOpenChange"
     >
       <div class="favorite-editor">
         <div class="form-group">
@@ -162,7 +172,9 @@
             id="favorite-folder"
             v-model="favoriteForm.folderName"
             type="text"
+            :readonly="isSavingFavoriteMeta"
             :placeholder="$t('favorites.folderPlaceholder')"
+            @update:model-value="editedFields.folderName = true"
           />
         </div>
 
@@ -181,13 +193,15 @@
             id="favorite-notes"
             v-model="favoriteForm.notes"
             rows="4"
+            :readonly="isSavingFavoriteMeta"
             :placeholder="$t('favorites.notesPlaceholder')"
+            @update:model-value="editedFields.notes = true"
           />
         </div>
       </div>
 
       <template #footer>
-        <Button type="button" variant="ghost" size="sm" @click="showEditDialog = false">
+        <Button type="button" variant="ghost" size="sm" @click="handleEditorOpenChange(false)">
           {{ $t('common.cancel') }}
         </Button>
         <Button
@@ -213,6 +227,7 @@ import { useI18n } from 'vue-i18n'
 import { Heart, PencilLine, X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
 import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { formatDate } from '@/utils/date'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -221,6 +236,11 @@ import { useProgressiveRender } from '@/composables/useProgressiveRender'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import {
   ControlButton,
   PageHeroShell,
@@ -251,7 +271,7 @@ const favorites = computed(() => favStore.items)
 const folders = computed(() => favStore.folders)
 const tags = computed(() => favStore.tags)
 const isLoading = computed(() => favStore.isLoading)
-const error = computed(() => (favStore.error ? t(favStore.error) : null))
+const error = computed(() => (favStore.error && !favStore.hasMore ? t(favStore.error) : null))
 const total = computed(() => favStore.total ?? (favStore.items.length || undefined))
 const hasMore = computed(() => favStore.hasMore)
 const isLoadingMore = computed(() => favStore.isLoading && favStore.items.length > 0)
@@ -265,9 +285,29 @@ const isProtectedDataReady = ref(false)
 const isLogoutInvalidated = ref(false)
 let bootstrapPromise: Promise<boolean> | null = null
 let bootstrapRunId = 0
+let metadataRequestToken = 0
+const pendingFavoriteRemovals = ref(new Set<string>())
+const stopTrackingRemovalSession = subscribeAuthSessionScope(() => {
+  pendingFavoriteRemovals.value = new Set()
+})
 
-const selectedFolder = ref('')
-const selectedTag = ref('')
+const filtersDisabled = computed(
+  () => !isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value
+)
+const selectedFolder = computed({
+  get: () => favStore.currentFolder ?? '',
+  set(folder: string) {
+    if (filtersDisabled.value) return
+    favStore.setFilter({ folder: folder || undefined, tag: favStore.currentTag })
+  },
+})
+const selectedTag = computed({
+  get: () => favStore.currentTag ?? '',
+  set(tag: string) {
+    if (filtersDisabled.value) return
+    favStore.setFilter({ folder: favStore.currentFolder, tag: tag || undefined })
+  },
+})
 const showEditDialog = ref(false)
 const isLoadingFavoriteDetail = ref(false)
 const isSavingFavoriteMeta = ref(false)
@@ -276,6 +316,11 @@ const favoriteForm = ref({
   folderName: '',
   notes: '',
 })
+const editedFields = { folderName: false, notes: false }
+let favoriteDetailController: AbortController | null = null
+let favoriteDetailRequestToken = 0
+let editorContextToken = 0
+let saveRequestToken = 0
 
 const {
   visibleItems: visibleFavorites,
@@ -287,6 +332,7 @@ const {
 })
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const paginationFailed = computed(() => hasMore.value && !!favStore.error && !hasMoreToRender.value)
 const visibleFavoriteCards = computed(() =>
   visibleFavorites.value.map((favorite) => ({
     favorite,
@@ -302,6 +348,7 @@ const thumbnailSizes =
   '(max-width: 500px) 100vw, (max-width: 900px) 50vw, (max-width: 1200px) 33vw, 25vw'
 
 function nextBootstrapRunId(): number {
+  pendingFavoriteRemovals.value = new Set()
   bootstrapRunId += 1
   return bootstrapRunId
 }
@@ -323,6 +370,12 @@ function invalidateFavoritesBootstrap() {
   favStore.$reset()
 }
 
+function cancelFavoritesBootstrap() {
+  nextBootstrapRunId()
+  bootstrapPromise = null
+  isBootstrapping.value = false
+}
+
 async function fetchFavorites(reset = true): Promise<boolean> {
   if (!isAuthenticated.value) return false
   if (!isProtectedDataReady.value) {
@@ -332,23 +385,30 @@ async function fetchFavorites(reset = true): Promise<boolean> {
 }
 
 async function fetchFavoriteMetadata() {
-  if (!isAuthenticated.value) return
-  const runId = nextBootstrapRunId()
-  if (!(await ensureFavoritesSessionReady(runId))) return
+  const runId = bootstrapRunId
   if (!isBootstrapRunActive(runId)) return
+  const requestToken = ++metadataRequestToken
+  if (!(await ensureFavoritesSessionReady(runId, requestToken))) return
+  if (requestToken !== metadataRequestToken || !isBootstrapRunActive(runId)) return
   await Promise.allSettled([favStore.fetchFolders(), favStore.fetchTags()])
 }
 
-async function ensureFavoritesSessionReady(runId = bootstrapRunId): Promise<boolean> {
+async function ensureFavoritesSessionReady(
+  runId: number,
+  metadataToken?: number
+): Promise<boolean> {
+  const session = captureAuthSessionSnapshot()
   const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-
-  if (!ready) {
-    isProtectedDataReady.value = false
-    favStore.$reset()
+  if (
+    (metadataToken !== undefined && metadataToken !== metadataRequestToken) ||
+    !isBootstrapRunActive(runId) ||
+    !isAuthSessionSnapshotCurrent(session)
+  ) {
     return false
   }
 
-  if (!isBootstrapRunActive(runId)) {
+  if (!ready) {
+    invalidateFavoritesBootstrap()
     return false
   }
 
@@ -361,10 +421,9 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
     return bootstrapPromise
   }
 
-  bootstrapPromise = (async () => {
-    const runId = nextBootstrapRunId()
-    isBootstrapping.value = true
-
+  const runId = nextBootstrapRunId()
+  isBootstrapping.value = true
+  const run = (async () => {
     const ready = await ensureFavoritesSessionReady(runId)
     if (!ready) {
       return false
@@ -375,7 +434,9 @@ async function bootstrapFavoritesPage(reset = true): Promise<boolean> {
       return false
     }
     return favStore.fetchFavorites(reset)
-  })().finally(() => {
+  })()
+  bootstrapPromise = run.finally(() => {
+    if (runId !== bootstrapRunId) return
     isBootstrapping.value = false
     bootstrapPromise = null
   })
@@ -390,28 +451,77 @@ async function loadMore(): Promise<boolean> {
   }
 
   if (!hasMore.value || isLoading.value) return false
-  return favStore.loadMore()
+
+  const owner = authStore.user?.id
+  const requestRoute = router.currentRoute.value
+  const requestFolder = selectedFolder.value
+  const requestTag = selectedTag.value
+  const ok = await favStore.loadMore()
+  if (
+    ok &&
+    isPageActive.value &&
+    isAuthenticated.value &&
+    !isLogoutInvalidated.value &&
+    owner === authStore.user?.id &&
+    requestRoute === router.currentRoute.value &&
+    requestFolder === selectedFolder.value &&
+    requestTag === selectedTag.value &&
+    hasMoreToRender.value
+  ) {
+    revealNextBatch()
+  }
+  return ok
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
-    isPageActive.value && hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+    isPageActive.value && hasMoreForUi.value && !isLoading.value && !paginationFailed.value,
 })
 
+function favoriteRemovalKey(favoriteId: string): string {
+  return isUuidV7String(favoriteId) ? favoriteId.toLowerCase() : favoriteId
+}
+
 async function removeFavorite(favoriteId: string) {
-  const result = await favStore.removeFavorite(favoriteId)
-  if (result.success) {
-    toastStore.success(t('favorites.removed'))
-    await fetchFavoriteMetadata()
-  } else {
-    toastStore.error(t('common.error'))
+  const runId = bootstrapRunId
+  const pending = pendingFavoriteRemovals.value
+  const key = favoriteRemovalKey(favoriteId)
+  if (!isBootstrapRunActive(runId) || !isProtectedDataReady.value || pending.has(key)) return
+  const owner = authStore.user?.id
+  const session = captureAuthSessionSnapshot()
+  pending.add(key)
+  try {
+    const result = await favStore.removeFavorite(favoriteId)
+    if (
+      !isBootstrapRunActive(runId) ||
+      owner !== authStore.user?.id ||
+      !isAuthSessionSnapshotCurrent(session)
+    )
+      return
+    if (result.success) {
+      toastStore.success(t('favorites.removed'))
+      await fetchFavoriteMetadata()
+    } else {
+      toastStore.error(t('common.error'))
+    }
+  } finally {
+    pending.delete(key)
   }
 }
 
 async function openFavoriteEditor(favorite: FavoriteResponse) {
+  favoriteDetailController?.abort()
+  favoriteDetailController = null
+  favoriteDetailRequestToken += 1
+  const requestToken = favoriteDetailRequestToken
+  const contextToken = ++editorContextToken
+  const controller = new AbortController()
+  favoriteDetailController = controller
   showEditDialog.value = true
   editingFavorite.value = favorite
+  editedFields.folderName = false
+  editedFields.notes = false
   favoriteForm.value = {
     folderName: favorite.folder_name ?? '',
     notes: favorite.notes ?? '',
@@ -419,47 +529,110 @@ async function openFavoriteEditor(favorite: FavoriteResponse) {
   isLoadingFavoriteDetail.value = true
 
   try {
-    const detail = await favoriteService.get(favorite.id)
+    const detail = await favoriteService.get(favorite.id, {
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (
+      controller.signal.aborted ||
+      requestToken !== favoriteDetailRequestToken ||
+      contextToken !== editorContextToken ||
+      !isPageActive.value ||
+      !isAuthenticated.value ||
+      editingFavorite.value?.id !== favorite.id
+    ) {
+      return
+    }
+    if (!matchesPublicId(detail.post_id, favorite.post_id)) {
+      throw new Error('Favorite detail post ID mismatch')
+    }
     editingFavorite.value = {
       ...favorite,
       ...detail,
     }
-    favoriteForm.value = {
-      folderName: detail.folder_name ?? favorite.folder_name ?? '',
-      notes: detail.notes ?? favorite.notes ?? '',
+    if (!editedFields.folderName && detail.folder_name !== undefined) {
+      favoriteForm.value.folderName = detail.folder_name ?? ''
+    }
+    if (!editedFields.notes && detail.notes !== undefined) {
+      favoriteForm.value.notes = detail.notes ?? ''
     }
   } catch {
-    toastStore.error(t('favorites.loadDetailFailed'))
+    if (
+      !controller.signal.aborted &&
+      requestToken === favoriteDetailRequestToken &&
+      contextToken === editorContextToken &&
+      isPageActive.value &&
+      isAuthenticated.value &&
+      editingFavorite.value?.id === favorite.id
+    ) {
+      toastStore.error(t('favorites.loadDetailFailed'))
+    }
   } finally {
-    isLoadingFavoriteDetail.value = false
+    if (requestToken === favoriteDetailRequestToken) {
+      isLoadingFavoriteDetail.value = false
+      if (favoriteDetailController === controller) favoriteDetailController = null
+    }
   }
 }
 
-async function saveFavoriteEditor() {
-  if (!editingFavorite.value || isSavingFavoriteMeta.value) return
+function resetFavoriteEditorState() {
+  editorContextToken += 1
+  saveRequestToken += 1
+  favoriteDetailRequestToken += 1
+  favoriteDetailController?.abort()
+  favoriteDetailController = null
+  showEditDialog.value = false
+  isLoadingFavoriteDetail.value = false
+  isSavingFavoriteMeta.value = false
+  editingFavorite.value = null
+  favoriteForm.value = { folderName: '', notes: '' }
+}
 
+function handleEditorOpenChange(open: boolean) {
+  if (open) {
+    showEditDialog.value = true
+    return
+  }
+  resetFavoriteEditorState()
+}
+
+async function saveFavoriteEditor() {
+  if (!editingFavorite.value || isSavingFavoriteMeta.value || isLoadingFavoriteDetail.value) return
+
+  const editor = editingFavorite.value
+  const contextToken = editorContextToken
+  const requestToken = ++saveRequestToken
   isSavingFavoriteMeta.value = true
 
   const folderName = favoriteForm.value.folderName.trim()
   const notes = favoriteForm.value.notes.trim()
 
   try {
-    const result = await favStore.updateFavorite(editingFavorite.value.id, {
+    const result = await favStore.updateFavorite(editor.id, {
       folder_name: folderName || null,
       notes: notes || null,
     })
+
+    if (
+      requestToken !== saveRequestToken ||
+      contextToken !== editorContextToken ||
+      !isPageActive.value ||
+      !isAuthenticated.value ||
+      editingFavorite.value?.id !== editor.id
+    ) {
+      return
+    }
 
     if (!result.success) {
       toastStore.error(t('favorites.updateFailed'))
       return
     }
 
-    showEditDialog.value = false
-    editingFavorite.value = result.data ?? editingFavorite.value
+    handleEditorOpenChange(false)
     toastStore.success(t('favorites.updated'))
     await Promise.all([fetchFavoriteMetadata(), fetchFavorites(true)])
   } finally {
-    isSavingFavoriteMeta.value = false
+    if (requestToken === saveRequestToken) isSavingFavoriteMeta.value = false
   }
 }
 
@@ -474,24 +647,23 @@ function goToLogin() {
   router.push('/login')
 }
 
-watch([selectedFolder, selectedTag], () => {
-  if (!isAuthenticated.value || !isProtectedDataReady.value || isBootstrapping.value) return
-  favStore.setFilter({
-    folder: selectedFolder.value || undefined,
-    tag: selectedTag.value || undefined,
-  })
-})
-
 watch(
-  isAuthenticated,
-  async (authenticated) => {
-    if (!authenticated) {
+  () => ({ authenticated: isAuthenticated.value, ownerId: authStore.user?.id ?? null }),
+  async (current, previous) => {
+    if (!current.authenticated) {
       isLogoutInvalidated.value = true
+      resetFavoriteEditorState()
       invalidateFavoritesBootstrap()
       return
     }
 
+    if (previous?.authenticated && current.ownerId !== previous.ownerId) {
+      resetFavoriteEditorState()
+      invalidateFavoritesBootstrap()
+    }
+
     isLogoutInvalidated.value = false
+    if (!isPageActive.value) return
     await bootstrapFavoritesPage(true)
   },
   { immediate: true }
@@ -499,6 +671,7 @@ watch(
 
 function handleAuthLogout() {
   isLogoutInvalidated.value = true
+  resetFavoriteEditorState()
   invalidateFavoritesBootstrap()
 }
 
@@ -512,11 +685,17 @@ onActivated(() => {
 
 onDeactivated(() => {
   isPageActive.value = false
+  cancelFavoritesBootstrap()
   window.removeEventListener('auth:logout', handleAuthLogout)
+  resetFavoriteEditorState()
 })
 
 onUnmounted(() => {
+  stopTrackingRemovalSession()
+  isPageActive.value = false
+  cancelFavoritesBootstrap()
   window.removeEventListener('auth:logout', handleAuthLogout)
+  resetFavoriteEditorState()
 })
 </script>
 

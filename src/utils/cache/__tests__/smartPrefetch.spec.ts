@@ -22,6 +22,19 @@ beforeEach(() => {
 })
 
 describe('popular content prefetch', () => {
+  it('counts only available details when some tasks skip or fail', async () => {
+    mocks.readHistory.mockResolvedValue(['ready', 'skipped', 'failed'].map(recentPost))
+    mocks.prefetchDetail
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('Unavailable'))
+
+    const result = await prefetchPopularContent(() => true)
+
+    expect(mocks.prefetchDetail).toHaveBeenCalledTimes(3)
+    expect(result).toEqual({ prefetched: 1, skipped: 2 })
+  })
+
   it('does not read browsing history for stale work', async () => {
     mocks.readHistory.mockResolvedValue([])
 
@@ -44,15 +57,24 @@ describe('popular content prefetch', () => {
     expect(mocks.prefetchDetail).not.toHaveBeenCalled()
   })
 
-  it('does not queue a second post when the session changes while the first is running', async () => {
-    let current = true
-    mocks.readHistory.mockResolvedValue([recentPost('first'), recentPost('second')])
-    mocks.prefetchDetail.mockImplementationOnce(async () => {
-      current = false
-    })
+  it.each([false, true])(
+    'stops after a session change during a detail request (failed: %s)',
+    async (failed) => {
+      let current = true
+      mocks.readHistory.mockResolvedValue([
+        { ...recentPost('first'), accessCount: 4, lastAccess: Date.now() - 1000 },
+        recentPost('second'),
+      ])
+      mocks.prefetchDetail.mockImplementationOnce(async () => {
+        current = false
+        if (failed) throw new Error('Expired')
+        return true
+      })
 
-    await prefetchPopularContent(() => current)
+      const result = await prefetchPopularContent(() => current)
 
-    expect(mocks.prefetchDetail.mock.calls.map(([postId]) => postId)).toEqual(['first'])
-  })
+      expect(result).toEqual({ prefetched: 0, skipped: 0 })
+      expect(mocks.prefetchDetail.mock.calls.map(([postId]) => postId)).toEqual(['first'])
+    }
+  )
 })

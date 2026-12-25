@@ -30,9 +30,11 @@
               <input
                 :value="dateJumpValue"
                 type="date"
+                :min="`${MIN_SCHEDULE_YEAR}-01-01`"
+                :max="`${MAX_SCHEDULE_YEAR}-12-31`"
                 class="schedule-hero__date-input"
                 :aria-label="$t('schedule.dateJumpLabel')"
-                @input="handleDateJumpInput"
+                @change="handleDateJumpChange"
               />
             </label>
           </div>
@@ -44,7 +46,7 @@
               <strong>{{ monthLabel }}</strong>
               {{ $t('schedule.goToday') }}
             </PageMetaChip>
-            <PageMetaChip>
+            <PageMetaChip v-if="calendarReady">
               <strong>{{ upcomingEvents.length }}</strong>
               {{ $t('schedule.upcoming') }}
             </PageMetaChip>
@@ -61,7 +63,8 @@
           class="month-nav-btn"
           size="square"
           icon-only
-          :aria-label="$t('schedule.prevMonth')"
+          :aria-label="$t(plannerNavLabels[plannerView].previous)"
+          :disabled="!resolvePeriodStepTarget(-1)"
           @click="prevMonth"
         >
           <template #start>
@@ -80,7 +83,8 @@
           class="month-nav-btn"
           size="square"
           icon-only
-          :aria-label="$t('schedule.nextMonth')"
+          :aria-label="$t(plannerNavLabels[plannerView].next)"
+          :disabled="!resolvePeriodStepTarget(1)"
           @click="nextMonth"
         >
           <template #start>
@@ -143,7 +147,12 @@
               <div class="page-section-copy">
                 <p class="page-section-kicker">{{ monthLabel }}</p>
                 <h2 class="page-section-title">{{ $t('schedule.upcoming') }}</h2>
-                <p class="page-section-subtitle">{{ agendaSummaryLabel }}</p>
+                <p v-if="isLoading" class="page-section-subtitle" role="status">
+                  {{ $t('common.loading') }}
+                </p>
+                <p v-else-if="calendarReady" class="page-section-subtitle">
+                  {{ agendaSummaryLabel }}
+                </p>
               </div>
 
               <div class="agenda-shell__actions">
@@ -171,7 +180,7 @@
               </div>
             </div>
 
-            <div class="agenda-strip">
+            <div v-if="calendarReady" class="agenda-strip">
               <article class="agenda-spotlight agenda-spotlight--primary">
                 <span class="agenda-spotlight__label">{{ $t('schedule.today') }}</span>
                 <strong class="agenda-spotlight__value">{{ todayAgendaTitle }}</strong>
@@ -192,12 +201,12 @@
             </div>
 
             <StateIndicator
-              v-if="upcomingEvents.length === 0 && !isLoading"
+              v-if="calendarReady && upcomingEvents.length === 0"
               variant="empty"
               :description="$t('schedule.noUpcoming')"
             />
 
-            <div v-else class="events-list agenda-events-list">
+            <div v-else-if="calendarReady" class="events-list agenda-events-list">
               <article
                 v-for="evt in upcomingEvents"
                 :key="evt.id"
@@ -256,6 +265,7 @@
                 :key="day.key"
                 type="button"
                 class="planner-week-day"
+                :disabled="!isScheduleDateInRange(day.fullDate)"
                 :class="{
                   'is-selected': selectedDay?.key === day.key,
                   'is-today': day.isToday,
@@ -267,7 +277,7 @@
                   {{ formatWeekdayLabel(day.fullDate) }}
                 </span>
                 <strong class="planner-week-day__date">{{ day.date }}</strong>
-                <span class="planner-week-day__count">
+                <span v-if="calendarReady" class="planner-week-day__count">
                   {{ day.events.length }} {{ $t('schedule.eventsCount') }}
                 </span>
                 <span v-if="day.events[0]" class="planner-week-day__event">
@@ -283,7 +293,7 @@
               <strong class="planner-day-focus__title">{{
                 selectedDayLabel || plannerPeriodLabel
               }}</strong>
-              <p class="planner-day-focus__summary">
+              <p v-if="calendarReady" class="planner-day-focus__summary">
                 {{
                   selectedDayEvents.length > 0
                     ? `${selectedDayEvents.length} ${$t('schedule.eventsCount')}`
@@ -292,7 +302,7 @@
               </p>
             </div>
 
-            <div class="planner-insights">
+            <div v-show="calendarReady" class="planner-insights">
               <article class="planner-insight">
                 <span class="planner-insight__label">{{ $t('schedule.insights.focus') }}</span>
                 <strong class="planner-insight__value">
@@ -328,7 +338,7 @@
           v-if="!routeScheduleId && error && !isUsingFallback"
           variant="error"
           :description="error"
-          @action="fetchEvents"
+          @action="calendarRetry++"
         />
 
         <div class="schedule-workspace" :class="{ 'schedule-workspace--detail': routeScheduleId }">
@@ -340,7 +350,9 @@
               :aria-label="$t('schedule.calendarLabel')"
               @keydown="handleCalendarKeydown"
               @touchstart.passive="onTouchStart"
+              @touchmove.passive="onTouchMove"
               @touchend.passive="onTouchEnd"
+              @touchcancel.passive="swipeStart = null"
             >
               <div class="calendar-weekdays">
                 <div v-for="d in weekdays" :key="d" class="weekday-cell">
@@ -361,6 +373,7 @@
                     :key="day.key"
                     type="button"
                     class="calendar-cell"
+                    :disabled="!isScheduleDateInRange(day.fullDate)"
                     :class="{
                       'calendar-cell--other': !day.currentMonth,
                       'calendar-cell--today': day.isToday,
@@ -386,12 +399,17 @@
             </div>
 
             <Transition name="slide-fade">
-              <section v-if="selectedDay" class="day-events schedule-panel content-auto-lg">
+              <section
+                v-if="selectedDay"
+                class="day-events schedule-panel content-auto-lg"
+                :aria-busy="isLoading"
+              >
                 <div class="page-section-head page-section-head--stage day-events-header">
                   <div class="page-section-copy">
                     <p class="page-section-kicker">{{ $t('schedule.title') }}</p>
                     <h2 class="page-section-title">{{ selectedDayLabel }}</h2>
-                    <p class="page-section-subtitle">
+                    <p v-if="isLoading" class="page-section-subtitle">{{ $t('common.loading') }}</p>
+                    <p v-else-if="calendarReady" class="page-section-subtitle">
                       {{
                         selectedDayEvents.length > 0
                           ? $t('schedule.upcoming')
@@ -416,12 +434,12 @@
                 </div>
 
                 <StateIndicator
-                  v-if="selectedDayEvents.length === 0"
+                  v-if="calendarReady && selectedDayEvents.length === 0"
                   variant="empty"
                   :description="$t('schedule.noEvents')"
                 />
 
-                <div v-else class="events-list">
+                <div v-else-if="calendarReady" class="events-list">
                   <article
                     v-for="evt in selectedDayEvents"
                     :key="evt.id"
@@ -706,7 +724,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SchedulePage' })
 
-import { ref, computed, nextTick, onMounted, watch, onWatcherCleanup, useTemplateRef } from 'vue'
+import { ref, shallowRef, computed, nextTick, onMounted, watch, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -722,19 +740,15 @@ import {
   Clock,
   Ticket,
 } from '@lucide/vue'
-import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleService'
+import type { ScheduleCalendarItem } from '@/api/scheduleService'
 import type { ScheduleCategory } from '@/api/scheduleService'
 import type { PlannerView } from '@/types'
 import { useScheduleStore } from '@/stores/schedule'
 import { useToastStore } from '@/stores'
 import { ApiError } from '@/api'
-import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
-import {
-  isServiceUnavailableError,
-  type PublicPageDataSource,
-} from '@/fallbacks/publicPageFallback'
+import { prefersReducedMotion } from '@/utils/performance'
+import type { PublicPageDataSource } from '@/fallbacks/publicPageFallback'
 import {
   ControlButton,
   ControlGroup,
@@ -754,6 +768,7 @@ import {
   buildScheduleDetailSharePayload,
   canShareScheduleDetail,
   filterScheduleEvents,
+  formatScheduleCalendarDateLabel,
   formatEventDateLabel,
   formatEventDateTimeLabel,
   getScheduleCategoryColor,
@@ -778,7 +793,6 @@ import {
   resolveScheduleMonthSwipeDirection,
   resolveScheduleNextHighlightLabel,
   resolveSchedulePlannerSummaryLabel,
-  resolveSchedulePlannerStepTarget,
   resolveScheduleTodayTransition,
   resolveScheduleWeekdays,
   type ScheduleAgendaJumpTarget,
@@ -787,8 +801,10 @@ import {
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
 import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
+import { useScheduleCalendarLoader } from './schedule/useScheduleCalendarLoader'
 import { useScheduleBrowseState } from '@/composables/useScheduleBrowseState'
-import { categories, plannerViews } from './schedule/schedulePageOptions'
+import { isScheduleDateInRange, MIN_SCHEDULE_YEAR, MAX_SCHEDULE_YEAR } from '@/utils/browseState'
+import { categories, plannerNavLabels, plannerViews } from './schedule/schedulePageOptions'
 
 const { t, locale, getLocaleMessage } = useI18n()
 const route = useRoute()
@@ -798,11 +814,29 @@ const toastStore = useToastStore()
 
 const events = ref<ScheduleCalendarItem[]>([])
 const isLoading = ref(false)
-const error = ref<string | null>(null)
-const eventsSource = ref<PublicPageDataSource>('live')
+const calendarErrorSource = shallowRef<ApiError | 'fallback' | null>(null)
+const error = computed(() => {
+  const failure = calendarErrorSource.value
+  if (failure instanceof ApiError) return failure.message
+  return failure ? t('common.error') : null
+})
+const eventsSource = ref<PublicPageDataSource | null>(null)
 const isUsingFallback = computed(() => eventsSource.value === 'fallback')
-const { currentYear, currentMonth, activeCategory, selectedDay, plannerView, connectCalendar } =
-  useScheduleBrowseState()
+const calendarReady = computed(() => !isLoading.value && !calendarErrorSource.value)
+const {
+  currentTime,
+  currentYear,
+  currentMonth,
+  activeCategory,
+  selectedDay,
+  plannerView,
+  isCurrentMonth,
+  plannerAnchorDate,
+  createCalendarNavigator,
+  createDefaultDaySelector,
+  connectCalendar,
+} = useScheduleBrowseState()
+const { jumpToDate, resolvePeriodStepTarget } = createCalendarNavigator(buildCalendarDay)
 const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
 const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
@@ -827,12 +861,9 @@ const {
   onEnter: scrollDetailPanelIntoView,
   getErrorMessage: () => t('common.error'),
 })
-let latestFetchId = 0
+const calendarRetry = ref(0)
 
-const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
-
-let touchStartX = 0
-let touchStartY = 0
+let swipeStart: { id: number; x: number; y: number } | null = null
 
 const activeCategoryLabel = computed(() => {
   const matched = categories.find((category) => category.value === activeCategory.value)
@@ -855,12 +886,8 @@ const monthLabel = computed(() => {
 
 const monthKey = computed(() => `${currentYear.value}-${currentMonth.value}`)
 
-const isCurrentMonth = computed(() => {
-  const now = new Date()
-  return currentYear.value === now.getFullYear() && currentMonth.value === now.getMonth()
-})
-
 const filteredEvents = computed(() => {
+  if (!calendarReady.value) return []
   return filterScheduleEvents(events.value, activeCategory.value)
 })
 
@@ -871,6 +898,7 @@ const calendarDays = computed<CalendarDay[]>(() => {
     year: currentYear.value,
     month: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 })
 
@@ -887,13 +915,12 @@ const selectedDayLabel = computed(() => {
   )
 })
 
-const plannerAnchorDate = computed(() => selectedDay.value?.fullDate ?? new Date())
-
 function buildCalendarDay(date: Date): CalendarDay {
   return buildScheduleCalendarDay({
     date,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 }
 
@@ -902,18 +929,23 @@ const weekDays = computed(() => {
     anchor: plannerAnchorDate.value,
     currentMonth: currentMonth.value,
     eventsByDate: eventsByDate.value,
+    today: currentTime.value,
   })
 })
 
 const plannerPeriodLabel = computed(() => {
   if (plannerView.value === 'month') return monthLabel.value
-  if (plannerView.value === 'day') return selectedDayLabel.value || t('schedule.today')
+  if (plannerView.value === 'day')
+    return (
+      selectedDayLabel.value ||
+      formatScheduleCalendarDateLabel(plannerAnchorDate.value, locale.value)
+    )
 
   const first = weekDays.value[0]
   const last = weekDays.value[weekDays.value.length - 1]
   if (!first || !last) return monthLabel.value
 
-  return `${formatCalendarDateLabel(first.fullDate)} - ${formatCalendarDateLabel(last.fullDate)}`
+  return `${formatScheduleCalendarDateLabel(first.fullDate, locale.value)} - ${formatScheduleCalendarDateLabel(last.fullDate, locale.value)}`
 })
 const dateJumpValue = computed(() => {
   return resolveScheduleDateJumpValue({
@@ -925,11 +957,11 @@ const dateJumpValue = computed(() => {
 })
 
 const upcomingEvents = computed(() => {
-  return getUpcomingScheduleEvents(filteredEvents.value)
+  return getUpcomingScheduleEvents(filteredEvents.value, currentTime.value)
 })
 
 const todayEvents = computed(() => {
-  return getTodayScheduleEvents(filteredEvents.value)
+  return getTodayScheduleEvents(filteredEvents.value, currentTime.value)
 })
 
 const agendaSummaryLabel = computed(() => {
@@ -944,6 +976,7 @@ const agendaSummaryLabel = computed(() => {
 })
 
 const plannerSummaryLabel = computed(() => {
+  if (!calendarReady.value) return plannerPeriodLabel.value
   return resolveSchedulePlannerSummaryLabel({
     view: plannerView.value,
     monthLabel: monthLabel.value,
@@ -1018,14 +1051,19 @@ function getDayAriaLabel(day: CalendarDay): string {
 }
 
 function handleCalendarKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+
   const grid = calendarRef.value
-  if (!grid) return
+  const focused = document.activeElement
+  if (!grid || !(focused instanceof HTMLButtonElement)) return
 
   const cells = Array.from(
-    grid.querySelectorAll<HTMLButtonElement>('.calendar-cell:not(.calendar-cell--skeleton)')
+    grid.querySelectorAll<HTMLButtonElement>(
+      '.calendar-cell:not(.calendar-cell--skeleton):not(:disabled)'
+    )
   )
-  const focused = document.activeElement as HTMLElement
-  const idx = cells.indexOf(focused as HTMLButtonElement)
+  const idx = cells.indexOf(focused)
   if (idx === -1) return
 
   const next = resolveScheduleCalendarNavigationIndex(e.key, idx, cells.length)
@@ -1037,35 +1075,36 @@ function handleCalendarKeydown(e: KeyboardEvent) {
 
 function onTouchStart(e: TouchEvent) {
   const touch = e.touches[0]
-  if (!touch) return
-  touchStartX = touch.clientX
-  touchStartY = touch.clientY
+  swipeStart =
+    e.touches.length === 1 && touch
+      ? { id: touch.identifier, x: touch.clientX, y: touch.clientY }
+      : null
+}
+
+function onTouchMove(e: TouchEvent) {
+  // A second finger can start outside the calendar, so its touchstart may not bubble here.
+  if (e.touches.length > 1) swipeStart = null
 }
 
 function onTouchEnd(e: TouchEvent) {
+  const start = swipeStart
+  swipeStart = null
+  if (!start || e.touches.length > 0 || e.changedTouches.length !== 1) return
   const touch = e.changedTouches[0]
-  if (!touch) return
-  const dx = touch.clientX - touchStartX
-  const dy = touch.clientY - touchStartY
+  if (!touch || touch.identifier !== start.id) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
 
   const direction = resolveScheduleMonthSwipeDirection(dx, dy)
   if (direction === 'next') nextMonth()
   if (direction === 'previous') prevMonth()
 }
 
-function jumpToDate(date: Date) {
-  currentYear.value = date.getFullYear()
-  currentMonth.value = date.getMonth()
-  selectedDay.value = buildCalendarDay(date)
-}
-
 function applyScheduleStep(direction: -1 | 1) {
-  const target = resolveSchedulePlannerStepTarget(
-    plannerView.value,
-    direction,
-    plannerAnchorDate.value
-  )
-  if (target) {
+  const target = resolvePeriodStepTarget(direction)
+  if (!target) return
+
+  if (plannerView.value !== 'month') {
     jumpToDate(target)
     return
   }
@@ -1105,8 +1144,8 @@ function selectDay(day: CalendarDay) {
 
 function setPlannerView(view: PlannerView) {
   plannerView.value = view
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
+  if (view !== 'month' || !selectedDay.value) {
+    jumpToDate(plannerAnchorDate.value)
   }
 }
 
@@ -1114,10 +1153,13 @@ function selectPlannerDay(day: CalendarDay) {
   selectedDay.value = buildCalendarDay(day.fullDate)
 }
 
-function handleDateJumpInput(event: Event) {
-  const value = (event.target as HTMLInputElement | null)?.value
-  const parsed = parseScheduleDateJumpValue(value)
-  if (!parsed) return
+function handleDateJumpChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const parsed = parseScheduleDateJumpValue(input.value)
+  if (!parsed) {
+    input.value = dateJumpValue.value
+    return
+  }
 
   jumpToDate(parsed)
 }
@@ -1125,13 +1167,6 @@ function handleDateJumpInput(event: Event) {
 function formatWeekdayLabel(date: Date): string {
   return date.toLocaleDateString(locale.value === 'zh-CN' ? 'zh-CN' : locale.value, {
     weekday: 'short',
-  })
-}
-
-function formatCalendarDateLabel(date: Date): string {
-  return date.toLocaleDateString(locale.value, {
-    month: 'short',
-    day: 'numeric',
   })
 }
 
@@ -1156,19 +1191,14 @@ function jumpToAgendaDate(target: ScheduleAgendaJumpTarget) {
   })
   if (!targetDate) return
 
-  jumpToDate(targetDate)
-  plannerView.value = 'week'
+  if (jumpToDate(targetDate)) plannerView.value = 'week'
 }
 
 function syncSelectedDayWithDetail() {
   const dates = detailDates.value
   if (!dates) return
   const eventDate = dates.civil ? parseScheduleDateJumpValue(dates.start) : new Date(dates.start)
-  if (!eventDate || Number.isNaN(eventDate.getTime())) return
-
-  currentYear.value = eventDate.getFullYear()
-  currentMonth.value = eventDate.getMonth()
-  selectedDay.value = buildCalendarDay(eventDate)
+  if (eventDate) jumpToDate(eventDate)
 }
 
 const safeDetailLinks = computed(() => resolveScheduleDetailLinks(detailEvent.value))
@@ -1298,91 +1328,36 @@ function scrollDetailPanelIntoView() {
     window.requestAnimationFrame(() => {
       detailPanelRef.value?.scrollIntoView({
         block: 'start',
-        behavior: 'smooth',
+        behavior: prefersReducedMotion() ? 'instant' : 'smooth',
       })
     })
   })
 }
 
-function isAbortError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'AbortError'
-}
-
-async function fetchEvents(signal?: AbortSignal) {
-  const fetchId = ++latestFetchId
-  isLoading.value = true
-  error.value = null
-  const start = new Date(currentYear.value, currentMonth.value - 1, 1).toISOString()
-  const end = new Date(currentYear.value, currentMonth.value + 2, 0).toISOString()
-
-  if (import.meta.env.VITE_ENABLE_SCHEDULE_API === 'false') {
-    events.value = getFallbackScheduleCalendar({ start, end })
-    eventsSource.value = 'fallback'
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
-    isLoading.value = false
-    return
-  }
-
-  try {
-    const result = await scheduleService.calendar({ start, end }, signal ? { signal } : undefined)
-    if (signal?.aborted || fetchId !== latestFetchId) return
-    events.value = result
-    eventsSource.value = 'live'
-    await setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result)
-    if (signal?.aborted || fetchId !== latestFetchId) return
-    if (!selectedDay.value && plannerView.value !== 'month') {
-      selectedDay.value = buildCalendarDay(new Date())
-    }
-  } catch (err) {
-    if (signal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
-
-    if (err instanceof ApiError && err.status === 404) {
-      events.value = []
-      eventsSource.value = 'live'
-    } else if (isServiceUnavailableError(err)) {
-      const cachedEvents = await getPublicSnapshot<ScheduleCalendarItem[]>(
-        SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
-        { start, end }
-      )
-      if (signal?.aborted || fetchId !== latestFetchId) return
-      if (cachedEvents) {
-        events.value = cachedEvents
-        eventsSource.value = 'cached'
-      } else {
-        events.value = getFallbackScheduleCalendar({ start, end })
-        eventsSource.value = 'fallback'
-      }
-      error.value = null
-      if (!selectedDay.value && plannerView.value !== 'month') {
-        selectedDay.value = buildCalendarDay(new Date())
-      }
-    } else {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
-    }
-  } finally {
-    if (!signal?.aborted && fetchId === latestFetchId) isLoading.value = false
-  }
-}
+const loadCalendar = useScheduleCalendarLoader({
+  events,
+  isLoading,
+  errorSource: calendarErrorSource,
+  eventsSource,
+  currentYear,
+  currentMonth,
+  routeScheduleId,
+  initialDetailLoadPending,
+  createDefaultDaySelector: () => createDefaultDaySelector(buildCalendarDay),
+})
 
 const calendarFocusKey = connectCalendar(buildCalendarDay, calendarDays)
 
-async function loadCalendar() {
-  if (initialDetailLoadPending.value) return
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
-  await fetchEvents(controller.signal)
-}
-
-watch([currentYear, currentMonth, initialDetailLoadPending], loadCalendar, { immediate: true })
+watch([currentYear, currentMonth, initialDetailLoadPending, calendarRetry], loadCalendar, {
+  immediate: true,
+})
 
 // Keep detail entry after calendar restoration and request watchers.
 connectRoute()
 
 watch(plannerView, () => {
-  if (!selectedDay.value) {
-    selectedDay.value = buildCalendarDay(new Date())
+  if (plannerView.value !== 'month' && !selectedDay.value) {
+    selectedDay.value = buildCalendarDay(plannerAnchorDate.value)
   }
 })
 

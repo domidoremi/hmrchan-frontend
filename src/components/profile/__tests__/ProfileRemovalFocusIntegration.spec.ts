@@ -1,0 +1,299 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick, reactive, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import ProfileLikesTab from '../ProfileLikesTab.vue'
+import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
+import ProfileCommentsTab from '../ProfileCommentsTab.vue'
+
+const state = vi.hoisted(() => ({
+  auth: { user: null as { id: string } | null },
+  remove: vi.fn(),
+  list: vi.fn(),
+  summary: vi.fn(),
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+const locale = ref('en')
+const pageSize = ref(20)
+
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('@/stores', () => ({
+  useAuthStore: () => state.auth,
+  useToastStore: () => state.toast,
+}))
+vi.mock('@/api', () => ({
+  ApiError: class extends Error {},
+  commentService: {
+    unlikeComment: state.remove,
+    unfavoriteComment: state.remove,
+    deleteComment: state.remove,
+  },
+  historyService: {
+    getMyLikes: state.list,
+    getMyCommentFavorites: state.list,
+    getMyComments: state.list,
+    getSummary: state.summary,
+    getStats: state.summary,
+  },
+}))
+vi.mock('@/composables/usePreferredPageSize', () => ({ usePreferredPageSize: () => pageSize }))
+vi.mock('@/utils/date', () => ({ formatRelativeTime: (value: string) => value }))
+
+const wrappers: VueWrapper[] = []
+const frames = new Map<number, FrameRequestCallback>()
+let frameId = 0
+
+async function flushFrame() {
+  await nextTick()
+  for (const [id, callback] of [...frames]) {
+    if (frames.delete(id)) callback(0)
+  }
+  await nextTick()
+}
+
+beforeEach(() => {
+  state.auth = reactive({ user: { id: 'reader' } })
+  transitionAuthSessionScope('reader')
+  state.remove.mockReset()
+  state.list.mockReset()
+  state.summary.mockReset()
+  state.toast.success.mockReset()
+  state.toast.error.mockReset()
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback)
+    return frameId
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.isConnected ? this.parentElement : null
+  })
+})
+
+afterEach(async () => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  await flushFrame()
+  frames.clear()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  document.body.replaceChildren()
+})
+
+describe.each([
+  ['likes', ProfileLikesTab, '.unlike-btn'],
+  ['comment favorites', ProfileCommentFavoritesTab, '.unfav-btn'],
+  ['comments', ProfileCommentsTab, '.delete-btn'],
+] as const)('Profile %s removal focus', (_name, component, selector) => {
+  async function render(count = 2, hasMore = false) {
+    state.list.mockResolvedValue({
+      items: Array.from({ length: count }, (_, index) => ({
+        id: String(index + 1),
+        comment_id: String(index + 1),
+        content: 'Comment ' + (index + 1),
+        post_uuid: 'source-' + (index + 1),
+        post_id: 'source-' + (index + 1),
+        post_title: 'Source ' + (index + 1),
+        created_at: '2026-12-18T00:00:00Z',
+        favorited_at: '2026-12-18T00:00:00Z',
+      })),
+      has_more: hasMore,
+      next_cursor: hasMore ? 'next-page' : null,
+    })
+    state.summary.mockResolvedValue({ likes: count, commentFavorites: count, comments: count })
+    const wrapper = mount(component, {
+      attachTo: document.body,
+      props: component === ProfileCommentsTab ? {} : { showHeader: false },
+      global: {
+        mocks: { $t: (key: string) => key },
+        stubs: { AnimatedIcon: true, Skeleton: true },
+      },
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    return wrapper
+  }
+
+  async function confirm(wrapper: VueWrapper, index = 0) {
+    const source = wrapper.findAll<HTMLButtonElement>(selector)[index]!
+    source.element.focus()
+    await source.trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).not.toBeNull())
+    await flushFrame()
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    const button = dialog.querySelectorAll<HTMLButtonElement>('.confirm-dialog__actions button')[1]!
+    button.focus()
+    button.click()
+    await nextTick()
+    return source
+  }
+
+  it.each([0, 1, 2])(
+    'keeps focus during removal and hands it to a neighbor (index %i)',
+    async (index) => {
+      const pending = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(pending.promise)
+      const wrapper = await render(3)
+      const source = await confirm(wrapper, index)
+      await flushFrame()
+      expect.soft(document.activeElement === source.element).toBe(true)
+
+      pending.resolve()
+      await flushPromises()
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(
+        document.activeElement === wrapper.findAll(selector)[Math.min(index, 1)]!.element
+      ).toBe(true)
+    }
+  )
+
+  it.each([false, true])(
+    'focuses the empty result or next-page control after the last row (hasMore %s)',
+    async (hasMore) => {
+      const pending = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(pending.promise)
+      const wrapper = await render(1, hasMore)
+      await confirm(wrapper)
+      await flushFrame()
+      pending.resolve()
+      await flushPromises()
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+      expect(
+        document.activeElement ===
+          wrapper.get(hasMore ? '.load-more-btn' : '.state-indicator--empty').element
+      ).toBe(true)
+    }
+  )
+
+  it('keeps the source focused and prevents another request until a failure finishes', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.remove.mockReturnValueOnce(pending.promise)
+    const wrapper = await render()
+    const source = await confirm(wrapper)
+    await flushFrame()
+    expect.soft(document.activeElement === source.element).toBe(true)
+    await source.trigger('click')
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(state.remove).toHaveBeenCalledTimes(1)
+
+    pending.reject(new Error('Removal unavailable'))
+    await flushPromises()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+    expect(document.activeElement === source.element).toBe(true)
+    expect(source.attributes('aria-disabled')).toBeUndefined()
+  })
+
+  it('keeps the next row focused when the request finishes before the close frame', async () => {
+    state.remove.mockResolvedValueOnce(undefined)
+    const wrapper = await render()
+    await confirm(wrapper)
+    await flushPromises()
+    await flushFrame()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+    expect(document.activeElement === wrapper.get(selector).element).toBe(true)
+  })
+
+  it('preserves focus moved by the user while the request is pending', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.remove.mockReturnValueOnce(pending.promise)
+    const wrapper = await render()
+    await confirm(wrapper)
+    await flushFrame()
+    const link = wrapper.findAll<HTMLButtonElement>('.post-link')[1]!
+    link.element.focus()
+    pending.resolve()
+    await flushPromises()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+    expect(document.activeElement).toBe(link.element)
+  })
+
+  it('does not move focus after the session changes', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.remove.mockReturnValueOnce(pending.promise)
+    const wrapper = await render()
+    await confirm(wrapper)
+    await flushFrame()
+    state.auth.user = { id: 'other-reader' }
+    transitionAuthSessionScope('other-reader')
+    await flushPromises()
+    const target = wrapper.get<HTMLButtonElement>('.post-link')
+    target.element.focus()
+    pending.resolve()
+    await flushPromises()
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+    expect(document.activeElement === target.element).toBe(true)
+  })
+
+  it.runIf(component !== ProfileLikesTab)(
+    'leaves the next confirmation in control when the first removal completes',
+    async () => {
+      const pending = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(pending.promise)
+      const wrapper = await render()
+      await confirm(wrapper)
+      await flushFrame()
+      const second = wrapper.findAll<HTMLButtonElement>(selector)[1]!
+      second.element.focus()
+      await second.trigger('click')
+      await flushFrame()
+      const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+      const focused = document.activeElement
+      expect(dialog.contains(focused)).toBe(true)
+      pending.resolve()
+      await flushPromises()
+      await flushFrame()
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+      expect(document.querySelector('[role="alertdialog"]')).toBe(dialog)
+      expect(document.activeElement === focused).toBe(true)
+    }
+  )
+
+  it.runIf(component === ProfileCommentsTab)(
+    'keeps the nearest next row when an earlier comment is also being deleted',
+    async () => {
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const wrapper = await render(4)
+      await confirm(wrapper, 0)
+      await flushFrame()
+      await confirm(wrapper, 1)
+      await flushFrame()
+      expect(state.remove.mock.calls.map(([id]) => id)).toEqual(['1', '2'])
+
+      second.resolve()
+      await flushPromises()
+      const next = wrapper.findAll<HTMLButtonElement>(selector)[1]!
+      expect(wrapper.findAll('.timeline-item')[1]!.text()).toContain('Comment 3')
+      expect(document.activeElement === next.element).toBe(true)
+      first.resolve()
+      await flushPromises()
+      expect(document.activeElement === next.element).toBe(true)
+    }
+  )
+
+  it.runIf(component === ProfileCommentsTab)(
+    'keeps the nearest next row when two deletions finish before the DOM updates',
+    async () => {
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      state.remove.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const wrapper = await render(4)
+      await confirm(wrapper, 0)
+      await flushFrame()
+      await confirm(wrapper, 1)
+      await flushFrame()
+
+      second.resolve()
+      first.resolve()
+      await flushPromises()
+
+      expect(wrapper.findAll('.timeline-item')).toHaveLength(2)
+      expect(wrapper.get('.timeline-item').text()).toContain('Comment 3')
+      expect(document.activeElement === wrapper.get(selector).element).toBe(true)
+    }
+  )
+})

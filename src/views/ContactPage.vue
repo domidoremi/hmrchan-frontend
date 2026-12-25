@@ -11,7 +11,7 @@
         ></template
       >
     </PageHeroShell>
-    <form class="contact-workflow" @submit.prevent="handleSubmit">
+    <form class="contact-workflow" @submit.prevent="handleSubmit" @input="submitted = false">
       <fieldset class="contact-topics" :disabled="isSubmitting">
         <legend>{{ $t('contact.topicTitle') }}</legend>
         <div class="contact-topic-grid">
@@ -68,7 +68,9 @@
             @focus="revealMessageOnFocus"
           />
         </div>
-        <p v-if="error" class="contact-result contact-result--error" role="alert">{{ error }}</p>
+        <p v-if="error" class="contact-result contact-result--error" role="alert">
+          {{ $t('contact.error') }}
+        </p>
         <p v-else-if="submitted" class="contact-result" role="status">
           {{ $t('contact.success') }}
         </p>
@@ -92,7 +94,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -112,9 +114,18 @@ const topics = computed(() => [
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false),
   submitted = ref(false),
-  error = ref('')
+  error = ref(false)
 let pendingFocusController: AbortController | null = null
-onBeforeUnmount(() => pendingFocusController?.abort())
+let submissionController: AbortController | null = null
+function cancelPendingSubmission() {
+  submissionController?.abort()
+  submissionController = null
+  pendingFocusController?.abort()
+  pendingFocusController = null
+  isSubmitting.value = false
+}
+onBeforeUnmount(cancelPendingSubmission)
+onDeactivated(cancelPendingSubmission)
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -129,6 +140,9 @@ function revealMessageOnFocus(event: FocusEvent) {
 }
 async function handleSubmit(event: Event) {
   if (isSubmitting.value) return
+  const controller = new AbortController()
+  submissionController = controller
+  const isCurrent = () => submissionController === controller && !controller.signal.aborted
   const activeElement = document.activeElement
   const focusedControl =
     activeElement instanceof HTMLElement &&
@@ -154,33 +168,42 @@ async function handleSubmit(event: Event) {
   }
   isSubmitting.value = true
   submitted.value = false
-  error.value = ''
+  error.value = false
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
-    const response = await contactService.sendMessage({
-      ...form,
-      subject: topic + '｜' + form.subject,
-    })
+    const response = await contactService.sendMessage(
+      {
+        ...form,
+        subject: topic + '｜' + form.subject,
+      },
+      { signal: controller.signal }
+    )
+    if (!isCurrent()) return
     if (!response.success) throw new Error('Contact submission failed')
     submitted.value = true
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    error.value = t('contact.error')
+    if (!isCurrent()) return
+    error.value = true
   } finally {
-    isSubmitting.value = false
-    await nextTick()
-    if (
-      error.value &&
-      focusedControl?.isConnected &&
-      !focusController?.signal.aborted &&
-      !focusedControl.matches(':disabled') &&
-      document.activeElement === document.body &&
-      document.hasFocus()
-    ) {
-      focusedControl.focus()
+    if (isCurrent()) {
+      isSubmitting.value = false
+      await nextTick()
+      if (
+        isCurrent() &&
+        error.value &&
+        focusedControl?.isConnected &&
+        !focusController?.signal.aborted &&
+        !focusedControl.matches(':disabled') &&
+        document.activeElement === document.body &&
+        document.hasFocus()
+      ) {
+        focusedControl.focus()
+      }
+      if (submissionController === controller) submissionController = null
     }
     focusController?.abort()
-    pendingFocusController = null
+    if (pendingFocusController === focusController) pendingFocusController = null
   }
 }
 </script>

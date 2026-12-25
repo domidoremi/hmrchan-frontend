@@ -153,8 +153,15 @@ async function enterAuthFromComment(target: string, composer: string, entry: 'lo
   expect(form.find('textarea').exists()).toBe(false)
   const button = form.findAll('button').find((candidate) => candidate.text() === `nav.${entry}`)
   expect(button).toBeDefined()
+  const push = vi.spyOn(router, 'push')
   await button!.trigger('click')
-  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/${entry}`))
+  expect(push).toHaveBeenCalledTimes(1)
+  expect(push).toHaveBeenCalledWith({
+    path: `/${entry}`,
+    query: { redirect: router.resolve(target).fullPath },
+  })
+  await expect(push.mock.results[0]?.value).resolves.toBeUndefined()
+  expect(router.currentRoute.value.path).toBe(`/${entry}`)
   await flushPromises()
 }
 

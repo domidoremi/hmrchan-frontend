@@ -1,5 +1,5 @@
 <template>
-  <div class="discussion-detail-page">
+  <div ref="page" class="discussion-detail-page">
     <div class="container">
       <Button variant="ghost" size="sm" class="back-btn" @click="goBack">
         <AnimatedIcon name="explore" :fallback-icon="ArrowLeft" size="sm" />
@@ -8,13 +8,22 @@
 
       <StateIndicator
         v-if="error && !isUsingFallback"
-        :variant="discStore.error === 'common.notFound' ? 'not-found' : 'error'"
-        :description="error"
-        @action="fetchDiscussion"
+        :variant="isNotFound ? 'not-found' : 'error'"
+        :description="isNotFound ? '' : error"
+        :tabindex="isNotFound ? -1 : undefined"
+        @action="retryVersion += 1"
       />
 
       <div v-else>
-        <div v-if="isLoading" class="discussion-skeleton empty-surface">
+        <div
+          v-if="isLoading"
+          ref="discussionSkeleton"
+          class="discussion-skeleton empty-surface"
+          tabindex="-1"
+          role="status"
+          :aria-label="$t('common.loading')"
+          aria-busy="true"
+        >
           <Skeleton variant="title" width="60%" />
           <Skeleton width="40%" height="1rem" />
           <Skeleton width="100%" height="7.5rem" />
@@ -26,7 +35,9 @@
         >
           <header class="discussion-header">
             <div class="title-row">
-              <h1 class="discussion-title">{{ discussion.title }}</h1>
+              <h1 ref="discussionTitle" class="discussion-title" tabindex="-1">
+                {{ discussion.title }}
+              </h1>
               <span v-if="discussion.is_pinned" class="discussion-pin">
                 {{ $t('community.pinned') }}
               </span>
@@ -69,6 +80,7 @@
                 variant="ghost"
                 size="sm"
                 class="action-danger"
+                :disabled="isDeleting"
                 @click="showDeleteDialog = true"
               >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
@@ -88,8 +100,9 @@
           />
         </article>
 
-        <section v-if="discussion" class="discussion-comments">
+        <section v-if="!isLoading && discussion" class="discussion-comments">
           <DiscussionCommentList
+            :key="discussion.id"
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"
           />
@@ -112,13 +125,24 @@
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup } from 'vue'
+import {
+  computed,
+  nextTick,
+  onScopeDispose,
+  onWatcherCleanup,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { matchesPublicId } from '@/types/publicId'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -141,11 +165,22 @@ const { user } = storeToRefs(authStore)
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const loadError = shallowRef<{ key: string } | { message: string } | null>(null)
+const error = computed(() => {
+  const failure = loadError.value
+  if (!failure) return null
+  return 'key' in failure ? t(failure.key) : failure.message
+})
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
-let fetchDiscussionToken = 0
+const retryVersion = ref(0)
+const sessionVersion = ref(0)
+let deleteDiscussionToken = 0
 const isUsingFallback = computed(() => discStore.source === 'fallback')
+const isNotFound = computed(() => discStore.error === 'common.notFound')
+const page = useTemplateRef<HTMLElement>('page')
+const discussionSkeleton = useTemplateRef<HTMLElement>('discussionSkeleton')
+const discussionTitle = useTemplateRef<HTMLHeadingElement>('discussionTitle')
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
@@ -182,62 +217,113 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?: AbortSignal) {
-  if (!targetDiscussionId) return
-  const requestToken = ++fetchDiscussionToken
+function getRetryButton() {
+  return page.value?.querySelector<HTMLButtonElement>('.state-indicator button')
+}
 
+async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal, isRetry: boolean) {
+  if (!targetDiscussionId) return
+
+  const retryButton = isRetry ? getRetryButton() : null
   isLoading.value = true
-  error.value = null
+  loadError.value = null
+
+  if (retryButton?.matches(':focus')) {
+    await nextTick()
+    if (signal.aborted) return
+    const doc = retryButton.ownerDocument
+    if (doc.activeElement === doc.body) discussionSkeleton.value?.focus()
+  }
 
   try {
     await authStore.ensureAuthInitialized()
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
-    await discStore.fetchDiscussion(targetDiscussionId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted) return
+    await discStore.fetchDiscussion(targetDiscussionId, { signal })
+    if (signal.aborted) return
     if (discStore.error) {
-      error.value = t(discStore.error)
+      loadError.value = { key: discStore.error }
     }
   } catch (err) {
-    if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted || isAbortError(err)) return
     if (err instanceof ApiError) {
-      error.value = err.message
+      loadError.value = { message: err.message }
     } else {
-      error.value = t('common.error')
+      loadError.value = { key: 'common.error' }
     }
   } finally {
-    if (!signal?.aborted && requestToken === fetchDiscussionToken) {
-      isLoading.value = false
-    }
+    if (!signal.aborted) isLoading.value = false
   }
+
+  if (!retryButton || !discussionSkeleton.value?.matches(':focus')) return
+  await nextTick()
+  const doc = retryButton.ownerDocument
+  if (signal.aborted || doc.activeElement !== doc.body) return
+  if (error.value && !isUsingFallback.value) getRetryButton()?.focus()
+  else discussionTitle.value?.focus()
 }
 
 async function handleDeleteDiscussion() {
   if (!discussion.value || isDeleting.value) return
+  const targetDiscussionId = discussion.value.id
+  const requestToken = ++deleteDiscussionToken
+  const isCurrent = () =>
+    requestToken === deleteDiscussionToken &&
+    matchesPublicId(discussionId.value, targetDiscussionId)
   isDeleting.value = true
   try {
-    await discussionService.delete(discussion.value.id)
+    await discussionService.delete(targetDiscussionId)
+    if (!isCurrent()) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDeleting.value = false
+    if (requestToken === deleteDiscussionToken) {
+      isDeleting.value = false
+    }
   }
 }
 
+function resetDiscussionActions() {
+  deleteDiscussionToken += 1
+  isDeleting.value = false
+  showDeleteDialog.value = false
+}
+
+onScopeDispose(
+  registerPrivateSessionReset(() => {
+    // The store also clears the detail when the same account starts a new session.
+    resetDiscussionActions()
+    sessionVersion.value += 1
+  })
+)
+
 watch(
-  [discussionId, () => user.value?.id],
-  ([nextDiscussionId]) => {
+  [discussionId, () => user.value?.id, retryVersion, sessionVersion],
+  (
+    [nextDiscussionId, nextUserId, retry, session],
+    [previousDiscussionId, previousUserId, previousRetry, previousSession]
+  ) => {
+    const sameSession = session === previousSession
+    if (sameSession) resetDiscussionActions()
     const controller = new AbortController()
-    void fetchDiscussion(nextDiscussionId, controller.signal)
     onWatcherCleanup(() => controller.abort())
+    const isRetry =
+      sameSession &&
+      nextDiscussionId === previousDiscussionId &&
+      nextUserId === previousUserId &&
+      retry !== previousRetry
+    void fetchDiscussion(nextDiscussionId, controller.signal, isRetry)
   },
   { immediate: true }
 )
+
+onScopeDispose(resetDiscussionActions)
 </script>
 
 <style scoped>

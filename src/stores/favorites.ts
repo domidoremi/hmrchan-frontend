@@ -1,4 +1,4 @@
-import { assertUuidV7String } from '@/types/publicId'
+import { assertUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -13,6 +13,8 @@ import { normalizeFavoritesSummaryCount } from '@/api/summaryCounts'
 import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { readFeedCursor } from '@/utils/feedCursor'
+import { mergeById } from '@/utils/mergeById'
 
 export type FavoriteFeedbackConfig = Pick<RequestConfig, 'skipErrorToast'>
 
@@ -24,6 +26,21 @@ function feedbackRequestConfig(
 }
 
 const CHECKED_POST_CACHE_LIMIT = 300
+
+interface FavoritesListRead {
+  deletedFavoriteIds: Set<string>
+  deletedPostIds: Set<string>
+  confirmedPostIds: Set<string>
+  checkedPostIds: Set<string>
+}
+
+interface FavoriteCheckRead {
+  confirmedValue?: boolean
+  newerValue?: boolean
+}
+
+type FavoriteRemovalResult =
+  { success: true } | { success: false; error?: 'favorite.error.removeFailed' }
 
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
@@ -39,27 +56,35 @@ export const useFavoritesStore = defineStore('favorites', () => {
       max: 100,
     })
   )
-  const hasMoreState = ref(false)
+  const seenCursors = new Set<string>()
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
+  const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
+  const pendingFavoriteRemovals = new Map<string, Promise<FavoriteRemovalResult>>()
+  const pendingRemovalsByFavoriteId = new Map<string, Promise<FavoriteRemovalResult>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
   let fetchFavoritesController: AbortController | null = null
   let fetchFavoritesToken = 0
+  let activeFavoritesRead: FavoritesListRead | null = null
   let restoreSessionVersion = 0
+  let favoriteCountRevision = 0
+  let summaryRequestToken = 0
   let fetchFoldersController: AbortController | null = null
   let fetchFoldersToken = 0
   let fetchTagsController: AbortController | null = null
   let fetchTagsToken = 0
 
-  const hasMore = computed(() => hasMoreState.value)
+  const hasMore = computed(() => nextCursor.value !== null)
 
   function abortFetchFavorites() {
+    const read = activeFavoritesRead
     fetchFavoritesController?.abort()
     fetchFavoritesController = null
+    if (activeFavoritesRead === read) activeFavoritesRead = null
   }
 
   function abortFetchFolders() {
@@ -85,9 +110,34 @@ export const useFavoritesStore = defineStore('favorites', () => {
     cache.set(postId, value)
   }
 
+  function confirmCheckedPost(postId: string, value: boolean): void {
+    const key = publicIdKey(postId)
+    pendingChecks.get(key)?.forEach((read) => {
+      read.confirmedValue = value
+    })
+    rememberCheckedPost(key, value)
+  }
+
+  function matchesCurrentFilter(item: FavoriteResponse): boolean {
+    return (
+      (currentFolder.value === undefined || currentFolder.value === item.folder_name) &&
+      (currentTag.value === undefined || item.tags?.includes(currentTag.value) === true)
+    )
+  }
+
+  function recordConfirmedFavorite(item: FavoriteResponse): void {
+    const read = activeFavoritesRead
+    if (!read) return
+    const key = publicIdKey(item.post_id)
+    read.deletedFavoriteIds.delete(publicIdKey(item.id))
+    read.deletedPostIds.delete(key)
+    read.confirmedPostIds.add(key)
+  }
+
   async function fetchFavorites(reset = false): Promise<boolean> {
     if (reset) {
       abortFetchFavorites()
+      seenCursors.clear()
     } else if (isLoading.value) {
       return false
     }
@@ -95,6 +145,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const controller = new AbortController()
     fetchFavoritesController = controller
     const requestToken = ++fetchFavoritesToken
+    const read: FavoritesListRead = {
+      deletedFavoriteIds: new Set(),
+      deletedPostIds: new Set(),
+      confirmedPostIds: new Set(),
+      checkedPostIds: new Set(),
+    }
+    activeFavoritesRead = read
 
     isLoading.value = true
     error.value = null
@@ -113,25 +170,44 @@ export const useFavoritesStore = defineStore('favorites', () => {
       })
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
-      if (reset) {
-        items.value = res.items
-      } else {
-        const existingIds = new Set(items.value.map((f) => f.id))
-        const newItems = res.items.filter((f) => !existingIds.has(f.id))
-        items.value = [...items.value, ...newItems]
+      const next = readFeedCursor(res, seenCursors)
+      const incomingItems = res.items.filter((item) => {
+        const key = publicIdKey(item.post_id)
+        return (
+          !read.deletedFavoriteIds.has(publicIdKey(item.id)) &&
+          !read.deletedPostIds.has(key) &&
+          !read.confirmedPostIds.has(key)
+        )
+      })
+      // Recheck an older negative result when a fresh page includes the post again.
+      for (const { post_id } of incomingItems) {
+        const key = publicIdKey(post_id)
+        if (!read.checkedPostIds.has(key) && checkedPosts.value.get(key) === false) {
+          checkedPosts.value.delete(key)
+        }
       }
-
-      nextCursor.value = res.next_cursor ?? null
-      hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+      if (reset) {
+        items.value.forEach((item, index) => {
+          if (read.confirmedPostIds.has(publicIdKey(item.post_id)) && matchesCurrentFilter(item)) {
+            incomingItems.splice(Math.min(index, incomingItems.length), 0, item)
+          }
+        })
+      }
+      items.value = mergeById(reset ? [] : items.value, incomingItems, publicIdKey)
+      if (next) seenCursors.add(next)
+      else seenCursors.clear()
+      nextCursor.value = next
       if (reset) {
         void refreshSummary()
       }
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
+      if (reset) nextCursor.value = null
       error.value = 'favorite.error.fetchFailed'
       return false
     } finally {
+      if (activeFavoritesRead === read) activeFavoritesRead = null
       if (requestToken === fetchFavoritesToken) {
         isLoading.value = false
         if (fetchFavoritesController === controller) {
@@ -148,13 +224,19 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   async function refreshSummary(): Promise<void> {
     const sessionVersion = restoreSessionVersion
+    const countRevision = favoriteCountRevision
+    const requestToken = ++summaryRequestToken
+    const isCurrentRequest = () =>
+      sessionVersion === restoreSessionVersion &&
+      countRevision === favoriteCountRevision &&
+      requestToken === summaryRequestToken
+
     try {
       const summary = await favoriteService.getSummary({ skipErrorToast: true })
-      if (sessionVersion !== restoreSessionVersion) return
-      total.value = normalizeFavoritesSummaryCount(summary)
+      if (!isCurrentRequest()) return
+      total.value = normalizeFavoritesSummaryCount(summary) ?? total.value
     } catch {
-      if (sessionVersion !== restoreSessionVersion) return
-      total.value = items.value.length > 0 ? items.value.length : null
+      // Keep unknown totals unset so the visible row count remains a live fallback.
     }
   }
 
@@ -205,17 +287,42 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function checkFavorited(postId: string): Promise<boolean> {
-    const cached = checkedPosts.value.get(postId)
+    const key = publicIdKey(postId)
+    const cached = checkedPosts.value.get(key)
     if (cached !== undefined) return cached
 
     const sessionVersion = restoreSessionVersion
+    const read: FavoriteCheckRead = {}
+    let checks = pendingChecks.get(key)
+    if (!checks) {
+      checks = new Set()
+      pendingChecks.set(key, checks)
+    }
+    checks.add(read)
     try {
       const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
       if (sessionVersion !== restoreSessionVersion) return false
-      rememberCheckedPost(postId, res.is_favorited)
+      const supersedingValue = read.confirmedValue ?? read.newerValue
+      if (supersedingValue !== undefined) return supersedingValue
+      // Set iteration follows request order; later checks can still supply a fresher result.
+      for (const older of checks) {
+        if (older === read) break
+        older.newerValue = res.is_favorited
+      }
+      activeFavoritesRead?.checkedPostIds.add(key)
+      rememberCheckedPost(key, res.is_favorited)
       return res.is_favorited
     } catch {
-      return false
+      if (sessionVersion !== restoreSessionVersion) return false
+      return (
+        read.confirmedValue ??
+        read.newerValue ??
+        checkedPosts.value.get(key) ??
+        items.value.some((item) => matchesPublicId(item.post_id, postId))
+      )
+    } finally {
+      checks.delete(read)
+      if (!checks.size && pendingChecks.get(key) === checks) pendingChecks.delete(key)
     }
   }
 
@@ -232,11 +339,14 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      items.value.unshift(res)
-      if (typeof total.value === 'number') {
-        total.value += 1
+      recordConfirmedFavorite(res)
+      // A refresh can already include this creation and its updated summary.
+      if (!items.value.some((item) => matchesPublicId(item.id, res.id))) {
+        favoriteCountRevision += 1
+        if (matchesCurrentFilter(res)) items.value.unshift(res)
+        if (typeof total.value === 'number') total.value += 1
       }
-      rememberCheckedPost(postId, true)
+      confirmCheckedPost(postId, true)
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.addFailed' }
@@ -261,43 +371,55 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      const alreadyPresent = items.value.some((item) => item.post_id === restored.post_id)
-      const matchesFolder =
-        currentFolder.value === undefined || currentFolder.value === restored.folder_name
-      const matchesTag = currentTag.value === undefined || restored.tags?.includes(currentTag.value)
-      if (!alreadyPresent && matchesFolder && matchesTag) {
+      favoriteCountRevision += 1
+      recordConfirmedFavorite(restored)
+      const alreadyPresent = items.value.some((item) =>
+        matchesPublicId(item.post_id, restored.post_id)
+      )
+      if (!alreadyPresent && matchesCurrentFilter(restored)) {
         items.value.splice(Math.min(position, items.value.length), 0, {
           ...restored,
           ...(restored.post || !original.post ? {} : { post: original.post }),
         })
       }
-      rememberCheckedPost(original.post_id, true)
+      confirmCheckedPost(original.post_id, true)
       if (!alreadyPresent && typeof total.value === 'number') total.value += 1
-      try {
-        const summary = await favoriteService.getSummary({ skipErrorToast: true })
-        if (sessionVersion === restoreSessionVersion)
-          total.value = normalizeFavoritesSummaryCount(summary)
-      } catch {
-        /* Keep the confirmed local count when the summary is unavailable. */
-      }
+      await refreshSummary()
       return { success: sessionVersion === restoreSessionVersion }
     } catch {
       return { success: false }
     }
   }
 
-  async function removeFavorite(favoriteId: string) {
+  function removeFavorite(favoriteId: string): Promise<FavoriteRemovalResult> {
+    const key = publicIdKey(favoriteId)
+    const pending = pendingRemovalsByFavoriteId.get(key)
+    if (pending) return pending
+
+    const request = removeFavoriteOnce(favoriteId).finally(() => {
+      if (pendingRemovalsByFavoriteId.get(key) === request) {
+        pendingRemovalsByFavoriteId.delete(key)
+      }
+    })
+    pendingRemovalsByFavoriteId.set(key, request)
+    return request
+  }
+
+  async function removeFavoriteOnce(favoriteId: string): Promise<FavoriteRemovalResult> {
     const sessionVersion = restoreSessionVersion
     try {
-      const item = items.value.find((f) => f.id === favoriteId)
+      const item = items.value.find((f) => matchesPublicId(f.id, favoriteId))
       await favoriteService.remove(assertUuidV7String(favoriteId, 'favorite id'))
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      items.value = items.value.filter((f) => f.id !== favoriteId)
+      favoriteCountRevision += 1
+      activeFavoritesRead?.deletedFavoriteIds.add(publicIdKey(favoriteId))
+      if (item) activeFavoritesRead?.deletedPostIds.add(publicIdKey(item.post_id))
+      items.value = items.value.filter((f) => !matchesPublicId(f.id, favoriteId))
       if (typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
       if (item) {
-        rememberCheckedPost(item.post_id, false)
+        confirmCheckedPost(item.post_id, false)
       }
       return { success: true }
     } catch {
@@ -305,19 +427,42 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
+  function removeFavoriteByPostId(
+    postId: string,
+    feedback?: FavoriteFeedbackConfig
+  ): Promise<FavoriteRemovalResult> {
+    const key = publicIdKey(postId)
+    const pending = pendingFavoriteRemovals.get(key)
+    if (pending) return pending
+
+    const request = removeFavoriteByPostIdOnce(postId, feedback).finally(() => {
+      if (pendingFavoriteRemovals.get(key) === request) {
+        pendingFavoriteRemovals.delete(key)
+      }
+    })
+    pendingFavoriteRemovals.set(key, request)
+    return request
+  }
+
+  async function removeFavoriteByPostIdOnce(
+    postId: string,
+    feedback?: FavoriteFeedbackConfig
+  ): Promise<FavoriteRemovalResult> {
     const sessionVersion = restoreSessionVersion
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
-      if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
-      else await favoriteService.removeByPostId(publicPostId)
+      const removed = requestConfig
+        ? await favoriteService.removeByPostId(publicPostId, requestConfig)
+        : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      items.value = items.value.filter((f) => f.post_id !== postId)
-      if (typeof total.value === 'number') {
+      if (removed) favoriteCountRevision += 1
+      activeFavoritesRead?.deletedPostIds.add(publicIdKey(postId))
+      items.value = items.value.filter((f) => !matchesPublicId(f.post_id, postId))
+      if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
-      rememberCheckedPost(postId, false)
+      confirmCheckedPost(postId, false)
       return { success: true }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
@@ -329,11 +474,22 @@ export const useFavoritesStore = defineStore('favorites', () => {
     data: { folder_name?: string | null; notes?: string | null }
   ) {
     const sessionVersion = restoreSessionVersion
+    const original = items.value.find((f) => matchesPublicId(f.id, favoriteId))
     try {
       const res = await favoriteService.update(assertUuidV7String(favoriteId, 'favorite id'), data)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      const idx = items.value.findIndex((f) => f.id === favoriteId)
-      if (idx !== -1) items.value[idx] = res
+      const idx = items.value.findIndex((f) => matchesPublicId(f.id, favoriteId))
+      const current = items.value[idx]
+      const expected = original ?? current
+      if (expected && !matchesPublicId(res.post_id, expected.post_id)) {
+        return { success: false, error: 'favorite.error.updateFailed' }
+      }
+      if (current) {
+        const updated = { ...current, ...res, id: current.id, post_id: current.post_id }
+        recordConfirmedFavorite(updated)
+        if (matchesCurrentFilter(updated)) items.value[idx] = updated
+        else items.value.splice(idx, 1)
+      }
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.updateFailed' }
@@ -356,10 +512,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
     tags.value = []
     total.value = null
     nextCursor.value = null
-    hasMoreState.value = false
+    seenCursors.clear()
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()
+    pendingChecks.clear()
+    pendingFavoriteRemovals.clear()
+    pendingRemovalsByFavoriteId.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }
@@ -368,7 +527,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   watch(pageSize, (nextPageSize, previousPageSize) => {
     if (nextPageSize === previousPageSize) return
-    if (items.value.length === 0) return
+    if (items.value.length === 0 && !isLoading.value) return
     void fetchFavorites(true)
   })
 

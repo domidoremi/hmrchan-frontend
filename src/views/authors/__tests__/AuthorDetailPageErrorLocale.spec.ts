@@ -1,0 +1,231 @@
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import i18n from '@/i18n'
+import en from '@/i18n/locales/en.json'
+import ja from '@/i18n/locales/ja.json'
+import zhCN from '@/i18n/locales/zh-CN.json'
+import zhTW from '@/i18n/locales/zh-TW.json'
+import { ApiError, handleTransportError } from '@/api/client/error-mapping'
+import AuthorDetailPage from '@/views/AuthorDetailPage.vue'
+
+const mocks = vi.hoisted(() => ({
+  author: vi.fn(),
+  posts: vi.fn(),
+  routerPush: vi.fn(),
+}))
+
+vi.mock('@/i18n', async () => {
+  const { createI18n } = await import('vue-i18n')
+  return {
+    default: createI18n({
+      legacy: false,
+      locale: 'ja',
+      fallbackLocale: 'en',
+      messages: {
+        en: (await import('@/i18n/locales/en.json')).default,
+        ja: (await import('@/i18n/locales/ja.json')).default,
+        'zh-CN': (await import('@/i18n/locales/zh-CN.json')).default,
+        'zh-TW': (await import('@/i18n/locales/zh-TW.json')).default,
+      },
+    }),
+  }
+})
+vi.mock('@/api', async () => {
+  const { ApiError } = await import('@/api/client/error-mapping')
+  return { authorService: { getAuthor: mocks.author, listAuthorPosts: mocks.posts }, ApiError }
+})
+vi.mock('@/api/client', async () => {
+  const { ApiError } = await import('@/api/client/error-mapping')
+  return { ApiError }
+})
+vi.mock('vue-router', () => ({
+  useRoute: () => ({
+    name: 'author-detail',
+    params: { id: 'author-one' },
+    path: '/author/author-one',
+  }),
+  useRouter: () => ({ push: mocks.routerPush }),
+  RouterLink: { template: '<a><slot /></a>' },
+}))
+vi.mock('@/utils/cache', () => ({
+  authorCache: { getAuthor: async () => undefined, setAuthor: async () => undefined },
+  getPublicSnapshot: async () => undefined,
+  setPublicSnapshot: async () => undefined,
+}))
+vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
+vi.mock('@/components/business/PublicAuthorAvatar.vue', () => ({
+  default: { template: '<span />' },
+}))
+vi.mock('@/components/business/PostCard.vue', () => ({
+  default: {
+    props: ['post'],
+    template: '<article class="test-post">{{ post.title }}</article>',
+  },
+}))
+vi.mock('@/components/ui/Skeleton.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: { template: '<span />' } }))
+
+const translations = { en, ja, 'zh-CN': zhCN, 'zh-TW': zhTW }
+type TestLocale = keyof typeof translations
+type Failure = 'transport' | 'generic' | 'custom'
+const languageChanges = ['en', 'zh-CN', 'zh-TW', 'ja', 'en'] as const
+const customMessage = 'The requested author content is currently unavailable.'
+const firstPage = {
+  items: [{ id: 'first-post', title: 'First item' }],
+  next_cursor: 'cursor-two',
+  has_more: true,
+}
+
+enableAutoUnmount(afterEach)
+beforeEach(() => {
+  i18n.global.locale.value = 'ja'
+  mocks.author.mockReset().mockResolvedValue({
+    id: 'author-one',
+    username: 'reader',
+    display_name: 'Current author',
+    bio: 'Current biography',
+  })
+  mocks.posts.mockReset().mockResolvedValue(firstPage)
+  mocks.routerPush.mockReset()
+})
+
+async function requestFailure(kind: Failure): Promise<Error> {
+  if (kind === 'generic') return new Error('Unexpected response content')
+  if (kind === 'custom') return new ApiError(customMessage, 400, 'AUTHOR_UNAVAILABLE')
+  const body = new ReadableStream({
+    start(controller) {
+      controller.error(new Error('Response body interrupted'))
+    },
+  })
+  try {
+    await new Response(body).json()
+  } catch (readError) {
+    try {
+      await handleTransportError(readError, true)
+    } catch (error) {
+      if (error instanceof ApiError) return error
+      throw error
+    }
+  }
+  throw new Error('Expected a response-body transport failure')
+}
+
+function failureMessage(kind: Failure | 'cursor', locale: TestLocale): string {
+  if (kind === 'custom') return customMessage
+  return kind === 'transport'
+    ? translations[locale].error.networkError
+    : translations[locale].common.error
+}
+
+const render = () =>
+  mount(AuthorDetailPage, { attachTo: document.body, global: { plugins: [i18n] } })
+
+async function switchErrorLanguages(
+  wrapper: VueWrapper,
+  selector: string,
+  retrySelector: string,
+  kind: Failure | 'cursor',
+  postsRequests: number
+) {
+  const description = wrapper.get(selector)
+  const retry = wrapper.get<HTMLButtonElement>(retrySelector)
+  expect(description.text()).toBe(failureMessage(kind, 'ja'))
+  retry.element.focus()
+  for (const locale of languageChanges) {
+    i18n.global.locale.value = locale
+    await nextTick()
+    expect(wrapper.get(selector).element).toBe(description.element)
+    expect.soft(description.text()).toBe(failureMessage(kind, locale))
+    expect(wrapper.get(retrySelector).element).toBe(retry.element)
+    expect(retry.text()).toBe(translations[locale].common.retry)
+    expect(document.activeElement).toBe(retry.element)
+    expect(mocks.author).toHaveBeenCalledOnce()
+    expect(mocks.posts).toHaveBeenCalledTimes(postsRequests)
+  }
+  return retry
+}
+
+describe('AuthorDetailPage error language', () => {
+  it.each([
+    ['transport', { status: 0, messageKey: 'error.networkError' }],
+    ['generic', { message: 'Unexpected response content' }],
+    ['custom', { message: customMessage, status: 400 }],
+  ] as const)(
+    'keeps first-page %s failure current without refetching or replacing retry focus',
+    async (kind, expectedError) => {
+      const failure = await requestFailure(kind)
+      expect(failure).toMatchObject(expectedError)
+      mocks.author.mockRejectedValueOnce(failure)
+      const wrapper = render()
+      await flushPromises()
+      const retry = await switchErrorLanguages(
+        wrapper,
+        '.state-indicator__description',
+        '.state-indicator__actions button',
+        kind,
+        1
+      )
+      await retry.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.get('h1').text()).toBe('Current author')
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each(['transport', 'generic', 'custom', 'cursor'] as const)(
+    'keeps continuation %s failure current and retries the original cursor',
+    async (kind) => {
+      if (kind === 'cursor') {
+        mocks.posts.mockResolvedValueOnce(firstPage).mockResolvedValueOnce({
+          items: [{ id: 'ignored-post', title: 'Ignored item' }],
+          next_cursor: 'cursor-two',
+          has_more: true,
+        })
+      } else {
+        mocks.posts
+          .mockResolvedValueOnce(firstPage)
+          .mockRejectedValueOnce(await requestFailure(kind))
+      }
+      const wrapper = render()
+      await flushPromises()
+      const firstPost = wrapper.get('.test-post')
+      const author = wrapper.get('h1')
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      const retry = await switchErrorLanguages(
+        wrapper,
+        '.author-load-more [role="alert"]',
+        '.author-load-more button',
+        kind,
+        2
+      )
+      expect(wrapper.get('h1').element).toBe(author.element)
+      expect(wrapper.get('.test-post').element).toBe(firstPost.element)
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First item'])
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'second-post', title: 'Second item' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      await retry.trigger('click')
+      await flushPromises()
+      expect(mocks.author).toHaveBeenCalledOnce()
+      expect(mocks.posts).toHaveBeenCalledTimes(3)
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'cursor-two', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal), skipErrorToast: true })
+      )
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'First item',
+        'Second item',
+      ])
+    }
+  )
+})

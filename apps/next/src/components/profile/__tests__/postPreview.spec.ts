@@ -53,6 +53,46 @@ describe('profile post preview adapters', () => {
     })
   })
 
+  it.each([
+    { linkedPostId: 'post-1', nestedPostId: 'post-2', usePreview: false },
+    {
+      linkedPostId: '01900000-0000-7000-8000-000000000abc',
+      nestedPostId: '01900000-0000-7000-8000-000000000ABC',
+      usePreview: true,
+    },
+    { linkedPostId: undefined, nestedPostId: 'post-2', usePreview: true },
+  ])(
+    'uses only preview metadata from the linked post',
+    ({ linkedPostId, nestedPostId, usePreview }) => {
+      const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+      const thumbnail = 'https://momichan.com/api/v1/media/' + mediaId + '/thumbnail?size=medium'
+      const preview = buildFavoritePostPreview(
+        {
+          id: 'favorite-1',
+          post_id: linkedPostId,
+          post: {
+            id: nestedPostId,
+            title: 'Preview title',
+            author_name: 'Preview author',
+            thumbnail_url: thumbnail,
+          },
+        } as never,
+        'Unknown favorite'
+      )
+
+      const postId = linkedPostId ?? nestedPostId
+      const target = '/post/' + postId
+      expect(preview).toMatchObject({
+        postId,
+        title: usePreview ? 'Preview title' : 'Unknown favorite',
+        authorName: usePreview ? 'Preview author' : undefined,
+        thumbnailUrl: usePreview ? thumbnail : null,
+        mediaId: usePreview ? mediaId : null,
+        target: usePreview ? target + '?mediaId=' + mediaId : target,
+      })
+    }
+  )
+
   it('prefers history preview thumbnail/title fields before post-level fallbacks', () => {
     const record = buildHistoryPostPreview(
       {
@@ -117,6 +157,75 @@ describe('profile post preview adapters', () => {
         mediaId: null,
         target: '/post/post-7',
       },
+    })
+  })
+
+  it('restores an image stream preview and target from legacy history media fields', () => {
+    const record = buildHistoryPostPreview({
+      id: '9',
+      content_type: 'post',
+      content_uuid: 'post-image',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: '423e4567-e89b-12d3-a456-426614174000',
+      post_media_type: 'image',
+      post_stream_url:
+        'https://momichan.com/api/v1/media/423e4567-e89b-12d3-a456-426614174000/stream',
+      post_thumbnail_url: null,
+    })
+
+    expect(record.preview).toMatchObject({
+      mediaId: '423e4567-e89b-12d3-a456-426614174000',
+      thumbnailUrl: expect.stringContaining('/media/423e4567-e89b-12d3-a456-426614174000/stream'),
+      target: '/post/post-image?mediaId=423e4567-e89b-12d3-a456-426614174000',
+    })
+  })
+
+  it('builds a video poster and media target from nested history media metadata', () => {
+    const record = buildHistoryPostPreview({
+      id: '10',
+      content_type: 'post',
+      content_uuid: 'post-video',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: '523e4567-e89b-12d3-a456-426614174000',
+      post_media_type: 'image',
+      content_preview: {
+        media_id: '623e4567-e89b-12d3-a456-426614174000',
+        media_type: 'video',
+        stream_url: 'https://momichan.com/api/v1/media/623e4567-e89b-12d3-a456-426614174000/stream',
+      },
+    })
+
+    expect(record.preview).toMatchObject({
+      mediaId: '623e4567-e89b-12d3-a456-426614174000',
+      thumbnailUrl: expect.stringContaining(
+        '/media/623e4567-e89b-12d3-a456-426614174000/thumbnail?size=large'
+      ),
+      target: '/post/post-video?mediaId=623e4567-e89b-12d3-a456-426614174000',
+    })
+  })
+
+  it('falls back to top-level history media fields when nested values are blank', () => {
+    const record = buildHistoryPostPreview({
+      id: '11',
+      content_type: 'post',
+      content_uuid: 'post-image-fallback',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: '723e4567-e89b-12d3-a456-426614174000',
+      post_media_type: 'image',
+      post_stream_url:
+        'https://momichan.com/api/v1/media/723e4567-e89b-12d3-a456-426614174000/stream',
+      content_preview: {
+        media_id: ' ',
+        media_type: '  ',
+        stream_url: '',
+        thumbnail_url: ' ',
+      },
+    })
+
+    expect(record.preview).toMatchObject({
+      mediaId: '723e4567-e89b-12d3-a456-426614174000',
+      thumbnailUrl: expect.stringContaining('/media/723e4567-e89b-12d3-a456-426614174000/stream'),
+      target: '/post/post-image-fallback?mediaId=723e4567-e89b-12d3-a456-426614174000',
     })
   })
 })

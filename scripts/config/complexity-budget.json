@@ -7,6 +7,11 @@
       "refactorQueued": false,
       "reason": "Fan-site explore presentation now includes the editorial fallback grid, source-aware cards, original media resolution, and responsive empty/loading states; keep the current ceiling while the reusable feed sections are assessed for a later extraction."
     },
+    "src/components/ui/MediaLightbox.vue": {
+      "maxLines": 1009,
+      "refactorQueued": false,
+      "reason": "The keyed image-event guard prevents stale transition events from changing the active media state. Keep this exact ceiling and extract future lifecycle work before growing the lightbox further."
+    },
     "src/components/ui/VideoPlayer.vue": {
       "maxLines": 1360,
       "refactorQueued": false,
@@ -31,6 +36,11 @@
       "maxLines": 2473,
       "refactorQueued": true,
       "reason": "Post detail title/description, published meta, media state, image sources, placeholders, media transition rules, adjacent preload indexes, not-found route params, comments viewport preload checks, adjacent post navigation gesture rules, fallback recovery decisions, and text modal lifecycle bindings were extracted; API orchestration remains queued. Text-only detail rendering is now gated on a renderability predicate so text posts never receive fallback media."
+    },
+    "src/views/ProfileSettingsPage.vue": {
+      "maxLines": 1100,
+      "refactorQueued": false,
+      "reason": "Session generation checks, resets, scope observation, and lifecycle cleanup are extracted into useProfileSettingsSession. Keep the existing ceiling while the page owns account data and avatar workflows."
     },
     "src/views/RegisterPage.vue": {
       "maxLines": 1427,

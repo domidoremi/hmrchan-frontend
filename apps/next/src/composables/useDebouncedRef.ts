@@ -127,7 +127,8 @@ export function useDebouncedRef<T>(
     () => toValue(source),
     (value) => {
       controller.state.value = value
-    }
+    },
+    { flush: 'sync' }
   )
 
   if (getCurrentScope()) {

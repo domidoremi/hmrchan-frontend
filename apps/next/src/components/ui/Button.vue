@@ -132,6 +132,7 @@ const showRightIcon = computed(() => !!props.icon && props.iconPosition === 'rig
 // CSS-based ripple effect (no GSAP)
 function createRipple(event: MouseEvent) {
   if (!shouldUseRipple.value || !rippleContainer.value || !buttonRef.value) return
+  if (document.body.dataset['motion'] === 'reduced') return
 
   const button = buttonRef.value
   const rect = button.getBoundingClientRect()
@@ -149,6 +150,7 @@ function createRipple(event: MouseEvent) {
   rippleContainer.value.appendChild(ripple)
 
   ripple.addEventListener('animationend', () => ripple.remove(), { once: true })
+  ripple.addEventListener('animationcancel', () => ripple.remove(), { once: true })
 }
 
 function handleClick(event: MouseEvent) {
@@ -211,7 +213,7 @@ function handleMouseLeave() {
   pointer-events: none;
 }
 
-.btn-ripple-container .btn-ripple {
+.btn-ripple-container :deep(.btn-ripple) {
   position: absolute;
   border-radius: 50%;
   background: currentColor;

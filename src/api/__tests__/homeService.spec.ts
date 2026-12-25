@@ -26,6 +26,7 @@ vi.mock('@/utils/cache', () => ({
 }))
 
 import { homeService } from '../homeService'
+import type { RequestConfig } from '../client'
 
 const buildAuthor = (overrides: Record<string, unknown> = {}) => ({
   id: 'author-1',
@@ -37,12 +38,120 @@ const buildAuthor = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
+function mockSuccessfulSupportRequests() {
+  mockApiClient.get.mockRejectedValueOnce(new Error('aggregate unavailable'))
+  for (const payload of [
+    { items: [] },
+    { items: [], total: 0 },
+    { items: [], total: 0 },
+    {
+      window: '7d',
+      generated_at: '2026-03-13T12:00:00Z',
+      stats: { fresh_post_count: 3, active_author_count: 2, rising_tag_count: 1 },
+      tags: [],
+      authors: [],
+    },
+    { items: [], generated_at: '2026-03-13T12:00:00Z' },
+    { items: [], generated_at: '2026-03-13T12:00:00Z' },
+  ]) {
+    mockApiClient.get.mockResolvedValueOnce(payload)
+  }
+}
+
 describe('homeService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockGetPublicSnapshot.mockResolvedValue(undefined)
     mockSetPublicSnapshot.mockResolvedValue(undefined)
   })
+
+  it('keeps a successful aggregate result when its snapshot write fails', async () => {
+    const payload = { ...buildHomepageBootstrapFallback(), version: 'home.v1.live' }
+    mockGetPublicSnapshot.mockResolvedValueOnce({ ...payload, version: 'home.v1.cached' })
+    mockApiClient.get.mockImplementationOnce((_endpoint: string, config?: RequestConfig) => {
+      config?.onResponseHeaders?.(
+        new Headers({ 'X-Content-Tier': 'guest', 'X-Content-Limit': '8', ETag: '"live"' })
+      )
+      return Promise.resolve(payload)
+    })
+    mockSetPublicSnapshot.mockRejectedValueOnce(
+      new DOMException('Data could not be cloned', 'DataCloneError')
+    )
+
+    const result = await homeService.loadHomepageBootstrap()
+
+    expect(result).toMatchObject({
+      payload: { version: 'home.v1.live' },
+      visibility: { tier: 'guest', limit: 8 },
+      etag: '"live"',
+      source: 'aggregate',
+      reason: null,
+    })
+    expect(mockApiClient.get).toHaveBeenCalledOnce()
+    expect(mockSetPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+      'home/bootstrap',
+      {},
+      result.payload
+    )
+  })
+
+  it('keeps successful support data when its snapshot write fails', async () => {
+    mockSuccessfulSupportRequests()
+    mockSetPublicSnapshot.mockRejectedValueOnce(
+      new DOMException('Data could not be cloned', 'DataCloneError')
+    )
+
+    const result = await homeService.loadHomepageBootstrap()
+
+    expect(result).toMatchObject({
+      payload: {
+        generated_at: '2026-03-13T12:00:00Z',
+        hero: { stats: [{ value: 3 }, { value: 2 }, { value: 1 }] },
+      },
+      source: 'support',
+      reason: null,
+    })
+    expect(mockApiClient.get).toHaveBeenCalledTimes(7)
+    expect(mockSetPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+      'home/bootstrap',
+      {},
+      result.payload
+    )
+  })
+
+  it.each([
+    ['aggregate', 'resolved'],
+    ['aggregate', 'rejected'],
+    ['support', 'resolved'],
+    ['support', 'rejected'],
+  ] as const)(
+    'propagates cancellation while the %s snapshot write is %s',
+    async (source, writeResult) => {
+      if (source === 'aggregate') {
+        mockApiClient.get.mockResolvedValueOnce(buildHomepageBootstrapFallback())
+      } else {
+        mockSuccessfulSupportRequests()
+      }
+      const pendingWrite = Promise.withResolvers<void>()
+      const writeStarted = Promise.withResolvers<void>()
+      mockSetPublicSnapshot.mockImplementationOnce(() => {
+        writeStarted.resolve()
+        return pendingWrite.promise
+      })
+      const controller = new AbortController()
+      const request = homeService.loadHomepageBootstrap({ signal: controller.signal })
+      await writeStarted.promise
+
+      const reason = new DOMException('Request cancelled', 'AbortError')
+      controller.abort(reason)
+      if (writeResult === 'resolved') pendingWrite.resolve()
+      else pendingWrite.reject(new Error('snapshot write failed'))
+
+      await expect(request).rejects.toBe(reason)
+      expect(mockApiClient.get).toHaveBeenCalledTimes(source === 'aggregate' ? 1 : 7)
+      expect(mockSetPublicSnapshot).toHaveBeenCalledOnce()
+    }
+  )
 
   it('normalizes aggregate preview and community trend payloads', async () => {
     mockApiClient.get.mockResolvedValueOnce({
@@ -307,6 +416,53 @@ describe('homeService', () => {
 
     expect(result.source).toBe('cached')
     expect(result.payload.version).toBe('home.v1.cached')
+  })
+
+  it('stops homepage bootstrap before reading cache when the request is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockGetPublicSnapshot).not.toHaveBeenCalled()
+    expect(mockApiClient.get).not.toHaveBeenCalled()
+  })
+
+  it('does not start support requests after the aggregate request is aborted', async () => {
+    const controller = new AbortController()
+    mockApiClient.get.mockImplementationOnce(() => {
+      controller.abort()
+      return Promise.reject(controller.signal.reason)
+    })
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockApiClient.get).toHaveBeenCalledOnce()
+    expect(mockSetPublicSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('propagates cancellation while loading homepage support data', async () => {
+    const controller = new AbortController()
+    let requestCount = 0
+    mockGetPublicSnapshot.mockResolvedValueOnce(buildHomepageBootstrapFallback())
+    mockApiClient.get.mockImplementation(() => {
+      requestCount += 1
+      if (requestCount === 1) return Promise.reject(new Error('aggregate unavailable'))
+
+      controller.abort()
+      return Promise.reject(controller.signal.reason)
+    })
+
+    await expect(
+      homeService.loadHomepageBootstrap({ signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(mockApiClient.get).toHaveBeenCalledTimes(7)
+    expect(mockSetPublicSnapshot).not.toHaveBeenCalled()
   })
 
   it('drops retired v4 post deep links from home payloads while preserving non-post links', async () => {

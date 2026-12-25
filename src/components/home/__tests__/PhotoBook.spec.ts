@@ -41,7 +41,11 @@ function deferredAnimation() {
 describe('photo book', () => {
   it('opens without motion, retains keyboard focus and selects the current real item', async () => {
     const wrapper = mount(PhotoBook, { attachTo: document.body, props: { items, animated: false } })
-    await wrapper.get('.photo-book__cover').trigger('click')
+    const cover = wrapper.get<HTMLButtonElement>('.photo-book__cover')
+    cover.element.focus()
+    expect(document.activeElement).toBe(cover.element)
+    await cover.trigger('click')
+    expect(cover.element.isConnected).toBe(false)
     expect(document.activeElement).toBe(wrapper.get('.photo-book__stage').element)
     await wrapper.get('.photo-book__stage').trigger('keydown', { key: 'ArrowRight' })
     expect(wrapper.get('[aria-pressed="true"]').text()).toContain('Photo 1')
@@ -50,6 +54,52 @@ describe('photo book', () => {
     expect(wrapper.find('.photo-book__leaf').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it.each([false, true])(
+    'does not reclaim focus moved away while opening (animated: %s)',
+    async (animated) => {
+      const outside = document.createElement('button')
+      document.body.appendChild(outside)
+      const wrapper = mount(PhotoBook, { attachTo: document.body, props: { items, animated } })
+      try {
+        const cover = wrapper.get<HTMLButtonElement>('.photo-book__cover')
+        cover.element.focus()
+        cover.element.click()
+        outside.focus()
+        await nextTick()
+
+        expect(wrapper.get('.photo-book__stage').attributes('tabindex')).toBe('0')
+        expect(document.activeElement).toBe(outside)
+      } finally {
+        wrapper.unmount()
+        outside.remove()
+      }
+    }
+  )
+
+  it.each(['motion', 'items'] as const)(
+    'keeps the opening focus handoff when %s changes before the next tick',
+    async (change) => {
+      const wrapper = mount(PhotoBook, {
+        attachTo: document.body,
+        props: { items, animated: true },
+      })
+      try {
+        const cover = wrapper.get<HTMLButtonElement>('.photo-book__cover')
+        cover.element.focus()
+        cover.element.click()
+        await wrapper.setProps(
+          change === 'motion'
+            ? { animated: false }
+            : { items: [{ id: 'replacement', title: 'Replacement', author: 'Momi' }] }
+        )
+
+        expect(document.activeElement).toBe(wrapper.get('.photo-book__stage').element)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('serializes page turns and cancels an in-flight animation on data replacement', async () => {
     const motion = deferredAnimation()

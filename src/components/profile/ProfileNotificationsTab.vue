@@ -1,10 +1,12 @@
 <template>
-  <div class="notifications-tab" data-testid="profile-notifications-tab">
+  <div ref="notificationsTab" class="notifications-tab" data-testid="profile-notifications-tab">
     <StateIndicator
       v-if="error && !showContinuation && notifications.length === 0"
+      class="notifications-result"
       variant="error"
       :description="error"
-      @action="fetchNotifications"
+      tabindex="-1"
+      @action="retryInitialPage"
     />
 
     <div
@@ -24,8 +26,10 @@
     <template v-else>
       <StateIndicator
         v-if="notifications.length === 0"
+        class="notifications-result"
         variant="empty"
         :description="emptyDescription"
+        tabindex="-1"
       />
 
       <div v-else class="notifications-list">
@@ -118,18 +122,36 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadId === message.id"
-              @click.stop="handleMarkAsRead(message.id)"
+              :aria-disabled="
+                pendingReads.get(message.id)?.count === message.aggregate_count || undefined
+              "
+              :aria-busy="
+                pendingReads.get(message.id)?.count === message.aggregate_count || undefined
+              "
+              @click.stop="handleMarkAsRead(message, $event)"
             >
+              <Loader2
+                v-if="pendingReads.get(message.id)?.count === message.aggregate_count"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ t('profile.markAsRead') }}
             </Button>
             <Button
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveId === message.id"
-              @click.stop="handleArchive(message.id)"
+              :aria-disabled="pendingArchiveIds.has(message.id) || undefined"
+              :aria-busy="pendingArchiveIds.has(message.id) || undefined"
+              @click.stop="handleArchive(message.id, $event)"
             >
+              <Loader2
+                v-if="pendingArchiveIds.has(message.id)"
+                :size="14"
+                class="animate-spin"
+                aria-hidden="true"
+              />
               {{ t('profile.archiveAction') }}
             </Button>
           </div>
@@ -138,7 +160,7 @@
 
       <div
         class="notifications-load-more"
-        :class="{ 'notifications-load-more--visible': showContinuation || pageComplete }"
+        :class="{ 'notifications-load-more--visible': showPageButton || pageComplete }"
       >
         <p
           :id="continuationStatusId"
@@ -155,22 +177,14 @@
           {{ continuationMessage }}
         </p>
         <Button
-          v-if="showContinuation"
+          v-if="showPageButton"
           variant="secondary"
           size="sm"
-          :aria-disabled="isLoadingMore || undefined"
+          :aria-disabled="pageBusy || undefined"
           :aria-describedby="continuationError ? continuationStatusId : undefined"
-          @click="loadMore"
+          @click="loadPage"
         >
-          {{
-            t(
-              isLoadingMore
-                ? 'common.loadingMore'
-                : continuationError
-                  ? 'common.retry'
-                  : 'common.loadMore'
-            )
-          }}
+          {{ loadingLabel || t(continuationError ? 'common.retry' : 'common.loadMore') }}
         </Button>
       </div>
     </template>
@@ -178,12 +192,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowReactive,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
-import { useNotificationsStore } from '@/stores'
+import { Bell, ChevronRight, Heart, Loader2, MessageCircle, ShieldAlert } from '@lucide/vue'
+import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
+import {
+  type AuthSessionSnapshot,
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
 import { resolveAvatarSrc, getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -196,41 +225,115 @@ import Avatar from '@/components/ui/Avatar.vue'
 const { t } = useI18n()
 const router = useRouter()
 const notifStore = useNotificationsStore()
+const toastStore = useToastStore()
 
 const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
 const error = computed(() => (notifStore.error ? t(notifStore.error) : null))
 const hasMore = computed(() => notifStore.hasMore)
-const pendingPage = shallowRef<symbol | null>(null)
+const pendingPage = shallowRef<{ refresh: boolean } | null>(null)
 const pageComplete = ref(false)
 const continuationStatusId = useId()
 const continuationStatus = useTemplateRef<HTMLParagraphElement>('continuationStatus')
 const showContinuation = computed(() => hasMore.value || pendingPage.value !== null)
-const isLoadingMore = computed(
-  () => showContinuation.value && (isLoading.value || pendingPage.value !== null)
+const showPageButton = computed(
+  () =>
+    showContinuation.value || (notifications.value.length > 0 && (isLoading.value || !!error.value))
 )
-const continuationError = computed(() =>
-  hasMore.value && !isLoadingMore.value ? error.value : null
-)
-const continuationMessage = computed(() => {
-  if (continuationError.value) return continuationError.value
-  if (pageComplete.value) return t('common.noMoreItems')
-  return isLoadingMore.value ? t('common.loadingMore') : ''
+const pageBusy = computed(() => isLoading.value || pendingPage.value !== null)
+const loadingLabel = computed(() => {
+  if (!pageBusy.value) return ''
+  return t(
+    showContinuation.value && !pendingPage.value?.refresh ? 'common.loadingMore' : 'common.loading'
+  )
 })
+const continuationError = computed(() => (pageBusy.value ? null : error.value))
+const continuationMessage = computed(
+  () =>
+    continuationError.value || (pageComplete.value ? t('common.noMoreItems') : loadingLabel.value)
+)
 const emptyDescription = computed(() => {
   if (notifStore.status === 'archived') return t('profile.noArchivedNotifications')
   if (notifStore.status === 'unread') return t('profile.noUnreadNotifications')
   return t('profile.noNotifications')
 })
 
-const pendingReadId = ref<string | null>(null)
-const pendingArchiveId = ref<string | null>(null)
+const pendingReads = shallowReactive(new Map<string, { count: number }>())
+const pendingArchiveIds = shallowReactive(new Set<string>())
+const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
+type ActionFocus = {
+  button: HTMLButtonElement
+  messageId: string | null
+  index: number
+  session: AuthSessionSnapshot
+}
+let pendingActionFocus: ActionFocus | null = null
+let latestNavigation = 0
+let disposed = false
+
+onBeforeUnmount(() => {
+  disposed = true
+})
+
+watch(
+  [() => notifStore.status, () => notifStore.category],
+  () => {
+    latestNavigation++
+    pendingPage.value = null
+    pendingActionFocus = null
+  },
+  { flush: 'sync' }
+)
+
+// Live updates can move the same retry action between the list footer and the full-page error.
+watch(showPageButton, () => {
+  if (error.value) captureRetryFocus()
+})
+
+watch([notifications, isLoading], () => {
+  const source = pendingActionFocus
+  if (!source) return
+  const { activeElement, body } = source.button.ownerDocument
+  if (
+    !isAuthSessionSnapshotCurrent(source.session) ||
+    (activeElement !== source.button && activeElement !== body)
+  ) {
+    pendingActionFocus = null
+  }
+})
+
+watch(
+  [notifications, isLoading, showPageButton],
+  () => {
+    const source = pendingActionFocus
+    if (!source || source.button.isConnected) return
+    const { activeElement, body } = source.button.ownerDocument
+    if (disposed || !isAuthSessionSnapshotCurrent(source.session) || activeElement !== body) return
+
+    const rows = Array.from(
+      notificationsTab.value?.querySelectorAll<HTMLElement>('[data-notification-id]') ?? []
+    )
+    const row =
+      rows.find((item) => item.dataset['notificationId'] === source.messageId) ??
+      rows[Math.min(source.index, rows.length - 1)]
+    const title = row?.querySelector<HTMLElement>(
+      '.notification-item__open, .notification-item__title[tabindex]'
+    )
+    const result = notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
+    const retry = source.messageId === null && error.value ? findRetryButton() : null
+    const target = retry ?? title ?? result
+    if (!target) return
+    pendingActionFocus = null
+    target.focus()
+  },
+  { flush: 'post' }
+)
 
 watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
     if (!refreshing) return
-    pendingPage.value = null
+    if (!pendingPage.value?.refresh) pendingPage.value = null
     pageComplete.value = false
   }
 )
@@ -263,20 +366,45 @@ function getNotificationAnimation(message: InboxMessage) {
   return 'sparkle'
 }
 
-function fetchNotifications() {
+function findRetryButton() {
+  return notificationsTab.value?.querySelector<HTMLButtonElement>(
+    '.notifications-result button, .notifications-load-more button'
+  )
+}
+
+function captureRetryFocus() {
+  const button = findRetryButton()
+  if (button && button.ownerDocument.activeElement === button) {
+    pendingActionFocus = {
+      button,
+      messageId: null,
+      index: 0,
+      session: captureAuthSessionSnapshot(),
+    }
+  }
+}
+
+function retryInitialPage() {
+  captureRetryFocus()
   return notifStore.fetchNotifications(true)
 }
 
-async function loadMore(event: MouseEvent) {
-  if (isLoadingMore.value || !hasMore.value) return
+async function loadPage(event: MouseEvent) {
+  if (pageBusy.value || !showPageButton.value) return
   const button = event.currentTarget
   if (!(button instanceof HTMLButtonElement)) return
 
-  const request = Symbol()
+  const request = { refresh: !hasMore.value }
   pendingPage.value = request
   try {
-    const addedIds = await notifStore.loadMoreWithAddedIds()
-    if (!addedIds || pendingPage.value !== request || !button.isConnected || hasMore.value) return
+    let addedIds: ReadonlySet<string> | null = null
+    if (request.refresh) {
+      if (!(await notifStore.fetchNotifications(true))) return
+    } else {
+      addedIds = await notifStore.loadMoreWithAddedIds()
+      if (!addedIds) return
+    }
+    if (pendingPage.value !== request || !button.isConnected || hasMore.value) return
 
     // Keep the button mounted until the final rows and status are ready to receive focus.
     pageComplete.value = true
@@ -286,8 +414,8 @@ async function loadMore(event: MouseEvent) {
     const rows = button
       .closest('.notifications-tab')
       ?.querySelectorAll<HTMLElement>('[data-notification-id]')
-    const firstNew = Array.from(rows ?? []).find((row) =>
-      addedIds.has(row.dataset['notificationId'] ?? '')
+    const firstNew = Array.from(rows ?? []).find(
+      (row) => !addedIds || addedIds.has(row.dataset['notificationId'] ?? '')
     )
     const firstTitle = firstNew?.querySelector<HTMLElement>(
       '.notification-item__open, .notification-item__title[tabindex]'
@@ -299,21 +427,62 @@ async function loadMore(event: MouseEvent) {
   }
 }
 
-async function handleMarkAsRead(messageId: string) {
-  pendingReadId.value = messageId
+function captureActionFocus(messageId: string, event: MouseEvent, session: AuthSessionSnapshot) {
+  const button = event.currentTarget
+  const source =
+    button instanceof HTMLButtonElement && button.ownerDocument.activeElement === button
+      ? {
+          button,
+          messageId,
+          index: notifications.value.findIndex((message) => message.id === messageId),
+          session,
+        }
+      : null
+  pendingActionFocus = source
+  return source
+}
+
+function clearFinishedActionFocus(source: ActionFocus | null) {
+  if (pendingActionFocus !== source) return
+  // A replacement refresh can outlive the action that removed this button.
+  if (source && !source.button.isConnected && isLoading.value) return
+  pendingActionFocus = null
+}
+
+async function handleMarkAsRead(message: InboxMessage, event: MouseEvent) {
+  const messageId = message.id
+  const count = message.aggregate_count
+  if (pendingReads.get(messageId)?.count === count) return
+
+  const session = captureAuthSessionSnapshot()
+  const source = captureActionFocus(messageId, event, session)
+  const request = { count }
+  pendingReads.set(messageId, request)
   try {
-    await notifStore.markAsRead(messageId)
+    const ok = await notifStore.markAsRead(messageId)
+    if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
+      toastStore.error(t('notification.error.fetchFailed'))
+    }
   } finally {
-    pendingReadId.value = null
+    if (pendingReads.get(messageId) === request) pendingReads.delete(messageId)
+    clearFinishedActionFocus(source)
   }
 }
 
-async function handleArchive(messageId: string) {
-  pendingArchiveId.value = messageId
+async function handleArchive(messageId: string, event: MouseEvent) {
+  if (pendingArchiveIds.has(messageId)) return
+
+  const session = captureAuthSessionSnapshot()
+  const source = captureActionFocus(messageId, event, session)
+  pendingArchiveIds.add(messageId)
   try {
-    await notifStore.archiveMessage(messageId)
+    const ok = await notifStore.archiveMessage(messageId)
+    if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
+      toastStore.error(t('notification.error.fetchFailed'))
+    }
   } finally {
-    pendingArchiveId.value = null
+    pendingArchiveIds.delete(messageId)
+    clearFinishedActionFocus(source)
   }
 }
 
@@ -356,11 +525,14 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
   if (!target) return
+  const navigation = ++latestNavigation
+  const session = captureAuthSessionSnapshot()
 
   if (!message.is_read) {
     await notifStore.markAsRead(message.id)
   }
 
+  if (disposed || navigation !== latestNavigation || !isAuthSessionSnapshotCurrent(session)) return
   if (target.kind === 'internal') {
     await router.push(target.to)
     return
@@ -578,6 +750,7 @@ function formatDate(dateStr: string): string {
   color: var(--color-error);
 }
 
+.notifications-result:focus-visible,
 .notifications-load-more__status:focus-visible,
 .notification-item__title[tabindex]:focus-visible {
   outline: 0.125rem solid var(--color-primary);

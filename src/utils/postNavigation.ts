@@ -24,8 +24,11 @@ function extractPostId(item: PostIdSource): string | null {
   return typeof id === 'string' ? id : null
 }
 
-function normalizeIds(items: PostIdSource[]): string[] {
-  return items.map((item) => extractPostId(item)).filter((id): id is string => Boolean(id))
+function normalizeNavigationItems(items: PostIdSource[]) {
+  return items.flatMap((item) => {
+    const id = extractPostId(item)
+    return id ? [{ id, item }] : []
+  })
 }
 
 function normalizeNullableString(value: unknown): string | null | undefined {
@@ -130,13 +133,19 @@ function readStoredPostNavigationSummaries(): {
   const raw = optionalSessionStorage.getItem(SUMMARY_STORAGE_KEY)
   if (!raw) return null
 
-  const parsed = JSON.parse(raw) as {
+  let parsed: {
     timestamp?: number
     items?: Record<string, PostListItem>
   }
+  try {
+    parsed = JSON.parse(raw) as typeof parsed
+  } catch {
+    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+    return null
+  }
   const timestamp = parsed.timestamp ?? Date.now()
   if (Date.now() - timestamp > EXPIRY_MS) {
-    clearExpiredNavigationState()
+    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return null
   }
 
@@ -159,15 +168,17 @@ function storePostNavigationSummaries(items: PostIdSource[], timestamp: number):
   }
 
   const existing = readStoredPostNavigationSummaries()
+  const recentSummaries = new Map(Object.entries(existing?.items ?? {}))
+  for (const summary of Object.values(summaries)) {
+    recentSummaries.delete(summary.id)
+    recentSummaries.set(summary.id, summary)
+  }
 
   optionalSessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
     JSON.stringify({
       timestamp,
-      items: {
-        ...(existing?.items ?? {}),
-        ...summaries,
-      },
+      items: Object.fromEntries([...recentSummaries].slice(-MAX_IDS)),
     })
   )
 }
@@ -178,7 +189,8 @@ export function storePostNavigationContext(
   source?: string
 ): void {
   try {
-    const ids = normalizeIds(items)
+    const navigationItems = normalizeNavigationItems(items)
+    const ids = navigationItems.map(({ id }) => id)
     if (ids.length === 0) return
 
     const currentIndex = ids.indexOf(currentId)
@@ -195,7 +207,7 @@ export function storePostNavigationContext(
     }
 
     const trimmedIds = ids.slice(start, end)
-    const trimmedItems = items.slice(start, end)
+    const trimmedItems = navigationItems.slice(start, end).map(({ item }) => item)
     const timestamp = Date.now()
 
     const context: PostNavigationContext = {

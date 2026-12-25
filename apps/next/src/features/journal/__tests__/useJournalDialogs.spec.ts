@@ -2,11 +2,13 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useJournalDialogs } from '../useJournalDialogs'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
 
 const mocks = vi.hoisted(() => ({
+  route: { path: '/', fullPath: '/', query: {} },
   auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true },
   favorites: {
     items: [] as { post_id: string }[],
@@ -19,17 +21,20 @@ const mocks = vi.hoisted(() => ({
   searchPosts: vi.fn(),
   likePost: vi.fn(),
   unlikePost: vi.fn(),
+  ensureAuthStoreLoaded: vi.fn(),
+  push: vi.fn(),
+  toast: vi.fn(),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, fullPath: '/' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => mocks.route,
+  useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({
-  ensureAuthStoreLoaded: vi.fn().mockResolvedValue(undefined),
+  ensureAuthStoreLoaded: mocks.ensureAuthStoreLoaded,
 }))
 vi.mock('@/api/postService', () => ({
   postService: {
@@ -76,7 +81,7 @@ function start() {
       escape,
       icon: () => '<svg></svg>',
       hydrate: vi.fn(),
-      toast: vi.fn(),
+      toast: mocks.toast,
       closeDialog: () => document.querySelector('dialog')!.removeAttribute('open'),
       openDialog: (content: string, className: string) => {
         document.dispatchEvent(new Event('dialogwillchange'))
@@ -108,8 +113,16 @@ async function openRealGallery() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.ensureAuthStoreLoaded.mockReset().mockResolvedValue(undefined)
+  mocks.likePost.mockReset().mockResolvedValue({
+    post_id: id,
+    is_liked: true,
+    community_like_count: 1,
+  })
+  mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
   HTMLElement.prototype.scrollIntoView = vi.fn()
+  mocks.route = reactive({ path: '/', fullPath: '/', query: {} })
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
   mocks.favorites.items = []
   mocks.favorites.checkFavorited.mockResolvedValue(false)
@@ -172,6 +185,34 @@ describe('journal dialog requests and real media', () => {
     )
   })
 
+  it('falls back to the thumbnail when a detail original image fails', async () => {
+    let finishDetails!: (value: unknown) => void
+    mocks.getPost.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDetails = resolve
+      })
+    )
+    const opening = dialogs.openPost({ ...post(), originalImage: '/preview-original.webp' })
+    const initial = document.querySelector<HTMLImageElement>('.detail-photo')!
+    expect(initial.getAttribute('src')).toBe('/preview-original.webp')
+    initial.dispatchEvent(new Event('error'))
+    expect(initial.getAttribute('src')).toBe('/preview.webp')
+    initial.dispatchEvent(new Event('error'))
+    expect(initial.getAttribute('src')).toBe('/preview.webp')
+
+    finishDetails({
+      ...post(),
+      originalImage: '/refreshed-original.webp',
+      media_files: [],
+    })
+    await opening
+    const refreshed = document.querySelector<HTMLImageElement>('.detail-photo')!
+    refreshed.dispatchEvent(new Event('error'))
+    expect(refreshed.getAttribute('src')).toBe('/preview.webp')
+    refreshed.dispatchEvent(new Event('error'))
+    expect(refreshed.getAttribute('src')).toBe('/preview.webp')
+  })
+
   it('does not let an older response replace the latest remembered post', async () => {
     let finish!: (value: JournalPost) => void
     mocks.getPost.mockReturnValueOnce(
@@ -211,13 +252,111 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#dialog-title')!.textContent).toBe('Recovered content')
   })
 
-  it('keeps an open dialog during initial session restoration', async () => {
-    mocks.auth.user.id = undefined
+  it('keeps global search results when history restores a different page query', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.searchPosts.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch('current')
+    mocks.route.query = { q: 'earlier' }
+    mocks.route.fullPath = '/?q=earlier'
     await flushPromises()
+    pending.resolve({ items: [post('Current result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('#search-results')?.textContent).toContain('Current result')
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a debounced search edit when only the hash changes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      mocks.searchPosts.mockResolvedValueOnce({ items: [post('Edited result')], has_more: false })
+      dialogs.openSearch()
+      const input = document.querySelector<HTMLInputElement>('#global-search')!
+      input.value = 'edited'
+      input.dispatchEvent(new Event('input'))
+      mocks.route.fullPath = '/#main-content'
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(document.querySelector('#search-results')?.textContent).toContain('Edited result')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels global search when the route path changes', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.listPosts.mockReturnValueOnce(pending.promise)
     dialogs.openSearch()
+    mocks.route.path = '/explore'
+    mocks.route.fullPath = '/explore'
+    await flushPromises()
+    expect(mocks.listPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    pending.resolve({ items: [post('Stale result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')).toBeNull()
+  })
+
+  it('still cancels detail reads when only the page query changes', async () => {
+    const pending = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(pending.promise)
+    const opening = dialogs.openPost(post('Preview'))
+    mocks.route.query = { sort: 'popular' }
+    mocks.route.fullPath = '/?sort=popular'
+    await flushPromises()
+    pending.resolve(post('Stale detail'))
+    await opening
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('Preview')
+  })
+
+  it('resumes an open search during initial session restoration', async () => {
+    mocks.auth.user.id = undefined
+    const guest = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.listPosts.mockReturnValueOnce(guest.promise)
+    dialogs.openSearch()
+    const input = document.querySelector('#global-search')
     mocks.auth.user.id = 'first'
     await flushPromises()
     expect(document.querySelector('#app-dialog')!.hasAttribute('open')).toBe(true)
+    expect(document.querySelector('#global-search')).toBe(input)
+    expect(mocks.listPosts.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+
+    guest.resolve({ items: [post('Guest result')], has_more: false })
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+  })
+  it('resumes the edited query during initial session restoration', async () => {
+    mocks.auth.user.id = undefined
+    mocks.searchPosts.mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+    dialogs.openSearch()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'edited'
+    input.dispatchEvent(new Event('input'))
+    mocks.auth.user.id = 'first'
+    await flushPromises()
+    expect(input.value).toBe('edited')
+    expect(document.activeElement).toBe(input)
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['edited'])
+    expect(document.querySelector('.search-result')?.textContent).toContain('Current result')
+  })
+  it('waits for composition to finish when restoring a session with guest results', async () => {
+    mocks.auth.user.id = undefined
+    mocks.searchPosts
+      .mockResolvedValueOnce({ items: [post('Guest result')], has_more: false })
+      .mockResolvedValueOnce({ items: [post('Current result')], has_more: false })
+    dialogs.openSearch('春')
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.dispatchEvent(new Event('compositionstart'))
+    input.value = '春t'
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }))
+    mocks.auth.user.id = 'first'
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    input.value = '春'
+    input.dispatchEvent(new Event('compositionend'))
+    await vi.waitFor(() => {
+      expect(document.querySelector('.search-result')?.textContent).toContain('Current result')
+    })
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.q)).toEqual(['春', '春'])
   })
   it('uses the confirmed community like count instead of adding to platform likes', async () => {
     mocks.getPost.mockResolvedValue({ ...post(), likes: 200, communityLikes: 3, liked: true })
@@ -245,9 +384,16 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     await dialogs.openPost(post('Refreshed detail'))
     expect(oldButton.isConnected).toBe(false)
+    expect(mocks.likePost.mock.calls[0]![1].signal.aborted).toBe(false)
+    const save = document.querySelector<HTMLElement>('[data-dialog-save]')!
+    expect(save.getAttribute('aria-disabled')).toBe('true')
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(document.querySelector('[data-dialog-like]')?.getAttribute('aria-busy')).toBe('true')
     finishLike({ post_id: id, is_liked: true, community_like_count: 1 })
     await flushPromises()
     const button = document.querySelector<HTMLElement>('[data-dialog-like]')!
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.textContent).toBe('1')
   })
@@ -300,6 +446,193 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     expect(button.getAttribute('aria-pressed')).toBe('true')
   })
+
+  describe.each(['like', 'save'] as const)('%s action account checks', (action) => {
+    async function waitForAccount() {
+      await dialogs.openPost(post())
+      const account = Promise.withResolvers<void>()
+      mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+      mocks.favorites.checkFavorited.mockClear()
+      const button = document.querySelector<HTMLElement>(`[data-dialog-${action}]`)!
+      button.click()
+      await flushPromises()
+      return { account, button }
+    }
+    function expectNoOperation() {
+      expect(mocks.likePost).not.toHaveBeenCalled()
+      expect(mocks.unlikePost).not.toHaveBeenCalled()
+      expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+      expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    }
+    it.each(['account switch', 'session reset', 'unmount'] as const)(
+      'does not start an operation after %s while loading the account',
+      async (invalidation) => {
+        const { account, button } = await waitForAccount()
+        if (invalidation === 'account switch') mocks.auth.user.id = 'second'
+        else if (invalidation === 'session reset') resetPrivateSessionState()
+        else wrapper.unmount()
+
+        account.resolve()
+        await flushPromises()
+
+        expectNoOperation()
+        expect(button.hasAttribute('aria-busy')).toBe(false)
+        expect(mocks.toast).not.toHaveBeenCalled()
+        expect(mocks.push).not.toHaveBeenCalled()
+      }
+    )
+    it('does not start an operation if the session resets as the account check returns', async () => {
+      const { account, button } = await waitForAccount()
+      void account.promise.then(resetPrivateSessionState)
+      account.resolve()
+      await flushPromises()
+
+      expectNoOperation()
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+    })
+    it.each(['current account', 'restored guest'] as const)(
+      'completes the operation for a %s',
+      async (initialSession) => {
+        if (initialSession === 'restored guest') {
+          mocks.auth.user.id = undefined
+          mocks.auth.isAuthenticated = false
+        }
+        const { account, button } = await waitForAccount()
+        if (initialSession === 'restored guest') {
+          resetPrivateSessionState()
+          mocks.auth.user.id = 'first'
+          mocks.auth.isAuthenticated = true
+        }
+        account.resolve()
+        await flushPromises()
+
+        const mutation = action === 'like' ? mocks.likePost : mocks.favorites.addFavorite
+        expect(mutation).toHaveBeenCalledTimes(1)
+        expect(mutation.mock.calls[0]?.[0]).toBe(id)
+        expect(button.getAttribute('aria-pressed')).toBe('true')
+        expect(button.hasAttribute('aria-busy')).toBe(false)
+        expect(mocks.push).not.toHaveBeenCalled()
+      }
+    )
+  })
+
+  it.each(['session reset', 'unmount'] as const)(
+    'does not show an account loading failure after %s',
+    async (invalidation) => {
+      await dialogs.openPost(post())
+      const account = Promise.withResolvers<void>()
+      mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+      document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+      await flushPromises()
+      if (invalidation === 'session reset') resetPrivateSessionState()
+      else wrapper.unmount()
+      account.reject(new Error('Account loading failed'))
+      await flushPromises()
+
+      expect(mocks.toast).not.toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+      expect(mocks.likePost).not.toHaveBeenCalled()
+    }
+  )
+  it('does not redirect an old action after logout during account loading', async () => {
+    await dialogs.openPost(post())
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+    resetPrivateSessionState()
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    account.resolve()
+    await flushPromises()
+
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('does not redirect a guest action after the dialog controller unmounts', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    await dialogs.openPost(post())
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAuthStoreLoaded.mockReturnValueOnce(account.promise)
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+    wrapper.unmount()
+    account.resolve()
+    await flushPromises()
+
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('shows a current account loading failure without starting the action', async () => {
+    await dialogs.openPost(post())
+    mocks.ensureAuthStoreLoaded.mockRejectedValueOnce(new Error('Account loading failed'))
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+      type: 'error',
+    })
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+  it('redirects a current guest to login without starting the action', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-like]')!.click()
+    await flushPromises()
+
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
+      path: '/login',
+      query: { redirect: '/' },
+    })
+    expect(mocks.toast).not.toHaveBeenCalled()
+    expect(mocks.likePost).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'refreshes cached search rows from remembered posts without refetching (has more: %s)',
+    async (more) => {
+      const original = post('Original result')
+      const second = { ...post('Second result'), id: '019ab001-0000-7000-8000-000000000002' }
+      const updates = [
+        { ...original, title: 'First revision', image: '/first-revision.webp' },
+        { ...original, title: 'Latest revision', image: '/latest-revision.webp' },
+      ]
+      mocks.searchPosts.mockResolvedValueOnce({ items: [original, second], has_more: more })
+      dialogs.openSearch('cached')
+      await flushPromises()
+      expect(document.querySelector('.search-result')!.textContent).toContain(original.title)
+      const summary = document.querySelector('.results-count')!.textContent
+
+      for (const updated of updates) {
+        dialogs.remember([second, updated])
+        dialogs.openSearch('cached')
+        await flushPromises()
+        const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.search-result'))
+        expect(rows.map((row) => row.dataset['dialogPost'])).toEqual([original.id, second.id])
+        expect(rows[0]!.textContent).toContain(updated.title)
+        expect(rows[0]!.textContent).not.toContain(original.title)
+        expect(rows[0]!.querySelector('img')!.getAttribute('src')).toBe(updated.image)
+        expect(rows[1]!.textContent).toContain(second.title)
+        expect(document.querySelector('.results-count')!.textContent).toBe(summary)
+      }
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.listPosts).not.toHaveBeenCalled()
+
+      const latest = updates[1]!
+      mocks.getPost.mockResolvedValueOnce({ ...latest, media_files: [] })
+      document.querySelector<HTMLButtonElement>('.search-result')!.click()
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(latest.title)
+      expect(document.querySelector('.detail-photo')!.getAttribute('src')).toBe(latest.image)
+      await flushPromises()
+      expect(mocks.getPost).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('#dialog-title')!.textContent).toBe(latest.title)
+      expect(document.querySelector('.detail-photo')!.getAttribute('src')).toBe(latest.image)
+    }
+  )
 
   it('keeps the newer search when an old request finishes later', async () => {
     let finish!: (value: unknown) => void
@@ -444,6 +777,37 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it('keeps a new save busy when a previous session finishes saving the same post', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>()
+    const second = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.addFavorite
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    await dialogs.openPost(post())
+    const save = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    save.click()
+    await flushPromises()
+    expect(save.getAttribute('aria-busy')).toBe('true')
+    resetPrivateSessionState()
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
+
+    save.click()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledTimes(2)
+    first.resolve({ success: true })
+    await flushPromises()
+    expect(save.getAttribute('aria-busy')).toBe('true')
+    expect(save.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.toast).not.toHaveBeenCalled()
+
+    second.resolve({ success: false })
+    await flushPromises()
+    expect(save.hasAttribute('aria-busy')).toBe(false)
+    expect(save.hasAttribute('aria-disabled')).toBe(false)
+    expect(mocks.toast).toHaveBeenCalledOnce()
+  })
+
   it('does not mutate a favorite after the account changes during its check', async () => {
     await dialogs.openPost(post())
     let finish!: (value: boolean) => void
@@ -459,5 +823,57 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
     expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+  })
+  it.each(['session reset', 'account round trip', 'unmount'] as const)(
+    'does not replace current favorite state after an old detail check survives %s',
+    async (invalidation) => {
+      const previousCheck = Promise.withResolvers<boolean>()
+      mocks.favorites.checkFavorited.mockReturnValueOnce(previousCheck.promise)
+      const previous = dialogs.openPost(post())
+      await flushPromises()
+      expect(mocks.favorites.checkFavorited).toHaveBeenCalledTimes(1)
+
+      if (invalidation === 'session reset') resetPrivateSessionState()
+      else if (invalidation === 'account round trip') {
+        mocks.auth.user.id = 'second'
+        mocks.auth.user.id = 'first'
+      } else {
+        wrapper.unmount()
+        start()
+      }
+      mocks.favorites.checkFavorited.mockResolvedValueOnce(true)
+      await dialogs.openPost(post())
+      const saveButton = () => document.querySelector<HTMLElement>('[data-dialog-save]')!
+      expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+      const changes = vi.fn()
+      document.addEventListener('journalfavoritechange', changes)
+
+      try {
+        previousCheck.resolve(false)
+        await previous
+
+        expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+        expect(changes).not.toHaveBeenCalled()
+      } finally {
+        document.removeEventListener('journalfavoritechange', changes)
+      }
+    }
+  )
+  it('confirms favorite state from a current detail check', async () => {
+    mocks.favorites.checkFavorited.mockResolvedValueOnce(true)
+    const changes = vi.fn()
+    document.addEventListener('journalfavoritechange', changes)
+    try {
+      await dialogs.openPost(post())
+
+      expect(document.querySelector('[data-dialog-save]')!.getAttribute('aria-pressed')).toBe(
+        'true'
+      )
+      expect(changes).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', changes)
+    }
   })
 })

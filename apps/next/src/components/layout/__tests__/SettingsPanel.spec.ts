@@ -124,9 +124,10 @@ const letterbookStyles = readFileSync(
   'utf8'
 )
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, attachTo?: HTMLElement) {
   return mount(SettingsPanel, {
     props,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -183,9 +184,9 @@ describe('SettingsPanel', () => {
     panelMocks.setLocale.mockReset()
     panelMocks.setLocale.mockResolvedValue(undefined)
     panelMocks.resetPreferences.mockReset()
-    panelMocks.resetPreferences.mockResolvedValue(undefined)
+    panelMocks.resetPreferences.mockResolvedValue(true)
     panelMocks.replacePreferences.mockReset()
-    panelMocks.replacePreferences.mockResolvedValue(undefined)
+    panelMocks.replacePreferences.mockResolvedValue(true)
     panelMocks.resetVideoSettings.mockReset()
     panelMocks.toastSuccess.mockReset()
     panelMocks.toastError.mockReset()
@@ -265,6 +266,43 @@ describe('SettingsPanel', () => {
     expect(settingsStoreState.setAppUpdateStrategy).toHaveBeenCalledWith('public-idle-refresh')
   })
 
+  it('navigates update strategies with arrow keys and one tab stop', async () => {
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['system'] }, document.body)
+    try {
+      const strategies = wrapper.findAll<HTMLButtonElement>('[role="radio"]')
+      const expectSelection = (index: number) => {
+        expect(document.activeElement).toBe(strategies[index]!.element)
+        expect(strategies[index]!.attributes('aria-checked')).toBe('true')
+        expect(strategies.map((strategy) => strategy.attributes('tabindex'))).toEqual(
+          strategies.map((_, itemIndex) => (itemIndex === index ? '0' : '-1'))
+        )
+      }
+      const press = async (key: string, nextIndex: number, value: string) => {
+        settingsStoreState.setAppUpdateStrategy.mockImplementationOnce(() => {
+          settingsStoreState.settings.appUpdateStrategy = value
+        })
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        document.activeElement?.dispatchEvent(event)
+        await flushPromises()
+        expect(event.defaultPrevented).toBe(true)
+        expect(settingsStoreState.setAppUpdateStrategy).toHaveBeenLastCalledWith(value)
+        expectSelection(nextIndex)
+      }
+
+      strategies[0]!.element.focus()
+      expectSelection(0)
+      await press('ArrowRight', 1, 'public-idle-refresh')
+      await press('ArrowDown', 2, 'aggressive-idle-refresh')
+      await press('ArrowRight', 0, 'prompt-only')
+      await press('ArrowLeft', 2, 'aggressive-idle-refresh')
+      await press('Home', 0, 'prompt-only')
+      await press('End', 2, 'aggressive-idle-refresh')
+      await press('ArrowUp', 1, 'public-idle-refresh')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('supports external scroll shell and category switching', async () => {
     const wrapper = createWrapper({
       externalScroll: true,
@@ -285,6 +323,52 @@ describe('SettingsPanel', () => {
     )
   })
 
+  it.each([
+    { categories: ['appearance', 'experience', 'privacy', 'system'], nextCategory: 'experience' },
+    { categories: ['appearance', 'system'], nextCategory: 'system' },
+  ])(
+    'switches visible categories with the keyboard for $categories',
+    async ({ categories, nextCategory }) => {
+      const wrapper = createWrapper(
+        { externalScroll: true, allowedCategories: categories },
+        document.body
+      )
+      try {
+        const tabs = wrapper.findAll<HTMLButtonElement>('[role="tab"]')
+        tabs[0]!.element.focus()
+        const press = async (key: string) => {
+          const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+          document.activeElement?.dispatchEvent(event)
+          await flushPromises()
+          expect(event.defaultPrevented).toBe(true)
+        }
+        const expectCategory = (category: string) => {
+          const selected = wrapper.get<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+          expect(document.activeElement).toBe(selected.element)
+          expect(selected.attributes('id')).toBe('settings-category-tab-' + category)
+          expect(selected.attributes('tabindex')).toBe('0')
+          expect(wrapper.findAll('[role="tab"][tabindex="0"]')).toHaveLength(1)
+          expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
+            selected.attributes('id')
+          )
+        }
+
+        await press('ArrowRight')
+        expectCategory(nextCategory)
+        await press('End')
+        expectCategory('system')
+        await press('ArrowRight')
+        expectCategory('appearance')
+        await press('ArrowLeft')
+        expectCategory('system')
+        await press('Home')
+        expectCategory('appearance')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('exposes embedded privacy settings as named switches without an orphan tab panel', async () => {
     const wrapper = createWrapper({
       embedded: true,
@@ -296,10 +380,10 @@ describe('SettingsPanel', () => {
     expect(wrapper.find('[role="tablist"], [role="tabpanel"]').exists()).toBe(false)
     expect(panel.attributes('aria-labelledby')).toBeUndefined()
 
-    const switches = panel.findAll('[role="switch"]')
-    expect(switches).toHaveLength(keys.length)
+    const switches = keys.map((key) => findButtonByText(wrapper, `settings.${key}`))
     for (const [index, control] of switches.entries()) {
       const key = keys[index]
+      expect(control.attributes('role')).toBe('switch')
       const labelId = control.attributes('aria-labelledby')
       const descriptionId = control.attributes('aria-describedby')
       expect(control.get(`[id="${labelId}"]`).text()).toBe(`settings.${key}`)
@@ -318,6 +402,57 @@ describe('SettingsPanel', () => {
       'true',
       'true',
     ])
+  })
+
+  it('exposes display settings as named switches and updates their accessible state', async () => {
+    const wrapper = createWrapper({
+      embedded: true,
+      showHeader: false,
+      allowedCategories: ['experience'],
+    })
+    const switches = [
+      { title: 'toggleHeroSection', description: 'heroSectionDesc' },
+      { title: 'toggleAnimations', description: 'animationsDesc' },
+      { title: 'toggleSwipeNavigation', description: 'swipeNavigationDesc' },
+    ].map(({ title, description }) => {
+      const control = findButtonByText(wrapper, `settings.${title}`)
+      expect(control.attributes('role')).toBe('switch')
+      expect(control.attributes('aria-checked')).toBe('true')
+      const labelId = control.attributes('aria-labelledby')
+      const descriptionId = control.attributes('aria-describedby')
+      expect(control.get(`[id="${labelId}"]`).text()).toBe(`settings.${title}`)
+      expect(control.get(`[id="${descriptionId}"]`).text()).toBe(`settings.${description}`)
+      return control
+    })
+
+    Object.assign(settingsStoreState.settings, {
+      showHeroSection: false,
+      enableAnimations: false,
+      enableSwipeNavigation: false,
+    })
+    await flushPromises()
+    expect(switches.map((control) => control.attributes('aria-checked'))).toEqual([
+      'false',
+      'false',
+      'false',
+    ])
+  })
+
+  it.each(['/about', '/contact'])('only closes on plain activation of %s', async (path) => {
+    const wrapper = createWrapper({ allowedCategories: ['system'] })
+    const link = wrapper.get(`a[href="${path}"]`)
+    wrapper.element.addEventListener('click', (event: Event) => event.preventDefault())
+
+    await link.trigger('click', { ctrlKey: true })
+    await link.trigger('click', { metaKey: true })
+    await link.trigger('click', { shiftKey: true })
+    await link.trigger('click', { altKey: true })
+    await link.trigger('click', { button: 1 })
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    await link.trigger('click', { button: 0 })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it('emits close and wires user actions to stores and sync helpers', async () => {
@@ -362,6 +497,23 @@ describe('SettingsPanel', () => {
     expect(panelMocks.toastSuccess).toHaveBeenCalledWith('settings.videoSettingsReset')
   })
 
+  it('forwards reselecting the current language while another selection is pending', async () => {
+    const pending = Promise.withResolvers<void>()
+    panelMocks.setLocale.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['system'] })
+
+    try {
+      await findButtonByText(wrapper, '日本語').trigger('click')
+      await findButtonByText(wrapper, 'English').trigger('click')
+
+      expect(panelMocks.setLocale.mock.calls).toEqual([['ja'], ['en']])
+    } finally {
+      pending.resolve()
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
   it('applies an appearance preset directly', async () => {
     const wrapper = createWrapper({
       embedded: true,
@@ -372,6 +524,30 @@ describe('SettingsPanel', () => {
     await flushPromises()
 
     expect(settingsStoreState.setAppearancePreset).toHaveBeenCalledWith('fluent-workspace')
+  })
+
+  it('does not report success when preference replacement was not completed', async () => {
+    panelMocks.replacePreferences.mockResolvedValueOnce(false)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.replacePreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('reports reset success only when completion is %s', async (completed) => {
+    panelMocks.resetPreferences.mockResolvedValueOnce(completed)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.resetPreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.resetPreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess.mock.calls).toEqual(
+      completed ? [['settings.preferencesReset']] : []
+    )
   })
 
   it('removes deprecated style and visual runtime controls', () => {

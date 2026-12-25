@@ -49,7 +49,7 @@
                 :placeholder="$t('common.search')"
                 autocomplete="off"
                 enterkeyhint="search"
-                @keydown.esc.prevent="handleDesktopSearchEscape"
+                @keydown.esc="handleDesktopSearchEscape"
               />
             </label>
             <button
@@ -215,7 +215,7 @@
               to="/profile"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="user" :fallback-icon="User" size="sm" />
@@ -232,7 +232,7 @@
               :to="profileSettingsLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
               @mouseenter="prefetchProfileSettingsPage"
               @focus="prefetchProfileSettingsPage"
             >
@@ -251,7 +251,7 @@
               :to="profileNotificationsLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="Bell" size="sm" />
@@ -268,7 +268,7 @@
               :to="profileSecurityLink"
               class="dropdown-link user-menu-card"
               role="menuitem"
-              @click="showUserMenu = false"
+              @click.left.exact="showUserMenu = false"
             >
               <div class="dropdown-link-icon user-menu-card__icon">
                 <AnimatedIcon name="explore" :fallback-icon="Shield" size="sm" />
@@ -398,23 +398,40 @@ const desktopSearchInputRef = useTemplateRef<HTMLInputElement>('desktopSearchInp
 
 const desktopSearchInputId = 'navbar-desktop-search'
 
-useFocusTrap(settingsDropdownRef, showSettings, {
-  autoFocus: true,
-  restoreFocus: false,
-  onEscape: () => closeSettings({ restoreFocus: true }),
-})
+const { isTopMost: isSettingsTrapTopMost, focusFirst: focusSettingsDropdown } = useFocusTrap(
+  settingsDropdownRef,
+  showSettings,
+  {
+    autoFocus: false,
+    restoreFocus: false,
+    onEscape: () => closeSettings({ restoreFocus: true }),
+  }
+)
 
-useFocusTrap(userDropdownRef, showUserMenu, {
-  autoFocus: true,
-  restoreFocus: false,
-  initialFocus: '.user-menu-card',
-  onEscape: () => closeUserMenu({ restoreFocus: true }),
-})
+const { isTopMost: isUserTrapTopMost, focusFirst: focusUserDropdown } = useFocusTrap(
+  userDropdownRef,
+  showUserMenu,
+  {
+    autoFocus: false,
+    restoreFocus: false,
+    initialFocus: '.user-menu-card',
+    onEscape: () => closeUserMenu({ restoreFocus: true }),
+  }
+)
 
 const settingsDropdownStyle = ref<Record<string, string>>({})
 const userDropdownStyle = ref<Record<string, string>>({})
 const isSettingsDropdownPositioned = ref(false)
 const isUserDropdownPositioned = ref(false)
+
+watch(
+  [isSettingsDropdownPositioned, isUserDropdownPositioned],
+  ([settingsPositioned, userPositioned]) => {
+    if (settingsPositioned && showSettings.value) focusSettingsDropdown()
+    if (userPositioned && showUserMenu.value) focusUserDropdown()
+  },
+  { flush: 'post' }
+)
 
 const isMobile = ref(false)
 const isNavbarHidden = ref(false)
@@ -622,7 +639,9 @@ function handleNavbarActionsFocusOut(event: FocusEvent) {
   collapseDesktopSearch(true)
 }
 
-function handleDesktopSearchEscape() {
+function handleDesktopSearchEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   desktopSearchQuery.value = typeof route.query['q'] === 'string' ? route.query['q'] : ''
   collapseDesktopSearch(!desktopSearchQuery.value)
 }
@@ -708,15 +727,15 @@ async function handleLogout() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+  if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return
 
-  if (showUserMenu.value) {
+  if (showUserMenu.value && isUserTrapTopMost()) {
     event.preventDefault()
     closeUserMenu({ restoreFocus: true })
     return
   }
 
-  if (showSettings.value) {
+  if (showSettings.value && isSettingsTrapTopMost()) {
     event.preventDefault()
     closeSettings({ restoreFocus: true })
   }

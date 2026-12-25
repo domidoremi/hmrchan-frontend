@@ -8,7 +8,7 @@
       </div>
 
       <h2 class="error-title">{{ headline }}</h2>
-      <p class="error-message">{{ errorMessage }}</p>
+      <p class="error-message" role="alert">{{ errorMessage }}</p>
 
       <div class="error-actions">
         <Button variant="primary" @click="retry">
@@ -40,9 +40,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onErrorCaptured, computed } from 'vue'
+import { ref, onErrorCaptured, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
@@ -68,19 +68,44 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
-const errorMessage = ref('')
+const capturedMessage = ref<string | null>(null)
+const errorMessage = computed(() => capturedMessage.value ?? t('common.error'))
 const errorDetails = ref('')
 const timestamp = ref('')
-const copyLabel = ref(t('error.copyReport'))
+const copyLabelKey = ref<'error.copyReport' | 'error.copySuccess' | 'error.copyFailed'>(
+  'error.copyReport'
+)
+const copyLabel = computed(() => t(copyLabelKey.value))
+let errorVersion = 0
 
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
-onErrorCaptured((error: Error, instance, info: string) => {
+watch(() => route.fullPath, resetError)
+
+function normalizeCapturedError(value: unknown): { error: Error; displayMessage: string | null } {
+  if (value instanceof Error) return { error: value, displayMessage: value.message || null }
+  const message =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object' && 'message' in value
+        ? value.message
+        : undefined
+  const displayMessage = typeof message === 'string' && message.trim() ? message : null
+  return {
+    error: new Error(displayMessage ?? 'An unexpected error occurred'),
+    displayMessage,
+  }
+}
+
+onErrorCaptured((captured: unknown, instance, info: string) => {
+  const { error, displayMessage } = normalizeCapturedError(captured)
+  resetError()
   hasError.value = true
-  errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
+  capturedMessage.value = props.fallbackMessage || displayMessage
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
   timestamp.value = new Date().toLocaleString()
 
@@ -89,32 +114,39 @@ onErrorCaptured((error: Error, instance, info: string) => {
     console.error('[ErrorBoundary] Component info:', info)
   }
 
-  props.onError?.(error, info)
   emit('error', error, info)
 
   return false
 })
 
-function retry() {
+function resetError() {
+  errorVersion += 1
   hasError.value = false
-  errorMessage.value = ''
+  capturedMessage.value = null
   errorDetails.value = ''
-  copyLabel.value = t('error.copyReport')
+  timestamp.value = ''
+  copyLabelKey.value = 'error.copyReport'
+}
+
+function retry() {
+  resetError()
   emit('retry')
 }
 
 function goHome() {
-  hasError.value = false
-  router.push('/')
+  if (route.fullPath === '/') {
+    resetError()
+    return
+  }
+  void router.push('/')
 }
 
 async function copyReport() {
+  const version = errorVersion
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
-  if (await copyToClipboard(report)) {
-    copyLabel.value = t('error.copySuccess')
-    return
-  }
-  copyLabel.value = t('error.copyFailed')
+  const success = await copyToClipboard(report)
+  if (version !== errorVersion) return
+  copyLabelKey.value = success ? 'error.copySuccess' : 'error.copyFailed'
 }
 </script>
 

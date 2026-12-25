@@ -15,13 +15,22 @@ export class ApiError extends Error {
   status: number
   code: string | undefined
   details: Record<string, unknown> | undefined
+  // Only client-generated messages carry a key; unmarked errors retain their text.
+  messageKey: string | undefined
 
-  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    details?: Record<string, unknown>,
+    messageKey?: string
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.messageKey = messageKey
   }
 }
 
@@ -330,7 +339,7 @@ export async function handleTransportError(
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.timeout'))
     }
-    throw new ApiError(t('error.timeout'), 408)
+    throw new ApiError(t('error.timeout'), 408, undefined, undefined, 'error.timeout')
   }
 
   if (error instanceof TypeError && error.message.includes('fetch')) {
@@ -338,7 +347,13 @@ export async function handleTransportError(
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.serviceUnavailable'))
     }
-    throw new ApiError(t('error.serviceUnavailable'), 503)
+    throw new ApiError(
+      t('error.serviceUnavailable'),
+      503,
+      undefined,
+      undefined,
+      'error.serviceUnavailable'
+    )
   }
 
   if (!skipErrorToast) {
@@ -346,5 +361,5 @@ export async function handleTransportError(
     activeToastStore.error(t('error.networkError'))
   }
 
-  throw new ApiError(t('error.networkError'), 0)
+  throw new ApiError(t('error.networkError'), 0, undefined, undefined, 'error.networkError')
 }

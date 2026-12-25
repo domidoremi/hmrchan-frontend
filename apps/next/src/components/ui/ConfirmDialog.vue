@@ -39,6 +39,7 @@
               :variant="confirmVariant"
               size="sm"
               :loading="loading"
+              :disabled="confirmDisabled"
               class="confirm-dialog__btn"
               @click="handleConfirm"
             >
@@ -52,7 +53,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted, type Component, useId, useTemplateRef } from 'vue'
+import {
+  computed,
+  watch,
+  onDeactivated,
+  onUnmounted,
+  type Component,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Trash2, Info, HelpCircle, CheckCircle } from '@lucide/vue'
 import Button from './Button.vue'
@@ -70,12 +79,14 @@ export interface ConfirmDialogProps {
   cancelText?: string
   variant?: 'danger' | 'warning' | 'info' | 'success' | 'default'
   loading?: boolean
+  confirmDisabled?: boolean
   closeOnBackdrop?: boolean
 }
 
 const props = withDefaults(defineProps<ConfirmDialogProps>(), {
   variant: 'default',
   loading: false,
+  confirmDisabled: false,
   closeOnBackdrop: true,
 })
 
@@ -158,7 +169,7 @@ const confirmText = computed(() => props.confirmText || t('common.confirm'))
 const cancelText = computed(() => props.cancelText || t('common.cancel'))
 
 function handleConfirm() {
-  if (props.loading) return
+  if (props.loading || props.confirmDisabled) return
   emit('confirm')
   emit('update:isOpen', false)
 }
@@ -183,6 +194,10 @@ watch(
   },
   { immediate: true }
 )
+
+onDeactivated(() => {
+  if (props.isOpen) emit('update:isOpen', false)
+})
 
 onUnmounted(() => {
   if (props.isOpen) unlockBodyScroll()

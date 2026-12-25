@@ -4,6 +4,7 @@
       v-if="current"
       ref="region"
       class="toast-viewport"
+      data-toast-focus-branch
       :class="{ 'toast-viewport--bottom': dock === 'bottom' }"
       :style="{ '--toast-shift': placementShift + 'px' }"
       :data-edition="designEdition"
@@ -94,6 +95,7 @@ import { Check, Info, TriangleAlert, CircleAlert, X, Minus, ChevronDown } from '
 import { designEdition } from '@/config/designEdition'
 import { useToastStore, useThemeStore, useSettingsStore } from '@/stores'
 import { createResizeObserver } from '@/utils/modernAPIs'
+import { getTopFocusTrap } from '@/composables/useFocusTrap'
 import { useToastPortal } from './useToastPortal'
 import { findToastShift } from './toastPlacement'
 import './toast.css'
@@ -121,8 +123,13 @@ const collapsed = ref(false),
   acting = ref(false),
   dock = ref<'top' | 'bottom'>('top')
 const announcement = ref(''),
-  urgentAnnouncement = ref(''),
-  actionError = ref('')
+  urgentMessage = ref(''),
+  actionFailed = ref(false),
+  urgentActionFailed = ref(false)
+const actionError = computed(() => (actionFailed.value ? t('toast.actionFailed') : ''))
+const urgentAnnouncement = computed(() =>
+  urgentActionFailed.value ? t('toast.actionFailed') : urgentMessage.value
+)
 let returnTarget: HTMLElement | null = null
 let focusGeneration = 0
 let mounted = false
@@ -207,17 +214,27 @@ function toggleCollapsed() {
   else toastStore.resumeTimer(toast.id, 'collapsed')
 }
 function restoreFocus(preferred: HTMLElement | null = returnTarget) {
-  const modal =
+  const nativeModal =
     portalTarget.value instanceof HTMLDialogElement && portalTarget.value.open
       ? portalTarget.value
       : null
-  const target =
+  const currentTrap = getTopFocusTrap()
+  const trap = currentTrap?.container.closest('dialog[open]') === nativeModal ? currentTrap : null
+  const modal = trap?.container ?? nativeModal
+  if (
     preferred?.isConnected &&
     preferred.getClientRects().length &&
+    !preferred.matches(':disabled') &&
     (!modal || modal.contains(preferred))
-      ? preferred
-      : (modal ?? document.querySelector<HTMLElement>('#main-content'))
-  target?.focus({ preventScroll: true })
+  ) {
+    preferred.focus({ preventScroll: true })
+  } else if (trap) {
+    trap.focusFirst()
+  } else {
+    ;(nativeModal ?? document.querySelector<HTMLElement>('#main-content'))?.focus({
+      preventScroll: true,
+    })
+  }
 }
 function dismiss() {
   if (!current.value || acting.value) return
@@ -240,7 +257,7 @@ async function handleAction() {
       (actionHadFocus && (!document.activeElement || document.activeElement === document.body)))
   let failed = false
   acting.value = true
-  actionError.value = ''
+  actionFailed.value = false
   toastStore.pauseTimer(toast.id, 'action')
   try {
     await toast.action.onClick()
@@ -254,8 +271,8 @@ async function handleAction() {
   } catch {
     failed = true
     if (mounted && current.value?.id === toast.id) {
-      actionError.value = t('toast.actionFailed')
-      urgentAnnouncement.value = actionError.value
+      actionFailed.value = true
+      urgentActionFailed.value = true
     }
   } finally {
     if (mounted && current.value?.id === toast.id) {
@@ -309,18 +326,19 @@ function protectFocusedControl(event?: FocusEvent) {
 async function activateCurrent(id: string | undefined) {
   collapsed.value = false
   acting.value = false
-  actionError.value = ''
+  actionFailed.value = false
   dock.value = 'top'
   placementShift.value = 0
   announcement.value = ''
-  urgentAnnouncement.value = ''
+  urgentMessage.value = ''
+  urgentActionFailed.value = false
   syncPortal()
   await nextTick()
   if (id !== current.value?.id || !mounted) return
   toastStore.setVisibleToasts(id ? [id] : [])
   if (!current.value) return
   const message = [current.value.title, current.value.message].filter(Boolean).join('。')
-  if (current.value.type === 'error') urgentAnnouncement.value = message
+  if (current.value.type === 'error') urgentMessage.value = message
   else announcement.value = message
   protectFocusedControl()
   await nextTick()

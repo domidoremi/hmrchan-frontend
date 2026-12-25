@@ -107,6 +107,89 @@ describe.each(['editorial', 'archive'] as const)('%s page route identity', (edit
     )
   })
 
+  it('round-trips a search for 全部 and clears only the search parameter', async () => {
+    mocks.edition = edition
+    const { router, wrapper } = await openPage('/explore?sort=popular&q=previous')
+    await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
+    await wrapper.get('#explore-input').setValue(' 全部 ')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.resolve(router.currentRoute.value.fullPath).query).toEqual({
+      sort: 'popular',
+      q: '全部',
+    })
+
+    await wrapper.get('#explore-input').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/explore?sort=popular')
+  })
+
+  it('keeps a pending search when sorting changes before navigation completes', async () => {
+    mocks.edition = edition
+    const { router, wrapper } = await openPage('/explore?platform=official')
+    await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
+    const pending = Promise.withResolvers<void>()
+    let waiting = false
+    const removeGuard = router.beforeEach(async (to) => {
+      if (to.query['q'] === 'summer' && to.query['sort'] !== 'popular') {
+        waiting = true
+        await pending.promise
+      }
+    })
+
+    try {
+      await wrapper.get('#explore-input').setValue('summer')
+      await wrapper.get('form').trigger('submit')
+      await vi.waitFor(() => expect(waiting).toBe(true))
+      expect(router.currentRoute.value.query).toEqual({ platform: 'official' })
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await flushPromises()
+      pending.resolve()
+      await flushPromises()
+
+      expect(router.currentRoute.value.query).toEqual({
+        platform: 'official',
+        q: 'summer',
+        sort: 'popular',
+      })
+    } finally {
+      pending.resolve()
+      removeGuard()
+      await flushPromises()
+    }
+  })
+
+  it('does not restore a rejected search when sorting changes after navigation settles', async () => {
+    mocks.edition = edition
+    const { router, wrapper } = await openPage('/explore?platform=official')
+    await vi.waitFor(() => expect(wrapper.find('#explore-input').exists()).toBe(true))
+    const rejected = Promise.withResolvers<unknown>()
+    const removeGuard = router.beforeEach((to) => (to.query['q'] === 'summer' ? false : undefined))
+    const removeAfterEach = router.afterEach((to, _from, failure) => {
+      if (to.query['q'] === 'summer') rejected.resolve(failure)
+    })
+
+    try {
+      await wrapper.get('#explore-input').setValue('summer')
+      await wrapper.get('form').trigger('submit')
+      expect(await rejected.promise).toBeTruthy()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ platform: 'official' })
+
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({
+        platform: 'official',
+        sort: 'popular',
+      })
+    } finally {
+      removeGuard()
+      removeAfterEach()
+      await flushPromises()
+    }
+  })
+
   it('updates the existing page instance when another matched Journal route opens', async () => {
     mocks.edition = edition
     const { router, wrapper } = await openPage('/Schedule/?month=2026-07&day=2')

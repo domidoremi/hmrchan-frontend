@@ -19,7 +19,8 @@
             class="input-with-icon"
             autocomplete="current-password"
             :placeholder="$t('auth.passwordPlaceholder')"
-            @keyup.enter="submitVerification"
+            :aria-describedby="errorMessage ? errorId : undefined"
+            @keydown.enter="handlePasswordEnter"
           />
           <button
             type="button"
@@ -33,7 +34,7 @@
         </div>
       </div>
 
-      <p v-if="errorMessage" class="field-error">
+      <p v-if="errorMessage" :id="errorId" class="field-error" role="alert">
         {{ errorMessage }}
       </p>
     </div>
@@ -57,7 +58,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'VerificationDialog' })
 
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -71,13 +72,16 @@ import {
   type VerificationAction,
 } from '@/api/verificationBridge'
 import { verificationDialogState } from '@/api/verificationState'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 const { t, te } = useI18n()
 
 const password = ref('')
 const showPassword = ref(false)
-const isSubmitting = ref(false)
+const requests = useAuthEntryAttempt()
+const isSubmitting = requests.busy
 const errorMessage = ref('')
+const errorId = `verification-error-${useId()}`
 
 const isOpen = computed(() => verificationDialogState.isOpen.value)
 const currentRequest = computed(() => verificationDialogState.currentRequest.value)
@@ -120,37 +124,37 @@ const dialogDescription = computed(() => {
 })
 
 watch(
-  isOpen,
-  (open) => {
-    if (open) {
-      password.value = ''
-      showPassword.value = false
-      errorMessage.value = ''
-      return
-    }
-
+  [isOpen, currentRequest],
+  () => {
+    requests.cancel()
     password.value = ''
     showPassword.value = false
-    isSubmitting.value = false
     errorMessage.value = ''
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
+
+function handlePasswordEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  void submitVerification()
+}
 
 async function submitVerification() {
   const request = currentRequest.value
-  if (!request || isSubmitting.value || !password.value.trim()) return
+  if (!isOpen.value || !request || isSubmitting.value || !password.value.trim()) return
+  const attempt = requests.begin()
+  if (!attempt) return
 
-  isSubmitting.value = true
   errorMessage.value = ''
 
   try {
     const response = await authService.verifyIdentity(
-      password.value.trim(),
+      password.value,
       request.action as VerificationAction,
       request.resourceId,
-      { skipErrorToast: true }
+      { skipErrorToast: true, signal: attempt.signal }
     )
+    if (!attempt.isCurrent()) return
 
     const verificationToken = response.verification_token?.trim()
     if (!verificationToken || response.verified === false) {
@@ -171,6 +175,7 @@ async function submitVerification() {
         : { currentDeviceTrusted: response.current_device_trusted }),
     })
   } catch (error) {
+    if (!attempt.isCurrent()) return
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
         dispatchSessionRejected()
@@ -182,7 +187,7 @@ async function submitVerification() {
       errorMessage.value = error instanceof ApiError ? error.message : t('common.error')
     }
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 

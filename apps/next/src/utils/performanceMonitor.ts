@@ -19,6 +19,7 @@ let longTaskObserver: PerformanceObserver | null = null
 let resourceObserver: PerformanceObserver | null = null
 let visibilityHandler: (() => void) | null = null
 let ttiLoadHandler: (() => void) | null = null
+let ttiTimer: number | null = null
 
 function observeLCP(): void {
   if (!('PerformanceObserver' in window)) return
@@ -33,9 +34,6 @@ function observeLCP(): void {
       if (import.meta.env.DEV) {
         console.log('LCP:', metrics.lcp, 'ms')
       }
-
-      observer.disconnect()
-      lcpObserver = null
     })
 
     lcpObserver = observer
@@ -60,7 +58,6 @@ function observeFID(): void {
       }
 
       observer.disconnect()
-      fcpObserver = null
       fidObserver = null
     })
 
@@ -100,15 +97,13 @@ function observeFCP(): void {
 
   try {
     const observer = new PerformanceObserver((list) => {
-      const entries = list.getEntries()
-      const firstEntry = entries[0]
+      const firstEntry = list.getEntriesByName('first-contentful-paint')[0]
+      if (!firstEntry) return
 
-      if (firstEntry) {
-        metrics.fcp = firstEntry.startTime
+      metrics.fcp = firstEntry.startTime
 
-        if (import.meta.env.DEV) {
-          console.log('FCP:', metrics.fcp, 'ms')
-        }
+      if (import.meta.env.DEV) {
+        console.log('FCP:', metrics.fcp, 'ms')
       }
 
       observer.disconnect()
@@ -143,8 +138,10 @@ function measureTTFB(): void {
 function estimateTTI(): void {
   if (!('performance' in window)) return
 
-  ttiLoadHandler = () => {
-    setTimeout(() => {
+  const scheduleEstimate = () => {
+    ttiLoadHandler = null
+    ttiTimer = window.setTimeout(() => {
+      ttiTimer = null
       try {
         const navigationEntry = performance.getEntriesByType(
           'navigation'
@@ -159,13 +156,16 @@ function estimateTTI(): void {
         }
       } catch {
         // Fallback silently if API not supported
-      } finally {
-        ttiLoadHandler = null
       }
     }, 0)
   }
 
-  window.addEventListener('load', ttiLoadHandler, { once: true })
+  if (document.readyState === 'complete') {
+    scheduleEstimate()
+  } else {
+    ttiLoadHandler = scheduleEstimate
+    window.addEventListener('load', ttiLoadHandler, { once: true })
+  }
 }
 
 function observeLongTasks(): void {
@@ -290,6 +290,10 @@ export function disposePerformanceMonitoring(): void {
   if (ttiLoadHandler) {
     window.removeEventListener('load', ttiLoadHandler)
     ttiLoadHandler = null
+  }
+  if (ttiTimer !== null) {
+    window.clearTimeout(ttiTimer)
+    ttiTimer = null
   }
 
   isInitialized = false

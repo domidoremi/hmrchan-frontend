@@ -1,4 +1,4 @@
-import { apiClient, type CursorCollectionResponse } from './client'
+import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 
 export interface UserRelation {
   is_following: boolean
@@ -54,55 +54,61 @@ function buildCursorQuery(options: { limit?: number; cursor?: string | null } = 
 }
 
 export const userRelationsService = {
-  async followUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/follow/${userId}`)
+  async followUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/follow/${userId}`, undefined, config)
   },
 
-  async unfollowUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/follow/${userId}`)
+  async unfollowUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/follow/${userId}`, config)
   },
 
   async getFollowers(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/followers?${buildCursorQuery(options).toString()}`
+      `/relations/followers?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
   async getFollowing(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/following?${buildCursorQuery(options).toString()}`
+      `/relations/following?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
-  async blockUser(userId: string): Promise<void> {
-    return apiClient.post(`/relations/block/${userId}`)
+  async blockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.post(`/relations/block/${userId}`, undefined, config)
   },
 
-  async unblockUser(userId: string): Promise<void> {
-    return apiClient.delete(`/relations/block/${userId}`)
+  async unblockUser(userId: string, config?: RequestConfig): Promise<void> {
+    return apiClient.delete(`/relations/block/${userId}`, config)
   },
 
   async getBlockedUsers(
-    options: { limit?: number; cursor?: string | null } = {}
+    options: { limit?: number; cursor?: string | null } = {},
+    config?: RequestConfig
   ): Promise<CursorCollectionResponse<UserListItem>> {
     return apiClient.get<CursorCollectionResponse<UserListItem>>(
-      `/relations/blocked?${buildCursorQuery(options).toString()}`
+      `/relations/blocked?${buildCursorQuery(options).toString()}`,
+      config
     )
   },
 
-  async getSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get<Record<string, unknown>>('/relations/summary')
+  async getSummary(config?: RequestConfig): Promise<Record<string, unknown>> {
+    return apiClient.get<Record<string, unknown>>('/relations/summary', config)
   },
 
-  async getRelation(userId: string): Promise<UserRelation> {
-    return apiClient.get<UserRelation>(`/relations/status/${userId}`)
+  async getRelation(userId: string, config?: RequestConfig): Promise<UserRelation> {
+    return apiClient.get<UserRelation>(`/relations/status/${userId}`, config)
   },
 
-  async getUserProfile(userId: string): Promise<UserPublicProfile> {
-    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`)
+  async getUserProfile(userId: string, config?: RequestConfig): Promise<UserPublicProfile> {
+    return apiClient.get<UserPublicProfile>(`/users/${userId}/public-profile`, config)
   },
 }

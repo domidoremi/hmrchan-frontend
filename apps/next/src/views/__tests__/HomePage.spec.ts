@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, KeepAlive, ref, type Ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -142,6 +143,14 @@ vi.mock('@/fallbacks/homepageBootstrapFallback', () => ({
   buildHomepageBootstrapFallback: mocks.buildHomepageBootstrapFallback,
 }))
 
+vi.mock('gsap', () => ({
+  default: { registerPlugin: vi.fn() },
+}))
+
+vi.mock('gsap/ScrollTrigger', () => ({
+  ScrollTrigger: { create: vi.fn(() => ({ kill: vi.fn() })) },
+}))
+
 vi.mock('@/components/home/HomepagePreviewController.vue', async () => {
   const { defineComponent } = await import('vue')
 
@@ -182,6 +191,7 @@ function createSectionModuleStub(name: string) {
         : '<section ref="element" :class="sectionClasses"><slot /></section>'
 
     return {
+      __esModule: true,
       default: defineComponent({
         name,
         props: {
@@ -604,7 +614,10 @@ function buildAggregateWithTrendingAuthors() {
   return aggregate
 }
 
-async function mountHomePage() {
+async function mountHomePage(
+  visible?: Ref<boolean>,
+  options: { renderPostsSection?: boolean } = {}
+) {
   const { default: HomePage } = await import('../HomePage.vue')
   const router = createRouter({
     history: createMemoryHistory(),
@@ -619,11 +632,21 @@ async function mountHomePage() {
   await router.push('/')
   await router.isReady()
 
-  return shallowMount(HomePage, {
+  const component = visible
+    ? defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, { default: () => (visible.value ? h(HomePage) : null) }),
+      })
+    : HomePage
+
+  return shallowMount(component, {
     global: {
       plugins: [router, i18n],
       renderStubDefaultSlot: true,
       stubs: {
+        HomePage: false,
+        KeepAlive: false,
+        ...(options.renderPostsSection ? { LatestPostsSection: false } : {}),
         RouterLink: {
           template: '<a><slot /></a>',
         },
@@ -774,6 +797,174 @@ describe('HomePage', () => {
     expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(1)
   })
 
+  it('reveals hero editorial content after the active loading transition', async () => {
+    const wrapper = await mountHomePage(ref(true))
+    await flushPromises()
+    expect(wrapper.get('.hero-editorial__title').text()).not.toBe('')
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    await settleHomeMotion(219)
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+    await settleHomeMotion(1)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+  })
+
+  it('resumes an interrupted hero editorial reveal when the cached page is reactivated', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    const pageInstance = wrapper.getComponent({ name: 'HomePage' }).vm.$
+    const editorialTitle = wrapper.get('.hero-editorial__title').text()
+    expect(editorialTitle).not.toBe('')
+    await settleHomeMotion(100)
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    visible.value = false
+    await flushPromises()
+    await settleHomeMotion(1000)
+    visible.value = true
+    await flushPromises()
+    await settleHomeMotion(220)
+
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(pageInstance)
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.hero-editorial__title').text()).toBe(editorialTitle)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+  })
+
+  it('keeps revealed hero editorial content visible when the cached page is reactivated', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    await settleHomeMotion(220)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+
+    visible.value = false
+    await flushPromises()
+    await settleHomeMotion(1000)
+    visible.value = true
+    await flushPromises()
+
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    await settleHomeMotion(220)
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the newer request loading while a canceled request settles', async () => {
+    let resolveFirst!: (value: unknown) => void
+    let resolveSecond!: (value: unknown) => void
+    mocks.loadHomepageBootstrap.mockReset()
+    mocks.loadHomepageBootstrap
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          })
+      )
+
+    const wrapper = await mountHomePage()
+    const fetchHomeData = (wrapper.vm as unknown as { fetchHomeData: () => Promise<boolean> })
+      .fetchHomeData
+    const newerRequest = fetchHomeData()
+    await flushPromises()
+
+    resolveFirst({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await flushPromises()
+
+    expect((wrapper.vm as unknown as { isLoading: boolean }).isLoading).toBe(true)
+
+    resolveSecond({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await newerRequest
+
+    expect((wrapper.vm as unknown as { isLoading: boolean }).isLoading).toBe(false)
+  })
+
+  it.each(['resolve', 'reject'] as const)(
+    'retries an initial load after reactivation while the abandoned request later %ss',
+    async (outcome) => {
+      const first = Promise.withResolvers<unknown>()
+      const second = Promise.withResolvers<unknown>()
+      mocks.loadHomepageBootstrap
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+
+      const visible = ref(true)
+      const wrapper = await mountHomePage(visible)
+      await flushPromises()
+      const page = wrapper.getComponent({ name: 'HomePage' })
+      const homeInstance = page.vm.$
+      const home = page.vm as unknown as {
+        isLoading: boolean
+        homeAggregate: HomeAggregateResponse
+        homeDataSource: string
+      }
+      const firstSignal = mocks.loadHomepageBootstrap.mock.calls[0]?.[0].signal as AbortSignal
+      expect(home.isLoading).toBe(true)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(1)
+
+      visible.value = false
+      await flushPromises()
+      expect(firstSignal.aborted).toBe(true)
+      expect(home.isLoading).toBe(false)
+
+      visible.value = true
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(homeInstance)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(2)
+      expect(home.isLoading).toBe(true)
+
+      if (outcome === 'resolve') {
+        first.resolve({
+          payload: buildInteractiveAggregate(),
+          visibility: 'public',
+          etag: null,
+          source: 'aggregate',
+          reason: null,
+        })
+      } else {
+        first.reject(new Error('Abandoned homepage request failed'))
+      }
+      await flushPromises()
+      expect(home.isLoading).toBe(true)
+      expect(home.homeDataSource).toBe('idle')
+      expect(mocks.buildHomepageBootstrapFallback).not.toHaveBeenCalled()
+
+      const payload = buildAggregateWithTrendingAuthors()
+      second.resolve({
+        payload,
+        visibility: 'public',
+        etag: null,
+        source: 'aggregate',
+        reason: null,
+      })
+      await flushPromises()
+
+      expect(home.isLoading).toBe(false)
+      expect(home.homeAggregate).toEqual(payload)
+      expect(home.homeDataSource).toBe('aggregate')
+      expect(wrapper.find('.trends-authors-highlight__title').text()).toBe('Fixture creator 1')
+    }
+  )
+
   it('invalidates queued public prewarm work during teardown', async () => {
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -820,6 +1011,32 @@ describe('HomePage', () => {
 
     expect(wrapper.find('[data-testid="home-preview-controller"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="home-preview-controller"]').exists()).toBe(false)
+  })
+
+  it('disposes the open preview when the homepage is cached and keeps it closed on return', async () => {
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible)
+    await flushPromises()
+    const page = wrapper.getComponent({ name: 'HomePage' }).vm.$
+
+    await wrapper.get('.latest-bubble').trigger('click')
+    await flushPromises()
+    const preview = wrapper.findComponent({ name: 'HomepagePreviewController' })
+    expect(preview.exists()).toBe(true)
+
+    visible.value = false
+    await flushPromises()
+    expect(preview.exists()).toBe(false)
+
+    visible.value = true
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(page)
+    expect(wrapper.findComponent({ name: 'HomepagePreviewController' }).exists()).toBe(false)
+    expect(wrapper.find('.is-persistent-selected').exists()).toBe(false)
+
+    await wrapper.get('.latest-bubble').trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent({ name: 'HomepagePreviewController' }).exists()).toBe(true)
   })
 
   it('binds trending author slots to the homepage view model', async () => {
@@ -941,6 +1158,205 @@ describe('HomePage', () => {
     await settleHomeMotion(640)
     expect(firstBubble.classes()).not.toContain('is-under-pressure')
   })
+
+  it('ignores delayed enhancement setup while cached and resumes it after reactivation', async () => {
+    setViewport(1280, 900)
+    vi.stubGlobal('IntersectionObserver', vi.fn())
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+    await flushPromises()
+    const pageInstance = wrapper.getComponent({ name: 'HomePage' }).vm.$
+    const scheduledEnhancement = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(scheduledEnhancement).toBeTruthy()
+    const [runEnhancement] = scheduledEnhancement!
+
+    visible.value = false
+    await flushPromises()
+    mocks.createVisibilityObserver.mockClear()
+    const addListener = vi.spyOn(window, 'addEventListener')
+
+    ;(runEnhancement as () => void)()
+    await flushPromises()
+
+    expect(mocks.createVisibilityObserver).not.toHaveBeenCalled()
+    expect(addListener).not.toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true })
+    window.dispatchEvent(new Event('wheel'))
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+
+    visible.value = true
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(pageInstance)
+    expect(mocks.createVisibilityObserver).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ rootMargin: '35% 0% 35% 0%' })
+    )
+    expect(addListener).toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true })
+    window.dispatchEvent(new Event('wheel'))
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBe('true')
+  })
+
+  it('ignores delayed enhancement setup after unmount', async () => {
+    setViewport(1280, 900)
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    const scheduledEnhancement = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(scheduledEnhancement).toBeTruthy()
+    const [runEnhancement] = scheduledEnhancement!
+
+    wrapper.unmount()
+    mocks.createVisibilityObserver.mockClear()
+    const addListener = vi.spyOn(window, 'addEventListener')
+    ;(runEnhancement as () => void)()
+    await flushPromises()
+
+    expect(mocks.createVisibilityObserver).not.toHaveBeenCalled()
+    expect(addListener).not.toHaveBeenCalledWith('wheel', expect.any(Function), { passive: true })
+  })
+
+  it.each(['active', 'deactivate', 'unmount'] as const)(
+    'only applies queued scene paint work while the page remains active: %s',
+    async (lifecycle) => {
+      setViewport(1280, 900)
+      vi.stubGlobal('IntersectionObserver', vi.fn())
+      const originalRootStyle = document.documentElement.getAttribute('style')
+      const visible = ref(true)
+      const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+      const addListener = vi.spyOn(window, 'addEventListener')
+      const dispatchEvent = vi.spyOn(window, 'dispatchEvent')
+      try {
+        await flushPromises()
+        const deferredEnhancement = mocks.scheduleTask.mock.calls.find(
+          ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+        )
+        expect(deferredEnhancement).toBeTruthy()
+        await (deferredEnhancement![0] as () => void)()
+        await flushPromises()
+        window.dispatchEvent(new Event('wheel'))
+        const sceneEnhancement = mocks.scheduleTask.mock.calls.find(
+          ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+        )
+        expect(sceneEnhancement).toBeTruthy()
+        await (sceneEnhancement![0] as () => Promise<void>)()
+        await settleHomeMotion(16)
+
+        if (lifecycle === 'deactivate') {
+          visible.value = false
+          await flushPromises()
+        } else if (lifecycle === 'unmount') {
+          wrapper.unmount()
+        }
+        addListener.mockClear()
+        dispatchEvent.mockClear()
+        const setRootStyle = vi.spyOn(document.documentElement.style, 'setProperty')
+        await settleHomeMotion(32)
+
+        const listenerCalls = addListener.mock.calls.filter(([type]) =>
+          ['scroll', 'resize'].includes(type)
+        )
+        const scrollEvents = dispatchEvent.mock.calls.filter(([event]) => event.type === 'scroll')
+        const isActive = lifecycle === 'active'
+        expect
+          .soft(listenerCalls.map(([type]) => type))
+          .toEqual(isActive ? ['scroll', 'resize'] : [])
+        expect.soft(scrollEvents).toHaveLength(Number(isActive))
+        expect
+          .soft(setRootStyle.mock.calls.some(([property]) => property === '--home-footer-opacity'))
+          .toBe(isActive)
+      } finally {
+        wrapper.unmount()
+        for (const [type, listener, options] of addListener.mock.calls) {
+          window.removeEventListener(type, listener, options)
+        }
+        if (originalRootStyle === null) document.documentElement.removeAttribute('style')
+        else document.documentElement.setAttribute('style', originalRootStyle)
+      }
+    }
+  )
+
+  it('restores primed tablet bubbles when the cached page is reactivated', async () => {
+    setViewport(820, 1180)
+    vi.stubGlobal('IntersectionObserver', vi.fn())
+    const visible = ref(true)
+    const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+    await flushPromises()
+    const pageInstance = wrapper.getComponent({ name: 'HomePage' }).vm.$
+    const scheduledEnhancement = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(scheduledEnhancement).toBeTruthy()
+    ;(scheduledEnhancement![0] as () => void)()
+    await flushPromises()
+
+    const deferredObserver = mocks.createVisibilityObserver.mock.calls.find(
+      ([, options]) =>
+        (options as { rootMargin?: string } | undefined)?.rootMargin === '35% 0% 35% 0%'
+    )
+    expect(deferredObserver).toBeTruthy()
+    const postsElement = wrapper.get('#home-posts').element
+    ;(
+      deferredObserver![0] as (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    )([{ isIntersecting: true, target: postsElement }])
+    await flushPromises()
+    expect(wrapper.get('#home-posts').classes()).toContain('posts--revealed')
+
+    visible.value = false
+    await flushPromises()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+    visible.value = true
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'HomePage' }).vm.$).toBe(pageInstance)
+    expect(wrapper.get('#home-posts').classes()).toContain('posts--revealed')
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+  })
+
+  it.each(['deactivate', 'unmount'] as const)(
+    'ignores queued visibility notifications after %s',
+    async (lifecycle) => {
+      setViewport(1280, 900)
+      vi.stubGlobal('IntersectionObserver', vi.fn())
+      const visible = ref(true)
+      const wrapper = await mountHomePage(visible, { renderPostsSection: true })
+      await flushPromises()
+      const scheduledEnhancement = mocks.scheduleTask.mock.calls.find(
+        ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+      )
+      expect(scheduledEnhancement).toBeTruthy()
+      const [runEnhancement] = scheduledEnhancement!
+      ;(runEnhancement as () => void)()
+      await flushPromises()
+      const postsElement = wrapper.find('#home-posts').element
+      const deferredObserver = mocks.createVisibilityObserver.mock.calls.find(
+        ([, options]) =>
+          (options as { rootMargin?: string } | undefined)?.rootMargin === '35% 0% 35% 0%'
+      )
+      expect(deferredObserver).toBeTruthy()
+      const [notify] = deferredObserver!
+
+      if (lifecycle === 'deactivate') {
+        visible.value = false
+        await flushPromises()
+      } else {
+        wrapper.unmount()
+      }
+      mocks.scheduleTask.mockClear()
+      mocks.createResizeObserver.mockClear()
+
+      ;(notify as (entries: Array<{ isIntersecting: boolean; target: Element }>) => void)([
+        { isIntersecting: true, target: postsElement },
+      ])
+      await flushPromises()
+
+      expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
+      expect(mocks.scheduleTask).not.toHaveBeenCalled()
+      expect(mocks.createResizeObserver).not.toHaveBeenCalled()
+    }
+  )
 
   it('keeps tablet viewports on the lightweight path', async () => {
     setViewport(820, 1180)

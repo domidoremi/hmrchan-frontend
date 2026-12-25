@@ -10,6 +10,7 @@
       ><article
         v-if="post"
         :key="followingScroll ? 'scroll' : post.id"
+        v-save-target="post.id"
         class="preview-face post-card"
         :data-post="post.id"
       >
@@ -73,7 +74,7 @@
                   title: post.title,
                 })
               "
-              @click="$emit('save', post, $event)"
+              v-on="{ click: createSaveHandler(post) }"
             >
               <JournalIcon name="bookmark" />{{
                 t(saved ? 'journal.actions.saved' : 'post.favorite')
@@ -104,6 +105,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useJournalSaveTarget } from '../context'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
@@ -112,6 +114,7 @@ import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const props = defineProps<{
   post?: JournalPost | undefined
   saved: boolean
@@ -119,7 +122,14 @@ const props = defineProps<{
   followingScroll?: boolean
   state?: JournalResourceState
 }>()
-defineEmits<{ save: [post: JournalPost, event: MouseEvent]; previewEnter: [element: Element] }>()
+const emit = defineEmits<{
+  save: [post: JournalPost, event: MouseEvent]
+  previewEnter: [element: Element]
+}>()
+
+function createSaveHandler(post: JournalPost) {
+  return (event: MouseEvent) => emit('save', post, event)
+}
 
 const media = useTemplateRef<HTMLButtonElement>('media')
 let fade: Animation | undefined

@@ -1,4 +1,5 @@
 export function handleTabListKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   const list = event.currentTarget
   const source = event.target
@@ -18,6 +19,6 @@ export function handleTabListKeydown(event: KeyboardEvent): void {
         ? tabs.length - 1
         : (index + delta + tabs.length) % tabs.length
   event.preventDefault()
-  tabs[next]?.focus({ preventScroll: true })
+  tabs[next]?.focus()
   tabs[next]?.click()
 }

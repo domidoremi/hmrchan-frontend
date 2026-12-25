@@ -1,6 +1,7 @@
 import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue'
 
-const activeUpdateBlockers = new Set<string>()
+const activeUpdateBlockers = new Map<string, Set<symbol>>()
+const imperativeOwner = Symbol('imperative-update-blocker')
 const blockerListeners = new Set<() => void>()
 
 function normalizeBlockerId(value: string): string {
@@ -11,22 +12,27 @@ function notifyBlockerListeners(): void {
   blockerListeners.forEach((listener) => listener())
 }
 
-export function setUpdateBlockerActive(id: string, active: boolean): void {
+function setOwnedUpdateBlockerActive(id: string, active: boolean, owner: symbol): void {
   const normalizedId = normalizeBlockerId(id)
   if (!normalizedId) return
+  const owners = activeUpdateBlockers.get(normalizedId)
 
   if (active) {
-    const sizeBefore = activeUpdateBlockers.size
-    activeUpdateBlockers.add(normalizedId)
-    if (activeUpdateBlockers.size !== sizeBefore) {
-      notifyBlockerListeners()
+    if (owners) {
+      owners.add(owner)
+      return
     }
-    return
+    activeUpdateBlockers.set(normalizedId, new Set([owner]))
+  } else {
+    if (!owners?.delete(owner) || owners.size > 0) return
+    activeUpdateBlockers.delete(normalizedId)
   }
 
-  if (activeUpdateBlockers.delete(normalizedId)) {
-    notifyBlockerListeners()
-  }
+  notifyBlockerListeners()
+}
+
+export function setUpdateBlockerActive(id: string, active: boolean): void {
+  setOwnedUpdateBlockerActive(id, active, imperativeOwner)
 }
 
 export function hasActiveUpdateBlockers(): boolean {
@@ -34,7 +40,7 @@ export function hasActiveUpdateBlockers(): boolean {
 }
 
 export function getActiveUpdateBlockerIds(): string[] {
-  return Array.from(activeUpdateBlockers).sort()
+  return Array.from(activeUpdateBlockers.keys()).sort()
 }
 
 export function subscribeToUpdateBlockers(listener: () => void): () => void {
@@ -53,18 +59,19 @@ export function useUpdateBlocker(
   id: MaybeRefOrGetter<string>,
   active: MaybeRefOrGetter<boolean>
 ): void {
+  const owner = Symbol('scoped-update-blocker')
   let currentId = ''
 
   const stop = watch(
     () => ({ id: normalizeBlockerId(toValue(id)), active: Boolean(toValue(active)) }),
     (next, previous) => {
       if (previous?.id && previous.id !== next.id) {
-        setUpdateBlockerActive(previous.id, false)
+        setOwnedUpdateBlockerActive(previous.id, false, owner)
       }
 
       currentId = next.id
       if (!currentId) return
-      setUpdateBlockerActive(currentId, next.active)
+      setOwnedUpdateBlockerActive(currentId, next.active, owner)
     },
     { immediate: true }
   )
@@ -72,7 +79,7 @@ export function useUpdateBlocker(
   onScopeDispose(() => {
     stop()
     if (currentId) {
-      setUpdateBlockerActive(currentId, false)
+      setOwnedUpdateBlockerActive(currentId, false, owner)
     }
   })
 }

@@ -116,7 +116,7 @@ export function normalizeSubtitleTracks(options: {
 
 export function isSrtTrack(track: NormalizedSubtitleTrack): boolean {
   if (track.format?.toLowerCase() === 'srt') return true
-  return track.src.toLowerCase().endsWith('.srt')
+  return /^[^?#]*\.srt(?:[?#]|$)/i.test(track.src)
 }
 
 export function toLocaleMatches(trackLang: string, target: string): boolean {
@@ -135,14 +135,16 @@ export function pickDefaultSubtitle(options: {
   const { tracks, preferredLanguage, locale } = options
   if (!tracks.length) return null
 
-  if (preferredLanguage) {
-    const match = tracks.find((track) => toLocaleMatches(track.language, preferredLanguage))
-    if (match) return match.language
+  function matchLanguage(target: string) {
+    const tag = target.toLowerCase()
+    return (
+      tracks.find((track) => track.language.toLowerCase() === tag) ??
+      tracks.find((track) => toLocaleMatches(track.language, target))
+    )
   }
 
-  const localeMatch = tracks.find((track) => toLocaleMatches(track.language, locale))
-  if (localeMatch) return localeMatch.language
-  return tracks[0]?.language ?? null
+  const preferred = preferredLanguage ? matchLanguage(preferredLanguage) : null
+  return preferred?.language ?? matchLanguage(locale)?.language ?? tracks[0]?.language ?? null
 }
 
 export function needsFetchFallback(track: NormalizedSubtitleTrack): boolean {

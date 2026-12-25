@@ -1,4 +1,4 @@
-import { computed, onWatcherCleanup, ref, watch } from 'vue'
+import { computed, onWatcherCleanup, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
@@ -26,7 +26,12 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
   const detailDates = computed(() => resolveScheduleDetailDates(detailEvent.value))
   const detailLoading = ref(false)
   const detailStatus = ref<'idle' | 'ready' | 'not-found' | 'error'>('idle')
-  const detailError = ref<string | null>(null)
+  const detailErrorSource = shallowRef<ApiError | 'fallback' | null>(null)
+  const detailError = computed(() => {
+    const failure = detailErrorSource.value
+    if (failure instanceof ApiError) return failure.message
+    return failure ? options.getErrorMessage() : null
+  })
   let detailRequest: AbortController | undefined
   let detailReturn: symbol | undefined
   const routeScheduleId = computed(() => {
@@ -60,7 +65,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
 
     detailLoading.value = true
     detailStatus.value = 'idle'
-    detailError.value = null
+    detailErrorSource.value = null
     detailEvent.value = null
     try {
       const liveDetail = await scheduleService.getById(eventId, {
@@ -68,8 +73,13 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         signal: controller.signal,
       })
       if (!isCurrent()) return
-      await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
-      if (isCurrent()) applyReadyScheduleDetail(liveDetail, 'live')
+      if (liveDetail?.id !== eventId) throw new Error('Unexpected schedule detail ID')
+      applyReadyScheduleDetail(liveDetail, 'live')
+      void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail).catch(
+        () => {
+          // Snapshot persistence is best effort; keep the successful live response.
+        }
+      )
     } catch (err) {
       if (!isCurrent()) return
       const serviceUnavailable = isServiceUnavailableError(err)
@@ -81,7 +91,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       const recoverySource = resolveScheduleDetailRecoverySource({
         serviceUnavailable,
         notFound: err instanceof ApiError && err.status === 404,
-        hasCachedDetail: Boolean(cachedDetail),
+        hasCachedDetail: cachedDetail?.id === eventId,
         hasFallbackDetail: Boolean(fallbackDetail),
       })
 
@@ -100,7 +110,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
         detailStatus.value = 'not-found'
       } else {
         detailStatus.value = 'error'
-        detailError.value = err instanceof ApiError ? err.message : options.getErrorMessage()
+        detailErrorSource.value = err instanceof ApiError ? err : 'fallback'
       }
     } finally {
       if (isCurrent()) {
@@ -149,7 +159,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
           detailEvent.value = null
           detailLoading.value = false
           detailStatus.value = 'idle'
-          detailError.value = null
+          detailErrorSource.value = null
           return
         }
 

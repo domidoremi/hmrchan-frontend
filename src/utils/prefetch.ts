@@ -8,13 +8,22 @@ interface PrefetchOptions {
 
 let hoverPrefetchAttached = false
 let hoverHandler: ((e: MouseEvent) => void) | null = null
+let hoverOutHandler: ((e: MouseEvent) => void) | null = null
 let hoverTimer: number | null = null
 let prefetchScheduled = false
 let prefetchLoadHandler: (() => void) | null = null
 let prefetchLoadListenerAttached = false
 let prefetchStartTimer: number | null = null
+let prefetchGeneration = 0
 const pendingIdlePrefetchTasks = new Set<() => void>()
 const DATA_PREFETCH_ENABLED = import.meta.env.VITE_ENABLE_DATA_PREFETCH !== 'false'
+
+function clearHoverPrefetchTimer(): void {
+  if (hoverTimer !== null) {
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+  }
+}
 
 export function disposeHoverPrefetch(): void {
   if (!hoverPrefetchAttached) return
@@ -22,13 +31,15 @@ export function disposeHoverPrefetch(): void {
     document.removeEventListener('mouseover', hoverHandler)
     hoverHandler = null
   }
-  if (hoverTimer) {
-    clearTimeout(hoverTimer)
-    hoverTimer = null
+  if (hoverOutHandler) {
+    document.removeEventListener('mouseout', hoverOutHandler)
+    hoverOutHandler = null
   }
+  clearHoverPrefetchTimer()
   hoverPrefetchAttached = false
 }
 export function disposePrefetch(): void {
+  prefetchGeneration += 1
   disposeHoverPrefetch()
 
   if (prefetchLoadHandler) {
@@ -44,6 +55,7 @@ export function disposePrefetch(): void {
     cancelTask()
   }
   pendingIdlePrefetchTasks.clear()
+  pendingRoutePrefetches.clear()
 
   prefetchScheduled = false
   prefetchLoadListenerAttached = false
@@ -54,6 +66,7 @@ const DEFAULT_TIMEOUT_MS = 2000 // 2 seconds for requestIdleCallback
 const PREFETCH_DELAY_MS = 1000 // Delay after page load before prefetching
 
 const prefetchedRoutes = new Set<string>()
+const pendingRoutePrefetches = new Map<string, Promise<void>>()
 
 function getNetworkQuality(): 'slow' | 'fast' {
   if (typeof navigator === 'undefined') return 'fast'
@@ -75,10 +88,11 @@ function isSavingData(): boolean {
 }
 
 function scheduleIdlePrefetchTask(
-  task: () => Promise<void> | void,
+  task: (signal: AbortSignal) => Promise<void> | void,
   timeout = DEFAULT_TIMEOUT_MS
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    const controller = new AbortController()
     let settled = false
     let cancelTask: (() => void) | null = null
 
@@ -92,13 +106,17 @@ function scheduleIdlePrefetchTask(
     }
 
     const idleCleanup = runWhenIdle(() => {
-      void Promise.resolve(task()).then(
+      void Promise.resolve(task(controller.signal)).then(
         () => settle(resolve),
-        (error) => settle(() => reject(error))
+        (error) => {
+          controller.abort()
+          settle(() => reject(error))
+        }
       )
     }, timeout)
 
     cancelTask = () => {
+      controller.abort()
       idleCleanup()
       settle(resolve)
     }
@@ -117,6 +135,8 @@ export async function prefetchRoute(
   if (prefetchedRoutes.has(routeName)) {
     return
   }
+  const pending = pendingRoutePrefetches.get(routeName)
+  if (pending) return pending
 
   if (isSavingData()) {
     return
@@ -128,12 +148,10 @@ export async function prefetchRoute(
 
   const { timeout = DEFAULT_TIMEOUT_MS } = options
 
-  try {
-    await scheduleIdlePrefetchTask(async () => {
-      await importFn()
-      prefetchedRoutes.add(routeName)
-    }, timeout)
-  } catch (error) {
+  const task = scheduleIdlePrefetchTask(async (signal) => {
+    await importFn()
+    if (!signal.aborted) prefetchedRoutes.add(routeName)
+  }, timeout).catch((error) => {
     console.warn(`Failed to prefetch route: ${routeName}`, error)
     reportClientError(
       'prefetch.route_failed',
@@ -143,12 +161,19 @@ export async function prefetchRoute(
       },
       { severity: 'warn' }
     )
+  })
+  pendingRoutePrefetches.set(routeName, task)
+  try {
+    await task
+  } finally {
+    if (pendingRoutePrefetches.get(routeName) === task) pendingRoutePrefetches.delete(routeName)
   }
 }
 
 export async function prefetchRoutes(
   routes: Array<{ name: string; importFn: () => Promise<unknown>; priority?: 'high' | 'low' }>
 ): Promise<void> {
+  const generation = prefetchGeneration
   const sortedRoutes = routes.sort((a, b) => {
     if (a.priority === 'high' && b.priority !== 'high') return -1
     if (a.priority !== 'high' && b.priority === 'high') return 1
@@ -156,6 +181,7 @@ export async function prefetchRoutes(
   })
 
   for (const route of sortedRoutes) {
+    if (generation !== prefetchGeneration) return
     const options: PrefetchOptions = route.priority ? { priority: route.priority } : {}
     await prefetchRoute(route.name, route.importFn, options)
   }
@@ -204,16 +230,16 @@ export function setupHoverPrefetch(): void {
   hoverHandler = (e: MouseEvent) => {
     const target = e.target as HTMLElement
     const link = target.closest('a[href]') as HTMLAnchorElement | null
+    if (link && e.relatedTarget instanceof Node && link.contains(e.relatedTarget)) return
+
+    clearHoverPrefetchTimer()
 
     if (!link || !link.href) return
 
     if (link.origin !== window.location.origin) return
 
-    if (hoverTimer) {
-      clearTimeout(hoverTimer)
-    }
-
     hoverTimer = window.setTimeout(() => {
+      hoverTimer = null
       const path = new URL(link.href).pathname
       const routeName = getRouteNameFromPath(path)
 
@@ -226,7 +252,15 @@ export function setupHoverPrefetch(): void {
     }, HOVER_DELAY)
   }
 
+  hoverOutHandler = (e: MouseEvent) => {
+    const target = e.target as HTMLElement
+    const link = target.closest('a[href]')
+    if (!link || (e.relatedTarget instanceof Node && link.contains(e.relatedTarget))) return
+    clearHoverPrefetchTimer()
+  }
+
   document.addEventListener('mouseover', hoverHandler, { passive: true })
+  document.addEventListener('mouseout', hoverOutHandler, { passive: true })
 }
 
 const ROUTE_CONFIG = {
@@ -255,7 +289,7 @@ const ROUTE_CONFIG = {
   },
   'profile-favorites': {
     path: '/profile/favorites',
-    importFn: () => import('@/views/profile/ProfileSectionPage.vue'),
+    importFn: () => import('@/features/journal/JournalPage.vue'),
   },
   'profile-settings': {
     path: '/profile/settings',
@@ -291,7 +325,7 @@ function getRouteImportFn(routeName: string): (() => Promise<unknown>) | null {
 }
 
 async function prefetchData(
-  importFn: () => Promise<unknown>,
+  importFn: (signal: AbortSignal) => Promise<unknown>,
   options: { skipOnSlowNetwork?: boolean } = {}
 ): Promise<void> {
   if (typeof window === 'undefined') return
@@ -307,15 +341,11 @@ async function prefetchData(
   }
 
   try {
-    await scheduleIdlePrefetchTask(async () => {
-      try {
-        await importFn()
-      } catch {
-        // Data prefetch is best-effort and must not affect route availability.
-      }
+    await scheduleIdlePrefetchTask(async (signal) => {
+      await importFn(signal)
     }, DEFAULT_TIMEOUT_MS)
   } catch {
-    // Idle scheduler failures are also non-blocking for navigation.
+    // Data prefetch and scheduler failures must not affect route availability.
   }
 }
 
@@ -324,12 +354,15 @@ export async function prefetchExploreData(): Promise<void> {
     return
   }
 
-  await prefetchData(async () => {
+  await prefetchData(async (signal) => {
     const { postService } = await import('@/api/postService')
     const { getPublicPostList } = await import('@/utils/cache')
+    signal.throwIfAborted()
 
-    await getPublicPostList({ limit: 20, cursor: null }, (params, config) =>
-      postService.listPosts(params, { ...config, skipErrorToast: true })
+    await getPublicPostList(
+      { limit: 20, cursor: null },
+      (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
+      { signal }
     )
   }).catch((error) => {
     reportClientError('prefetch.explore_data_failed', error, undefined, { severity: 'warn' })
@@ -341,12 +374,15 @@ export async function prefetchAuthorsData(): Promise<void> {
     return
   }
 
-  await prefetchData(async () => {
+  await prefetchData(async (signal) => {
     const { authorService } = await import('@/api/authorService')
     const { getPublicAuthorList } = await import('@/utils/cache')
+    signal.throwIfAborted()
 
-    await getPublicAuthorList({ cursor: null, limit: 20 }, (params, config) =>
-      authorService.listAuthors(params, { ...config, skipErrorToast: true })
+    await getPublicAuthorList(
+      { cursor: null, limit: 20 },
+      (params, config) => authorService.listAuthors(params, { ...config, skipErrorToast: true }),
+      { signal }
     )
   }).catch((error) => {
     reportClientError('prefetch.authors_data_failed', error, undefined, { severity: 'warn' })
@@ -359,30 +395,38 @@ export async function prefetchPostDetail(
     includeComments,
     canStart = () => true,
   }: { includeComments?: boolean; canStart?: () => boolean } = {}
-): Promise<void> {
-  if (!postId || !canStart()) {
-    return
+): Promise<boolean> {
+  const generation = prefetchGeneration
+  const isCurrent = () => generation === prefetchGeneration && canStart()
+  if (!postId || !isCurrent()) {
+    return false
   }
 
-  await prefetchData(async () => {
-    if (!canStart()) return
+  let completed = false
+  await prefetchData(async (signal) => {
+    if (!isCurrent()) return
     const [{ postService }, { commentService }, { getPublicPostDetail }] = await Promise.all([
       import('@/api/postService'),
       import('@/api/commentService'),
       import('@/utils/cache'),
     ])
-    if (!canStart()) return
+    if (!isCurrent()) return
 
-    const postPromise = getPublicPostDetail(postId, async (id, config) => {
-      if (!canStart()) throw new DOMException('Post prefetch is no longer current', 'AbortError')
-      return postService.getPost(id, { ...config, skipErrorToast: true })
-    })
+    const postPromise = getPublicPostDetail(
+      postId,
+      (id, config) => postService.getPost(id, { ...config, skipErrorToast: true }),
+      { signal, isCurrent, waitForRefresh: true }
+    )
 
     if (includeComments) {
-      await Promise.all([postPromise, commentService.getPostComments(postId, { limit: 20 })])
+      await Promise.all([
+        postPromise,
+        commentService.getPostComments(postId, { limit: 20 }, { signal }),
+      ])
     } else {
       await postPromise
     }
+    completed = true
   }).catch((error) => {
     reportClientError(
       'prefetch.post_detail_failed',
@@ -394,4 +438,5 @@ export async function prefetchPostDetail(
       { severity: 'warn' }
     )
   })
+  return completed && isCurrent()
 }

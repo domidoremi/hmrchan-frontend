@@ -17,6 +17,19 @@ describe('searchService', () => {
     vi.clearAllMocks()
   })
 
+  it.each(['searchPosts', 'searchAuthors'] as const)(
+    'rejects ambiguous %s pages but keeps first-page results for cursor recovery',
+    async (method) => {
+      const first = { items: [{ id: 'first' }], has_more: true, next_cursor: null }
+      clientMocks.get
+        .mockResolvedValueOnce(first)
+        .mockResolvedValueOnce({ items: [], next_cursor: 'next' })
+
+      await expect(searchService[method]({ q: 'idol' })).resolves.toEqual(first)
+      await expect(searchService[method]({ q: 'idol' })).rejects.toThrow('Invalid feed page')
+    }
+  )
+
   it('builds cursor-based post search queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

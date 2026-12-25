@@ -46,12 +46,14 @@
 
       <img
         v-if="activeImageSrc && shouldRenderImage"
+        :key="imageRevision"
+        ref="postImage"
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
         :alt="displayTitle"
-        :width="imageWidth"
-        :height="imageHeight"
+        :width="imageDimensions?.width ?? 640"
+        :height="imageDimensions?.height ?? 360"
         :loading="imageLoadingStrategy"
         decoding="async"
         :fetchpriority="imageFetchPriority"
@@ -103,12 +105,14 @@
           <Tooltip v-if="post.view_count" :content="t('post.views')">
             <span class="post-stat">
               <AnimatedIcon name="explore" :fallback-icon="Eye" size="sm" />
+              <span class="sr-only">{{ t('post.views') }}: </span>
               {{ formatCount(post.view_count) }}
             </span>
           </Tooltip>
           <Tooltip v-if="post.like_count" :content="t('post.likes')">
             <span class="post-stat">
               <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" />
+              <span class="sr-only">{{ t('post.likes') }}: </span>
               {{ formatCount(post.like_count) }}
             </span>
           </Tooltip>
@@ -121,7 +125,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onActivated,
+  onDeactivated,
+  onWatcherCleanup,
+  onRenderTracked,
+  onRenderTriggered,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
@@ -130,6 +144,7 @@ import { prefetchPostDetail } from '@/utils/prefetch'
 import { reportClientEvent } from '@/utils/clientReporter'
 import { warmDecodedImage } from '@/utils/performance'
 import {
+  normalizeMediaKind,
   normalizeToThumbnailUrl,
   extractMediaIdFromUrl,
   getMediaStreamUrl,
@@ -150,17 +165,6 @@ import {
   resolveOriginalImageStream,
   shouldUpgradeThumbnailToOriginal,
 } from './post-card/postCardMediaQuality'
-
-const postAspectRatioCache = new Map<string, string>()
-const MAX_ASPECT_RATIO_CACHE_SIZE = 500
-
-function setAspectRatioCache(id: string, ratio: string): void {
-  if (postAspectRatioCache.size >= MAX_ASPECT_RATIO_CACHE_SIZE) {
-    const keysToDelete = Array.from(postAspectRatioCache.keys()).slice(0, 100)
-    keysToDelete.forEach((k) => postAspectRatioCache.delete(k))
-  }
-  postAspectRatioCache.set(id, ratio)
-}
 
 const PLATFORM_ASPECT_RATIOS: Record<string, string> = {
   tiktok: '9 / 16',
@@ -207,7 +211,11 @@ const props = withDefaults(defineProps<PostCardProps>(), {
 
 const imageFit = computed(() => props.imageFit)
 const thumbnailFailed = ref(false)
+const retryThumbnailLocally = ref(false)
+const isActive = ref(true)
 const preferredOriginalSrc = ref<string | null>(null)
+const postImage = useTemplateRef<HTMLImageElement>('postImage')
+const imageRevision = ref(0)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
 const qualityUpgradePending = ref(false)
@@ -246,11 +254,15 @@ const {
 
 const isImageLoaded = ref(false)
 const shouldRenderImage = ref(true)
-const imageWidth = ref(640)
-const imageHeight = ref(360)
+const naturalDimensions = ref<{ width: number; height: number } | null>(null)
+const imageDimensions = computed(() => {
+  const { thumbnail_width: width, thumbnail_height: height } = props.post
+  if (width && width > 0 && height && height > 0) return { width, height }
+  return naturalDimensions.value
+})
 
 let hasPrefetchedPostDetailPage = false
-let hasPreloadedLargeImage = false
+let preloadedMediaId: string | undefined
 
 const effectiveThumbnailSize = computed(() => {
   if (props.thumbnailSize === 'responsive') {
@@ -268,15 +280,16 @@ const thumbnailSrc = computed(() => {
   const rawSize = effectiveThumbnailSize.value || 'medium'
   const size = rawSize
 
-  if (mediaId) {
+  if (mediaId && !retryThumbnailLocally.value) {
     const cached = thumbnailCache.get(mediaId, size)
     if (cached) return cached
+    if (thumbnailCache.isFailureCoolingDown(mediaId, size)) return null
   }
 
   const optimized =
     normalizeToThumbnailUrl(props.post.thumbnail_url, rawSize) || props.post.thumbnail_url
 
-  if (mediaId) {
+  if (mediaId && !retryThumbnailLocally.value) {
     thumbnailCache.set(mediaId, optimized, size)
   }
 
@@ -288,24 +301,19 @@ const activeImageSrc = computed(() => highQualitySrc.value || thumbnailSrc.value
 // A card may only use the media placeholder when the post is genuinely typed
 // image/video. Text-only posts can still carry an inflated media_count from
 // list payloads, which must never be treated as "media present".
-const hasMediaTypedCard = computed(() => {
-  const type = (props.post.media_type ?? '').trim().toLowerCase()
-  return (
-    type === 'image' || type === 'video' || type.startsWith('image/') || type.startsWith('video/')
-  )
-})
+const mediaKind = computed(() => normalizeMediaKind(props.post.media_type))
 
 const isTextOnlyPost = computed(() => {
   if (thumbnailSrc.value) return false
   const count = props.post.media_count ?? 0
-  if (count > 0 && hasMediaTypedCard.value) return false
+  if (count > 0 && mediaKind.value !== 'unknown') return false
   const text = normalizeText(props.post.description) || normalizeText(props.post.content)
   return text.length > 0
 })
 
 const hasMediaNoThumbnail = computed(() => {
   if (thumbnailSrc.value) return false
-  return (props.post.media_count ?? 0) > 0 && hasMediaTypedCard.value
+  return (props.post.media_count ?? 0) > 0 && mediaKind.value !== 'unknown'
 })
 
 const mediaTypeIcon = computed(() => {
@@ -314,8 +322,6 @@ const mediaTypeIcon = computed(() => {
   if (props.post.duration && props.post.duration > 0) return Play
   return Film
 })
-
-const preloadedAspectRatio = ref<string | null>(null)
 
 const wrapperAspectRatio = computed(() => {
   if (props.aspectRatio !== undefined && props.aspectRatio !== null && props.aspectRatio !== '') {
@@ -326,16 +332,10 @@ const wrapperAspectRatio = computed(() => {
     return '16 / 10'
   }
 
-  if (props.post.thumbnail_width && props.post.thumbnail_height) {
-    const ratio = (props.post.thumbnail_width / props.post.thumbnail_height).toFixed(4)
-    setAspectRatioCache(props.post.id, ratio)
-    return ratio
+  if (imageDimensions.value) {
+    const { width, height } = imageDimensions.value
+    return (width / height).toFixed(4)
   }
-
-  if (preloadedAspectRatio.value) return preloadedAspectRatio.value
-
-  const cached = postAspectRatioCache.get(props.post.id)
-  if (cached) return cached
 
   const platform = props.post.platform?.toLowerCase()
   if (platform && PLATFORM_ASPECT_RATIOS[platform]) {
@@ -358,111 +358,110 @@ const imageLoadingStrategy = computed(() => (props.priority ? 'eager' : 'lazy'))
 
 const imageFetchPriority = computed(() => (props.priority ? 'high' : 'low'))
 
-function preloadImageDimensions() {
-  if (props.post.thumbnail_width && props.post.thumbnail_height) {
-    imageWidth.value = props.post.thumbnail_width
-    imageHeight.value = props.post.thumbnail_height
-    const ratio = (props.post.thumbnail_width / props.post.thumbnail_height).toFixed(4)
-    preloadedAspectRatio.value = ratio
-    setAspectRatioCache(props.post.id, ratio)
-    return
-  }
-
-  const cachedRatio = postAspectRatioCache.get(props.post.id)
-  if (cachedRatio) {
-    const ratio = parseFloat(cachedRatio)
-    if (!isNaN(ratio)) {
-      imageWidth.value = 640
-      imageHeight.value = Math.round(640 / ratio)
-      preloadedAspectRatio.value = cachedRatio
-    }
-    return
-  }
-
-  const platform = props.post.platform?.toLowerCase()
-  if (platform && PLATFORM_ASPECT_RATIOS[platform]) {
-    preloadedAspectRatio.value = PLATFORM_ASPECT_RATIOS[platform]
-  } else {
-    preloadedAspectRatio.value = DEFAULT_ASPECT_RATIO
-  }
-}
-
 watch(
   () =>
     `${props.post.id}:${props.post.thumbnail_url ?? ''}:${props.post.media_type ?? ''}:${effectiveThumbnailSize.value ?? ''}:${props.preferOriginalImage}`,
   () => {
-    thumbnailFailed.value = false
-    preferredOriginalSrc.value = null
-    highQualitySrc.value = null
-    qualityUpgradeAttempted.value = false
-    qualityUpgradePending.value = false
-    isImageLoaded.value = false
-    shouldRenderImage.value = true
-    preloadedAspectRatio.value = null
-    preloadImageDimensions()
-
-    if (props.preferOriginalImage) {
-      void resolvePreferredOriginalSource()
-    }
-
-    if (props.priority && thumbnailSrc.value) {
-      void warmDecodedImage(thumbnailSrc.value)
-    }
+    // Different posts can share a URL. Invalidate pending probes and restart image loading.
+    onWatcherCleanup(() => {
+      imageRevision.value++
+    })
+    retryThumbnailLocally.value = false
+    resetImageState()
   },
   { immediate: true }
 )
 
+function resetImageState() {
+  thumbnailFailed.value = false
+  preferredOriginalSrc.value = null
+  highQualitySrc.value = null
+  qualityUpgradeAttempted.value = false
+  qualityUpgradePending.value = false
+  isImageLoaded.value = false
+  shouldRenderImage.value = true
+  naturalDimensions.value = null
+
+  if (props.preferOriginalImage) {
+    void resolvePreferredOriginalSource()
+  }
+
+  if (props.priority && thumbnailSrc.value) {
+    void warmDecodedImage(thumbnailSrc.value)
+  }
+}
+
+function retryFailedImage() {
+  if (!thumbnailFailed.value) return
+  imageRevision.value++
+  // Retry this card without clearing another instance's thumbnail cooldown.
+  retryThumbnailLocally.value = true
+  resetImageState()
+}
+
+watch(
+  [thumbnailFailed, isActive],
+  ([failed, active], _, onCleanup) => {
+    if (!failed || !active) return
+    window.addEventListener('online', retryFailedImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryFailedImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryFailedImage()
+  isActive.value = true
+})
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
 async function resolvePreferredOriginalSource(): Promise<void> {
+  const revision = imageRevision.value
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
 
-  const expectedPostId = props.post.id
-  const expectedThumbnailUrl = thumbnailUrl
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   if (!mediaId) {
     preferredOriginalSrc.value = thumbnailUrl
     return
   }
 
-  const mediaType = props.post.media_type?.toLowerCase()
   const resolvedSource =
-    mediaType === 'image'
+    mediaKind.value === 'image'
       ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
+      : mediaKind.value === 'video'
         ? getMediaThumbnailUrl(mediaId, 'large')
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
 
-  if (
-    props.post.id !== expectedPostId ||
-    props.post.thumbnail_url !== expectedThumbnailUrl ||
-    !props.preferOriginalImage
-  ) {
-    return
-  }
-
+  if (revision !== imageRevision.value) return
   preferredOriginalSrc.value = resolvedSource
 }
 
 function preloadLargeImage() {
-  if (!shouldPreloadLargeImageOnHover.value) return
-  if (hasPreloadedLargeImage || !props.post.thumbnail_url) return
-  hasPreloadedLargeImage = true
+  if (!shouldPreloadLargeImageOnHover.value || !props.post.thumbnail_url) return
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
-  if (!mediaId) return
+  if (!mediaId || mediaId === preloadedMediaId) return
 
-  const largeUrl = getMediaThumbnailUrl(mediaId, 'large')
-
-  void warmDecodedImage(largeUrl)
+  preloadedMediaId = mediaId
+  void warmDecodedImage(getMediaThumbnailUrl(mediaId, 'large'))
 }
 
 function onImageLoad(event: Event) {
-  const img = event.target as HTMLImageElement | null
+  const img = postImage.value
+  if (!img || event.target !== img) return
+
+  if (img.naturalWidth && img.naturalHeight) {
+    naturalDimensions.value = { width: img.naturalWidth, height: img.naturalHeight }
+  }
 
   if (
-    img &&
     !props.preferOriginalImage &&
+    mediaKind.value !== 'video' &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
       pending: qualityUpgradePending.value,
@@ -482,17 +481,13 @@ function onImageLoad(event: Event) {
     return
   }
 
-  if (img?.naturalWidth && img?.naturalHeight) {
-    const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
-
-    setAspectRatioCache(props.post.id, ratio)
-  }
   isImageLoaded.value = true
 
   emit('height-change')
 }
 
 async function upgradeToOriginalImage(): Promise<void> {
+  const revision = imageRevision.value
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) {
     isImageLoaded.value = true
@@ -504,7 +499,7 @@ async function upgradeToOriginalImage(): Promise<void> {
   qualityUpgradePending.value = true
 
   const streamUrl = await resolveOriginalImageStream(thumbnailUrl)
-  if (thumbnailUrl !== props.post.thumbnail_url) return
+  if (revision !== imageRevision.value) return
   qualityUpgradePending.value = false
   if (streamUrl) {
     isImageLoaded.value = false
@@ -516,7 +511,9 @@ async function upgradeToOriginalImage(): Promise<void> {
   emit('height-change')
 }
 
-function onImageError() {
+function onImageError(event: Event) {
+  if (event.target !== postImage.value) return
+
   if (props.preferOriginalImage && preferredOriginalSrc.value?.includes('/stream')) {
     const mediaId = props.post.thumbnail_url
       ? extractMediaIdFromUrl(props.post.thumbnail_url)

@@ -19,7 +19,10 @@
 
     <div class="load-more-body">
       <div v-if="hasMore" class="load-more-state">
-        <div :ref="setSentinelRef" class="scroll-sentinel">
+        <div
+          :ref="setSentinelRef"
+          :class="sentinelRef || loading || errorMessage ? 'scroll-sentinel' : 'sr-only'"
+        >
           <p
             v-if="errorMessage !== undefined"
             class="sentinel-error"
@@ -33,7 +36,7 @@
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
             </div>
-            <div v-else class="sentinel-idle">
+            <div v-else-if="sentinelRef" class="sentinel-idle">
               <span class="idle-dot" />
               <span>{{ t('common.scrollToLoad') || t('common.loadMore') }}</span>
             </div>
@@ -41,13 +44,15 @@
         </div>
 
         <div class="load-more-actions">
+          <!-- Keep the button focusable; the click handler blocks repeated loads while busy. -->
           <Button
             v-if="allowManual"
             variant="secondary"
             size="md"
-            :loading="loading"
+            :aria-disabled="loading ? 'true' : undefined"
+            :aria-busy="loading ? 'true' : undefined"
             class="load-more-btn"
-            @click="emit('load-more')"
+            @click="loadMore"
           >
             <AnimatedIcon
               name="explore"
@@ -55,7 +60,9 @@
               size="md"
               class="load-more-icon"
             />
-            {{ t(errorMessage ? 'common.retry' : 'common.loadMore') }}
+            {{
+              t(loading ? 'common.loadingMore' : errorMessage ? 'common.retry' : 'common.loadMore')
+            }}
           </Button>
         </div>
       </div>
@@ -99,17 +106,27 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const loadMore = () => {
+  if (props.loading) return
+  emit('load-more')
+}
+
 const hasKnownTotal = computed(
-  () => typeof props.total === 'number' && Number.isFinite(props.total)
+  () =>
+    typeof props.total === 'number' &&
+    Number.isFinite(props.total) &&
+    (!props.hasMore || props.total > props.count)
 )
 
-const metrics = computed(() => resolveLoadMoreMetrics(props.count, props.total))
+const metrics = computed(() =>
+  resolveLoadMoreMetrics(props.count, hasKnownTotal.value ? props.total : undefined)
+)
 const displayCount = computed(() => metrics.value.count)
 const displayTotal = computed(() => metrics.value.total)
 
-const progressPercent = computed(() => {
-  return metrics.value.progressPercent
-})
+const progressPercent = computed(() =>
+  props.hasMore ? Math.min(metrics.value.progressPercent, 99) : metrics.value.progressPercent
+)
 
 const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
   const resolved = el instanceof HTMLElement ? el : null
@@ -265,6 +282,10 @@ const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
 
 .load-more-btn {
   min-width: 10rem;
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .load-more-icon {

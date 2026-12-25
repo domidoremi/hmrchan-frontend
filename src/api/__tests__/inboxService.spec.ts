@@ -222,6 +222,42 @@ describe('inboxService', () => {
     expect(onEvent).not.toHaveBeenCalled()
   })
 
+  it('releases the stream reader lock after normal completion', async () => {
+    const response = new Response('')
+
+    await consumeInboxStream(response, { onEvent: vi.fn() })
+
+    expect(response.body?.locked).toBe(false)
+  })
+
+  it('releases the stream reader lock when the signal is already aborted', async () => {
+    const response = new Response('')
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      consumeInboxStream(response, { signal: controller.signal, onEvent: vi.fn() })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+
+    expect(response.body?.locked).toBe(false)
+  })
+
+  it('releases the stream reader lock when an active read is aborted', async () => {
+    const cancel = vi.fn()
+    const response = new Response(new ReadableStream<Uint8Array>({ cancel }))
+    const controller = new AbortController()
+    const consumption = consumeInboxStream(response, {
+      signal: controller.signal,
+      onEvent: vi.fn(),
+    })
+
+    controller.abort()
+
+    await expect(consumption).rejects.toMatchObject({ name: 'AbortError' })
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(response.body?.locked).toBe(false)
+  })
+
   it('cancels the reader when an incomplete frame exceeds the size limit', async () => {
     const cancel = vi.fn()
     const encoder = new TextEncoder()
@@ -232,9 +268,11 @@ describe('inboxService', () => {
       cancel,
     })
 
-    await expect(consumeInboxStream(new Response(stream), { onEvent: vi.fn() })).rejects.toThrow(
+    const response = new Response(stream)
+    await expect(consumeInboxStream(response, { onEvent: vi.fn() })).rejects.toThrow(
       'Inbox SSE frame exceeds'
     )
     expect(cancel).toHaveBeenCalledTimes(1)
+    expect(response.body?.locked).toBe(false)
   })
 })

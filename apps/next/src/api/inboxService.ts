@@ -241,13 +241,13 @@ export async function consumeInboxStream(
 
   if (signal?.aborted) {
     await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
     throw new DOMException('Aborted', 'AbortError')
   }
 
   const abortPromise = signal
     ? new Promise<never>((_, reject) => {
         abortHandler = () => {
-          void reader.cancel().catch(() => {})
           reject(new DOMException('Aborted', 'AbortError'))
         }
         signal.addEventListener('abort', abortHandler, { once: true })
@@ -291,6 +291,7 @@ export async function consumeInboxStream(
     if (signal && abortHandler) {
       signal.removeEventListener('abort', abortHandler)
     }
+    reader.releaseLock()
   }
 }
 

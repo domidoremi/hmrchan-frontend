@@ -178,6 +178,26 @@ describe('videoPlayerModel', () => {
     expect(pickDefaultSubtitle({ tracks: [], preferredLanguage: 'en', locale: 'en' })).toBeNull()
   })
 
+  it('prefers an exact subtitle tag before falling back to the same language', () => {
+    const tracks = [
+      { language: 'zh-CN', label: '简体', src: '/cn.vtt' },
+      { language: 'zh-TW', label: '繁體', src: '/tw.vtt' },
+      { language: 'ja', label: 'JA', src: '/ja.vtt' },
+    ]
+
+    expect(pickDefaultSubtitle({ tracks, preferredLanguage: 'zh-tw', locale: 'ja' })).toBe('zh-TW')
+    expect(pickDefaultSubtitle({ tracks, locale: 'zh-TW' })).toBe('zh-TW')
+    expect(pickDefaultSubtitle({ tracks, preferredLanguage: 'zh-HK', locale: 'ja' })).toBe('zh-CN')
+  })
+
+  it('detects SRT from the path, ignoring query parameters and fragments', () => {
+    const track = { language: 'en', label: 'EN' }
+    expect(needsFetchFallback({ ...track, src: '/en.SRT?v=2' })).toBe(true)
+    expect(needsFetchFallback({ ...track, src: '/en.srt#part' })).toBe(true)
+    expect(needsFetchFallback({ ...track, src: '/en.vtt?file=en.srt' })).toBe(false)
+    expect(needsFetchFallback({ ...track, src: '/en.vtt#en.srt' })).toBe(false)
+  })
+
   it('detects subtitle sources that require VTT fetch fallback', () => {
     expect(isSrtTrack({ language: 'en', label: 'EN', src: '/subtitles/en.srt' })).toBe(true)
     expect(

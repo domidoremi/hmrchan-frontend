@@ -3,7 +3,8 @@
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
-          {{ t('nav.schedule') }}<em>{{ String(events.length).padStart(2, '0') }}</em>
+          {{ t('nav.schedule')
+          }}<em v-if="countsAvailable">{{ String(events.length).padStart(2, '0') }}</em>
         </h1>
         <button class="text-button" data-action="notifications">
           <JournalIcon name="bookmark" />{{ t('journal.nav.savedSchedule') }} {{ reminders.size }}
@@ -24,6 +25,7 @@
           <button
             class="icon-button journal-month-prev"
             :aria-label="t('schedule.prevMonth')"
+            :disabled="!previousMonth"
             @click="stepMonth(-1)"
           >
             <JournalIcon name="arrow-left" /></button
@@ -31,6 +33,7 @@
           ><button
             class="icon-button journal-month-next"
             :aria-label="t('schedule.nextMonth')"
+            :disabled="!nextMonth"
             @click="stepMonth(1)"
           >
             <JournalIcon name="arrow" />
@@ -40,12 +43,15 @@
       <section class="schedule-pages">
         <div class="schedule-page-tools">
           <button
+            ref="allEventsButton"
             class="text-button"
             :class="{ active: selectedDay === 'all' }"
             @click="$emit('change', 'day', 'all')"
           >
-            {{ t('journal.calendar.allEvents') }} <span>{{ events.length }}</span></button
+            {{ t('journal.calendar.allEvents') }}
+            <span v-if="countsAvailable">{{ events.length }}</span></button
           ><button
+            ref="savedEventsButton"
             class="text-button"
             :aria-pressed="savedOnly"
             @click="$emit('change', 'saved', savedOnly ? '' : '1')"
@@ -93,6 +99,7 @@
                 class="icon-button remind"
                 :data-remind="event.id"
                 :aria-pressed="reminders.has(event.id)"
+                @click="rememberReminderFocus"
                 :aria-label="
                   t(
                     reminders.has(event.id)
@@ -106,31 +113,64 @@
               </button>
             </article>
           </div>
-          <div v-if="!visible.length" class="empty-state">
+          <div v-if="!visible.length && !failed" class="empty-state" role="status">
             <JournalIcon name="calendar" />
             <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
             <button
-              v-if="selectedDay !== 'all'"
+              v-if="countsAvailable && selectedDay !== 'all'"
               class="text-button"
-              @click="$emit('change', 'day', 'all')"
+              @click="showAllEvents"
             >
               {{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow" />
             </button>
           </div>
+          <slot name="state" />
         </div>
-        <slot name="state" />
       </section>
     </div>
   </div>
 </template>
 <script setup lang="ts">
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
+import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import JournalIcon from '../JournalIcon.vue'
 import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
 const emit = defineEmits<{ change: [key: string, value: string] }>()
+const allEventsButton = ref<HTMLButtonElement>()
+const savedEventsButton = ref<HTMLButtonElement>()
+const rememberReminderFocus = useBrowseFilterFocus(() => [...props.reminders], savedEventsButton)
+let resetTrigger: HTMLButtonElement | undefined
+watch(
+  () => props.selectedDay,
+  () => {
+    if (resetTrigger && resetTrigger.ownerDocument.activeElement !== resetTrigger)
+      resetTrigger = undefined
+  }
+)
+watch(
+  () => props.selectedDay,
+  () => {
+    const trigger = resetTrigger
+    resetTrigger = undefined
+    if (!trigger || trigger.isConnected || props.selectedDay !== 'all') return
+    const ownerDocument = trigger.ownerDocument
+    if (ownerDocument.activeElement === ownerDocument.body && allEventsButton.value?.isConnected)
+      allEventsButton.value.focus({ preventScroll: true })
+  },
+  { flush: 'post' }
+)
+function showAllEvents(event: MouseEvent) {
+  const trigger = event.currentTarget
+  resetTrigger =
+    trigger instanceof HTMLButtonElement && trigger.ownerDocument.activeElement === trigger
+      ? trigger
+      : undefined
+  emit('change', 'day', 'all')
+}
 const {
   year,
   number,
@@ -141,7 +181,10 @@ const {
   isToday,
   dayEvents,
   weekday,
+  countsAvailable,
   dayLabel,
+  previousMonth,
+  nextMonth,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
 </script>

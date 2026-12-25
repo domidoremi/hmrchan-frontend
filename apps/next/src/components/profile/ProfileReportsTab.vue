@@ -1,5 +1,5 @@
 <template>
-  <div class="reports-tab" data-testid="profile-reports-tab">
+  <div ref="root" class="reports-tab" data-testid="profile-reports-tab" tabindex="-1">
     <div v-if="showHeader" class="tab-header">
       <h2 class="tab-title">{{ $t('profile.tabs.reports') }}</h2>
       <span v-if="displayTotal" class="item-count profile-item-count">{{ displayTotal }}</span>
@@ -17,16 +17,19 @@
 
     <template v-else>
       <StateIndicator
-        v-if="reports.length === 0"
+        v-if="reports.length === 0 && !hasMore"
         variant="empty"
         :description="$t('profile.noReports')"
+        tabindex="-1"
       />
 
-      <div v-else class="reports-list">
+      <div v-else-if="reports.length > 0" class="reports-list">
         <article
           v-for="(report, index) in reports"
           :key="report.id"
           class="report-card glass-surface--elevated"
+          :data-pagination-id="report.id"
+          tabindex="-1"
           :style="{ '--stagger': index }"
         >
           <div class="report-card__header">
@@ -64,11 +67,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="reports.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -76,14 +80,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, reportService, type ReportItem, type ReportTargetType } from '@/api'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { useAuthStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { useProfilePagination } from './profilePagination'
 
 withDefaults(
   defineProps<{
@@ -96,37 +108,76 @@ withDefaults(
 import Skeleton from '@/components/ui/Skeleton.vue'
 
 const { t, te } = useI18n()
+const authStore = useAuthStore()
+const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.report-card')
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 
 const reports = ref<ReportItem[]>([])
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
+const paginationFailed = ref(false)
+const errorSource = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const source = errorSource.value
+  if (source instanceof ApiError) return source.message
+  return source ? t(source) : null
+})
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
+let disposed = false
+let scopeVersion = 0
+let activeReportsScope: (() => boolean) | null = null
 let reportsController: AbortController | null = null
 let reportsRequestToken = 0
+let reportsSummaryController: AbortController | null = null
+let reportsSummaryRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
 const displayTotal = computed(() => total.value ?? (reports.value.length || undefined))
 
+function captureReportsScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
+}
+
 function abortReportsRequest() {
+  reportsRequestToken += 1
   reportsController?.abort()
   reportsController = null
 }
 
+function cancelReportsSummary() {
+  reportsSummaryRequestToken += 1
+  reportsSummaryController?.abort()
+  reportsSummaryController = null
+}
+
 async function fetchReports(reset = true): Promise<boolean> {
+  const isCurrent = activeReportsScope
+  if (!isCurrent?.()) return false
   if (reset) {
     abortReportsRequest()
+    cancelReportsSummary()
     isLoading.value = true
-    nextCursor.value = null
+    isLoadingMore.value = false
   } else {
     if (isLoading.value || isLoadingMore.value) return false
     isLoadingMore.value = true
   }
 
-  error.value = null
+  paginationFailed.value = false
+  errorSource.value = null
   const controller = new AbortController()
   reportsController = controller
   const requestToken = ++reportsRequestToken
@@ -143,28 +194,29 @@ async function fetchReports(reset = true): Promise<boolean> {
       }
     )
     const nextItems = Array.isArray(response.items) ? response.items : []
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return false
-
-    if (reset) {
-      reports.value = nextItems
-    } else {
-      const existingIds = new Set(reports.value.map((report) => report.id))
-      reports.value.push(...nextItems.filter((report) => !existingIds.has(report.id)))
-    }
-    nextCursor.value = response.next_cursor ?? null
-    hasMoreState.value = Boolean(response.has_more && response.next_cursor)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
+      return false
+    const rows = applyPage(response, reports.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    reports.value = rows
     if (reset) {
       void refreshReportsSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === reportsRequestToken
+    )
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return false
-    if (reports.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken)
+      return false
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (reports.value.length === 0) {
+      errorSource.value = err instanceof ApiError ? err : 'common.error'
     }
     return false
   } finally {
-    if (requestToken === reportsRequestToken) {
+    if (isCurrent() && requestToken === reportsRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (reportsController === controller) {
@@ -180,11 +232,25 @@ async function loadMore() {
 }
 
 async function refreshReportsSummary() {
+  const isCurrent = activeReportsScope
+  if (!isCurrent?.()) return
+  cancelReportsSummary()
+  const controller = new AbortController()
+  reportsSummaryController = controller
+  const requestToken = reportsSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await reportService.getSummary({ skipErrorToast: true })
-    total.value = normalizeReportsSummaryCount(summary)
+    const summary = await reportService.getSummary(config)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsSummaryRequestToken)
+      return
+    total.value = normalizeReportsSummaryCount(summary) ?? total.value
   } catch {
-    total.value = reports.value.length > 0 ? reports.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
+  } finally {
+    if (isCurrent() && reportsSummaryController === controller) {
+      reportsSummaryController = null
+    }
   }
 }
 
@@ -212,9 +278,27 @@ function formatDate(dateString?: string | null) {
   return dateString ? formatRelativeTime(dateString, t) : ''
 }
 
-onMounted(() => {
-  void fetchReports()
-})
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    scopeVersion += 1
+    activeReportsScope = null
+    abortReportsRequest()
+    cancelReportsSummary()
+    reports.value = []
+    clearPagination()
+    total.value = null
+    paginationFailed.value = false
+    errorSource.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    if (currentUserId.value) {
+      activeReportsScope = captureReportsScope()
+      void fetchReports(true)
+    }
+  },
+  { immediate: true }
+)
 
 watch(pageSize, () => {
   if (reports.value.length === 0 && !isLoading.value) return
@@ -222,6 +306,9 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  unsubscribeSession()
+  cancelReportsSummary()
   abortReportsRequest()
 })
 </script>

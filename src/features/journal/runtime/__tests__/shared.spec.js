@@ -103,22 +103,28 @@ describe('dialog refresh and navigation', () => {
   })
 
   it('unlocks and restores focus without waiting for a native close notification', () => {
+    const closed = vi.fn()
+    document.addEventListener('dialogclosed', closed, { signal: lifetime.signal })
     document.querySelector('#outside').focus()
     runtime.UI.openDialog(content('Details'), 'detail-dialog', { key: 'post:one' })
     dialog.close = () => {
       dialog.open = false
     }
     runtime.UI.closeDialog()
+    expect(closed).toHaveBeenCalledOnce()
     expect(document.body.classList.contains('app-dialog-open')).toBe(false)
     expect(document.activeElement.id).toBe('outside')
     const other = document.createElement('button')
     document.body.append(other)
     other.focus()
     dialog.dispatchEvent(new Event('close'))
+    expect(closed).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(other)
   })
 
   it('keeps the scroll lock until animated closing finishes and ignores a late close after reopening', () => {
+    const closed = vi.fn()
+    document.addEventListener('dialogclosed', closed, { signal: lifetime.signal })
     let complete
     runtime.Atelier.closeDialog.mockImplementation((element, _immediate, onClosed) => {
       complete = () => {
@@ -130,18 +136,23 @@ describe('dialog refresh and navigation', () => {
     document.querySelector('#outside').focus()
     runtime.UI.openDialog(content('First'), '', { key: 'post:one' })
     runtime.UI.closeDialog()
+    expect(closed).not.toHaveBeenCalled()
     expect(dialog.open).toBe(true)
     expect(document.body.classList.contains('app-dialog-open')).toBe(true)
     complete()
+    expect(closed).toHaveBeenCalledOnce()
     expect(dialog.open).toBe(false)
     expect(document.body.classList.contains('app-dialog-open')).toBe(false)
     expect(document.activeElement.id).toBe('outside')
     runtime.UI.openDialog(content('Second'), '', { key: 'post:two' })
     const focused = document.activeElement
     dialog.dispatchEvent(new Event('close'))
+    expect(closed).toHaveBeenCalledOnce()
     expect(dialog.open).toBe(true)
     expect(document.body.classList.contains('app-dialog-open')).toBe(true)
     expect(document.activeElement).toBe(focused)
+    dialog.close()
+    expect(closed).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -195,6 +206,29 @@ describe('dialog keyboard boundaries', () => {
     heading.focus()
     expect(tab(heading, { shiftKey: true }).defaultPrevented).toBe(true)
     expect(document.activeElement.id).toBe('detail')
+  })
+  it.each([
+    { isComposing: true, keyCode: 9 },
+    { isComposing: false, keyCode: 229 },
+  ])('leaves composing Tab with the reply input ($isComposing, $keyCode)', (options) => {
+    runtime.UI.openDialog(
+      '<h2 id="dialog-title">Discussion</h2><form><input id="reply"><button disabled>Reply</button></form>',
+      'discussion-dialog',
+      { key: 'discussion:one' }
+    )
+    for (const element of dialog.querySelectorAll('button,input'))
+      element.getClientRects = () => (element.hidden ? [] : [{ width: 20, height: 20 }])
+    const reply = body.querySelector('#reply')
+    reply.focus()
+
+    const event = tab(reply, options)
+
+    expect(document.activeElement).toBe(reply)
+    expect(event.defaultPrevented).toBe(false)
+    expect(tab(reply).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(dialog.querySelector('[data-close]'))
+    expect(tab(document.activeElement, { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(reply)
   })
   it('keeps browser shortcuts and closed-dialog events available', () => {
     showActions()

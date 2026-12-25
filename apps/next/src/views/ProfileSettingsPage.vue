@@ -93,7 +93,7 @@
               :aria-selected="activeSettingsGroup === group.id"
               :tabindex="activeSettingsGroup === group.id ? 0 : -1"
               role="tab"
-              @click="activeSettingsGroup = group.id"
+              @click="selectSettingsGroup(group.id)"
             >
               <div class="settings-group-switcher__icon">
                 <AnimatedIcon :name="group.iconName" :fallback-icon="group.icon" size="sm" />
@@ -150,12 +150,13 @@
                           class="avatar-uploader"
                           :title="$t('profile.uploadAvatar')"
                           :description="$t('profile.avatarSectionHint')"
-                          :select-label="$t('uploader.select')"
+                          :select-label="$t(isAvatarBusy ? 'common.loading' : 'uploader.select')"
                           :hint="$t('profile.avatarMetaHint')"
                           accept="image/jpeg,image/png,image/gif,image/webp"
                           :multiple="false"
                           :max-files="1"
                           :auto-upload="false"
+                          :disabled="isAvatarBusy"
                           :validate-fn="validateAvatarUpload"
                           @error="toastStore.error($event)"
                           @selected="handleAvatarQueueSelected"
@@ -170,7 +171,11 @@
                   </section>
 
                   <!-- Basic Info Section -->
-                  <section id="basic-info" class="settings-section glass-surface--editorial">
+                  <section
+                    id="basic-info"
+                    ref="basicInfo"
+                    class="settings-section glass-surface--editorial"
+                  >
                     <div class="settings-section-head">
                       <div class="settings-section-icon">
                         <AnimatedIcon name="explore" :fallback-icon="FileText" size="sm" />
@@ -520,7 +525,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -554,6 +559,8 @@ import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
+import { useProfileSettingsNavigation } from '@/views/profile-settings/useProfileSettingsNavigation'
+import { useProfileSettingsSession } from '@/views/profile-settings/useProfileSettingsSession'
 import {
   buildDataSummaryItems,
   buildRestoreAccountRouteQuery,
@@ -561,31 +568,48 @@ import {
   resolveAuthSourceSummaryKey,
   resolveIdentityProvider,
   resolveProfileDisplayName,
+  SETTINGS_DASHBOARD_GROUPS,
 } from '@/views/profile-settings/profileSettingsModel'
 
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
-const activeSettingsGroup = ref<'account' | 'appearance' | 'privacy'>('account')
+const { activeSettingsGroup, selectSettingsGroup } = useProfileSettingsNavigation()
 
 const profile = ref<UserProfile | null>(null)
 // ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
-const error = ref<string | null>(null)
+const profileError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = profileError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const isDeletionStatusLoading = ref(false)
 const isExportingData = ref(false)
 const isDeletingAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 const showCropper = ref(false)
+const isAvatarBusy = ref(false)
 const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
+let avatarReader: FileReader | null = null
+let avatarUploadController: AbortController | null = null
+let avatarRevision = 0
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
+let deletionStatusController: AbortController | null = null
+let deletionStatusToken = 0
+let dataSummaryController: AbortController | null = null
+let dataSummaryToken = 0
+let exportController: AbortController | null = null
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -605,29 +629,15 @@ const userDisplayName = computed(() =>
     username: profile.value?.username,
   })
 )
-const settingsDashboardGroups = computed(() => [
-  {
-    id: 'account' as const,
-    title: t('profile.basicInfo'),
-    description: t('profile.basicInfoHint'),
-    icon: User,
-    iconName: 'user',
-  },
-  {
-    id: 'appearance' as const,
-    title: t('settings.categoryAppearance'),
-    description: t('settings.display'),
-    icon: Palette,
-    iconName: 'sparkle',
-  },
-  {
-    id: 'privacy' as const,
-    title: t('settings.categoryPrivacy'),
-    description: t('profile.accountToolsHint'),
-    icon: Download,
-    iconName: 'explore',
-  },
-])
+const settingsDashboardIcons = { account: User, appearance: Palette, privacy: Download }
+const settingsDashboardGroups = computed(() =>
+  SETTINGS_DASHBOARD_GROUPS.map(({ title, description, ...group }) => ({
+    ...group,
+    title: t(title),
+    description: t(description),
+    icon: settingsDashboardIcons[group.id],
+  }))
+)
 const dataSummaryItems = computed(() => {
   return buildDataSummaryItems(dataSummary.value?.data_counts).map((item) => ({
     key: item.key,
@@ -653,34 +663,96 @@ const authSourceSummaryLabel = computed(() => {
   return t(resolveAuthSourceSummaryKey(normalizedIdentityProvider.value))
 })
 
+const { captureGeneration, isCurrent: isCurrentSettingsSession } = useProfileSettingsSession({
+  cancelReads: cancelSettingsReads,
+  clearState: clearAccountSettingsState,
+  refreshData: refreshSettingsData,
+})
+
+function cancelSettingsReads() {
+  profileFetchToken += 1
+  deletionStatusToken += 1
+  dataSummaryToken += 1
+  profileFetchController?.abort()
+  deletionStatusController?.abort()
+  dataSummaryController?.abort()
+  avatarUploadController?.abort()
+  exportController?.abort()
+  profileFetchController = null
+  deletionStatusController = null
+  dataSummaryController = null
+  avatarUploadController = null
+  exportController = null
+}
+
+function clearAccountSettingsState() {
+  profile.value = null
+  form.value = { username: '', full_name: '', bio: '' }
+  profileError.value = null
+  isLoading.value = false
+  deletionStatus.value = null
+  isDeletionStatusLoading.value = false
+  dataSummary.value = null
+  isDataSummaryLoading.value = false
+  isSaving.value = false
+  isExportingData.value = false
+  isDeletingAccount.value = false
+  showDeleteAccountDialog.value = false
+  deleteAccountReason.value = ''
+  isAvatarBusy.value = false
+  closeCropper()
+  avatarUploaderRef.value?.clear?.()
+}
+
+function applyProfileResponse(data: UserProfile, avatarAtStart: number) {
+  const currentAvatar = profile.value?.avatar_url
+  profile.value =
+    avatarRevision !== avatarAtStart && currentAvatar !== undefined
+      ? { ...data, avatar_url: currentAvatar }
+      : data
+}
+
 async function fetchProfile() {
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (isSaving.value || !userId || !isCurrentSettingsSession(userId, generation)) return
+
   profileFetchController?.abort()
   const controller = new AbortController()
   profileFetchController = controller
   const requestToken = ++profileFetchToken
+  const avatarAtStart = avatarRevision
 
   isLoading.value = true
-  error.value = null
+  profileError.value = null
 
   try {
     const data = await userService.getProfile({
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    profile.value = data
+    if (
+      controller.signal.aborted ||
+      requestToken !== profileFetchToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
+    applyProfileResponse(data, avatarAtStart)
     form.value = {
       username: data.username,
       full_name: data.full_name || '',
       bio: data.bio || '',
     }
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
+    if (
+      controller.signal.aborted ||
+      requestToken !== profileFetchToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
     }
+    profileError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (requestToken === profileFetchToken) {
       isLoading.value = false
@@ -692,30 +764,89 @@ async function fetchProfile() {
 }
 
 async function fetchDeletionStatus() {
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+
+  deletionStatusController?.abort()
+  const controller = new AbortController()
+  deletionStatusController = controller
+  const requestToken = ++deletionStatusToken
+
   isDeletionStatusLoading.value = true
   try {
-    deletionStatus.value = await userService.getDeletionStatus()
+    const status = await userService.getDeletionStatus({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (
+      controller.signal.aborted ||
+      requestToken !== deletionStatusToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
+    deletionStatus.value = status
   } catch {
+    if (
+      controller.signal.aborted ||
+      requestToken !== deletionStatusToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     deletionStatus.value = null
   } finally {
-    isDeletionStatusLoading.value = false
+    if (requestToken === deletionStatusToken) {
+      isDeletionStatusLoading.value = false
+      deletionStatusController = null
+    }
   }
 }
 
 async function fetchDataSummary(options: { silent?: boolean } = {}) {
   const { silent = true } = options
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (!userId || !isCurrentSettingsSession(userId, generation)) return
+
+  dataSummaryController?.abort()
+  const controller = new AbortController()
+  dataSummaryController = controller
+  const requestToken = ++dataSummaryToken
+
   isDataSummaryLoading.value = true
 
   try {
-    const summary = await userService.getDataSummary()
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (
+      controller.signal.aborted ||
+      requestToken !== dataSummaryToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     dataSummary.value = summary as AccountDataSummary
   } catch {
+    if (
+      controller.signal.aborted ||
+      requestToken !== dataSummaryToken ||
+      !isCurrentSettingsSession(userId, generation)
+    ) {
+      return
+    }
     dataSummary.value = null
     if (!silent) {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDataSummaryLoading.value = false
+    if (requestToken === dataSummaryToken) {
+      isDataSummaryLoading.value = false
+      dataSummaryController = null
+    }
   }
 }
 
@@ -731,8 +862,14 @@ async function refreshSettingsData() {
   ])
 }
 
+function showAccountOperationError(error: unknown) {
+  toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+}
+
 async function saveProfile() {
-  if (isSaving.value) return
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (isSaving.value || !isCurrentSettingsSession(userId, generation)) return
 
   const validation = userService.validateUsername(form.value.username)
   if (!validation.valid) {
@@ -740,24 +877,30 @@ async function saveProfile() {
     return
   }
 
+  const avatarAtStart = avatarRevision
   isSaving.value = true
 
   try {
-    const updated = await userService.updateProfile({
-      username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-      full_name: form.value.full_name || undefined,
-      bio: form.value.bio || undefined,
-    })
-    profile.value = updated
+    const updated = await userService.updateProfile(
+      {
+        username: form.value.username !== profile.value?.username ? form.value.username : undefined,
+        full_name: form.value.full_name,
+        bio: form.value.bio,
+      },
+      { skipErrorToast: true }
+    )
+    if (!isCurrentSettingsSession(userId, generation)) return
+    applyProfileResponse(updated, avatarAtStart)
+    if (authStore.user) {
+      authStore.user.full_name = updated.full_name ?? ''
+      authStore.user.bio = updated.bio ?? ''
+    }
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (!isCurrentSettingsSession(userId, generation)) return
+    showAccountOperationError(err)
   } finally {
-    isSaving.value = false
+    if (isCurrentSettingsSession(userId, generation)) isSaving.value = false
   }
 }
 
@@ -775,56 +918,64 @@ function buildRestoreAccountQuery(includeDeletedNotice = false) {
 }
 
 async function openRestoreAccountFlow() {
+  const query = buildRestoreAccountQuery()
   await authStore.logout()
   await router.replace({
     name: 'login',
-    query: buildRestoreAccountQuery(),
+    query,
   })
 }
 
 async function exportAccountData() {
-  if (isExportingData.value) return
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (isExportingData.value || !isCurrentSettingsSession(userId, generation)) return
 
+  const controller = new AbortController()
+  exportController = controller
   isExportingData.value = true
   try {
-    await userService.exportData()
+    await userService.exportData({ signal: controller.signal, skipErrorToast: true })
+    if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    showAccountOperationError(err)
   } finally {
-    isExportingData.value = false
+    if (exportController === controller) {
+      exportController = null
+      if (isCurrentSettingsSession(userId, generation)) isExportingData.value = false
+    }
   }
 }
 
 async function confirmDeleteAccount() {
-  if (isDeletingAccount.value) return
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (isDeletingAccount.value || !isCurrentSettingsSession(userId, generation)) return
 
   isDeletingAccount.value = true
   try {
-    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined)
+    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined, {
+      skipErrorToast: true,
+    })
+    if (!isCurrentSettingsSession(userId, generation)) return
     showDeleteAccountDialog.value = false
     deleteAccountReason.value = ''
     toastStore.success(t('profile.deleteAccountSuccess'))
     await Promise.allSettled([fetchDeletionStatus(), fetchDataSummary({ silent: true })])
   } catch (err) {
+    if (!isCurrentSettingsSession(userId, generation)) return
     if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    showAccountOperationError(err)
   } finally {
-    isDeletingAccount.value = false
+    if (isCurrentSettingsSession(userId, generation)) isDeletingAccount.value = false
   }
 }
 
 function formatDateTime(value?: string | null) {
-  return formatOptionalDateTime(value, '—')
+  return formatOptionalDateTime(value, '—', locale.value)
 }
 
 const AVATAR_LIMITS = {
@@ -846,16 +997,35 @@ function validateAvatarUpload(file: File): string | null {
 }
 
 function openAvatarCropper(file: File) {
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (!isCurrentSettingsSession(userId, generation)) return
+
   const validationError = validateAvatarUpload(file)
   if (validationError) {
     toastStore.error(validationError)
     return
   }
 
+  closeCropper()
   const reader = new FileReader()
-  reader.onload = (e) => {
-    cropImageSrc.value = e.target?.result as string
+  avatarReader = reader
+  const isCurrentRead = () =>
+    avatarReader === reader && isCurrentSettingsSession(userId, generation)
+  reader.onload = () => {
+    if (!isCurrentRead()) return
+    avatarReader = null
+    if (typeof reader.result !== 'string') {
+      toastStore.error(t('error.mediaLoadFailed'))
+      return
+    }
+    cropImageSrc.value = reader.result
     showCropper.value = true
+  }
+  reader.onerror = () => {
+    if (!isCurrentRead()) return
+    avatarReader = null
+    toastStore.error(t('error.mediaLoadFailed'))
   }
   reader.readAsDataURL(file)
 }
@@ -863,53 +1033,56 @@ function openAvatarCropper(file: File) {
 function handleAvatarQueueSelected(items: UploadQueueItem[]) {
   const selectedItem = items[0]
   if (!selectedItem) return
-  openAvatarCropper(selectedItem.file)
+  if (!isAvatarBusy.value) openAvatarCropper(selectedItem.file)
   avatarUploaderRef.value?.clear()
 }
 
 function closeCropper() {
+  const reader = avatarReader
+  avatarReader = null
+  if (reader?.readyState === FileReader.LOADING) reader.abort()
   showCropper.value = false
   cropImageSrc.value = ''
 }
 
 async function handleCroppedImage(blob: Blob) {
-  showCropper.value = false
-
-  const file = new File([blob], 'avatar.png', { type: 'image/png' })
-
+  const userId = authStore.user?.id
+  const generation = captureGeneration()
+  if (isAvatarBusy.value || !isCurrentSettingsSession(userId, generation)) return
+  isAvatarBusy.value = true
+  closeCropper()
+  const uploadController = (avatarUploadController = new AbortController())
   try {
-    const result = await userService.uploadAvatar(file)
-
+    const result = await userService.uploadAvatar(
+      new File([blob], 'avatar.png', { type: 'image/png' }),
+      {
+        signal: uploadController.signal,
+        skipErrorToast: true,
+      }
+    )
+    if (avatarUploadController === uploadController) avatarUploadController = null
+    if (!isCurrentSettingsSession(userId, generation)) return
     const cleanUrl = result.url
-
+    avatarRevision += 1
     if (profile.value) {
       profile.value.avatar_url = cleanUrl
     }
     if (authStore.user) {
       authStore.user.avatar_url = cleanUrl
     }
-
     refreshAvatarCache()
 
     await authStore.fetchCurrentUser()
+    if (!isCurrentSettingsSession(userId, generation)) return
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (!isCurrentSettingsSession(userId, generation)) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+  } finally {
+    if (avatarUploadController === uploadController) avatarUploadController = null
+    if (isCurrentSettingsSession(userId, generation)) isAvatarBusy.value = false
   }
 }
-
-onMounted(() => {
-  void refreshSettingsData()
-})
-
-onUnmounted(() => {
-  profileFetchController?.abort()
-  profileFetchController = null
-})
 </script>
 
 <style scoped src="../styles/page-systems/profile-settings-page-view.css"></style>

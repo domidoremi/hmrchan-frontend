@@ -8,13 +8,14 @@
       type="text"
       inputmode="numeric"
       autocomplete="one-time-code"
-      maxlength="1"
+      :maxlength="length"
       class="code-digit"
       :class="{ 'code-digit--filled': digits[i] }"
       :disabled="disabled"
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
-      @input="handleInput(i)"
+      :aria-describedby="ariaDescribedby"
+      @input="handleInput(i, $event)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
       @focus="handleFocus(i)"
@@ -29,6 +30,7 @@ interface Props {
   length?: number
   disabled?: boolean
   error?: boolean
+  ariaDescribedby?: string | undefined
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -59,17 +61,24 @@ function getCode(): string {
   return digits.value.join('')
 }
 
-function handleInput(index: number) {
-  // Only keep last digit if multiple chars somehow entered
+function handleInput(index: number, event: Event) {
+  clearResetTimer()
+  if (event instanceof InputEvent && event.isComposing) return
   const val = digits.value[index] ?? ''
-  if (val.length > 1) {
+  const inserted = event instanceof InputEvent ? event.data : null
+  if (inserted?.length !== 1 && val.replace(/\D/g, '').length > 1) {
+    fillCode(val)
+    return
+  }
+  if (inserted?.length === 1) {
+    digits.value[index] = inserted
+  } else if (val.length > 1) {
     digits.value[index] = val.slice(-1)
   }
 
   // Strip non-numeric
   if (digits.value[index] && !/^\d$/.test(digits.value[index]!)) {
     digits.value[index] = ''
-    return
   }
 
   modelValue.value = getCode()
@@ -87,8 +96,10 @@ function handleInput(index: number) {
 }
 
 function handleKeydown(event: KeyboardEvent, index: number) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Backspace') {
     if (!digits.value[index] && index > 0) {
+      clearResetTimer()
       // Move to previous input on backspace if current is empty
       event.preventDefault()
       digits.value[index - 1] = ''
@@ -108,10 +119,12 @@ function handlePaste(event: ClipboardEvent) {
   event.preventDefault()
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
+  fillCode(pasted)
+}
 
-  for (let i = 0; i < props.length; i++) {
-    digits.value[i] = pasted[i] || ''
-  }
+function fillCode(value: string) {
+  clearResetTimer()
+  digits.value = createDigitsFromCode(value)
 
   modelValue.value = getCode()
 
@@ -131,11 +144,16 @@ function handleFocus(index: number) {
   nextTick(() => inputRefs[index]?.select())
 }
 
-/** Reset all digits */
-function reset() {
+function clearCode() {
+  clearResetTimer()
   digits.value = createDigitsFromCode('')
   modelValue.value = ''
-  nextTick(() => inputRefs[0]?.focus())
+}
+
+/** Reset all digits */
+function reset() {
+  clearCode()
+  nextTick(focus)
 }
 
 /** Focus first input */
@@ -145,11 +163,18 @@ function focus() {
 
 let resetTimer: ReturnType<typeof setTimeout> | null = null
 
+function clearResetTimer() {
+  if (resetTimer === null) return
+  clearTimeout(resetTimer)
+  resetTimer = null
+}
+
 watch(
   () => modelValue.value,
   (code) => {
     const nextDigits = createDigitsFromCode(code)
     if (nextDigits.join('') !== digits.value.join('')) {
+      clearResetTimer()
       digits.value = nextDigits
     }
   }
@@ -159,20 +184,20 @@ watch(
 watch(
   () => props.error,
   (hasError) => {
+    clearResetTimer()
     if (hasError) {
       // Reset after shake animation
-      if (resetTimer) clearTimeout(resetTimer)
-      resetTimer = setTimeout(() => reset(), 600)
+      resetTimer = setTimeout(() => {
+        const page = inputRefs[0]?.ownerDocument
+        const focused = page?.activeElement
+        if (focused === page?.body || inputRefs.some((input) => input === focused)) reset()
+        else clearCode()
+      }, 600)
     }
   }
 )
 
-onUnmounted(() => {
-  if (resetTimer) {
-    clearTimeout(resetTimer)
-    resetTimer = null
-  }
-})
+onUnmounted(clearResetTimer)
 
 defineExpose({ reset, focus })
 </script>

@@ -45,6 +45,7 @@
 
       <div class="form-editor">
         <Textarea
+          :key="user?.id ?? 'anonymous'"
           ref="textareaRef"
           v-model="content"
           class="comment-textarea"
@@ -94,6 +95,7 @@
               type="button"
               variant="ghost"
               size="sm"
+              :disabled="isSubmitting"
               @click="$emit('cancel')"
             >
               {{ t('common.cancel') }}
@@ -109,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -119,6 +121,7 @@ import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { validateComment } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
@@ -152,10 +155,11 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
 const isSubmitting = ref(false)
+let activeSubmission: object | null = null
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-const uploaderRef = useTemplateRef<{ openPicker: () => void; clear: () => void }>('uploaderRef')
+const uploaderRef = useTemplateRef<InstanceType<typeof SketchDropUploader>>('uploaderRef')
 const maxLength = 2000
 const maxImages = 9
 
@@ -202,10 +206,46 @@ const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value && !isUploadingImages.value
+  return (
+    isAuthenticated.value &&
+    validation.valid &&
+    !isSubmitting.value &&
+    !isUploadingImages.value &&
+    !uploaderRef.value?.isRemoving
+  )
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+function invalidateSubmission() {
+  activeSubmission = null
+  isSubmitting.value = false
+}
+
+function invalidateSessionState() {
+  invalidateSubmission()
+  if (attachmentItems.value.length === 0 && !showUploader.value) return
+  uploaderRef.value?.clear()
+  attachmentItems.value = []
+  showUploader.value = false
+}
+
+const stopSessionSubscription = subscribeAuthSessionScope(invalidateSessionState)
+watch([() => props.postId, () => props.replyTo], invalidateSubmission, {
+  flush: 'sync',
+})
+watch(
+  [isAuthenticated, () => user.value?.id],
+  () => {
+    invalidateSessionState()
+    content.value = ''
+  },
+  { flush: 'sync' }
+)
+onBeforeUnmount(() => {
+  stopSessionSubscription()
+  invalidateSubmission()
+})
 
 function autoResize() {
   nextTick(() => {
@@ -250,13 +290,16 @@ function validateCommentImage(file: File, queuedItems: UploadQueueItem[]): strin
   return null
 }
 
-async function uploadCommentImage(file: File): Promise<CommentImageUploadResponse> {
-  return commentService.uploadImage(file)
+async function uploadCommentImage(
+  file: File,
+  signal: AbortSignal
+): Promise<CommentImageUploadResponse> {
+  return commentService.uploadImage(file, { signal, skipErrorToast: true })
 }
 
 async function deleteCommentImage(item: UploadQueueItem) {
   if (!item.remoteId) return
-  await commentService.deleteImage(item.remoteId)
+  await commentService.deleteImage(item.remoteId, { skipErrorToast: true })
 }
 
 function handleUploadError(message: string) {
@@ -277,6 +320,10 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionStart,
     textarea?.selectionEnd
   )
+  if (result.value.length > maxLength) {
+    toastStore.error(t('comment.validation.tooLong'))
+    return
+  }
   content.value = result.value
   autoResize()
   focusSelection(result.caretStart, result.caretEnd)
@@ -285,20 +332,28 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 async function handleSubmit() {
   if (!canSubmit.value) return
 
+  const submission = {}
+  activeSubmission = submission
+  const submittedContent = content.value
+  const submittedAttachments = attachmentItems.value
   isSubmitting.value = true
 
   const result = await commentsStore.addComment(props.postId, {
-    content: content.value,
+    content: submittedContent,
     image_ids: successfulImageIds.value,
     ...(props.replyTo ? { parent_id: props.replyTo } : {}),
   })
 
+  if (activeSubmission !== submission) return
+  activeSubmission = null
   isSubmitting.value = false
 
   if (result.success) {
-    content.value = ''
-    uploaderRef.value?.clear()
-    showUploader.value = false
+    if (content.value === submittedContent) content.value = ''
+    if (attachmentItems.value === submittedAttachments) {
+      uploaderRef.value?.clear()
+      showUploader.value = false
+    }
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted')
     autoResize()

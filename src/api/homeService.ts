@@ -776,9 +776,15 @@ export const homeService = {
   },
 
   async loadHomepageBootstrap(config?: RequestConfig): Promise<HomeBootstrapResult> {
+    const throwIfAborted = () => {
+      if (config?.signal?.aborted) throw config.signal.reason
+    }
+
+    throwIfAborted()
     const cachedSnapshot = await getPublicSnapshot<HomeAggregateResponse>(
       HOME_BOOTSTRAP_SNAPSHOT_SCOPE
     )
+    throwIfAborted()
 
     const buildUnavailableResult = async (reason: string | null): Promise<HomeBootstrapResult> => {
       if (cachedSnapshot) {
@@ -791,8 +797,11 @@ export const homeService = {
         }
       }
 
+      const payload = await loadHomepageBootstrapFallback()
+      throwIfAborted()
+
       return {
-        payload: await loadHomepageBootstrapFallback(),
+        payload,
         visibility: DEFAULT_PUBLIC_VISIBILITY_SCOPE,
         etag: null,
         source: 'fallback',
@@ -802,13 +811,21 @@ export const homeService = {
 
     try {
       const result = await this.getHome(config)
-      await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, result.payload)
+      throwIfAborted()
+      try {
+        await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, result.payload)
+      } catch {
+        // Snapshot persistence must not discard a successful aggregate response.
+      }
+      throwIfAborted()
       return {
         ...result,
         source: 'aggregate',
         reason: null,
       }
     } catch (aggregateError) {
+      throwIfAborted()
+
       if (isServiceUnavailableError(aggregateError)) {
         return buildUnavailableResult(resolveBootstrapFallbackReason(aggregateError))
       }
@@ -829,6 +846,8 @@ export const homeService = {
         this.getCommunityHighlights(6, config),
       ])
 
+      throwIfAborted()
+
       if (
         featuredResult.status !== 'fulfilled' ||
         storyDeckResult.status !== 'fulfilled' ||
@@ -848,7 +867,12 @@ export const homeService = {
         schedules: scheduleHighlightsResult.value.payload,
         community: communityHighlightsResult.value.payload,
       })
-      await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, payload)
+      try {
+        await setPublicSnapshot(HOME_BOOTSTRAP_SNAPSHOT_SCOPE, {}, payload)
+      } catch {
+        // Snapshot persistence must not discard successful support responses.
+      }
+      throwIfAborted()
 
       return {
         payload,

@@ -8,7 +8,11 @@ import PostActionStrip from '../PostActionStrip.vue'
 const CURRENT_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
 const TARGET_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
 
-async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact' = 'compact') {
+async function mountStrip(
+  externalLinks: unknown,
+  variant: 'default' | 'compact' = 'compact',
+  replaceLinkedNavigation = false
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -45,6 +49,7 @@ async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact'
         postId: CURRENT_POST_ID,
         externalLinks,
         variant,
+        replaceLinkedNavigation,
       },
       global: {
         plugins: [createPinia(), router, i18n],
@@ -101,5 +106,27 @@ describe('PostActionStrip', () => {
 
     expect(wrapper.findAll('a[target="_blank"]')).toHaveLength(1)
     expect(wrapper.find(`a[href="/post/${CURRENT_POST_ID}"]`).exists()).toBe(false)
+  })
+
+  it('replaces the current entry when linked navigation must consume a modal entry', async () => {
+    const { wrapper, router } = await mountStrip(
+      [
+        {
+          platform: 'youtube',
+          url: 'https://youtu.be/linked',
+          target_post_id: TARGET_POST_ID,
+        },
+      ],
+      'compact',
+      true
+    )
+    const push = vi.spyOn(router, 'push')
+    const replace = vi.spyOn(router, 'replace')
+
+    await wrapper.find(`a[href="/post/${TARGET_POST_ID}"]`).trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/post/${TARGET_POST_ID}`))
+
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`/post/${TARGET_POST_ID}`)
+    expect(push).not.toHaveBeenCalled()
   })
 })

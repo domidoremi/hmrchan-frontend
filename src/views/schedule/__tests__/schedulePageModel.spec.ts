@@ -11,6 +11,7 @@ import {
   canShareScheduleDetail,
   filterScheduleEvents,
   formatCalendarDateKey,
+  formatScheduleCalendarDateLabel,
   formatEventDateLabel,
   formatEventDateTimeLabel,
   getScheduleCategoryColor,
@@ -70,6 +71,15 @@ const events: ScheduleCalendarItem[] = [
 ]
 
 describe('schedulePageModel', () => {
+  it.each([
+    ['en', 'May 3'],
+    ['ja', '5月3日'],
+    ['zh-CN', '5月3日'],
+    ['zh-TW', '5月3日'],
+  ])('formats calendar dates for %s', (locale, expected) => {
+    expect(formatScheduleCalendarDateLabel(new Date(2026, 4, 3), locale)).toBe(expected)
+  })
+
   it('resolves category colors and weekday labels', () => {
     expect(getScheduleCategoryColor('live')).toBe('#ef4444')
     expect(getScheduleCategoryColor('unknown')).toBe('#22c55e')
@@ -377,13 +387,37 @@ describe('schedulePageModel', () => {
     })
   })
 
-  it('parses schedule date jump input values', () => {
-    expect(formatCalendarDateKey(parseScheduleDateJumpValue('2026-05-20') as Date)).toBe(
-      '2026-05-20'
-    )
-    expect(parseScheduleDateJumpValue('')).toBeNull()
-    expect(parseScheduleDateJumpValue(undefined)).toBeNull()
-    expect(parseScheduleDateJumpValue('not-a-date')).toBeNull()
+  it.each([
+    ['1970-01-01', 1970, 1, 1],
+    ['2026-05-20', 2026, 5, 20],
+    ['2028-02-29', 2028, 2, 29],
+    ['2100-12-31', 2100, 12, 31],
+  ] as const)('parses %s as a local schedule date', (value, year, month, day) => {
+    const parsed = parseScheduleDateJumpValue(value)
+    expect(parsed && [parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate()]).toEqual([
+      year,
+      month,
+      day,
+    ])
+  })
+
+  it.each([
+    '',
+    null,
+    undefined,
+    'not-a-date',
+    '1969-12-31',
+    '2101-01-01',
+    '2026-02-29',
+    '2026-04-31',
+    '2026-13-01',
+    '2026-2-01',
+    '2026-02-1',
+    '2026/02/01',
+    '2026-02-01T12:00:00',
+    ' 2026-02-01',
+  ])('rejects invalid or unsupported schedule date jump value %s', (value) => {
+    expect(parseScheduleDateJumpValue(value)).toBeNull()
   })
 
   it('resolves agenda jump target dates with invalid-event protection', () => {
@@ -449,6 +483,16 @@ describe('schedulePageModel', () => {
     expect(resolveScheduleTodayTransition(2026, 3, today)).toBe('month-slide-left')
   })
 
+  it.each([
+    { year: 2025, month: 11, today: new Date(2026, 0, 1), direction: 'month-slide-left' },
+    { year: 2027, month: 0, today: new Date(2026, 11, 31), direction: 'month-slide-right' },
+  ])(
+    'resolves today transition across years from $year-$month',
+    ({ year, month, today, direction }) => {
+      expect(resolveScheduleTodayTransition(year, month, today)).toBe(direction)
+    }
+  )
+
   it('formats all-day and timed event labels', () => {
     expect(
       formatEventDateTimeLabel({
@@ -486,8 +530,16 @@ describe('schedulePageModel', () => {
         source_platform: '',
       } as never)
     ).toBe('host')
-    expect(isSameScheduleDate('2026-05-03T10:00:00Z', '2026-05-03T12:00:00Z')).toBe(true)
-    expect(isSameScheduleDate('2026-05-03T10:00:00Z', '2026-05-04T10:00:00Z')).toBe(false)
+  })
+
+  it('compares timed event dates in the local time zone used by the detail view', () => {
+    const start = new Date(2026, 4, 3, 23, 30).toISOString()
+    const end = new Date(2026, 4, 4, 0, 30).toISOString()
+    expect(isSameScheduleDate(start, end)).toBe(false)
+    expect(isSameScheduleDate(start, new Date(2026, 4, 3, 22, 30).toISOString())).toBe(true)
+    expect(isSameScheduleDate('2026-05-03T23:30:00-01:00', '2026-05-04T00:30:00Z')).toBe(true)
+    expect(isSameScheduleDate('invalid', 'invalid')).toBe(false)
+    expect(isSameScheduleDate(start, 'invalid')).toBe(false)
   })
 
   it('resolves schedule detail recovery sources from failure state', () => {

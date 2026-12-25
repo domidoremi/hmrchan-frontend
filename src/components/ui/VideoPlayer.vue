@@ -23,8 +23,6 @@
       :preload="preload"
       v-on="mediaEvents"
       @volumechange="onVolumeChange"
-      @seeking="onSeeking"
-      @seeked="onSeeked"
     >
       <track
         v-for="track in normalizedSubtitles"
@@ -76,12 +74,13 @@
           tabindex="0"
           :aria-label="$t('video.seek')"
           :aria-valuemin="0"
-          :aria-valuemax="Math.max(duration, 0)"
-          :aria-valuenow="Math.max(currentTime, 0)"
+          :aria-valuemax="duration"
+          :aria-valuenow="Math.min(duration, Math.max(currentTime, 0))"
+          :aria-disabled="duration <= 0 || undefined"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
-          @click="seekFromClick"
+          @click="updateSeek"
           @keydown="handleProgressKeydown"
-          @mousedown.prevent="startSeekDrag"
+          @mousedown.left.prevent="startSeekDrag"
           @touchstart.prevent="startSeekDrag"
         >
           <div class="vp__progress-track">
@@ -182,6 +181,7 @@
               type="button"
               class="vp__btn"
               :aria-label="$t('video.fullscreen')"
+              :aria-pressed="isFullscreen"
               @click="toggleFullscreen"
             >
               <Maximize v-if="!isFullscreen" :size="20" />
@@ -279,7 +279,7 @@
             type="button"
             class="vp__btn vp__btn--close"
             :aria-label="$t('common.close')"
-            @click="showSettings = false"
+            @click="dismissPanel"
           >
             <X :size="18" />
           </button>
@@ -294,7 +294,7 @@
               class="vp__chip"
               :class="{ 'is-active': playbackRate === speed }"
               :aria-pressed="playbackRate === speed"
-              @click="setPlaybackRate(speed)"
+              @click="setPlaybackRate(speed, $event)"
             >
               {{ speed }}x
             </button>
@@ -333,7 +333,7 @@
               class="vp__chip"
               :class="{ 'is-active': !selectedSubtitleLanguage }"
               :aria-pressed="!selectedSubtitleLanguage"
-              @click="setSubtitleLanguage(null)"
+              @click="setSubtitleLanguage(null, $event)"
             >
               {{ $t('video.subtitlesOff') }}
             </button>
@@ -344,7 +344,7 @@
               class="vp__chip"
               :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
               :aria-pressed="selectedSubtitleLanguage === track.language"
-              @click="setSubtitleLanguage(track.language)"
+              @click="setSubtitleLanguage(track.language, $event)"
             >
               {{ track.label }}
             </button>
@@ -527,7 +527,7 @@
               class="vp__chip"
               :class="{ 'is-active': currentQuality === q }"
               :aria-pressed="currentQuality === q"
-              @click="setQuality(q)"
+              @click="setQuality(q, $event)"
             >
               {{ q }}
             </button>
@@ -554,7 +554,7 @@
             type="button"
             class="vp__btn vp__btn--close"
             :aria-label="$t('common.close')"
-            @click="showSubtitlePicker = false"
+            @click="dismissPanel"
           >
             <X :size="18" />
           </button>
@@ -564,7 +564,7 @@
           class="vp__sub-item"
           :class="{ 'is-active': !selectedSubtitleLanguage }"
           :aria-pressed="!selectedSubtitleLanguage"
-          @click="setSubtitleLanguage(null)"
+          @click="setSubtitleLanguage(null, $event)"
         >
           <span class="vp__sub-check" :class="{ visible: !selectedSubtitleLanguage }">✓</span>
           {{ $t('video.subtitlesOff') }}
@@ -576,7 +576,7 @@
           class="vp__sub-item"
           :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
           :aria-pressed="selectedSubtitleLanguage === track.language"
-          @click="setSubtitleLanguage(track.language)"
+          @click="setSubtitleLanguage(track.language, $event)"
         >
           <span
             class="vp__sub-check"
@@ -625,9 +625,12 @@
 import {
   ref,
   computed,
+  onActivated,
+  onDeactivated,
   onMounted,
   onBeforeUnmount,
   watch,
+  watchPostEffect,
   getCurrentInstance,
   useTemplateRef,
 } from 'vue'
@@ -656,6 +659,7 @@ import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { SubtitleShadowPreset, SubtitleAlign } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
+import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import {
@@ -720,6 +724,7 @@ const {
   mediaEvents,
   togglePlay,
   retryPlayback,
+  pausePlayback,
 } = useVideoPlayback({
   source: () => props.src,
   video: videoRef,
@@ -741,10 +746,11 @@ const {
       applySubtitleMode()
     },
     timeupdate: (time) => emit('timeupdate', time),
+    seeking: onSeeking,
+    seeked: onSeeked,
     canplay: clearSeekPending,
   },
 })
-const playbackRate = ref(1)
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
@@ -755,6 +761,7 @@ const isSeeking = ref(false)
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const selectedSubtitleLanguage = ref<string | null>(null)
+let subtitleExplicitlyDisabled = false
 const qualities = ref<string[]>(['auto'])
 const activeCueHtml = ref('')
 
@@ -787,6 +794,7 @@ const {
 } = useVideoSettings()
 
 const volume = computed(() => videoSettings.value.volume)
+const playbackRate = computed(() => videoSettings.value.playbackRate)
 const isMuted = computed(() => videoSettings.value.muted)
 const brightness = computed(() => videoSettings.value.brightness)
 const loopEnabled = computed(() => props.loop || videoSettings.value.loop)
@@ -804,10 +812,10 @@ const {
   showSeekIndicator,
   indicatorValue,
   seekDirection,
-  currentVolume,
   currentBrightness,
   triggerVolumeIndicator,
   triggerSeekIndicator,
+  reset: resetGestures,
 } = useVideoGestures({
   videoRef,
   containerRef: playerElement,
@@ -848,6 +856,7 @@ function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
     selectedSubtitleLanguage.value = null
     return
   }
+  if (subtitleExplicitlyDisabled) return
   const current = selectedSubtitleLanguage.value
   if (current && tracks.some((t) => t.language === current)) return
   selectedSubtitleLanguage.value = pickDefaultSubtitle({
@@ -858,29 +867,33 @@ function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
 }
 
 function applySubtitleMode() {
-  const textTracks = videoRef.value?.textTracks
-  if (!textTracks) return
+  if (recovery.value === 'failed') return
+  const textTracks = videoRef.value?.textTracks ?? []
   const target = selectedSubtitleLanguage.value
-
-  // Detach previous cuechange listener
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
-  activeCueHtml.value = ''
+  let selected: TextTrack | null = null
 
   for (let i = 0; i < textTracks.length; i += 1) {
     const track = textTracks[i]
     if (!track) continue
-    if (target && track.language === target) {
+    if (!selected && target && track.language === target) {
       // 'hidden' loads cues without native rendering — we render our own overlay
       track.mode = 'hidden'
-      activeCueTrack = track
-      track.addEventListener('cuechange', onCueChange)
+      selected = track
     } else {
       track.mode = 'disabled'
     }
   }
+  bindCueTrack(selected)
+}
+
+function bindCueTrack(track: TextTrack | null) {
+  if (activeCueTrack !== track) {
+    activeCueTrack?.removeEventListener('cuechange', onCueChange)
+    activeCueTrack = track
+    activeCueTrack?.addEventListener('cuechange', onCueChange)
+  }
+  // A paused track may already have active cues without another cuechange.
+  onCueChange()
 }
 
 function onCueChange() {
@@ -911,8 +924,9 @@ const subtitlePreviewStyle = computed(() =>
 )
 
 function resetPlaybackView() {
+  resetGestures()
   showControls.value = true
-  activeCueHtml.value = ''
+  bindCueTrack(null)
   closeAllPanels()
   stopControlsTimer()
   stopSeekDrag()
@@ -927,11 +941,7 @@ function onVolumeChange() {
 
 function onSeeking() {
   const dur = duration.value
-  if (!isFinite(dur) || dur <= 0) {
-    isSeekPending.value = true
-    return
-  }
-  markSeekPending(((videoRef.value?.currentTime ?? 0) / dur) * 100)
+  markSeekPending(dur > 0 ? ((videoRef.value?.currentTime ?? 0) / dur) * 100 : undefined)
 }
 
 function onSeeked() {
@@ -941,13 +951,10 @@ function onSeeked() {
 // --- Seek ---
 
 function markSeekPending(percent?: number) {
-  if (typeof percent === 'number') seekPreviewPercent.value = Math.min(100, Math.max(0, percent))
+  seekPreviewPercent.value = percent === undefined ? null : Math.min(100, Math.max(0, percent))
   isSeekPending.value = true
   if (seekPendingTimeout) clearTimeout(seekPendingTimeout)
-  seekPendingTimeout = setTimeout(() => {
-    isSeekPending.value = false
-    seekPreviewPercent.value = null
-  }, 1200)
+  seekPendingTimeout = setTimeout(clearSeekPending, 1200)
 }
 
 function clearSeekPending() {
@@ -959,27 +966,8 @@ function clearSeekPending() {
   }
 }
 
-function seekFromClick(event: MouseEvent) {
-  if (!videoRef.value || !event.currentTarget) return
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const seek = resolveSeekFromPoint({
-    clientX: event.clientX,
-    rectLeft: rect.left,
-    rectWidth: rect.width,
-    duration: duration.value,
-    currentTime: currentTime.value,
-  })
-  if (!seek) return
-  currentTime.value = seek.time
-  markSeekPending(seek.percent * 100)
-  videoRef.value.currentTime = seek.time
-  if (Math.abs(seek.delta) > 0.2) {
-    triggerSeekIndicator(seek.direction, seek.indicatorSeconds)
-  }
-}
-
 function handleProgressKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || duration.value <= 0) return
+  if (!videoRef.value || duration.value <= 0 || shouldIgnoreMediaShortcut(event)) return
 
   const seek = resolveKeyboardSeekTime({
     key: event.key,
@@ -1003,25 +991,38 @@ function handleProgressKeydown(event: KeyboardEvent) {
 }
 
 function startSeekDrag(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value) return
+  if (!videoRef.value || duration.value <= 0) return
+  if ('touches' in event && event.touches.length !== 1) return
   isSeeking.value = true
   showControls.value = true
   updateSeek(event)
-  document.addEventListener('mousemove', updateSeek)
-  document.addEventListener('mouseup', stopSeekDrag)
-  document.addEventListener('touchmove', updateSeek, { passive: false })
-  document.addEventListener('touchend', stopSeekDrag)
-  document.addEventListener('touchcancel', stopSeekDrag)
+  window.addEventListener('blur', stopSeekDrag)
+  if ('touches' in event) {
+    // Capture the next contact even if it lands outside the progress bar.
+    document.addEventListener('touchstart', stopSeekDrag, true)
+    document.addEventListener('touchmove', updateSeek, { passive: false })
+    document.addEventListener('touchend', stopSeekDrag)
+    document.addEventListener('touchcancel', stopSeekDrag)
+  } else {
+    document.addEventListener('mousemove', updateSeek)
+    document.addEventListener('mouseup', stopSeekDrag)
+  }
 }
 
 function updateSeek(event: MouseEvent | TouchEvent) {
   if (!videoRef.value) return
-  const progress = playerElement.value?.querySelector('.vp__progress') as HTMLElement | null
+  // Pointer presses already seek on down. A trailing click can outlive a cancelled drag.
+  if (event.type === 'click' && event.detail > 0) return
+  if ('buttons' in event && event.type === 'mousemove' && !(event.buttons & 1)) {
+    stopSeekDrag()
+    return
+  }
+  const progress = playerElement.value?.querySelector('.vp__progress')
   const rect = progress?.getBoundingClientRect()
   if (!rect) return
-  const clientX = 'touches' in event ? event.touches[0]?.clientX : (event as MouseEvent).clientX
+  const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
   if (clientX === undefined) return
-  if ('preventDefault' in event && isSeeking.value) event.preventDefault()
+  if (isSeeking.value) event.preventDefault()
   const seek = resolveSeekFromPoint({
     clientX,
     rectLeft: rect.left,
@@ -1040,8 +1041,10 @@ function updateSeek(event: MouseEvent | TouchEvent) {
 
 function stopSeekDrag() {
   isSeeking.value = false
+  window.removeEventListener('blur', stopSeekDrag)
   document.removeEventListener('mousemove', updateSeek)
   document.removeEventListener('mouseup', stopSeekDrag)
+  document.removeEventListener('touchstart', stopSeekDrag, true)
   document.removeEventListener('touchmove', updateSeek)
   document.removeEventListener('touchend', stopSeekDrag)
   document.removeEventListener('touchcancel', stopSeekDrag)
@@ -1068,27 +1071,25 @@ function handleVolumeInput(event: Event) {
   }
 }
 
-function setPlaybackRate(rate: number) {
-  if (!videoRef.value) return
-  videoRef.value.playbackRate = rate
-  playbackRate.value = rate
+function setPlaybackRate(rate: number, event: MouseEvent) {
   updatePlaybackRate(rate)
-  showSettings.value = false
+  dismissPanel(event)
 }
 
 function setLoopEnabled(enabled: boolean) {
   updateLoop(enabled)
 }
 
-function setQuality(quality: string) {
+function setQuality(quality: string, event: MouseEvent) {
   currentQuality.value = quality
-  showSettings.value = false
+  dismissPanel(event)
 }
 
-function setSubtitleLanguage(language: string | null) {
+function setSubtitleLanguage(language: string | null, event: MouseEvent) {
+  subtitleExplicitlyDisabled = language === null
   selectedSubtitleLanguage.value = language
-  showSubtitlePicker.value = false
-  showSettings.value = false
+  updateSubtitleLanguage(language)
+  dismissPanel(event)
 }
 
 function handleSubtitleOffsetInput(e: Event) {
@@ -1147,10 +1148,21 @@ function closeAllPanels() {
   showSubtitlePicker.value = false
 }
 
+function dismissPanel(event?: MouseEvent) {
+  if (!showSettings.value && !showSubtitlePicker.value) return false
+  const trigger = showSettings.value ? settingsBtnRef.value : subtitleBtnRef.value
+  closeAllPanels()
+  if (!event || event.currentTarget === document.activeElement) {
+    trigger?.focus({ preventScroll: true })
+  }
+  return true
+}
+defineExpose({ dismissPanel })
+
 async function togglePiP() {
   if (!videoRef.value || !document.pictureInPictureEnabled) return
   try {
-    if (document.pictureInPictureElement) await document.exitPictureInPicture()
+    if (document.pictureInPictureElement === videoRef.value) await document.exitPictureInPicture()
     else await videoRef.value.requestPictureInPicture()
   } catch {
     /* ignore */
@@ -1160,13 +1172,8 @@ async function togglePiP() {
 async function toggleFullscreen() {
   if (!playerElement.value) return
   try {
-    if (!document.fullscreenElement) {
-      await playerElement.value.requestFullscreen()
-      isFullscreen.value = true
-    } else {
-      await document.exitFullscreen()
-      isFullscreen.value = false
-    }
+    if (!document.fullscreenElement) await playerElement.value.requestFullscreen()
+    else if (document.fullscreenElement === playerElement.value) await document.exitFullscreen()
   } catch {
     /* ignore */
   }
@@ -1208,9 +1215,14 @@ function startHintTimer() {
 // --- Keyboard ---
 
 function handleKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || recovery.value || event.defaultPrevented) return
+  if (!videoRef.value || recovery.value || shouldIgnoreMediaShortcut(event)) return
   const isPlayerFocused = playerElement.value?.contains(document.activeElement)
   if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
+  if (
+    document.activeElement?.matches('input[type="range"]') &&
+    (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End')
+  )
+    return
   if (
     event.key === ' ' &&
     document.activeElement?.matches('button, input, select, textarea, a[href], [role="button"]')
@@ -1219,25 +1231,20 @@ function handleKeydown(event: KeyboardEvent) {
 
   switch (event.key) {
     case 'Escape':
-      if (showSettings.value || showSubtitlePicker.value) {
-        event.preventDefault()
-        closeAllPanels()
-      }
+      if (dismissPanel()) event.preventDefault()
       break
     case ' ':
     case 'k':
       event.preventDefault()
-      togglePlay()
+      if (!event.repeat) togglePlay()
+      break
+    case 'Home':
+    case 'End':
+      if (isPlayerFocused) handleProgressKeydown(event)
       break
     case 'ArrowLeft':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.max(0, currentTime.value - SEEK_STEP)
-      triggerSeekIndicator('backward', SEEK_STEP)
-      break
     case 'ArrowRight':
-      event.preventDefault()
-      videoRef.value.currentTime = Math.min(duration.value, currentTime.value + SEEK_STEP)
-      triggerSeekIndicator('forward', SEEK_STEP)
+      handleProgressKeydown(event)
       break
     case 'ArrowUp':
       event.preventDefault()
@@ -1251,39 +1258,64 @@ function handleKeydown(event: KeyboardEvent) {
       break
     case 'm':
       event.preventDefault()
-      toggleMute()
+      if (!event.repeat) toggleMute()
       break
     case 'f':
       event.preventDefault()
-      toggleFullscreen()
+      if (!event.repeat) toggleFullscreen()
       break
   }
 }
 
 const handleFullscreenChange = () => {
-  isFullscreen.value = !!document.fullscreenElement
+  isFullscreen.value = !!playerElement.value && document.fullscreenElement === playerElement.value
 }
 
 // --- Lifecycle ---
 
-onMounted(() => {
-  startHintTimer()
+function bindPlayerEvents() {
+  handleFullscreenChange()
   document.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+}
 
-  if (videoRef.value) {
-    videoRef.value.volume = videoSettings.value.volume
-    videoRef.value.muted = videoSettings.value.muted
-    videoRef.value.playbackRate = videoSettings.value.playbackRate
-    playbackRate.value = videoSettings.value.playbackRate
+function unbindPlayerEvents() {
+  document.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  pausePlayback()
+  stopControlsTimer()
+  resetGestures()
+  stopSeekDrag()
+  clearSeekPending()
+}
+
+onActivated(bindPlayerEvents)
+onDeactivated(unbindPlayerEvents)
+onMounted(() => {
+  startHintTimer()
+  bindPlayerEvents()
+})
+
+watchPostEffect(() => {
+  const video = videoRef.value
+  if (!video) return
+  if (video.volume !== volume.value) video.volume = volume.value
+  if (video.muted !== isMuted.value) video.muted = isMuted.value
+  if (video.defaultPlaybackRate !== playbackRate.value)
+    video.defaultPlaybackRate = playbackRate.value
+  if (video.playbackRate !== playbackRate.value) video.playbackRate = playbackRate.value
+  video.style.filter = `brightness(${brightness.value})`
+  currentBrightness.value = brightness.value
+})
+
+watch(
+  () => props.src,
+  () => {
+    subtitleExplicitlyDisabled = false
+    selectedSubtitleLanguage.value = null
+    syncSubtitleSelection(normalizedSubtitles.value)
   }
-  currentVolume.value = videoSettings.value.volume
-  currentBrightness.value = videoSettings.value.brightness
-})
-
-watch(brightness, (val) => {
-  if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
-})
+)
 
 watch(
   normalizedSubtitles,
@@ -1296,8 +1328,8 @@ watch(
   { immediate: true, flush: 'post' }
 )
 
-watch([selectedSubtitleLanguage, () => videoSettings.value.subtitleLanguage], ([cur, stored]) => {
-  if (cur !== stored) updateSubtitleLanguage(cur)
+watch(selectedSubtitleLanguage, (language) => {
+  if (language && !videoSettings.value.subtitleLanguage) updateSubtitleLanguage(language)
   applySubtitleMode()
 })
 
@@ -1307,15 +1339,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  if (activeCueTrack) {
-    activeCueTrack.removeEventListener('cuechange', onCueChange)
-    activeCueTrack = null
-  }
-  document.removeEventListener('keydown', handleKeydown)
-  document.removeEventListener('fullscreenchange', handleFullscreenChange)
-  stopControlsTimer()
-  stopSeekDrag()
-  clearSeekPending()
+  bindCueTrack(null)
+  unbindPlayerEvents()
   if (hintTimeout) {
     clearTimeout(hintTimeout)
     hintTimeout = null

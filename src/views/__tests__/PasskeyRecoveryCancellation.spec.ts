@@ -54,6 +54,8 @@ describe('recovery cancellation through real service, credential utility and aut
     transport.post.mockReset()
     transport.get.mockReset()
     router.push.mockReset()
+    router.replace.mockReset()
+    router.back.mockReset()
     transport.get.mockImplementation(async (path: string) =>
       path.endsWith('/status')
         ? { status: 'approved', can_register: true }
@@ -143,4 +145,64 @@ describe('recovery cancellation through real service, credential utility and aut
     expect(useToastStore().toasts).toHaveLength(0)
     expect(router.push).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { phase: 'options', expectedCredentialCalls: 0, expectedVerifyCalls: 0 },
+    { phase: 'credential', expectedCredentialCalls: 1, expectedVerifyCalls: 0 },
+    { phase: 'verification', expectedCredentialCalls: 1, expectedVerifyCalls: 1 },
+  ])(
+    'cancels pending $phase work when back is selected before unmount',
+    async ({ phase, expectedCredentialCalls, expectedVerifyCalls }) => {
+      const pending = deferred<unknown>()
+      const options = { ceremony_id: 'ceremony', options: { challenge: 'fixture' } }
+      transport.post.mockImplementation(async (path: string) => {
+        if (path.endsWith('/options')) return phase === 'options' ? pending.promise : options
+        return phase === 'verification' ? pending.promise : { success: true }
+      })
+      if (phase === 'credential') create.mockReturnValueOnce(pending.promise)
+      const clearSession = vi.spyOn(useAuthStore(), 'clearLocalSession')
+      const historyLength = vi.spyOn(window.history, 'length', 'get').mockReturnValue(2)
+      const lateResult =
+        phase === 'options'
+          ? options
+          : phase === 'credential'
+            ? new PublicKeyCredential()
+            : { success: true }
+      const wrapper = mount(PasskeyRecoveryStatusPage, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        await wrapper.get('.recovery-register-btn').trigger('click')
+        await flushPromises()
+        const signal = transport.post.mock.calls[0]?.[2].signal as AbortSignal
+        expect(signal.aborted).toBe(false)
+        expect(create).toHaveBeenCalledTimes(expectedCredentialCalls)
+        expect(transport.post.mock.calls.filter((row) => row[0].endsWith('/verify'))).toHaveLength(
+          expectedVerifyCalls
+        )
+
+        wrapper.findComponent({ name: 'AuthEntryShell' }).vm.$emit('back')
+
+        expect(router.back).toHaveBeenCalledOnce()
+        expect(wrapper.exists()).toBe(true)
+        expect.soft(signal.aborted).toBe(true)
+        pending.resolve(lateResult)
+        await flushPromises()
+
+        expect.soft(create).toHaveBeenCalledTimes(expectedCredentialCalls)
+        expect
+          .soft(transport.post.mock.calls.filter((row) => row[0].endsWith('/verify')))
+          .toHaveLength(expectedVerifyCalls)
+        expect.soft(useToastStore().toasts).toHaveLength(0)
+        expect.soft(clearSession).not.toHaveBeenCalled()
+      } finally {
+        pending.resolve(lateResult)
+        await flushPromises()
+        historyLength.mockRestore()
+        clearSession.mockRestore()
+      }
+    }
+  )
 })

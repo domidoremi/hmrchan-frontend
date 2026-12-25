@@ -1,5 +1,6 @@
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
+import { matchesPublicId } from '@/types/publicId'
 import { resolveMediaSources, type MediaSourceLike } from '@/utils/mediaOptimizer'
 
 export interface PostPreviewModel {
@@ -38,24 +39,30 @@ function normalizeTitle(candidate?: string | null, fallbackTitle?: string): stri
   return candidate?.trim() || fallbackTitle || 'Untitled post'
 }
 
+export function getLinkedFavoritePost(favorite: FavoriteResponse): FavoriteResponse['post'] {
+  const post = favorite.post
+  return matchesPublicId(post?.id, favorite.post_id || post?.id || '') ? post : undefined
+}
+
 export function buildFavoritePostPreview(
   favorite: FavoriteResponse,
   fallbackTitle?: string
 ): PostPreviewModel {
-  const postId = favorite.post_id || favorite.post?.id || ''
+  const post = getLinkedFavoritePost(favorite)
+  const postId = favorite.post_id || post?.id || ''
   const media = {
-    media_id: favorite.post?.media_id,
-    media_type: favorite.post?.media_type,
-    stream_url: favorite.post?.stream_url,
-    thumbnail_url: favorite.post?.thumbnail_url,
+    media_id: post?.media_id,
+    media_type: post?.media_type,
+    stream_url: post?.stream_url,
+    thumbnail_url: post?.thumbnail_url,
   }
   const mediaTarget = buildPostTarget(postId, media)
 
   return {
     id: favorite.id,
     postId,
-    title: normalizeTitle(favorite.post?.title, fallbackTitle),
-    authorName: favorite.post?.author_name?.trim() || undefined,
+    title: normalizeTitle(post?.title, fallbackTitle),
+    authorName: post?.author_name?.trim() || undefined,
     ...mediaTarget,
   }
 }
@@ -77,10 +84,10 @@ export function buildHistoryPostPreview(
   const title = normalizeTitle(item.content_preview?.title ?? item.post_title, fallbackTitle)
   const authorName = item.content_preview?.author_name ?? item.author_name ?? undefined
   const mediaTarget = buildPostTarget(postId, {
-    media_id: item.content_preview?.media_id ?? item.post_media_id,
-    media_type: item.content_preview?.media_type ?? item.post_media_type,
-    stream_url: item.content_preview?.stream_url ?? item.post_stream_url,
-    thumbnail_url: item.content_preview?.thumbnail_url ?? item.post_thumbnail_url,
+    media_id: item.content_preview?.media_id?.trim() || item.post_media_id,
+    media_type: item.content_preview?.media_type?.trim() || item.post_media_type,
+    stream_url: item.content_preview?.stream_url?.trim() || item.post_stream_url,
+    thumbnail_url: item.content_preview?.thumbnail_url?.trim() || item.post_thumbnail_url,
   })
 
   return {

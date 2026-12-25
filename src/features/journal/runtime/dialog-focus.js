@@ -7,6 +7,8 @@ export function trapDialogTab(dialog, event) {
   if (
     !dialog.open ||
     event.key !== 'Tab' ||
+    event.isComposing ||
+    event.keyCode === 229 ||
     event.ctrlKey ||
     event.altKey ||
     event.metaKey ||

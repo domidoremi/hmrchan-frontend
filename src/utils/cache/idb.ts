@@ -68,6 +68,52 @@ function getDB(): Promise<IDBDatabase> {
   return opening
 }
 
+function writeStore<T>(
+  db: IDBDatabase,
+  store: StoreName,
+  enqueue: (objectStore: IDBObjectStore) => IDBRequest<T>
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite')
+    let failure: { reason: unknown } | undefined
+    const rememberFailure = (reason: unknown) => {
+      failure ??= { reason }
+    }
+
+    // Request events precede commit or rollback; wait for the transaction to finish.
+    tx.oncomplete = () => {
+      if (failure) reject(failure.reason)
+      else resolve()
+    }
+    tx.onabort = () => {
+      reject(
+        failure
+          ? failure.reason
+          : (tx.error ?? new DOMException('IndexedDB write transaction aborted', 'AbortError'))
+      )
+    }
+    tx.onerror = () => {
+      if (tx.error) rememberFailure(tx.error)
+    }
+
+    try {
+      const request = enqueue(tx.objectStore(store))
+      request.onerror = () => {
+        rememberFailure(
+          request.error ?? new DOMException('IndexedDB write request failed', 'UnknownError')
+        )
+      }
+    } catch (error) {
+      rememberFailure(error)
+      try {
+        tx.abort()
+      } catch {
+        // A failed abort attempt still requires the transaction's terminal event.
+      }
+    }
+  })
+}
+
 /** Rejects on storage failure; resolves only when the insertion commits. */
 export async function idbAddDurable<T>(store: StoreName, value: T): Promise<void> {
   const db = await getDB()
@@ -125,6 +171,8 @@ export async function idbPutMany<T>(store: StoreName, values: T[]): Promise<void
       })
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
+      tx.onabort = () =>
+        reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
     })
   })
 }
@@ -144,6 +192,8 @@ export async function idbDeleteMany(store: StoreName, keys: IDBValidKey[]): Prom
         })
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
       })
     }
   )
@@ -154,37 +204,37 @@ export async function idbPruneByIndex(
   indexName: string,
   maxEntries: number
 ): Promise<number> {
-  const total = await idbCount(store)
-  if (total <= maxEntries) return 0
-
   return withStoreRecovery<number>(store, `Failed to prune ${store}`, 0, async (db) => {
     return new Promise<number>((resolve, reject) => {
       const tx = db.transaction(store, 'readwrite')
       const objectStore = tx.objectStore(store)
+      let deleted = 0
+
+      tx.oncomplete = () => resolve(deleted)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
 
       if (!objectStore.indexNames.contains(indexName)) {
-        resolve(0)
         return
       }
 
       const index = objectStore.index(indexName)
-      const toDelete = total - maxEntries
-      let deleted = 0
+      const countRequest = objectStore.count()
+      countRequest.onsuccess = () => {
+        const toDelete = countRequest.result - maxEntries
+        if (toDelete <= 0) return
 
-      const request = index.openCursor()
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-        if (!cursor || deleted >= toDelete) {
-          return
+        const request = index.openCursor()
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) return
+          objectStore.delete(cursor.primaryKey)
+          deleted++
+          if (deleted < toDelete) cursor.continue()
         }
-        objectStore.delete(cursor.primaryKey)
-        deleted++
-        cursor.continue()
+        request.onerror = () => reject(request.error)
       }
-      request.onerror = () => reject(request.error)
-
-      tx.oncomplete = () => resolve(deleted)
-      tx.onerror = () => reject(tx.error)
+      countRequest.onerror = () => reject(countRequest.error)
     })
   })
 }
@@ -206,21 +256,17 @@ export async function idbGet<T>(store: StoreName, key: IDBValidKey): Promise<T |
 }
 
 export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to set in ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).put(value)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to set in ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.put(value))
+  )
 }
 
-/** Atomically updates the first record matching a synchronous predicate. */
+/** Atomically updates the first match in primary-key order, or index order when provided. */
 export async function idbUpdateFirst<T>(
   store: StoreName,
   predicate: (value: T) => boolean,
-  update: (value: T) => T
+  update: (value: T) => T,
+  indexName?: string
 ): Promise<T | undefined> {
   return withStoreRecovery<T | undefined>(
     store,
@@ -230,7 +276,8 @@ export async function idbUpdateFirst<T>(
       return new Promise<T | undefined>((resolve, reject) => {
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
-        const request = objectStore.openCursor()
+        const source = indexName === undefined ? objectStore : objectStore.index(indexName)
+        const request = source.openCursor()
         let updatedValue: T | undefined
 
         request.onsuccess = () => {
@@ -298,14 +345,9 @@ export async function idbMutate<T>(
 }
 
 export async function idbDelete(store: StoreName, key: IDBValidKey): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to delete from ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).delete(key)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to delete from ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.delete(key))
+  )
 }
 
 export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
@@ -352,22 +394,20 @@ export async function openDB(): Promise<IDBPDatabase> {
 }
 
 export async function idbClear(store: StoreName): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to clear ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).clear()
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to clear ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.clear())
+  )
 }
 
 export async function idbDeleteExpired(
   store: StoreName,
   indexName: string,
-  maxAge: number
+  maxAge: number,
+  keyPrefix?: string
 ): Promise<number> {
   const expireTime = Date.now() - maxAge
+  const matchesKey = (key: IDBValidKey) =>
+    keyPrefix === undefined || (typeof key === 'string' && key.startsWith(keyPrefix))
 
   return withStoreRecovery<number>(
     store,
@@ -378,6 +418,9 @@ export async function idbDeleteExpired(
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
         let deleted = 0
+        tx.oncomplete = () => resolve(deleted)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
 
         if (objectStore.indexNames.contains(indexName)) {
           const index = objectStore.index(indexName)
@@ -387,11 +430,11 @@ export async function idbDeleteExpired(
           request.onsuccess = (event) => {
             const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
             if (cursor) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
+              if (matchesKey(cursor.primaryKey)) {
+                objectStore.delete(cursor.primaryKey)
+                deleted++
+              }
               cursor.continue()
-            } else {
-              resolve(deleted)
             }
           }
 
@@ -406,13 +449,15 @@ export async function idbDeleteExpired(
           if (cursor) {
             const value = cursor.value as Record<string, unknown>
             const timestamp = value[indexName]
-            if (typeof timestamp === 'number' && timestamp <= expireTime) {
+            if (
+              typeof timestamp === 'number' &&
+              timestamp <= expireTime &&
+              matchesKey(cursor.primaryKey)
+            ) {
               objectStore.delete(cursor.primaryKey)
               deleted++
             }
             cursor.continue()
-          } else {
-            resolve(deleted)
           }
         }
         request.onerror = () => reject(request.error)

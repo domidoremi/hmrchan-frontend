@@ -1,5 +1,5 @@
 <template>
-  <article class="post-card" :data-post="post.id">
+  <article v-save-target="post.id" class="post-card" :data-post="post.id">
     <button v-if="post.image" class="post-media" :data-open="post.id">
       <JournalImage
         :src="post.image"
@@ -67,6 +67,7 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import { useJournalSaveTarget } from './context'
 import { computed } from 'vue'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from './JournalIcon.vue'
@@ -75,6 +76,7 @@ import { journalContentTypeLabel, journalSourceLabel } from './controlLabels'
 import { journalPostTimeLabel } from './localizedPostTime'
 import { platforms, type JournalPost } from './models'
 const { locale, t } = useI18n({ useScope: 'global' })
+const vSaveTarget = useJournalSaveTarget()
 const props = defineProps<{ post: JournalPost; saved: boolean }>()
 const textLines = computed(() => (props.post.text || props.post.title).split('\n'))
 const distinctText = computed(

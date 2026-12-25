@@ -1,7 +1,9 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Dialog from '@/components/ui/Dialog.vue'
 import { scrollHomeTo, useHomeScroll } from '../editions/useHomeScroll'
+import { createJournalTestI18n } from './journalTestI18n'
 
 const smooth = vi.hoisted(() => ({
   create: vi.fn(),
@@ -64,6 +66,28 @@ describe('homepage document smoothing', () => {
     scrollHomeTo(900, true)
     expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
   })
+  it('preserves native scrolling throughout the shared dialog overlay', async () => {
+    await render()
+    const options = smooth.create.mock.calls[0]![0]
+    const dialog = mount(Dialog, {
+      attachTo: document.body,
+      props: { isOpen: true },
+      global: {
+        plugins: [createJournalTestI18n()],
+        stubs: {
+          transition: false,
+          AnimatedIcon: { template: '<span aria-hidden="true" />' },
+        },
+      },
+    })
+    try {
+      expect(options.prevent(document.querySelector('.ui-dialog__content'))).toBe(true)
+      expect(options.prevent(document.querySelector('.ui-dialog-overlay'))).toBe(true)
+    } finally {
+      dialog.unmount()
+    }
+  })
+
   it('stops momentum for dialogs, restores native reduced motion and cleans up', async () => {
     await render()
     const dialog = document.createElement('dialog')

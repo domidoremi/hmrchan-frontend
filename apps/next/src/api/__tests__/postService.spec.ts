@@ -29,6 +29,23 @@ describe('postService', () => {
     vi.clearAllMocks()
   })
 
+  it.each([null, {}, { id: 123 }, { id: 'POST-1' }, { id: 'post-2', media_files: [{}] }])(
+    'rejects details that do not identify the requested post: %j',
+    async (response) => {
+      clientMocks.get.mockResolvedValueOnce(response)
+      await expect(postService.getPost('post-1')).rejects.toThrow('Invalid post item')
+    }
+  )
+
+  it('keeps the requested UUID spelling when the server returns a different case', async () => {
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
+    clientMocks.get.mockResolvedValueOnce({ id, title: 'Matched post' })
+    await expect(postService.getPost(id.toUpperCase())).resolves.toMatchObject({
+      id: id.toUpperCase(),
+      title: 'Matched post',
+    })
+  })
+
   it('builds cursor-based post list queries for explore feed loading', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
@@ -48,6 +65,24 @@ describe('postService', () => {
       skipErrorToast: true,
     })
   })
+
+  it.each([
+    { items: null, has_more: false },
+    { items: [], has_more: 'false', next_cursor: 'next' },
+    { items: [], has_more: 0 },
+    { items: [], has_more: null },
+    { items: [], has_more: true, next_cursor: 1 },
+    { items: [], next_cursor: 'next' },
+    { items: [] },
+  ])(
+    'rejects malformed continuation pages instead of ending or advancing the feed: %j',
+    async (page) => {
+      clientMocks.get.mockResolvedValueOnce(page)
+      await expect(postService.listPosts({ cursor: 'current' })).rejects.toThrow(
+        'Invalid feed page'
+      )
+    }
+  )
 
   it('preserves cursor pagination fields from the normalized post list response', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
@@ -168,9 +203,93 @@ describe('postService', () => {
 
     await expect(postService.listPosts()).resolves.toMatchObject({
       items: [{ external_links: externalLinks }],
+      has_more: false,
+      next_cursor: null,
     })
     await expect(postService.getPost(id)).resolves.toMatchObject({ external_links: externalLinks })
     await expect(postService.getPost(id)).resolves.toMatchObject({ external_links: [] })
+  })
+
+  it('recognizes video MIME types and attaches post subtitles only to video files', async () => {
+    const subtitles = [{ language: 'en', url: '/captions.vtt' }]
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      files: [
+        { id: 'clip', mime_type: ' VIDEO/MP4 ', stream_url: '/uploads/clip.mp4' },
+        { id: 'movie', file_type: 'video/webm' },
+        { id: 'photo', mime_type: 'image/png' },
+        { id: 'legacy' },
+        { id: 'cover', file_type: 'thumbnail', mime_type: 'image/png' },
+        { id: 'meta', file_type: 'metadata' },
+      ],
+      subtitles,
+    })
+
+    const post = await postService.getPost('post-1')
+    expect(post.media_files).toMatchObject([
+      { id: 'clip', file_type: 'video', stream_url: '/uploads/clip.mp4', subtitles },
+      { id: 'movie', file_type: 'video', subtitles },
+      { id: 'photo', file_type: 'image' },
+      { id: 'legacy', file_type: 'image' },
+      { id: 'cover', file_type: 'thumbnail' },
+    ])
+    expect(post.media_files?.slice(2).every((file) => !file.subtitles)).toBe(true)
+  })
+
+  it('keeps per-video captions when merging post subtitles into media_files', async () => {
+    const local = { language: 'en', url: '/local.vtt' }
+    const extra = { language: 'fr', url: '/fr.vtt' }
+    const video = {
+      id: 'clip',
+      file_type: 'video/mp4',
+      stream_url: '/uploads/video.mp4',
+      file_path: '',
+      is_downloaded: true,
+      created_at: '',
+      subtitles: [local],
+    }
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      view_count: 0,
+      like_count: 0,
+      comment_count: 0,
+      media_files: [video],
+      subtitles: [{ language: 'en', url: '/global.vtt' }, extra],
+    })
+
+    const post = await postService.getPost('post-1')
+    expect(post.media_files).toMatchObject([
+      { file_type: 'video', stream_url: '/uploads/video.mp4', subtitles: [local, extra] },
+    ])
+    expect(video.subtitles).toEqual([local])
+  })
+
+  it.each([
+    [{ stream_url: '/uploads/clip.mp4' }, 1],
+    [{ media_id: 'clip', file_count: 2 }, 2],
+    [{ stream_url: '   ', media_id: '  ', file_count: 2 }, 0],
+    [{ stream_url: '/uploads/clip.mp4', media_count: 0 }, 0],
+  ] as const)('preserves top-level video metadata without file rows: %o', async (source, count) => {
+    const subtitles = [{ language: 'en', url: '/captions.vtt' }]
+    clientMocks.get.mockResolvedValueOnce({
+      id: 'post-1',
+      platform: 'twitter',
+      media_type_legacy: ' VIDEO/MP4 ',
+      files: [],
+      subtitles,
+      ...source,
+    })
+
+    await expect(postService.getPost('post-1')).resolves.toMatchObject({
+      media_count: count,
+      media_files: [],
+      subtitles,
+    })
   })
 
   it('calls the post like and unlike endpoints with request config', async () => {

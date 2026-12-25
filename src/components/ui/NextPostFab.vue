@@ -20,9 +20,9 @@
 <script setup lang="ts">
 defineOptions({ name: 'NextPostFab' })
 
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ChevronsDown } from '@lucide/vue'
-import { throttleRAF } from '@/utils/performance'
+import { prefersReducedMotion, throttleRAF } from '@/utils/performance'
 
 const props = withDefaults(
   defineProps<{
@@ -37,6 +37,7 @@ const props = withDefaults(
 
 const isVisible = ref(false)
 let initVisibilityRaf: number | null = null
+let isTracking = false
 
 function updateVisibility() {
   const scrollTop = window.pageYOffset || document.documentElement.scrollTop
@@ -46,27 +47,24 @@ function updateVisibility() {
 const handleScroll = throttleRAF(updateVisibility)
 
 function scrollToNextPost() {
-  const cards = document.querySelectorAll(props.cardSelector)
-  if (!cards.length) return
-
   const container = document.querySelector(props.containerSelector) as HTMLElement | null
   if (!container) return
 
-  const containerTop = container.offsetTop
+  const cards = container.querySelectorAll(props.cardSelector)
+  if (!cards.length) return
+
   const scrollTop = window.scrollY || document.documentElement.scrollTop
   const viewHeight = window.innerHeight
   const viewCenter = viewHeight / 2
   const viewportCenterDocY = scrollTop + viewCenter
+  const behavior: ScrollBehavior = prefersReducedMotion() ? 'instant' : 'smooth'
 
   const cardEntries = Array.from(cards)
     .map((card) => {
-      const el = card as HTMLElement
-      const top = containerTop + el.offsetTop
-      const height = el.offsetHeight
+      const rect = card.getBoundingClientRect()
       return {
-        el,
-        top,
-        height,
+        top: rect.top + scrollTop,
+        height: rect.height,
       }
     })
     .sort((a, b) => a.top - b.top)
@@ -78,18 +76,20 @@ function scrollToNextPost() {
     const targetScrollTop = Math.max(0, cardCenterDocY - viewCenter)
     window.scrollBy({
       top: targetScrollTop - scrollTop,
-      behavior: 'smooth',
+      behavior,
     })
   } else {
     // No next card found, scroll down
     window.scrollBy({
       top: viewHeight * 0.75,
-      behavior: 'smooth',
+      behavior,
     })
   }
 }
 
-onMounted(() => {
+function startTracking() {
+  if (isTracking) return
+  isTracking = true
   initVisibilityRaf = requestAnimationFrame(() => {
     initVisibilityRaf = requestAnimationFrame(() => {
       initVisibilityRaf = null
@@ -97,16 +97,23 @@ onMounted(() => {
     })
   })
   window.addEventListener('scroll', handleScroll, { passive: true })
-})
+}
 
-onUnmounted(() => {
+function stopTracking() {
+  isTracking = false
+  isVisible.value = false
   if (initVisibilityRaf !== null) {
     cancelAnimationFrame(initVisibilityRaf)
     initVisibilityRaf = null
   }
   window.removeEventListener('scroll', handleScroll)
   handleScroll.cancel?.()
-})
+}
+
+onMounted(startTracking)
+onActivated(startTracking)
+onDeactivated(stopTracking)
+onUnmounted(stopTracking)
 </script>
 
 <style scoped>

@@ -18,7 +18,7 @@
       </div>
     </header>
     <div class="editorial-browse-toolbar" data-reveal>
-      <form class="explore-search" @submit.prevent="$emit('change', 'q', search)">
+      <form class="explore-search" @submit.prevent="submitSearch">
         <JournalIcon name="search" /><input
           id="explore-input"
           ref="searchInput"
@@ -26,6 +26,7 @@
           type="search"
           :placeholder="t('search.placeholder')"
           :aria-label="t('journal.search.inputLabel')"
+          v-on="searchEvents"
         /><button type="submit" class="icon-button" :aria-label="t('common.search')">
           <JournalIcon name="arrow" />
         </button>
@@ -92,7 +93,7 @@
         :saved="savedPosts.has(post.id)"
         :image-loading="!favorites && index === 0 ? 'eager' : 'lazy'"
         :data-reveal="favorites || index > 0 ? '' : undefined"
-        @save="(item, event) => $emit('save', item, event)"
+        @save="savePost"
       />
     </div>
     <template v-if="$slots['empty'] && $slots['state']">
@@ -112,7 +113,7 @@
       @retry="$emit('retry')"
       @adjust="searchInput?.focus()"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="resetFilters"
       @settled="focusResults"
     />
     <JournalBrowsePagination
@@ -145,6 +146,7 @@ import { useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { sourceGroups } from '../presentation'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 const { t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   posts: JournalPost[]
@@ -170,14 +172,24 @@ const emit = defineEmits<{
   retry: []
   explore: []
 }>()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>(),
-  grid = ref<HTMLElement>(),
+const { search, searchInput, searchEvents, submitSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value)
+)
+const grid = ref<HTMLElement>(),
   runtime = useJournal()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+const rememberSaveFocus = useBrowseFilterFocus(
+  () => props.posts.map((post) => post.id),
+  searchInput
+)
+function savePost(post: JournalPost, event: MouseEvent) {
+  rememberSaveFocus(event)
+  emit('save', post, event)
+}
 const readState = computed(() => props.state ?? (props.loading ? 'loading' : 'ready'))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(
@@ -203,12 +215,6 @@ function focusPaginationPost(id: string) {
   target.focus()
   return target.ownerDocument.activeElement === target
 }
-watch(
-  () => props.query,
-  (value) => {
-    search.value = value
-  }
-)
 const views = [
   { key: 'grid', labelKey: 'journal.views.gallery', icon: 'grid' },
   { key: 'wall', labelKey: 'journal.views.wall', icon: 'image' },

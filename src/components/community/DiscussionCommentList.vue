@@ -8,28 +8,34 @@
 
     <DiscussionCommentForm :discussion-id="discussionId" @submitted="handleCommentAdded" />
 
-    <div v-if="isLoading" class="loading-state">
-      <div class="spinner" />
-      <span>{{ $t('common.loading') }}</span>
+    <div v-if="isLoading || error" class="read-feedback" :class="{ 'loading-state': isLoading }">
+      <div v-if="isLoading" class="spinner" aria-hidden="true" />
+      <span :id="readStatusId" role="status" aria-atomic="true">
+        {{ isLoading ? $t('common.loading') : error }}
+      </span>
+      <ControlButton
+        v-if="error"
+        ref="retryControl"
+        class="retry-btn"
+        :aria-describedby="readStatusId"
+        :aria-disabled="isLoading || undefined"
+        @click="retryComments"
+      >
+        <template #start><RefreshCw aria-hidden="true" /></template>
+        {{ $t('common.retry') }}
+      </ControlButton>
     </div>
 
-    <StateIndicator
-      v-else-if="error"
-      variant="error"
-      :description="error"
-      @action="fetchComments"
-    />
-
     <div
-      v-else-if="comments.length === 0"
+      v-else-if="commentsCount === 0"
       class="empty-state"
       :class="{ 'empty-state--guest': !isAuthenticated }"
     >
       <AnimatedIcon name="explore" :fallback-icon="MessageSquare" size="xl" class="empty-icon" />
-      <h4 class="empty-title">{{ $t('comment.empty') }}</h4>
+      <h4 ref="emptyTitle" class="empty-title" tabindex="-1">{{ $t('comment.empty') }}</h4>
     </div>
 
-    <TransitionGroup v-else name="list" tag="div" class="comments-list">
+    <TransitionGroup v-if="comments.length > 0" name="list" tag="div" class="comments-list">
       <DiscussionCommentCard
         v-for="comment in comments"
         :key="comment.id"
@@ -41,7 +47,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || paginationFeedback" class="comment-pagination">
+    <div v-if="hasMore || (paginationFeedback && commentsCount !== 0)" class="comment-pagination">
       <ControlButton
         v-if="hasMore"
         ref="loadMoreControl"
@@ -70,6 +76,7 @@
 <script setup lang="ts">
 import {
   ref,
+  shallowRef,
   computed,
   provide,
   watch,
@@ -79,7 +86,7 @@ import {
   useId,
   useTemplateRef,
 } from 'vue'
-import { MessageSquare } from '@lucide/vue'
+import { MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores'
@@ -89,7 +96,6 @@ import DiscussionCommentCard from './DiscussionCommentCard.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
-import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { CommentThreadHeader } from '@/components/comment/shared'
 
 interface Props {
@@ -109,7 +115,17 @@ const hasMore = computed(() => nextCursor.value !== null)
 const pageSize = 20
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<ApiError | 'comment.error.fetchFailed' | null>(null)
+const error = computed(() => {
+  const failure = requestError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
+const readStatusId = `comment-read-${useId()}`
+const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
+const emptyTitle = useTemplateRef<HTMLElement>('emptyTitle')
 const paginationFeedback = ref<'failed' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
 const paginationStatusId = `comment-pagination-${useId()}`
@@ -118,7 +134,7 @@ const paginationStatus = useTemplateRef<HTMLElement>('paginationStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
 const seenCursors = new Set<string>()
 const unconfirmedReplyIds = new Set<string>()
-const deletedReplyIds = new Set<string>()
+const deletedCommentIds = new Set<string>()
 let latestFetchId = 0
 let fetchCommentsController: AbortController | null = null
 
@@ -126,7 +142,11 @@ function countComments(items: DiscussionComment[]): number {
   return items.reduce((total, item) => total + 1 + countComments(item.replies || []), 0)
 }
 
-const commentsCount = computed(() => countComments(comments.value))
+const commentsCount = computed(() => {
+  if (isLoading.value || error.value) return null
+  if (comments.value.length === 0 && hasMore.value) return null
+  return countComments(comments.value)
+})
 const loadMoreLabel = computed(() => {
   if (isLoadingMore.value) return 'common.loading'
   return paginationFeedback.value === 'failed' ? 'common.retry' : 'common.viewMore'
@@ -207,6 +227,15 @@ function abortFetchCommentsRequest() {
   fetchCommentsController = null
 }
 
+function retryComments() {
+  if (error.value && !isLoading.value) void fetchComments()
+}
+
+function getFocusedButton(control: InstanceType<typeof ControlButton> | null) {
+  const button = control?.$el as HTMLButtonElement | undefined
+  return button && button.ownerDocument.activeElement === button ? button : undefined
+}
+
 async function fetchComments(reset = true, signal?: AbortSignal) {
   if (!reset && (!hasMore.value || isLoading.value || isLoadingMore.value)) return
 
@@ -217,23 +246,17 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   }
   const requestSignal = signal ?? controller?.signal
   const fetchId = ++latestFetchId
-  // Keep the IDs that were visible before the request so a late page cannot restore a deletion.
-  const seenRootIds = new Set(reset ? [] : comments.value.map((item) => item.id))
 
   if (reset) {
     isLoading.value = true
     isLoadingMore.value = false
-    comments.value = []
     nextCursor.value = null
     seenCursors.clear()
-    unconfirmedReplyIds.clear()
-    deletedReplyIds.clear()
     pageAnchorId.value = null
   } else {
     isLoadingMore.value = true
   }
 
-  error.value = null
   paginationFeedback.value = null
   let focusedButton: HTMLButtonElement | undefined
 
@@ -257,38 +280,42 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
       throw new Error('Invalid discussion comments continuation cursor')
     }
 
-    const currentItems = reset ? [] : comments.value
-    for (const item of currentItems) seenRootIds.add(item.id)
+    const currentItems = comments.value
+    const seenRootIds = new Set(currentItems.map((item) => item.id))
     const additions: DiscussionComment[] = []
     for (const item of res.items) {
-      if (seenRootIds.has(item.id)) continue
+      if (deletedCommentIds.has(item.id) || seenRootIds.has(item.id)) continue
       seenRootIds.add(item.id)
       additions.push(item)
     }
 
     const items = sortPinnedFirst(additions)
-    if (reset) {
-      comments.value = items
-    } else if (items.length > 0) {
+    if (reset || items.length > 0) {
       comments.value = sortPinnedFirst([...currentItems, ...items])
     }
     nextCursor.value = cursor ?? null
     if (cursor) seenCursors.add(cursor)
-    if (!reset) {
-      if (cursor && items.length === 0) {
-        paginationFeedback.value = 'unchanged'
-      } else {
-        const button = loadMoreControl.value?.$el as HTMLButtonElement | undefined
-        if (button && button.ownerDocument.activeElement === button) focusedButton = button
-        pageAnchorId.value = items[0]?.id ?? null
-        if (!cursor) paginationFeedback.value = 'finished'
+    if (reset) {
+      focusedButton = getFocusedButton(retryControl.value)
+      if (focusedButton) {
+        pageAnchorId.value = items[0]?.id ?? comments.value[0]?.id ?? null
       }
+      requestError.value = null
+    } else if (cursor && items.length === 0) {
+      paginationFeedback.value = 'unchanged'
+    } else {
+      focusedButton = getFocusedButton(loadMoreControl.value)
+      pageAnchorId.value = items[0]?.id ?? null
+      if (!cursor) paginationFeedback.value = 'finished'
     }
   } catch (err) {
     if (requestSignal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
 
     if (reset) {
-      error.value = err instanceof ApiError ? err.message : t('comment.error.fetchFailed')
+      requestError.value =
+        err instanceof ApiError && (err.messageKey || err.message)
+          ? err
+          : 'comment.error.fetchFailed'
     } else {
       paginationFeedback.value = 'failed'
     }
@@ -306,16 +333,18 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   await nextTick()
   if (requestSignal?.aborted || fetchId !== latestFetchId) return
 
-  // The final page removes the button; otherwise it should still own focus.
+  // Successful retries and final pages remove the button that owned focus.
   const doc = focusedButton.ownerDocument
-  const finished = !hasMore.value
-  if (doc.activeElement !== (finished ? doc.body : focusedButton)) return
+  if (doc.activeElement !== (focusedButton.isConnected ? focusedButton : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.pagination-anchor')
-  const target = anchor ?? (finished ? paginationStatus.value : null)
+  const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+  const target = anchor ?? emptyTitle.value ?? more ?? paginationStatus.value
   target?.focus()
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
+  if (deletedCommentIds.has(newComment.id)) return
+  if (comments.value.some((item) => item.id === newComment.id)) return
   comments.value = sortPinnedFirst([newComment, ...comments.value])
 }
 
@@ -326,7 +355,7 @@ function handleReplySubmitted({
   parentId: string
   comment: DiscussionComment
 }) {
-  if (deletedReplyIds.has(comment.id)) return
+  if (deletedCommentIds.has(comment.id)) return
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
     if (existingReplies.some((reply) => reply.id === comment.id)) return item
@@ -350,7 +379,7 @@ function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
   unconfirmedReplyIds.delete(commentId)
-  deletedReplyIds.add(commentId)
+  deletedCommentIds.add(commentId)
   comments.value = sortPinnedFirst(updated.items)
 }
 
@@ -383,7 +412,7 @@ function handleRepliesLoaded(payload: {
       }
     }
     for (const reply of payload.replies) {
-      if (deletedReplyIds.has(reply.id)) continue
+      if (deletedCommentIds.has(reply.id)) continue
       if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
       unconfirmedReplyIds.delete(reply.id)
     }
@@ -416,6 +445,10 @@ provide(discussionCommentTreeContextKey, {
 watch(
   () => props.discussionId,
   () => {
+    requestError.value = null
+    comments.value = []
+    unconfirmedReplyIds.clear()
+    deletedCommentIds.clear()
     const controller = new AbortController()
     void fetchComments(true, controller.signal)
     onWatcherCleanup(() => controller.abort())
@@ -447,13 +480,14 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--surface-paper-bg) 84%, rgba(255, 255, 255, 0.3));
 }
 
-.loading-state {
+.read-feedback {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--spacing-3);
   padding: var(--spacing-8);
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
+  text-align: center;
 }
 
 .empty-state {
@@ -533,10 +567,13 @@ onUnmounted(() => {
   justify-content: center;
 }
 
+.retry-btn[aria-disabled='true'],
 .load-more-btn[aria-disabled='true'] {
   cursor: wait;
 }
 
+.retry-btn:focus-visible,
+.empty-title:focus,
 .load-more-btn:focus-visible,
 .pagination-anchor:focus,
 .comment-pagination__status:focus {

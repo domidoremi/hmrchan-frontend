@@ -1,10 +1,18 @@
 import type { SubtitleTrack } from '@/types'
-import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
+import {
+  getMediaStreamUrl,
+  hasTopLevelMedia,
+  isMediaThumbnailUrl,
+  normalizeMediaKind,
+  normalizeMediaUrl,
+  type MediaThumbnailSize,
+} from '@/utils/mediaOptimizer'
 
 export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
   file_path?: string | null
+  stream_url?: string | null
   width?: number | null
   height?: number | null
   subtitles?: SubtitleTrack[] | null
@@ -14,20 +22,12 @@ export interface PostDetailLike {
   title?: string | null | undefined
   description?: string | null | undefined
   published_at?: string | null | undefined
+  media_id?: string | null
+  stream_url?: string | null
   thumbnail_url?: string | null
   media_type?: string | null
   media_count?: number | null
   media_files?: PostDetailMediaLike[] | null | undefined
-}
-
-function isImageOrVideoType(type: string | null | undefined): boolean {
-  const normalized = (type ?? '').trim().toLowerCase()
-  return (
-    normalized === 'image' ||
-    normalized === 'video' ||
-    normalized.startsWith('image/') ||
-    normalized.startsWith('video/')
-  )
 }
 
 export type PostDetailMediaUrlResolver = {
@@ -336,7 +336,7 @@ export function resolvePostDetailNavigationTarget({
   currentPostId: string
   offset: PostDetailNavigationDirection
 }): PostDetailNavigationTarget | null {
-  if (!context) return null
+  if (!context || context.ids[context.index] !== currentPostId) return null
 
   const nextIndex = context.index + offset
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null
@@ -588,19 +588,21 @@ export function buildActiveMediaElementStyle(
 }
 
 // A post has renderable media only when it is genuinely typed as image/video
-// and at least one source (thumbnail or media file URL) resolves. Text-only
+// and at least one source (media ID, stream, thumbnail or file URL) resolves. Text-only
 // posts can report file_count/media metadata without any media files, so
 // media_count alone must never be treated as proof of renderable media.
 export function hasDetailRenderableMedia(post: PostDetailLike | null | undefined): boolean {
   if (!post) return false
   if (
     post.media_files?.some(
-      (media) => isImageOrVideoType(media.file_type) && Boolean((media.file_path ?? '').trim())
+      (media) =>
+        normalizeMediaKind(media.file_type) !== 'unknown' &&
+        Boolean(media.file_path?.trim() || normalizeMediaUrl(media.stream_url))
     )
   ) {
     return true
   }
-  return isImageOrVideoType(post.media_type) && Boolean((post.thumbnail_url ?? '').trim())
+  return hasTopLevelMedia(post)
 }
 
 export function resolvePostDetailText(post: PostDetailLike | null | undefined): string {
@@ -634,6 +636,23 @@ export function shouldShowThumbnailRail(
   )
 }
 
+function resolveTopLevelStream(post: PostDetailLike): string | null {
+  const stream = normalizeMediaUrl(post.stream_url)
+  if (stream && !isMediaThumbnailUrl(stream)) return stream
+  const mediaId = typeof post.media_id === 'string' && post.media_id.trim()
+  return mediaId ? getMediaStreamUrl(mediaId) : null
+}
+
+export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
+  if (
+    !post?.media_count ||
+    post.media_files?.length ||
+    normalizeMediaKind(post.media_type) !== 'video'
+  )
+    return null
+  return resolveTopLevelStream(post)
+}
+
 export function getThumbnailPlaceholderCount(mediaCount?: number | null): number {
   return Math.min(Math.max(mediaCount ?? 0, 2), 6)
 }
@@ -659,7 +678,12 @@ export function resolveFallbackMediaSource(
   resolver: Pick<PostDetailMediaUrlResolver, 'resolveThumbnailSrc'>
 ): string {
   if (!post || (post.media_count ?? 0) === 0) return ''
-  return resolver.resolveThumbnailSrc(post?.thumbnail_url ?? null, 'large') || ''
+  const thumbnail =
+    normalizeMediaUrl(post.thumbnail_url) ??
+    (isMediaThumbnailUrl(post.stream_url) ? normalizeMediaUrl(post.stream_url) : null)
+  const poster = resolver.resolveThumbnailSrc(thumbnail, 'large')
+  if (poster || normalizeMediaKind(post.media_type) !== 'image') return poster || ''
+  return resolveTopLevelStream(post) || ''
 }
 
 export function resolveFallbackMediaSrcset(

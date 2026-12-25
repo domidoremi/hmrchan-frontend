@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
+import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 export interface DiscussionDraft {
@@ -21,12 +22,48 @@ const emptyDraft = (): DiscussionDraft => ({
 })
 const draftKey = (owner: string) => `momichan:discussion-draft:v1:${owner}`
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000
+// JSON escaping can expand the bounded fields to over 74,000 characters.
+const MAX_SERIALIZED_LENGTH = 80000
+
+function normalizeDiscussionDraft(value: DiscussionDraft): DiscussionDraft {
+  return {
+    title: value.title.slice(0, 200),
+    content: value.content.slice(0, 10000),
+    tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
+    category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
+      ? value.category
+      : 'general',
+    tags: Array.isArray(value.tags)
+      ? value.tags
+          .filter((tag: unknown) => typeof tag === 'string')
+          .slice(0, 5)
+          .map((tag: string) => tag.slice(0, 100))
+      : [],
+    selectedPosts: Array.isArray(value.selectedPosts)
+      ? value.selectedPosts
+          .filter(
+            (post: unknown): post is PostReference =>
+              !!post &&
+              typeof post === 'object' &&
+              'id' in post &&
+              typeof post.id === 'string' &&
+              'title' in post &&
+              typeof post.title === 'string'
+          )
+          .slice(0, 5)
+          .map((post: PostReference) => ({
+            id: post.id.slice(0, 100),
+            title: post.title.slice(0, 200),
+          }))
+      : [],
+  }
+}
 
 export function decodeDiscussionDraft(
   raw: string | null,
   now = Date.now()
 ): DiscussionDraft | null {
-  if (!raw || raw.length > 60000) return null
+  if (!raw || raw.length > MAX_SERIALIZED_LENGTH) return null
   try {
     const value = JSON.parse(raw)
     if (
@@ -37,49 +74,26 @@ export function decodeDiscussionDraft(
     )
       return null
     if (typeof value.title !== 'string' || typeof value.content !== 'string') return null
-    return {
-      title: value.title.slice(0, 200),
-      content: value.content.slice(0, 10000),
-      tagInput: typeof value.tagInput === 'string' ? value.tagInput.slice(0, 200) : '',
-      category: ['general', 'question', 'sharing', 'feedback'].includes(value.category)
-        ? value.category
-        : 'general',
-      tags: Array.isArray(value.tags)
-        ? value.tags
-            .filter((tag: unknown) => typeof tag === 'string')
-            .slice(0, 5)
-            .map((tag: string) => tag.slice(0, 100))
-        : [],
-      selectedPosts: Array.isArray(value.selectedPosts)
-        ? value.selectedPosts
-            .filter(
-              (post: unknown): post is PostReference =>
-                !!post &&
-                typeof post === 'object' &&
-                'id' in post &&
-                typeof post.id === 'string' &&
-                'title' in post &&
-                typeof post.title === 'string'
-            )
-            .slice(0, 5)
-            .map((post: PostReference) => ({
-              id: post.id.slice(0, 100),
-              title: post.title.slice(0, 200),
-            }))
-        : [],
-    }
+    return normalizeDiscussionDraft(value)
   } catch {
     return null
   }
 }
 
-export function useDiscussionDraft(userId: () => string | undefined, fields: Fields) {
+export function useDiscussionDraft(
+  userId: () => string | undefined,
+  fields: Fields,
+  syncComposingDraft?: () => boolean,
+  invalidateComposingDraft?: () => void
+) {
   const status = ref<'idle' | 'pending' | 'saved' | 'failed'>('idle')
   const undoDraft = ref<DiscussionDraft | null>(null)
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
   let dirty = false
+  let persistedRaw: string | null | undefined
+  let publishedCleanup: { owner: string; raw: string | null } | undefined
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -113,14 +127,30 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function save() {
     cancel()
-    if (!dirty || !owner || typeof window === 'undefined') return
+    if (!owner || typeof window === 'undefined') return
     try {
-      if (hasDraft.value)
-        localStorage.setItem(
-          draftKey(owner),
-          JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
-        )
-      else localStorage.removeItem(draftKey(owner))
+      if (publishedCleanup) {
+        const key = draftKey(publishedCleanup.owner)
+        if (localStorage.getItem(key) === publishedCleanup.raw) {
+          localStorage.removeItem(key)
+          persistedRaw = null
+        }
+        publishedCleanup = undefined
+        status.value = 'idle'
+        return
+      }
+      syncComposingDraft?.()
+      if (!dirty) return
+      const raw = hasDraft.value
+        ? JSON.stringify({
+            ...normalizeDiscussionDraft(value.value),
+            version: 1,
+            savedAt: Date.now(),
+          })
+        : null
+      if (raw === null) localStorage.removeItem(draftKey(owner))
+      else localStorage.setItem(draftKey(owner), raw)
+      persistedRaw = raw
       dirty = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
@@ -132,13 +162,18 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     (next) => {
       if (owner) save()
       owner = next
+      persistedRaw = undefined
+      publishedCleanup = undefined
+      invalidateComposingDraft?.()
       dirty = false
       undoDraft.value = null
       apply(emptyDraft())
       status.value = 'idle'
       if (!owner || typeof window === 'undefined') return
       try {
-        const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
+        const raw = localStorage.getItem(draftKey(owner))
+        persistedRaw = raw
+        const draft = decodeDiscussionDraft(raw)
         if (draft) {
           apply(draft)
           status.value = 'saved'
@@ -153,6 +188,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     value,
     () => {
       if (hydrating || !owner) return
+      publishedCleanup = undefined
       dirty = true
       undoDraft.value = null
       status.value = 'pending'
@@ -162,6 +198,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     { deep: true, flush: 'sync' }
   )
   function clear() {
+    invalidateComposingDraft?.()
+    publishedCleanup = undefined
     undoDraft.value = hasDraft.value
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
@@ -171,22 +209,40 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
+    invalidateComposingDraft?.()
+    publishedCleanup = undefined
     apply(undoDraft.value)
     undoDraft.value = null
     dirty = true
     save()
   }
   function discard() {
+    invalidateComposingDraft?.()
+    publishedCleanup = undefined
     apply(emptyDraft())
     undoDraft.value = null
     dirty = true
     save()
   }
+  function discardPublished() {
+    invalidateComposingDraft?.()
+    apply(emptyDraft())
+    undoDraft.value = null
+    dirty = false
+    publishedCleanup =
+      owner && persistedRaw !== undefined ? { owner, raw: persistedRaw } : undefined
+    status.value = 'idle'
+    save()
+  }
   const unregister = registerPrivateSessionReset(() => {
     save()
+    invalidateComposingDraft?.()
+    // The scope changes before the store, and a renewed account ID won't retrigger the watcher.
+    if (owner && owner === captureAuthSessionSnapshot().principalId) return
     owner = undefined
+    persistedRaw = undefined
+    publishedCleanup = undefined
     dirty = false
-    cancel()
     apply(emptyDraft())
     undoDraft.value = null
     status.value = 'idle'
@@ -206,5 +262,6 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     clear,
     restore,
     discard,
+    discardPublished,
   }
 }

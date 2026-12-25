@@ -34,11 +34,16 @@ function syncSurfaceFromStore(store: AuthStore): void {
 
 async function loadAuthStore(): Promise<AuthStore> {
   if (!authStorePromise) {
-    authStorePromise = import('@/stores/auth').then(({ useAuthStore }) => {
+    const loadingStore = import('@/stores/auth').then(({ useAuthStore }) => {
       const store = useAuthStore()
       syncSurfaceFromStore(store)
       return store
     })
+    const cachedStore = loadingStore.catch((error: unknown) => {
+      if (authStorePromise === cachedStore) authStorePromise = null
+      throw error
+    })
+    authStorePromise = cachedStore
   }
 
   return authStorePromise

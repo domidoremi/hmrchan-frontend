@@ -190,12 +190,15 @@ describe('Next photograph composition', () => {
   it('uses the swipe direction for exposure and leaves vertical swipes alone', async () => {
     const stage = render()
     const media = stage.get('.idol-feature-media')
-    const point = (clientX: number, clientY: number) => ({ changedTouches: [{ clientX, clientY }] })
+    const point = (clientX: number, clientY: number, active = true) => ({
+      touches: active ? [{ clientX, clientY }] : [],
+      changedTouches: [{ clientX, clientY }],
+    })
     await media.trigger('touchstart', point(40, 200))
-    await media.trigger('touchend', point(50, 80))
+    await media.trigger('touchend', point(50, 80, false))
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
     await media.trigger('touchstart', point(40, 200))
-    await media.trigger('touchend', point(150, 195))
+    await media.trigger('touchend', point(150, 195, false))
     expect(stage.get('.idol-feature').attributes('data-idol-direction')).toBe('backward')
     expect(stage.get('.idol-photo-field').attributes('src')).toBe(posts[1]!.image)
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[1]!.id)

@@ -301,6 +301,45 @@ describe('toast presenter', () => {
     await settle()
     expect(first.querySelector('.toast-viewport')).not.toBeNull()
   })
+  it.each(['body', 'the previous dialog'] as const)(
+    'returns existing feedback to %s when a removed dialog closes later',
+    async (target) => {
+      const previous = document.createElement('dialog')
+      const dialog = document.createElement('dialog')
+      previous.dataset['toastTest'] = dialog.dataset['toastTest'] = ''
+      document.body.append(previous, dialog)
+      store.info('Stay available', 0)
+      await settle()
+      if (target === 'the previous dialog') {
+        previous.open = true
+        previous.dispatchEvent(new Event('toggle'))
+        await settle()
+      }
+      dialog.open = true
+      dialog.dispatchEvent(new Event('toggle'))
+      await settle()
+      expect(dialog.querySelector('.toast-viewport')).not.toBeNull()
+      store.success('Queued feedback', 0)
+      await settle()
+
+      dialog.open = false
+      dialog.remove()
+      dialog.dispatchEvent(new Event('close'))
+      await settle()
+
+      expect(dialog.querySelector('.toast-viewport')).toBeNull()
+      expect(find('.toast-viewport').parentElement).toBe(
+        target === 'body' ? document.body : previous
+      )
+      expect(find('.toast-card__message').textContent).toBe('Stay available')
+      find<HTMLButtonElement>('.toast-card__close').click()
+      await settle()
+      expect(find('.toast-card__message').textContent).toBe('Queued feedback')
+      expect(find('.toast-viewport').parentElement).toBe(
+        target === 'body' ? document.body : previous
+      )
+    }
+  )
   it('mounts an existing message in the already open dialog', async () => {
     const dialog = document.createElement('dialog')
     dialog.dataset['toastTest'] = ''

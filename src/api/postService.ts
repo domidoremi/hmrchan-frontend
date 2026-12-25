@@ -1,7 +1,8 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
+import { normalizeFeedPage } from '@/utils/feedCursor'
 import { buildQuery } from '@/utils/queryBuilder'
-import { isUuidV7String } from '@/types/publicId'
-import { hasRenderableMedia } from '@/utils/mediaOptimizer'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
+import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -130,6 +131,7 @@ export interface PostDetailResponse {
   original_author_username?: string | null
   original_author_avatar_url?: string | null
   media_files?: MediaFile[] | undefined
+  subtitles?: MediaSubtitle[] | undefined
   tags?: string[] | undefined
 
   post_type?: string | undefined
@@ -157,9 +159,7 @@ export type RawPostListItem = Omit<PostListItem, 'external_links'> & {
   external_links?: unknown
 }
 
-type RawPostListResponse = CursorCollectionResponse<RawPostListItem> & {
-  items?: RawPostListItem[]
-}
+type RawPostListResponse = Partial<CursorCollectionResponse<RawPostListItem>>
 
 interface RawFile {
   id: string
@@ -301,9 +301,16 @@ export function normalizePostExternalLinks(
   return normalized
 }
 
+function resolveFileType(file: RawFile): string {
+  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
+  const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
+  return kind === 'unknown' ? (file.file_type ?? 'image') : kind
+}
+
 function normalizeMediaFile(file: MediaFile): MediaFile {
   return {
     ...file,
+    file_type: resolveFileType(file),
     media_type: file.media_type ?? file.file_type ?? null,
     stream_url: file.stream_url ?? null,
     thumbnail_url: file.thumbnail_url ?? file.thumbnail_path ?? null,
@@ -334,9 +341,11 @@ function hasTopLevelRenderableMedia(raw: RawPostDetail): boolean {
 function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   const externalLinks = normalizePostExternalLinks(raw.external_links, raw.id)
   if (raw.media_files && raw.media_files.length > 0) {
+    const mediaFiles = raw.media_files.map(normalizeMediaFile)
+    attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
     return {
       ...(raw as unknown as PostDetailResponse),
-      media_files: raw.media_files.map(normalizeMediaFile),
+      media_files: mediaFiles,
       external_links: externalLinks,
     }
   }
@@ -346,7 +355,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     .map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',
-      file_type: f.file_type ?? 'image',
+      file_type: resolveFileType(f),
       media_type: f.media_type ?? f.mime_type ?? f.file_type ?? null,
       stream_url: f.stream_url ?? null,
       thumbnail_url: f.thumbnail_url ?? null,
@@ -359,10 +368,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       created_at: raw.published_at ?? raw.created_at ?? '',
     }))
 
-  const topLevelSubtitles = raw.subtitles
-  if (mediaFiles && topLevelSubtitles?.length) {
-    attachSubtitlesToVideos(mediaFiles, topLevelSubtitles)
-  }
+  attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
 
   // file_count alone does not imply renderable media: text-only posts can report a
   // metadata record in file_count with no media files, so only trust it when a
@@ -371,7 +377,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     mediaFiles && mediaFiles.length > 0
       ? mediaFiles.length
       : hasTopLevelRenderableMedia(raw)
-        ? (raw.file_count ?? 0)
+        ? (raw.file_count ?? 1)
         : 0
 
   return {
@@ -404,6 +410,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     published_at: raw.published_at,
     created_at: raw.created_at ?? raw.published_at ?? '',
     media_files: mediaFiles,
+    subtitles: raw.subtitles,
     tags: raw.tags,
     post_type: raw.post_type,
     language: raw.language ?? null,
@@ -426,14 +433,13 @@ export const postService = {
     })
 
     const response = await apiClient.get<RawPostListResponse>(`/posts${query}`, config)
+    const page = normalizeFeedPage(response, params.cursor)
     return {
-      ...response,
-      items: (response.items ?? []).map((item) => ({
+      ...page,
+      items: page.items.map((item) => ({
         ...item,
         external_links: normalizePostExternalLinks(item.external_links, item.id),
       })),
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
     }
   },
 
@@ -446,7 +452,9 @@ export const postService = {
       skipErrorToast: true,
       ...config,
     })
-    return normalizePostDetail(raw)
+    if (!matchesPublicId(raw?.id, postId)) throw new Error('Invalid post item')
+    // The detail view and favorite summaries compare the requested ID verbatim.
+    return normalizePostDetail(raw.id === postId ? raw : { ...raw, id: postId })
   },
 
   async likePost(postId: string, config?: RequestConfig): Promise<PostLikeResponse> {

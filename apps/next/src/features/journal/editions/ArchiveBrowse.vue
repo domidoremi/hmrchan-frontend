@@ -4,11 +4,7 @@
       <div>
         <h1>{{ t(favorites ? 'journal.nav.collection' : 'journal.next.browse') }}</h1>
       </div>
-      <form
-        class="archive-searchbar next-searchbar"
-        role="search"
-        @submit.prevent="$emit('change', 'q', search.trim())"
-      >
+      <form class="archive-searchbar next-searchbar" role="search" @submit.prevent="submitSearch">
         <JournalIcon name="search" />
         <input
           id="explore-input"
@@ -17,6 +13,7 @@
           type="search"
           :placeholder="t('search.placeholder')"
           :aria-label="t('journal.search.inputLabel')"
+          v-on="searchEvents"
         />
         <button class="button button-dark" type="submit">
           {{ t('common.search') }}<JournalIcon name="arrow" />
@@ -29,7 +26,7 @@
       show-type
       @change="changeFilter"
       @reset="resetFilters"
-      @save="(post, event) => $emit('save', post, event)"
+      @save="savePost"
       @open="$emit('open', $event)"
       @more="$emit('more')"
       @retry="$emit('retry')"
@@ -42,11 +39,12 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import JournalIcon from '../JournalIcon.vue'
 import NextCollection from './NextCollection.vue'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 import type { JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const props = defineProps<{
@@ -91,12 +89,39 @@ const collectionProps = computed(() => ({
   ...(props.retry ? { retry: props.retry } : {}),
   ...(props.loadMore ? { loadMore: props.loadMore } : {}),
 }))
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>()
+const { search, searchInput, searchEvents, submitSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value.trim())
+)
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+let saveFocus: { id: string; button: HTMLElement } | undefined
+// Move focus before the removed record's preview begins its leave transition.
+watch(
+  () => props.posts.map((post) => post.id),
+  (ids) => {
+    if (!saveFocus) return
+    const { id, button } = saveFocus
+    if (button.ownerDocument.activeElement !== button) {
+      saveFocus = undefined
+      return
+    }
+    if (ids.includes(id)) return
+    saveFocus = undefined
+    if (searchInput.value?.isConnected) searchInput.value.focus()
+  },
+  { flush: 'pre' }
+)
+function savePost(post: JournalPost, event: MouseEvent) {
+  const button = event.currentTarget
+  saveFocus =
+    button instanceof HTMLElement && button.ownerDocument.activeElement === button
+      ? { id: post.id, button }
+      : undefined
+  emit('save', post, event)
+}
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
   emit('reset')
@@ -105,10 +130,4 @@ function changeFilter(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
   emit('change', key, value)
 }
-watch(
-  () => props.query,
-  (value) => {
-    search.value = value
-  }
-)
 </script>

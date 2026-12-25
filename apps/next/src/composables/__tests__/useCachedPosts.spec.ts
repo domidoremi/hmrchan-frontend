@@ -17,7 +17,7 @@ vi.mock('@/utils/cache', () => ({
     clearLists: vi.fn(),
     // Entity operations
     getPostEntity: vi.fn(),
-    setPostEntity: vi.fn(),
+    setPostEntity: vi.fn(() => Promise.resolve()),
     getPostEntities: vi.fn(),
     setPostEntities: vi.fn(),
     deletePostEntity: vi.fn(),
@@ -70,6 +70,26 @@ describe('useCachedPosts', () => {
       expect(mockFetch).toHaveBeenCalledWith({ limit: 20, cursor: null })
       expect(postCache.setList).toHaveBeenCalled()
     })
+
+    it.each([false, true])(
+      'keeps successful network results when cache writing fails (cached: %s)',
+      async (hasCachedData) => {
+        const cachedData = [{ id: 'cached', title: 'Cached' }]
+        const freshData = [{ id: 'fresh', title: 'Fresh' }]
+        const mockFetch = vi.fn().mockResolvedValue({ data: freshData, total: 1 })
+        vi.mocked(postCache.getList).mockResolvedValue(
+          hasCachedData ? { data: cachedData, total: 1, fromCache: true } : undefined
+        )
+        vi.mocked(postCache.setList).mockRejectedValue(new Error('Cache write failed'))
+        const { load, data, total, state } = useCachedPostList(mockFetch)
+
+        await expect(load()).resolves.toMatchObject({ data: freshData, total: 1, fromCache: false })
+        expect(data.value).toEqual(freshData)
+        expect(total.value).toBe(1)
+        expect(state.value).toMatchObject({ loading: false, revalidating: false, error: null })
+        expect(state.value.source).toBe('network')
+      }
+    )
 
     it('should revalidate cached data in background when revalidate is true', async () => {
       const cachedData = [{ id: '1', title: 'Cached' }]
@@ -395,6 +415,57 @@ describe('useCachedPosts', () => {
       await invalidate('1')
 
       expect(postCache.deletePostEntity).toHaveBeenCalledWith('1')
+    })
+
+    it('does not let invalidated in-flight requests restore the post cache', async () => {
+      const response = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi.fn().mockReturnValue(response.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+
+      const first = useCachedPost(mockFetch)
+      const second = useCachedPost(mockFetch)
+      const firstLoad = expectAbortError(first.load('1'))
+      const secondLoad = expectAbortError(second.load('1'))
+      await flushPromises()
+
+      await first.invalidate('1')
+      response.resolve({ id: 'stale' })
+      await Promise.all([firstLoad, secondLoad])
+
+      expect(postCache.setPostEntity).not.toHaveBeenCalled()
+      expect(first.data.value).toBeNull()
+      expect(second.data.value).toBeNull()
+      expect(first.state.value.loading).toBe(false)
+      expect(second.state.value.loading).toBe(false)
+    })
+
+    it('does not clear a newer request state when invalidating an older post', async () => {
+      const firstResponse = Promise.withResolvers<{ id: string }>()
+      const secondResponse = Promise.withResolvers<{ id: string }>()
+      const mockFetch = vi
+        .fn()
+        .mockReturnValueOnce(firstResponse.promise)
+        .mockReturnValueOnce(secondResponse.promise)
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      const { load, invalidate, data, state } = useCachedPost(mockFetch)
+
+      const firstLoad = expectAbortError(load('first'))
+      await flushPromises()
+      const secondLoad = load('second')
+      await flushPromises()
+
+      await invalidate('first')
+
+      expect(state.value.loading).toBe(true)
+      firstResponse.resolve({ id: 'first' })
+      await firstLoad
+      expect(state.value.loading).toBe(true)
+
+      secondResponse.resolve({ id: 'second' })
+      await expect(secondLoad).resolves.toMatchObject({ data: { id: 'second' } })
+      expect(data.value).toEqual({ id: 'second' })
+      expect(state.value.loading).toBe(false)
+      expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith('second', { id: 'second' })
     })
 
     it('keeps the newer post when an older network response arrives last', async () => {

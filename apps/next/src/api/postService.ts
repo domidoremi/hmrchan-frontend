@@ -1,6 +1,8 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
+import { normalizeFeedPage } from '@/utils/feedCursor'
 import { buildQuery } from '@/utils/queryBuilder'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
+import { hasTopLevelMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -71,6 +73,8 @@ export interface MediaFile {
   post_id?: string | null
   file_path: string
   file_type: string
+  media_type?: string | null
+  stream_url?: string | null
   file_size?: number | null
   width?: number | null
   height?: number | null
@@ -125,6 +129,7 @@ export interface PostDetailResponse {
   original_author_username?: string | null
   original_author_avatar_url?: string | null
   media_files?: MediaFile[] | undefined
+  subtitles?: MediaSubtitle[] | undefined
   tags?: string[] | undefined
 
   post_type?: string | undefined
@@ -153,9 +158,7 @@ export type RawPostListItem = Omit<PostListItem, 'external_links'> & {
   external_links?: unknown
 }
 
-type RawPostListResponse = CursorCollectionResponse<RawPostListItem> & {
-  items?: RawPostListItem[]
-}
+type RawPostListResponse = Partial<CursorCollectionResponse<RawPostListItem>>
 
 interface RawFile {
   id: string
@@ -166,6 +169,8 @@ interface RawFile {
   height?: number | null
   duration_sec?: number | null
   mime_type?: string | null
+  media_type?: string | null
+  stream_url?: string | null
 }
 
 export interface RawPostDetail {
@@ -293,6 +298,12 @@ export function normalizePostExternalLinks(
   return normalized
 }
 
+function resolveFileType(file: RawFile): string {
+  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
+  const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
+  return kind === 'unknown' ? (file.file_type ?? 'image') : kind
+}
+
 function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: MediaSubtitle[]): void {
   if (!files?.length || !subtitles.length) return
   for (const file of files) {
@@ -308,8 +319,14 @@ function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: Medi
 function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   const externalLinks = normalizePostExternalLinks(raw.external_links, raw.id)
   if (raw.media_files && raw.media_files.length > 0) {
+    const mediaFiles = raw.media_files.map((file) => ({
+      ...file,
+      file_type: resolveFileType(file),
+    }))
+    attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
     return {
       ...(raw as unknown as PostDetailResponse),
+      media_files: mediaFiles,
       external_links: externalLinks,
     }
   }
@@ -319,7 +336,8 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     .map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',
-      file_type: f.file_type ?? 'image',
+      file_type: resolveFileType(f),
+      stream_url: f.stream_url ?? null,
       file_size: f.file_size_bytes ?? null,
       width: f.width ?? null,
       height: f.height ?? null,
@@ -329,32 +347,17 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       created_at: raw.published_at ?? raw.created_at ?? '',
     }))
 
-  const topLevelSubtitles = raw.subtitles
-  if (mediaFiles && topLevelSubtitles?.length) {
-    attachSubtitlesToVideos(mediaFiles, topLevelSubtitles)
-  }
+  attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
 
   // file_count alone cannot be trusted: text-only posts may report a metadata
   // record in file_count while having no media files, so only use it when a
   // resolvable top-level media source exists.
-  const hasTopLevelMedia = (() => {
-    const type = (raw.media_type ?? raw.media_type_legacy ?? '').trim().toLowerCase()
-    if (
-      type !== 'image' &&
-      type !== 'video' &&
-      !type.startsWith('image/') &&
-      !type.startsWith('video/')
-    ) {
-      return false
-    }
-    if (typeof raw.thumbnail_url === 'string' && raw.thumbnail_url.trim()) return true
-    return mediaFiles?.some((file) => (file.file_path ?? '').trim()) ?? false
-  })()
+  const mediaType = raw.media_type ?? raw.media_type_legacy ?? null
   const fallbackMediaCount =
     mediaFiles && mediaFiles.length > 0
       ? mediaFiles.length
-      : hasTopLevelMedia
-        ? (raw.file_count ?? 0)
+      : hasTopLevelMedia({ ...raw, media_type: mediaType })
+        ? (raw.file_count ?? 1)
         : 0
 
   return {
@@ -386,9 +389,10 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     published_at: raw.published_at,
     created_at: raw.created_at ?? raw.published_at ?? '',
     media_files: mediaFiles,
+    subtitles: raw.subtitles,
     tags: raw.tags,
     post_type: raw.post_type,
-    media_type: raw.media_type ?? raw.media_type_legacy ?? null,
+    media_type: mediaType,
     language: raw.language ?? null,
     author_other_posts: raw.author_other_posts,
     external_links: externalLinks,
@@ -409,14 +413,13 @@ export const postService = {
     })
 
     const response = await apiClient.get<RawPostListResponse>(`/posts${query}`, config)
+    const page = normalizeFeedPage(response, params.cursor)
     return {
-      ...response,
-      items: (response.items ?? []).map((item) => ({
+      ...page,
+      items: page.items.map((item) => ({
         ...item,
         external_links: normalizePostExternalLinks(item.external_links, item.id),
       })),
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
     }
   },
 
@@ -429,7 +432,9 @@ export const postService = {
       skipErrorToast: true,
       ...config,
     })
-    return normalizePostDetail(raw)
+    if (!matchesPublicId(raw?.id, postId)) throw new Error('Invalid post item')
+    // The detail view and favorite summaries compare the requested ID verbatim.
+    return normalizePostDetail(raw.id === postId ? raw : { ...raw, id: postId })
   },
 
   async likePost(postId: string, config?: RequestConfig): Promise<PostLikeResponse> {

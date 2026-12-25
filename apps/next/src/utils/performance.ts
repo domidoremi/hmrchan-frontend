@@ -59,17 +59,17 @@ export function debounce<T extends (...args: Parameters<T>) => void>(
 ): ((...args: Parameters<T>) => void) & { cancel?: () => void } {
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   const debounced = (...args: Parameters<T>) => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
     }
     timeoutId = setTimeout(() => {
-      fn(...args)
       timeoutId = null
+      fn(...args)
     }, delay)
   }
 
   debounced.cancel = () => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
@@ -90,10 +90,10 @@ export function throttleRAF<T extends unknown[]>(fn: (...args: T) => void): Thro
 
     if (rafId === null) {
       rafId = requestAnimationFrame(() => {
-        if (lastArgs) {
-          fn(...lastArgs)
-        }
+        const frameArgs = lastArgs
         rafId = null
+        lastArgs = null
+        if (frameArgs) fn(...frameArgs)
       })
     }
   }
@@ -217,6 +217,7 @@ export function preconnect(url: string): void {
   document.head.appendChild(link)
 }
 
+const IMAGE_WARMUP_TIMEOUT_MS = 15_000
 const pendingDecodedImages = new Map<string, Promise<void>>()
 
 export function warmDecodedImage(url: string | null | undefined): Promise<void> {
@@ -233,15 +234,24 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
     const image = new Image()
     image.decoding = 'async'
     let decodeStarted = false
+    let settled = false
 
     const settle = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
       image.onload = null
       image.onerror = null
       resolve()
     }
 
+    const timeout = setTimeout(() => {
+      settle()
+      if (!decodeStarted) image.removeAttribute('src')
+    }, IMAGE_WARMUP_TIMEOUT_MS)
+
     const decodeIfPossible = () => {
-      if (decodeStarted) return
+      if (settled || decodeStarted) return
       decodeStarted = true
 
       if (typeof image.decode !== 'function') {
@@ -249,18 +259,11 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
         return
       }
 
-      image
-        .decode()
-        .catch(() => undefined)
-        .finally(settle)
+      void image.decode().then(settle, settle)
     }
 
-    image.onload = () => {
-      decodeIfPossible()
-    }
-    image.onerror = () => {
-      settle()
-    }
+    image.onload = decodeIfPossible
+    image.onerror = settle
     image.src = url
 
     if (image.complete) {

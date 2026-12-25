@@ -221,8 +221,7 @@ const isAuthRoute = computed(() => authRoutes.has(String(route.name)))
 const runtime = shallowRef<JournalRuntime | null>(null)
 const appearanceOpen = ref(false)
 const displayLifetime = new AbortController()
-const { menuOpen, menuButton, directory, closeMenu } = useJournalDirectory()
-const header = ref<HTMLElement>()
+const { menuOpen, header, menuButton, directory, closeMenu } = useJournalDirectory()
 const collapsible = computed(() => !isNext && route.path === '/')
 useCollapsingHeader(
   header,

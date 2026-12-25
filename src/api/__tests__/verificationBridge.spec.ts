@@ -36,6 +36,7 @@ vi.mock('../authService', () => {
 })
 
 import { ApiError, authService } from '../authService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import {
   clearVerificationToken,
   dismissVerification,
@@ -52,23 +53,31 @@ describe('verificationBridge', () => {
     clearVerificationToken()
   })
 
-  it('caches verification tokens acquired from password verification', async () => {
-    vi.mocked(authService.verifyIdentity).mockResolvedValueOnce({
-      verification_token: 'step-up-token',
-      expires_in: 300,
-      step_up_required: true,
-    })
+  it.each(['secret-password', ' secret-password', 'secret-password ', ' secret-password '])(
+    'caches verification tokens without changing password %j',
+    async (password) => {
+      vi.mocked(authService.verifyIdentity).mockResolvedValueOnce({
+        verification_token: 'step-up-token',
+        expires_in: 300,
+        step_up_required: true,
+      })
 
-    const firstToken = await ensureVerificationToken('update_security_settings', {
-      password: 'secret-password',
-    })
-    const secondToken = await ensureVerificationToken('update_security_settings')
+      const firstToken = await ensureVerificationToken('update_security_settings', {
+        password,
+      })
+      const secondToken = await ensureVerificationToken('update_security_settings')
 
-    expect(firstToken).toBe('step-up-token')
-    expect(secondToken).toBe('step-up-token')
-    expect(getCachedVerificationToken('update_security_settings')).toBe('step-up-token')
-    expect(authService.verifyIdentity).toHaveBeenCalledTimes(1)
-  })
+      expect(firstToken).toBe('step-up-token')
+      expect(secondToken).toBe('step-up-token')
+      expect(getCachedVerificationToken('update_security_settings')).toBe('step-up-token')
+      expect(authService.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
+        password,
+        'update_security_settings',
+        undefined,
+        { skipErrorToast: true }
+      )
+    }
+  )
 
   it('stores interactive verification results in cache', async () => {
     const pending = requestVerification({ action: 'revoke_sessions' })
@@ -111,5 +120,38 @@ describe('verificationBridge', () => {
     const error = new ApiError('Invalid password', 401, 'VERIFICATION_FAILED')
 
     expect(isUnauthenticatedVerificationError(error)).toBe(false)
+  })
+
+  it('clears cached tokens and dismisses an interactive request when the session changes', async () => {
+    const pending = requestVerification({ action: 'revoke_sessions' })
+    resolveVerification({
+      verificationToken: 'session-token',
+      action: 'revoke_sessions',
+      expiresIn: 300,
+    })
+    await pending
+
+    const replacement = requestVerification({ action: 'revoke_sessions' })
+    transitionAuthSessionScope('replacement-user')
+
+    await expect(replacement).resolves.toBeNull()
+    expect(getCachedVerificationToken('revoke_sessions')).toBeNull()
+  })
+
+  it('does not cache a password verification that resolves after a session change', async () => {
+    const verification = Promise.withResolvers<{
+      verification_token: string
+      expires_in: number
+    }>()
+    vi.mocked(authService.verifyIdentity).mockReturnValueOnce(verification.promise)
+
+    const pending = ensureVerificationToken('update_security_settings', {
+      password: 'secret-password',
+    })
+    transitionAuthSessionScope('replacement-user')
+    verification.resolve({ verification_token: 'late-token', expires_in: 300 })
+
+    await expect(pending).rejects.toMatchObject({ code: 'VERIFICATION_CANCELLED' })
+    expect(getCachedVerificationToken('update_security_settings')).toBeNull()
   })
 })

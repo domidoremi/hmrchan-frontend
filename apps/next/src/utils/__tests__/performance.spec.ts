@@ -119,30 +119,60 @@ describe('performance helpers', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  it('throttles callbacks to the next animation frame and clears pending work on cancel', () => {
-    const callback = vi.fn()
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb: FrameRequestCallback) => {
-        cb(16)
-        return 11
-      })
-    const cancelAnimationFrameSpy = vi
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {})
+  it('can cancel a debounce scheduled by its own callback', () => {
+    const callback = vi.fn((value: string) => {
+      if (value === 'first') debounced('second')
+    })
+    const debounced = debounce(callback, 100)
 
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    debounced.cancel?.()
+    vi.runAllTimers()
+
+    expect(callback.mock.calls).toEqual([['first']])
+  })
+
+  it('runs the latest arguments per frame and can cancel a pending frame', () => {
+    const callback = vi.fn()
     const throttled = throttleRAF(callback)
     throttled('alpha')
     throttled('beta')
 
-    expect(callback).toHaveBeenCalledTimes(1)
-    expect(callback).toHaveBeenCalledWith('alpha')
+    expect(callback).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['beta']])
 
     throttled('gamma')
     throttled.cancel?.()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(1)
+  })
 
-    expect(cancelAnimationFrameSpy).toHaveBeenCalledWith(11)
-    expect(requestAnimationFrameSpy).toHaveBeenCalled()
+  it('defers calls made during a frame callback to the next frame', () => {
+    const callback = vi.fn((value: string) => {
+      if (value === 'first') throttled('second')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first']])
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first'], ['second']])
+  })
+
+  it('can schedule another frame after a callback throws', () => {
+    const callback = vi.fn().mockImplementationOnce(() => {
+      throw new Error('frame failed')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    expect(() => vi.advanceTimersToNextFrame()).toThrow('frame failed')
+    throttled('second')
+    vi.advanceTimersToNextFrame()
+    expect(callback.mock.calls).toEqual([['first'], ['second']])
   })
 
   it('caches layout reads and invalidates entries', () => {
@@ -237,7 +267,12 @@ describe('performance helpers', () => {
 describe('warmDecodedImage', () => {
   const originalImage = globalThis.Image
 
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
   afterEach(() => {
+    vi.useRealTimers()
     globalThis.Image = originalImage
   })
 
@@ -262,6 +297,46 @@ describe('warmDecodedImage', () => {
     await warmDecodedImage('/img/post-detail.webp')
 
     expect(decode).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['load', 'decode'])('allows a retry after a stalled %s', async (stage) => {
+    const url = '/img/stalled-' + stage + '.webp'
+    const pendingDecode: { resolve?: () => void } = {}
+    const images: MockImage[] = []
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      removeAttribute = vi.fn()
+      decode = () =>
+        new Promise<void>((resolve) => {
+          pendingDecode.resolve = resolve
+        })
+
+      set src(_value: string) {
+        images.push(this)
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    const first = warmDecodedImage(url)
+    if (stage === 'decode') images[0]?.onload?.()
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    const retry = warmDecodedImage(url)
+    expect(retry).not.toBe(first)
+    await first
+    expect(images).toHaveLength(2)
+    expect(images[0]?.onload).toBeNull()
+    expect(images[0]?.onerror).toBeNull()
+    expect(images[0]?.removeAttribute.mock.calls).toEqual(stage === 'load' ? [['src']] : [])
+
+    pendingDecode.resolve?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warmDecodedImage(url)).toBe(retry)
+    images[1]?.onerror?.()
+    await retry
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('deduplicates in-flight warm requests for the same image url', async () => {

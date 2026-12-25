@@ -65,6 +65,23 @@ afterEach(() => {
 })
 
 describe('runtime language callbacks', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves the search shortcut to the input method for %j',
+    (options) => {
+      const search = vi.fn()
+      document.addEventListener('journalsearch', search)
+      const event = new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        cancelable: true,
+        ...options,
+      })
+      document.dispatchEvent(event)
+      document.removeEventListener('journalsearch', search)
+      expect(event.defaultPrevented).toBe(false)
+      expect(search).not.toHaveBeenCalled()
+    }
+  )
   it('focuses the available Next search field when its keyboard shortcut is used', () => {
     document.querySelector('#main-content').innerHTML =
       '<form class="next-searchbar"><input type="search"></form>'

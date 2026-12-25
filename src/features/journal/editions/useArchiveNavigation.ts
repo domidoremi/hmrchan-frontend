@@ -11,6 +11,7 @@ export function useArchiveNavigation(
   const selection = usePostSelection(posts)
   const root = ref<HTMLElement>(),
     preview = ref<HTMLElement>(),
+    rootVisible = ref(false),
     previewVisible = ref(true)
   let observer: IntersectionObserver | undefined
   function select(id: string) {
@@ -43,6 +44,9 @@ export function useArchiveNavigation(
     }
     if (event.key === 'ArrowRight') {
       event.preventDefault()
+      const post = posts.value.find((item) => item.id === row.dataset['selectPost'])
+      if (post) select(post.id)
+      await nextTick()
       showPreview()
       return
     }
@@ -50,6 +54,7 @@ export function useArchiveNavigation(
     event.preventDefault()
     const items = posts.value
     if (!items.length) return
+    const currentIndex = items.findIndex((item) => item.id === row.dataset['selectPost'])
     const index =
       event.key === 'Home'
         ? 0
@@ -57,7 +62,7 @@ export function useArchiveNavigation(
           ? items.length - 1
           : Math.min(
               items.length - 1,
-              Math.max(0, selection.index.value + (event.key === 'ArrowDown' ? 1 : -1))
+              Math.max(0, currentIndex + (event.key === 'ArrowDown' ? 1 : -1))
             )
     select(items[index]!.id)
     await nextTick()
@@ -83,13 +88,21 @@ export function useArchiveNavigation(
     if (previous) observer?.unobserve(previous)
     if (element) observer?.observe(element)
   })
+  watch(root, (element, previous) => {
+    if (previous) observer?.unobserve(previous)
+    if (element) observer?.observe(element)
+  })
   onMounted(() => {
     observer = createVisibilityObserver(
-      ([entry]) => {
-        previewVisible.value = Boolean(entry?.isIntersecting)
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === root.value) rootVisible.value = entry.isIntersecting
+          if (entry.target === preview.value) previewVisible.value = entry.isIntersecting
+        }
       },
       { rootMargin: '-72px 0px -88px 0px' }
     )
+    if (root.value) observer.observe(root.value)
     if (preview.value) observer.observe(preview.value)
   })
   onBeforeUnmount(() => observer?.disconnect())
@@ -104,6 +117,7 @@ export function useArchiveNavigation(
     previewId,
     setRoot,
     setPreview,
+    rootVisible,
     previewVisible,
     select,
     keydown,

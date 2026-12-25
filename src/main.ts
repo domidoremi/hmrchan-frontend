@@ -308,6 +308,9 @@ if (import.meta.hot) {
 }
 
 import { useSettingsStore } from './stores/settings'
+const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
+const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
+
 const settingsStore = useSettingsStore(pinia)
 
 watch(
@@ -484,9 +487,6 @@ function scheduleAuthSurfaceBootstrap(): void {
 
   scheduleTask(run, { priority: 'background', delay: 12000 })
 }
-
-const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
-const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
 
 function initCloudflareAnalytics(): void {
   if (!import.meta.env.PROD) return

@@ -1,4 +1,5 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
+import { normalizeFeedPage } from '@/utils/feedCursor'
 import { buildQuery } from '@/utils/queryBuilder'
 import type { PostListItem } from './postService'
 import type { AuthorListItem } from './authorService'
@@ -51,12 +52,7 @@ export const searchService = {
       `/search/posts${query}`,
       config
     )
-    return {
-      ...response,
-      items: response.items ?? [],
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    }
+    return normalizeFeedPage(response, params.cursor)
   },
 
   async searchAuthors(
@@ -73,12 +69,7 @@ export const searchService = {
       `/search/authors${query}`,
       config
     )
-    return {
-      ...response,
-      items: response.items ?? [],
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    }
+    return normalizeFeedPage(response, params.cursor)
   },
 
   async getSuggestions(q: string, config?: SearchSuggestionsConfig): Promise<SearchSuggestion[]> {

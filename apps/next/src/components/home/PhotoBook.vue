@@ -122,6 +122,7 @@ const leaf = ref<HTMLElement | null>(null)
 const stage = ref<HTMLElement | null>(null)
 let animation: Animation | null = null
 let generation = 0
+let focusGeneration = 0
 
 function stopTurn() {
   generation += 1
@@ -130,13 +131,30 @@ function stopTurn() {
   turn.value = null
 }
 
+function stopActivity() {
+  focusGeneration += 1
+  stopTurn()
+}
+
 async function turnTo(index: number) {
   if (turn.value || !props.items[index] || (opened.value && active.value === index)) return
   const from = active.value
   const opening = !opened.value
   opened.value = true
   active.value = index
-  if (opening) void nextTick(() => stage.value?.focus({ preventScroll: true }))
+  if (opening) {
+    const focusRequest = focusGeneration
+    const focused = document.activeElement
+    void nextTick(() => {
+      if (focusRequest !== focusGeneration || !stage.value?.isConnected) return
+      if (
+        document.activeElement !== focused &&
+        !(document.activeElement === document.body && !focused?.isConnected)
+      )
+        return
+      stage.value.focus({ preventScroll: true })
+    })
+  }
   if (!motionAllowed.value) return
   const current = ++generation
   turn.value = { from, to: index }
@@ -179,8 +197,8 @@ watch(
 watch(motionAllowed, (allowed) => {
   if (!allowed) stopTurn()
 })
-onDeactivated(stopTurn)
-onBeforeUnmount(stopTurn)
+onDeactivated(stopActivity)
+onBeforeUnmount(stopActivity)
 </script>
 
 <style scoped>

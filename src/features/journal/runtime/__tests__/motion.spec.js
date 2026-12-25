@@ -65,7 +65,25 @@ describe('journal motion preferences', () => {
     media.dispatchEvent(new Event('change'))
     expect(changed).toHaveBeenCalledTimes(1)
   })
-  it('preserves reduced motion across visits and resets removed preferences to full', () => {
+  it.each(['momichan-journal:presentation-motion', null])(
+    'resets reduced motion when another tab removes storage key %s',
+    (key) => {
+      const read = vi.fn().mockReturnValue('reduced')
+      const save = vi.fn()
+      const preference = createMotionPreference({
+        read,
+        save,
+        changed: vi.fn(),
+        signal: lifetime.signal,
+      })
+      expect(preference.get()).toBe('reduced')
+      read.mockReturnValue('')
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }))
+      expect(preference.get()).toBe('full')
+      expect(save).not.toHaveBeenCalled()
+    }
+  )
+  it('ignores session storage changes even for the same key or a full clear', () => {
     const read = vi.fn().mockReturnValue('reduced')
     const preference = createMotionPreference({
       read,
@@ -76,9 +94,13 @@ describe('journal motion preferences', () => {
     expect(preference.get()).toBe('reduced')
     read.mockReturnValue('')
     window.dispatchEvent(
-      new StorageEvent('storage', { key: 'momichan-journal:presentation-motion', newValue: null })
+      new StorageEvent('storage', {
+        key: 'momichan-journal:presentation-motion',
+        storageArea: sessionStorage,
+      })
     )
-    expect(preference.get()).toBe('full')
+    window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: sessionStorage }))
+    expect(preference.get()).toBe('reduced')
   })
   it('follows the current system preference again after restoring automatic motion', () => {
     const save = vi.fn()

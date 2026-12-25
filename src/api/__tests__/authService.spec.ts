@@ -52,6 +52,21 @@ describe('authService', () => {
     })
   })
 
+  it('forwards recovery entry cancellation while preserving its anonymous request policy', async () => {
+    const { signal } = new AbortController()
+    const start = { identifier: 'tester@example.com' }
+    const verification = { ...start, verification_code: '123456' }
+    const config = { signal, skipAuth: true, skipErrorToast: true, skipChallengeRetry: true }
+
+    await authService.startPasskeyRecovery(start, { signal })
+    await authService.verifyPasskeyRecovery(verification, { signal })
+
+    expect(apiClientPost.mock.calls).toEqual([
+      ['/auth/passkeys/recovery/start', start, config],
+      ['/auth/passkeys/recovery/verify', verification, config],
+    ])
+  })
+
   it('forwards recovery cancellation with the original payload and anonymous security policy', async () => {
     const controller = new AbortController()
     const config = { signal: controller.signal, skipAuth: true, skipErrorToast: true }

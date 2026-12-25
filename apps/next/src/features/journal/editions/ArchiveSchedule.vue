@@ -13,6 +13,7 @@
         <button
           class="icon-button journal-month-prev"
           :aria-label="t('schedule.prevMonth')"
+          :disabled="!previousMonth"
           @click="stepMonth(-1)"
         >
           <JournalIcon name="arrow-left" />
@@ -23,12 +24,14 @@
         <button
           class="icon-button journal-month-next"
           :aria-label="t('schedule.nextMonth')"
+          :disabled="!nextMonth"
           @click="stepMonth(1)"
         >
           <JournalIcon name="arrow" />
         </button>
       </div>
       <span>{{ t('journal.calendar.taipeiTime') }}</span><button
+        ref="savedEventsButton"
         class="text-button"
         :aria-pressed="savedOnly"
         @click="$emit('change', 'saved', savedOnly ? '' : '1')"
@@ -86,7 +89,7 @@
                 : number + ' / ' + selectedDay
             }}
           </h2>
-          <span class="meta-count">{{ visible.length }}</span>
+          <span v-if="countsAvailable" class="meta-count">{{ visible.length }}</span>
         </div>
         <article v-for="event in visible" :key="event.id" class="calendar-inspector-event">
           <div>
@@ -96,6 +99,7 @@
               class="icon-button remind"
               :data-remind="event.id"
               :aria-pressed="reminders.has(event.id)"
+              @click="rememberReminderFocus"
               :aria-label="
                 t(
                   reminders.has(event.id)
@@ -114,23 +118,27 @@
           <p>{{ event.venue }}</p>
           <span class="badge">{{ event.type }}</span>
         </article>
-        <div v-if="!visible.length" class="empty-state">
+        <div v-if="!visible.length && !failed" class="empty-state" role="status">
           <JournalIcon name="calendar" />
           <h3>{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
+        <slot name="state" />
       </section>
     </div>
-    <slot name="state" />
   </div>
 </template>
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
+import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import JournalIcon from '../JournalIcon.vue'
 import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
 const emit = defineEmits<{ change: [key: string, value: string] }>()
+const savedEventsButton = ref<HTMLButtonElement>()
+const rememberReminderFocus = useBrowseFilterFocus(() => [...props.reminders], savedEventsButton)
 const {
   year,
   number,
@@ -141,7 +149,10 @@ const {
   isToday,
   dayEvents,
   weekdays,
+  countsAvailable,
   dayLabel,
+  previousMonth,
+  nextMonth,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
 </script>

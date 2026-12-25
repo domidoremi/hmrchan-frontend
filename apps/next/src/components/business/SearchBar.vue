@@ -15,7 +15,9 @@
         :aria-label="$t('common.search')"
         :placeholder="$t('search.placeholder')"
         @focus="handleFocus"
+        @click="isExpanded = true"
         @blur="handleBlur"
+        @compositionstart="handleCompositionStart"
         @input="handleInput"
         @keydown.enter="handleEnter"
         @keydown.escape="handleClose"
@@ -47,16 +49,24 @@
     </div>
 
     <Transition name="dropdown">
-      <div v-if="showDropdown" class="search-dropdown empty-surface">
+      <div v-if="showDropdown" ref="dropdownRef" class="search-dropdown empty-surface">
         <div v-if="isLoading" class="dropdown-loading">
           <span class="spinner spinner-sm" />
         </div>
 
         <template v-else>
           <div v-if="visibleHistory.length > 0" class="dropdown-section">
-            <div class="search-dropdown__header">
+            <div ref="historyHeader" class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
-              <ControlButton class="clear-history-btn" size="compact" @click="clearHistory">
+              <ControlButton
+                class="clear-history-btn"
+                size="compact"
+                @focus="focusHistoryClear"
+                @blur="handleBlur"
+                @mousedown.left.prevent
+                @keydown.escape.stop.prevent="dismissHistory"
+                @click="clearHistory"
+              >
                 {{ $t('search.clearHistory') }}
               </ControlButton>
             </div>
@@ -71,6 +81,7 @@
                 tabindex="-1"
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
+                @mousedown.left.prevent
                 @click="selectHistoryItem(item)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
@@ -94,6 +105,7 @@
                 tabindex="-1"
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
+                @mousedown.left.prevent
                 @click="selectSuggestion(suggestion)"
               >
                 <AnimatedIcon
@@ -108,7 +120,7 @@
             </div>
           </div>
 
-          <div v-if="!query && searchHistory.length === 0" class="dropdown-empty">
+          <div v-if="!hasSearchText && searchHistory.length === 0" class="dropdown-empty">
             <AnimatedIcon name="search" :fallback-icon="Search" size="lg" class="empty-icon" />
             <p>{{ $t('search.startTyping') }}</p>
           </div>
@@ -119,12 +131,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import {
+  ref,
+  computed,
+  watch,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  useId,
+  useTemplateRef,
+} from 'vue'
+import { isNavigationFailure, NavigationFailureType, useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
+import { optionalLocalStorage } from '@/utils/optionalStorage'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -154,18 +176,29 @@ const route = useRoute()
 const { t } = useI18n()
 
 const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const dropdownRef = useTemplateRef<HTMLDivElement>('dropdownRef')
+const historyHeader = useTemplateRef<HTMLDivElement>('historyHeader')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
-const suggestionInput = ref({ keyword: '' })
+let searchRevision = 0
+watch(
+  query,
+  () => {
+    searchRevision += 1
+  },
+  { flush: 'sync' }
+)
+const suggestionRevision = ref(0)
 const isFocused = ref(false)
 const isExpanded = ref(false)
 const isLoading = ref(false)
 const suggestions = ref<SearchSuggestion[]>([])
 const selectedIndex = ref(-1)
-const { debounced: debouncedSuggestionInput, cancel: cancelSuggestionDebounce } = useDebouncedRef(
-  suggestionInput,
-  300
-)
+const {
+  debounced: debouncedSuggestionRevision,
+  cancel: cancelSuggestionDebounce,
+  flush: flushSuggestionDebounce,
+} = useDebouncedRef(suggestionRevision, 300)
 
 const HISTORY_KEY = 'search_history'
 const MAX_HISTORY = 10
@@ -176,13 +209,21 @@ interface HistoryItem {
   timestamp: number
 }
 
-const searchHistory = ref<string[]>([])
+const searchHistory = ref<HistoryItem[]>([])
 
+const hasSearchText = computed(() => Boolean(query.value.trim()))
 const showDropdown = computed(
-  () => isFocused.value && (query.value || searchHistory.value.length > 0)
+  () =>
+    isFocused.value &&
+    isExpanded.value &&
+    (hasSearchText.value
+      ? isLoading.value || suggestions.value.length > 0
+      : Boolean(query.value) || searchHistory.value.length > 0)
 )
-const visibleHistory = computed(() => (query.value ? [] : searchHistory.value.slice(0, 5)))
-const visibleSuggestions = computed(() => (query.value ? suggestions.value : []))
+const visibleHistory = computed(() =>
+  hasSearchText.value ? [] : searchHistory.value.slice(0, 5).map((item) => item.term)
+)
+const visibleSuggestions = computed(() => (hasSearchText.value ? suggestions.value : []))
 const visibleOptions = computed(() => [
   ...visibleHistory.value,
   ...visibleSuggestions.value.map((suggestion) => suggestion.text ?? suggestion.label ?? ''),
@@ -198,85 +239,118 @@ const activeOptionId = computed(() =>
     : undefined
 )
 
-function loadHistory() {
+watch(
+  activeOptionId,
+  (id) => {
+    const dropdown = dropdownRef.value
+    if (!id || !dropdown) return
+    const option = dropdown.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!option) return
+
+    const top = option.offsetTop
+    const bottom = top + option.offsetHeight
+    if (top < dropdown.scrollTop) dropdown.scrollTop = top
+    else if (bottom > dropdown.scrollTop + dropdown.clientHeight) {
+      dropdown.scrollTop = bottom - dropdown.clientHeight
+    }
+  },
+  { flush: 'post' }
+)
+
+function loadHistory(saved: string | null) {
+  searchHistory.value = []
   try {
-    const saved = localStorage.getItem(HISTORY_KEY)
     if (saved) {
-      const parsed = JSON.parse(saved)
+      const parsed: unknown = JSON.parse(saved)
       const now = Date.now()
       const expiryMs = HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000
 
       if (Array.isArray(parsed)) {
-        if (parsed.length > 0 && typeof parsed[0] === 'string') {
-          const migrated: HistoryItem[] = parsed.map((term: string) => ({
-            term,
-            timestamp: now,
-          }))
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
-          searchHistory.value = parsed.slice(0, MAX_HISTORY)
-        } else {
-          const validItems = (parsed as HistoryItem[]).filter(
-            (item) => now - item.timestamp < expiryMs
-          )
-          searchHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
+        const validItems = parsed
+          .map((item: unknown): HistoryItem | null => {
+            if (typeof item === 'string') return { term: item, timestamp: now }
+            if (typeof item !== 'object' || item === null) return null
+            const { term, timestamp } = item as Partial<HistoryItem>
+            return typeof term === 'string' &&
+              typeof timestamp === 'number' &&
+              Number.isFinite(timestamp)
+              ? { term, timestamp }
+              : null
+          })
+          .filter((item): item is HistoryItem => item !== null && now - item.timestamp < expiryMs)
+        searchHistory.value = validItems.slice(0, MAX_HISTORY)
 
-          if (validItems.length < parsed.length) {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
-          }
+        if (parsed.some((item) => typeof item === 'string') || validItems.length < parsed.length) {
+          optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
         }
       }
     }
   } catch {
-    searchHistory.value = []
-    localStorage.removeItem(HISTORY_KEY)
+    optionalLocalStorage.removeItem(HISTORY_KEY)
+  }
+}
+
+function syncHistory(event: StorageEvent) {
+  if (event.key !== null && event.key !== HISTORY_KEY) return
+  let saved: string | null
+  try {
+    if (event.storageArea !== window.localStorage) return
+    // A newer write may have arrived while this event was queued.
+    saved = event.storageArea.getItem(HISTORY_KEY)
+  } catch {
+    // Keep in-memory history when storage access is unavailable.
+    return
+  }
+  loadHistory(saved)
+  if (hasSearchText.value) return
+  selectedIndex.value = -1
+  if (!searchHistory.value.length && historyHeader.value?.contains(document.activeElement)) {
+    dismissHistory()
   }
 }
 
 function saveHistory(term: string) {
   if (!term.trim()) return
 
-  try {
-    const saved = localStorage.getItem(HISTORY_KEY)
-    let items: HistoryItem[] = []
+  const items = searchHistory.value.filter((item) => item.term !== term)
+  items.unshift({ term, timestamp: Date.now() })
+  searchHistory.value = items.slice(0, MAX_HISTORY)
+  optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
+}
 
-    if (saved) {
-      const parsed = JSON.parse(saved)
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        if (typeof parsed[0] === 'object') {
-          items = parsed as HistoryItem[]
-        }
-      }
-    }
+function focusHistoryClear() {
+  clearBlurTimer()
+  selectedIndex.value = -1
+}
 
-    items = items.filter((item) => item.term !== term)
-
-    items.unshift({ term, timestamp: Date.now() })
-
-    items = items.slice(0, MAX_HISTORY)
-
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(items))
-    searchHistory.value = items.map((item) => item.term)
-  } catch {}
+function dismissHistory() {
+  inputRef.value?.focus()
+  isExpanded.value = false
 }
 
 function clearHistory() {
   selectedIndex.value = -1
   searchHistory.value = []
-  localStorage.removeItem(HISTORY_KEY)
+  optionalLocalStorage.removeItem(HISTORY_KEY)
+  dismissHistory()
+}
+
+let blurTimer: ReturnType<typeof setTimeout> | null = null
+function clearBlurTimer() {
+  if (blurTimer === null) return
+  clearTimeout(blurTimer)
+  blurTimer = null
 }
 
 function handleFocus() {
-  if (blurTimer) {
-    clearTimeout(blurTimer)
-    blurTimer = null
-  }
+  searchRevision += 1
+  clearBlurTimer()
   isFocused.value = true
   isExpanded.value = true
 }
 
-let blurTimer: ReturnType<typeof setTimeout> | null = null
 function handleBlur() {
-  if (blurTimer) clearTimeout(blurTimer)
+  clearBlurTimer()
   blurTimer = setTimeout(() => {
     isFocused.value = false
     selectedIndex.value = -1
@@ -284,46 +358,32 @@ function handleBlur() {
   }, 200)
 }
 
-function handleClose(event?: KeyboardEvent) {
-  if (event?.isComposing || event?.keyCode === 229) return
+function resetSuggestions() {
   abortSuggestionRequest()
-  query.value = ''
-  suggestionInput.value = { keyword: '' }
   suggestions.value = []
   selectedIndex.value = -1
   isLoading.value = false
+}
+
+function handleClose(event?: KeyboardEvent) {
+  if (event?.isComposing || event?.keyCode === 229) return
+  resetSuggestions()
+  query.value = ''
   isFocused.value = false
   isExpanded.value = false
   inputRef.value?.blur()
 }
 
 function clearQuery() {
-  abortSuggestionRequest()
+  resetSuggestions()
   query.value = ''
-  suggestionInput.value = { keyword: '' }
-  suggestions.value = []
-  selectedIndex.value = -1
-  isLoading.value = false
   inputRef.value?.focus()
 }
 
-async function fetchSuggestions(q: string) {
-  const normalizedQuery = q.trim()
-  if (!normalizedQuery) {
-    if (suggestionController) {
-      suggestionController.abort()
-      suggestionController = null
-    }
-    suggestions.value = []
-    isLoading.value = false
-    return
-  }
-
-  if (suggestionController) suggestionController.abort()
+async function fetchSuggestions(normalizedQuery: string) {
   const controller = new AbortController()
   suggestionController = controller
   const requestToken = ++suggestionRequestToken
-  isLoading.value = true
   try {
     const result = await searchService.getSuggestions(normalizedQuery, {
       limit: 10,
@@ -344,17 +404,22 @@ async function fetchSuggestions(q: string) {
   }
 }
 
-function handleInput() {
-  selectedIndex.value = -1
-  suggestionInput.value = { keyword: query.value }
+function handleCompositionStart() {
+  searchRevision += 1
+  resetSuggestions()
+}
+
+function handleInput(event: Event) {
+  if (event instanceof InputEvent && event.isComposing) return
+  isExpanded.value = true
   if (!query.value.trim()) {
-    abortSuggestionRequest()
-    suggestions.value = []
-    isLoading.value = false
+    resetSuggestions()
     return
   }
 
   abortActiveSuggestionRequest()
+  selectedIndex.value = -1
+  suggestionRevision.value += 1
   isLoading.value = true
 }
 
@@ -362,11 +427,14 @@ async function handleSearch() {
   const term = query.value.trim()
   if (!term) return
 
-  abortSuggestionRequest()
+  const revision = ++searchRevision
+  resetSuggestions()
   saveHistory(term)
 
   // Create a navigable history entry when user confirms (Enter)
-  await router.push({ name: 'search', query: { q: term } })
+  const failure = await router.push({ name: 'search', query: { q: term } })
+  if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+  if (revision !== searchRevision) return
   handleClose()
 }
 
@@ -390,14 +458,18 @@ function selectSuggestion(suggestion: SearchSuggestion) {
 }
 
 function selectNext(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  isExpanded.value = true
+  if (!hasVisibleOptions.value) return
   event.preventDefault()
   const total = visibleOptions.value.length
   selectedIndex.value = (selectedIndex.value + 1) % total
 }
 
 function selectPrev(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || !hasVisibleOptions.value) return
+  if (event.isComposing || event.keyCode === 229) return
+  isExpanded.value = true
+  if (!hasVisibleOptions.value) return
   event.preventDefault()
   const total = visibleOptions.value.length
   selectedIndex.value = selectedIndex.value <= 0 ? total - 1 : selectedIndex.value - 1
@@ -442,21 +514,32 @@ function getSuggestionLabel(type: string) {
   }
 }
 
-watch(debouncedSuggestionInput, ({ keyword }) => {
-  if (!isFocused.value) return
-  void fetchSuggestions(keyword)
+watch([debouncedSuggestionRevision, isFocused], ([revision, focused]) => {
+  if (!focused || revision !== suggestionRevision.value) return
+  if (isLoading.value && !suggestionController) void fetchSuggestions(query.value.trim())
+})
+
+onDeactivated(() => {
+  searchRevision += 1
+  clearBlurTimer()
+  isFocused.value = false
+  isExpanded.value = false
+  selectedIndex.value = -1
+  abortActiveSuggestionRequest()
+  // Mark pending input ready while unfocused so only the next focus resumes it.
+  flushSuggestionDebounce()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('storage', syncHistory)
+  searchRevision += 1
   abortSuggestionRequest()
-  if (blurTimer) {
-    clearTimeout(blurTimer)
-    blurTimer = null
-  }
+  clearBlurTimer()
 })
 
 onMounted(() => {
-  loadHistory()
+  loadHistory(optionalLocalStorage.getItem(HISTORY_KEY))
+  window.addEventListener('storage', syncHistory)
 
   // Sync initial query from URL
   const q = route.query['q']
@@ -467,8 +550,11 @@ watch(
   () => route.query['q'],
   (q) => {
     const next = typeof q === 'string' ? q : ''
-    // Avoid fighting user typing.
-    if (isFocused.value) return
+    // During the dropdown's blur delay the input is no longer being edited.
+    if ((isFocused.value && blurTimer === null) || next === query.value) return
+    clearBlurTimer()
+    isFocused.value = false
+    resetSuggestions()
     query.value = next
   }
 )

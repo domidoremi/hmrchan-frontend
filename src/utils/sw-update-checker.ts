@@ -170,9 +170,7 @@ function showAvailableToast(): void {
     title: updateTitle(),
     action: {
       label: updateNowLabel(),
-      onClick: () => {
-        void handleManualUpdateAction()
-      },
+      onClick: handleManualUpdateAction,
     },
   })
 }
@@ -261,8 +259,10 @@ function handleCoordinatorMessage(message: AppUpdateCoordinatorMessage): void {
 
     case 'activation-complete':
       lastKnownWaitingScriptUrl = null
-      clearUpdateUiState()
-      resetActivationState()
+      // Preserve any reload already scheduled by this tab's controllerchange.
+      dismissUpdateToast()
+      pendingActivationMode = null
+      pendingActivationScriptUrl = null
       break
 
     case 'toast-release':
@@ -337,6 +337,7 @@ function activateWaitingWorker(
     return true
   }
 
+  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
   lastKnownWaitingScriptUrl = scriptUrl
   pendingActivationMode = mode
   pendingActivationScriptUrl = scriptUrl
@@ -364,7 +365,6 @@ function activateWaitingWorker(
     }
   )
 
-  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
   return true
 }
 
@@ -457,11 +457,13 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
 
 async function checkForUpdates(showToast: boolean): Promise<void> {
   if (isChecking || !('serviceWorker' in navigator)) return
+  const token = initToken
   isChecking = true
 
   try {
     const registration =
       (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
+    if (!isInitialized || token !== initToken) return
     if (!registration) return
     if (!registration.active && !registration.installing && !registration.waiting) return
 
@@ -474,6 +476,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       }
       throw error
     }
+    if (!isInitialized || token !== initToken) return
 
     if (!registration.waiting) {
       if (!pendingActivationMode) {
@@ -509,12 +512,16 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       }
     }
   } catch (error) {
-    if (SW_UPDATE_DEBUG) {
-      console.error('[SW Update] Check failed:', error)
+    if (isInitialized && token === initToken) {
+      if (SW_UPDATE_DEBUG) {
+        console.error('[SW Update] Check failed:', error)
+      }
+      reportClientError('sw.update.check_failed', error)
     }
-    reportClientError('sw.update.check_failed', error)
   } finally {
-    isChecking = false
+    if (isInitialized && token === initToken) {
+      isChecking = false
+    }
   }
 }
 
@@ -526,10 +533,15 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
 
 async function handleManualUpdateAction(): Promise<void> {
   if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
+  const token = initToken
 
   const registration =
     (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-  if (!registration?.waiting) return
+  if (token !== initToken) return
+  if (!registration?.waiting) {
+    dismissUpdateToast()
+    return
+  }
 
   const snapshot = createPolicySnapshot()
   activateWaitingWorker(registration, 'manual', snapshot)

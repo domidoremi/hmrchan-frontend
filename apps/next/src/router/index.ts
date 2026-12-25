@@ -7,9 +7,13 @@ import {
   createWebHistory,
   type RouteLocationNormalized,
   type RouteRecordRaw,
+  type RouterScrollBehavior,
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
 import i18n from '@/i18n'
+import { prefersReducedMotion } from '@/utils/performance'
+import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
+import { resolveCommentAnchor } from '@/composables/useCommentAnchor'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -44,6 +48,10 @@ declare module 'vue-router' {
     viewKey?: string
     /** Preserve scroll position when navigating within the same stable view */
     preserveScrollOnIntraViewNav?: boolean
+    /** Exact fragment or resolver for anchors rendered after a page's data loads. */
+    deferredAnchor?: string | ((hash: string) => string | undefined)
+    /** One-shot scroll request on this navigation's merged meta, never the route record. */
+    onAnchorMounted?: (element: HTMLElement) => void
     /** Allow page content to render directly under the navbar without shell padding/background */
     extendContentUnderNavbar?: boolean
   }
@@ -56,11 +64,21 @@ function resolveViewKey(route: RouteLocationNormalized): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+function resolveDeferredAnchor(route: RouteLocationNormalized): string | undefined {
+  const anchor = route.meta.deferredAnchor
+  if (typeof anchor === 'function') return anchor(route.hash)
+  return anchor === route.hash ? anchor : undefined
+}
+
 function shouldPreserveIntraViewNavigation(
   to: RouteLocationNormalized,
   from: RouteLocationNormalized
 ): boolean {
   if (to.fullPath === from.fullPath) {
+    return true
+  }
+
+  if (to.path === from.path && !to.hash && from.hash && from.hash === to.meta.deferredAnchor) {
     return true
   }
 
@@ -126,6 +144,7 @@ const routes: RouteRecordRaw[] = [
     component: journalLegacyView(() => import('@/views/PostDetailPage.vue')),
     meta: {
       title: 'nav.postDetail',
+      deferredAnchor: resolveCommentAnchor,
       securityLevel: 'public',
       dataSensitivity: 'none',
       extendContentUnderNavbar: true,
@@ -158,6 +177,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/DiscussionDetailPage.vue')),
         meta: {
           title: 'community.recentDiscussions',
+          deferredAnchor: resolveCommentAnchor,
           appUpdateMode: 'auto',
           securityLevel: 'public',
           dataSensitivity: 'none',
@@ -233,6 +253,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSecurityPage.vue')),
         meta: {
           title: 'profile.securityHubTitle',
+          deferredAnchor: (hash) => findSecurityPanelByHash(hash)?.hash,
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -256,6 +277,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSettingsPage.vue')),
         meta: {
           title: 'nav.profileSettings',
+          deferredAnchor: '#basic-info',
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -545,12 +567,16 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-  scrollBehavior(to, from, savedPosition) {
-    const smoothBehavior: ScrollBehavior =
-      typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
+export function createScrollBehavior(): RouterScrollBehavior {
+  let cancelPendingRestore: (() => void) | null = null
+
+  return (to, from, savedPosition) => {
+    cancelPendingRestore?.()
+    cancelPendingRestore = null
+
+    const smoothBehavior: ScrollBehavior = prefersReducedMotion()
+      ? 'instant'
+      : typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
         ? 'auto'
         : 'smooth'
 
@@ -560,8 +586,23 @@ const router = createRouter({
         const targetTop = savedPosition.top ?? 0
         const maxWaitMs = 2000
         const startTime = Date.now()
+        let frameId: number | undefined
+        let settled = false
+        let cancelRestore: () => void = () => {}
+
+        const finish = (position: false | { left: number; top: number; behavior: 'auto' }) => {
+          if (settled) return
+          settled = true
+          if (frameId !== undefined) cancelAnimationFrame(frameId)
+          if (cancelPendingRestore === cancelRestore) cancelPendingRestore = null
+          resolve(position)
+        }
+
+        cancelRestore = () => finish(false)
+        cancelPendingRestore = cancelRestore
 
         const check = () => {
+          frameId = undefined
           const maxScrollable = Math.max(
             0,
             document.documentElement.scrollHeight - window.innerHeight
@@ -569,24 +610,48 @@ const router = createRouter({
           const waitedTooLong = Date.now() - startTime > maxWaitMs
 
           if (maxScrollable >= targetTop || waitedTooLong) {
-            resolve({ left: targetLeft, top: targetTop, behavior: 'auto' })
+            finish({ left: targetLeft, top: targetTop, behavior: 'auto' })
             return
           }
 
-          requestAnimationFrame(check)
+          frameId = requestAnimationFrame(check)
         }
 
-        requestAnimationFrame(check)
+        frameId = requestAnimationFrame(check)
       })
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
       return false
     }
     if (to.hash) {
-      return { el: to.hash, behavior: smoothBehavior }
+      const deferred = resolveDeferredAnchor(to)
+      const hash = deferred ?? to.hash
+      const id = hash.slice(1)
+      const focused = typeof document === 'undefined' ? null : document.activeElement
+      if (
+        to.path === from.path &&
+        focused?.matches('[role="tab"][aria-selected="true"]') &&
+        focused.getAttribute('aria-controls') === id
+      ) {
+        return false
+      }
+      if (deferred && typeof document !== 'undefined' && !document.getElementById(id)) {
+        to.meta.onAnchorMounted = (element) => {
+          if (element.id !== id) return
+          delete to.meta.onAnchorMounted
+          element.scrollIntoView({ behavior: smoothBehavior, block: 'start' })
+        }
+        return false
+      }
+      return { el: hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
-  },
+  }
+}
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: createScrollBehavior(),
 })
 
 if (import.meta.env.DEV) {

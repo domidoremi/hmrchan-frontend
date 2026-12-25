@@ -108,13 +108,15 @@ export function useCoverPlayback(
     if (item) selectSheet(item.id)
   }
   function touchStart(event: TouchEvent) {
-    const point = event.changedTouches[0]
+    if (event.touches.length !== 1) return touchCancel()
+    const point = event.touches[0]
     if (point) touch = { x: point.clientX, y: point.clientY, at: performance.now() }
   }
   function touchEnd(event: TouchEvent, move = step) {
     const point = event.changedTouches[0],
       start = touch
     touch = undefined
+    if (event.touches.length) return
     if (!point || !start || performance.now() - start.at > 1200) return
     const dx = point.clientX - start.x,
       dy = point.clientY - start.y
@@ -211,12 +213,22 @@ export function useCoverPlayback(
       },
       { immediate: true }
     )
-    watch([chapter.progress, chapter.enabled, active, blocked, paused], ([value, enabled]) => {
-      if (!enabled || !active.value || blocked.value || paused.value) return
-      cursor.value = value * Math.max(0, items.value.length - 1)
-      const item = items.value[Math.round(cursor.value)]
-      if (item) selection.selectedId.value = item.id
-    })
+    watch(
+      [
+        chapter.progress,
+        chapter.enabled,
+        active,
+        blocked,
+        paused,
+        () => JSON.stringify(items.value.map((post) => post.id)),
+      ],
+      ([value, enabled]) => {
+        if (!enabled || !active.value || blocked.value || paused.value) return
+        cursor.value = value * Math.max(0, items.value.length - 1)
+        const item = items.value[Math.round(cursor.value)]
+        if (item) selection.selectedId.value = item.id
+      }
+    )
   }
   return {
     ...selection,

@@ -21,12 +21,8 @@
           </g>
           <g v-else-if="preset === 'fluent-workspace'" class="ambient-workspace">
             <path class="ambient-filled" d="M1146 0h294v1000h-294z" />
-            <path d="M126 0v1000M1146 0v1000M0 250h1440M0 752h1440" />
           </g>
           <g v-else class="ambient-index">
-            <path
-              d="M120 0v1000M360 0v1000M600 0v1000M840 0v1000M1080 0v1000M1320 0v1000M0 250h1440M0 500h1440M0 750h1440"
-            />
             <path class="ambient-track" d="M1080 250h240M120 750h240" />
           </g>
         </svg>

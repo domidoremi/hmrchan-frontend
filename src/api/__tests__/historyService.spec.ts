@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { withHistoryViewTracking } from '@/services/historyViewTracking'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -74,6 +77,50 @@ describe('historyService', () => {
       '/history/browsing?limit=18&cursor=history-cursor-1&content_type=post&include_preview=true',
       { skipErrorToast: true }
     )
+  })
+
+  it('forwards component-owned error handling when clearing browsing history', async () => {
+    await historyService.clearBrowsingHistory({ skipErrorToast: true })
+
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/history/browsing', {
+      skipErrorToast: true,
+    })
+  })
+
+  it('releases new view tracking when a waiting browsing history clear is cancelled', async () => {
+    transitionAuthSessionScope('user-a')
+    const tracking = Promise.withResolvers<void>()
+    const activeTrack = withHistoryViewTracking('user-a', () => tracking.promise)
+    const controller = new AbortController()
+    clientMocks.delete.mockImplementationOnce(
+      (_endpoint: string, config?: { signal?: AbortSignal }) => {
+        config?.signal?.throwIfAborted()
+        return Promise.resolve()
+      }
+    )
+    let clearError: unknown
+    const activeClear = historyService
+      .clearBrowsingHistory({ signal: controller.signal, skipErrorToast: true })
+      .catch((error: unknown) => {
+        clearError = error
+      })
+    const nextTrackStarted = vi.fn(async () => {})
+    const nextTrack = withHistoryViewTracking('user-a', nextTrackStarted)
+
+    try {
+      expect(nextTrackStarted).not.toHaveBeenCalled()
+      controller.abort()
+      await flushPromises()
+
+      expect(clearError).toMatchObject({ name: 'AbortError' })
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+      expect(nextTrackStarted).toHaveBeenCalledOnce()
+    } finally {
+      tracking.resolve()
+      await Promise.allSettled([activeTrack, activeClear, nextTrack])
+      transitionAuthSessionScope(null)
+      clientMocks.delete.mockReset()
+    }
   })
 
   it('builds cursor-based profile history queries', async () => {

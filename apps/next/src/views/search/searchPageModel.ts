@@ -64,24 +64,10 @@ export function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-export function getPostMemo(post: PostListItem): (string | number)[] {
-  return [
-    post.id,
-    post.created_at ?? post.published_at ?? '',
-    post.view_count ?? 0,
-    post.like_count ?? 0,
-    post.comment_count ?? 0,
-    post.thumbnail_url ?? '',
-  ]
+export function getPostMemo(post: PostListItem, priority = false): [PostListItem, boolean] {
+  return [post, priority]
 }
 
-export function getAuthorMemo(author: AuthorListItem): (string | number | null | undefined)[] {
-  return [
-    author.id,
-    author.updated_at ?? author.created_at ?? '',
-    author.post_count ?? 0,
-    author.follower_count ?? 0,
-    author.avatar_url ?? '',
-    author.display_name ?? author.name ?? author.username,
-  ]
+export function getAuthorMemo(author: AuthorListItem): [AuthorListItem] {
+  return [author]
 }

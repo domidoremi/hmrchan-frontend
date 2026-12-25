@@ -6,6 +6,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
+import { trackPostEntityRefresh } from './postEntityRefresh'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -32,6 +33,9 @@ interface CachedLoadConfig {
 
 const PUBLIC_CACHE_VERSION_PREFIX = 'public-content:v1'
 const HOME_BOOTSTRAP_SCOPE = 'home/bootstrap'
+const postListRefreshes = new Map<string, symbol>()
+const postDetailRefreshes = new Map<string, symbol>()
+const authorListRefreshes = new Map<string, symbol>()
 
 const PRIVATE_PATH_PATTERNS = [
   /^\/api\/v1\/auth(?:\/|$)/i,
@@ -77,6 +81,15 @@ function canUseStale(error: unknown): boolean {
   if (error instanceof DOMException && error.name === 'AbortError') return false
   if (error instanceof Error && error.name === 'AbortError') return false
   return true
+}
+
+async function tryListWrite(write: Promise<void>): Promise<void> {
+  try {
+    await write
+  } catch (error) {
+    // Optional persistence must not replace a fresh network page with stale data.
+    if (!canUseStale(error)) throw error
+  }
 }
 
 function isCacheablePublicData(data: unknown): boolean {
@@ -126,107 +139,154 @@ export async function getPublicPostList(
   ) => Promise<CursorCollectionResponse<PostListItem>>,
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<PostListItem>> {
+  config?.signal?.throwIfAborted()
   const normalizedParams = normalizePostListParams(params)
   const key = keyFor('post-list', normalizedParams)
-  const cached = await postCache.getList(normalizedParams)
+  const refreshToken = Symbol(key)
+  postListRefreshes.set(key, refreshToken)
 
   try {
-    const response = await fetcher(params, config)
-    const items = response.items ?? []
-    await postCache.setList(normalizedParams, items, items.length, undefined, {
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    await setPublicSnapshot(key, normalizedParams, {
-      items,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'network')
-    return {
-      data: items,
-      total: items.length,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-      meta: {
+    const cached = await postCache.getList(normalizedParams)
+    config?.signal?.throwIfAborted()
+
+    try {
+      const response = await fetcher(params, config)
+      config?.signal?.throwIfAborted()
+      const items = response.items ?? []
+      const meta = {
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
-      },
-      source: 'network',
-      stale: false,
-      key,
-    }
-  } catch (error) {
-    if (cached && canUseStale(error)) {
-      cacheStats.recordStale('PUBLIC_POST_LIST')
-      cacheStats.recordFallback('PUBLIC_POST_LIST')
-      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
-      const meta = cursorMeta(cached.meta)
+      }
+      if (postListRefreshes.get(key) === refreshToken) {
+        await tryListWrite(
+          postCache.setList(normalizedParams, items, items.length, undefined, meta)
+        )
+        config?.signal?.throwIfAborted()
+        if (postListRefreshes.get(key) === refreshToken) {
+          await tryListWrite(setPublicSnapshot(key, normalizedParams, { items, ...meta }))
+          config?.signal?.throwIfAborted()
+        }
+      }
+      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'network')
       return {
-        data: cached.data as PostListItem[],
-        total: cached.total,
-        meta: cached.meta,
-        next_cursor: meta.next_cursor,
-        has_more: meta.has_more,
-        source: 'cache',
-        stale: true,
+        data: items,
+        total: items.length,
+        ...meta,
+        meta,
+        source: 'network',
+        stale: false,
         key,
       }
-    }
+    } catch (error) {
+      config?.signal?.throwIfAborted()
+      if (!canUseStale(error)) throw error
+      if (cached) {
+        cacheStats.recordStale('PUBLIC_POST_LIST')
+        cacheStats.recordFallback('PUBLIC_POST_LIST')
+        cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
+        const meta = cursorMeta(cached.meta)
+        return {
+          data: cached.data as PostListItem[],
+          total: cached.total,
+          meta: cached.meta,
+          next_cursor: meta.next_cursor,
+          has_more: meta.has_more,
+          source: 'cache',
+          stale: true,
+          key,
+        }
+      }
 
-    const snapshot = await getPublicSnapshot<CursorCollectionResponse<PostListItem>>(
-      key,
-      normalizedParams
-    )
-    if (snapshot && canUseStale(error)) {
-      cacheStats.recordFallback('PUBLIC_POST_LIST')
-      cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
-      return {
-        data: snapshot.items ?? [],
-        total: snapshot.items?.length ?? 0,
-        meta: {
+      const snapshot = await getPublicSnapshot<CursorCollectionResponse<PostListItem>>(
+        key,
+        normalizedParams
+      )
+      config?.signal?.throwIfAborted()
+      if (snapshot) {
+        cacheStats.recordFallback('PUBLIC_POST_LIST')
+        cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
+        return {
+          data: snapshot.items ?? [],
+          total: snapshot.items?.length ?? 0,
+          meta: {
+            next_cursor: snapshot.next_cursor ?? null,
+            has_more: Boolean(snapshot.has_more),
+          },
           next_cursor: snapshot.next_cursor ?? null,
           has_more: Boolean(snapshot.has_more),
-        },
-        next_cursor: snapshot.next_cursor ?? null,
-        has_more: Boolean(snapshot.has_more),
-        source: 'snapshot',
-        stale: true,
-        key,
+          source: 'snapshot',
+          stale: true,
+          key,
+        }
       }
-    }
 
-    throw error
+      throw error
+    }
+  } finally {
+    if (postListRefreshes.get(key) === refreshToken) postListRefreshes.delete(key)
   }
 }
 
 export async function getPublicPostDetail(
   postId: string,
   fetcher: (postId: string, config?: CachedLoadConfig) => Promise<PostDetailResponse>,
-  config?: CachedLoadConfig
+  config?: CachedLoadConfig & { isCurrent?: () => boolean; waitForRefresh?: boolean }
 ): Promise<PublicCacheResult<PostDetailResponse>> {
+  const { isCurrent, waitForRefresh = false, ...requestConfig } = config ?? {}
+  const assertCurrent = () => {
+    requestConfig.signal?.throwIfAborted()
+    if (isCurrent && !isCurrent()) {
+      throw new DOMException('Post detail request is no longer current', 'AbortError')
+    }
+  }
+  assertCurrent()
   const key = keyFor('post-detail', { postId })
-  const cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+  const refreshToken = Symbol(postId)
+  postDetailRefreshes.set(postId, refreshToken)
+  const refresh = trackPostEntityRefresh(postId)
+
+  const refreshAndCache = async () => {
+    if (postDetailRefreshes.get(postId) === refreshToken) refresh.start()
+    try {
+      const fresh = await fetcher(postId, requestConfig)
+      assertCurrent()
+      if (
+        postDetailRefreshes.get(postId) === refreshToken &&
+        refresh.isCurrent() &&
+        isCacheablePublicData(fresh)
+      ) {
+        await postCache.setPostEntity(postId, fresh)
+      }
+      return fresh
+    } finally {
+      refresh.dispose()
+      if (postDetailRefreshes.get(postId) === refreshToken) {
+        postDetailRefreshes.delete(postId)
+      }
+    }
+  }
+
+  let cached: PostDetailResponse | undefined
+  try {
+    cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+    assertCurrent()
+  } catch (error) {
+    refresh.dispose()
+    if (postDetailRefreshes.get(postId) === refreshToken) {
+      postDetailRefreshes.delete(postId)
+    }
+    throw error
+  }
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    if (!config?.signal?.aborted) {
-      void fetcher(postId, config)
-        .then((fresh) => {
-          if (isCacheablePublicData(fresh)) {
-            return postCache.setPostEntity(postId, fresh)
-          }
-          return undefined
-        })
-        .catch(() => undefined)
-    }
+    const pendingRefresh = refreshAndCache().catch(() => undefined)
+    if (waitForRefresh) await pendingRefresh
     return { data: cached, source: 'cache', stale: false, key }
   }
 
-  const fresh = await fetcher(postId, config)
-  if (isCacheablePublicData(fresh)) {
-    await postCache.setPostEntity(postId, fresh)
-  }
+  const fresh = await refreshAndCache()
+  assertCurrent()
   cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }
@@ -239,46 +299,61 @@ export async function getPublicAuthorList(
   ) => Promise<CursorCollectionResponse<AuthorListItem>>,
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<AuthorListItem>> {
+  config?.signal?.throwIfAborted()
   const normalizedParams = normalizeAuthorListParams(params)
   const key = keyFor('author-list', normalizedParams)
-  const cached = await authorCache.getList(normalizedParams)
+  const refreshToken = Symbol(key)
+  authorListRefreshes.set(key, refreshToken)
 
   try {
-    const response = await fetcher(params, config)
-    const items = response.items ?? []
-    await authorCache.setList(normalizedParams, items, items.length, undefined, {
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    })
-    cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
-    return {
-      data: items,
-      total: items.length,
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-      meta: {
+    const cached = await authorCache.getList(normalizedParams)
+    config?.signal?.throwIfAborted()
+
+    try {
+      const response = await fetcher(params, config)
+      config?.signal?.throwIfAborted()
+      const items = response.items ?? []
+      const meta = {
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
-      },
-      source: 'network',
-      stale: false,
-      key,
+      }
+      if (authorListRefreshes.get(key) === refreshToken) {
+        await tryListWrite(
+          authorCache.setList(normalizedParams, items, items.length, undefined, meta)
+        )
+      }
+      config?.signal?.throwIfAborted()
+      cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'network')
+      return {
+        data: items,
+        total: items.length,
+        ...meta,
+        meta,
+        source: 'network',
+        stale: false,
+        key,
+      }
+    } catch (error) {
+      config?.signal?.throwIfAborted()
+      if (!cached || !canUseStale(error)) throw error
+      const meta = cursorMeta(cached.meta)
+      cacheStats.recordStale('PUBLIC_AUTHOR_LIST')
+      cacheStats.recordFallback('PUBLIC_AUTHOR_LIST')
+      cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'idb')
+      return {
+        data: cached.data as AuthorListItem[],
+        total: cached.total,
+        meta: cached.meta,
+        next_cursor: meta.next_cursor,
+        has_more: meta.has_more,
+        source: 'cache',
+        stale: true,
+        key,
+      }
     }
-  } catch (error) {
-    if (!cached || !canUseStale(error)) throw error
-    const meta = cursorMeta(cached.meta)
-    cacheStats.recordStale('PUBLIC_AUTHOR_LIST')
-    cacheStats.recordFallback('PUBLIC_AUTHOR_LIST')
-    cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'idb')
-    return {
-      data: cached.data as AuthorListItem[],
-      total: cached.total,
-      meta: cached.meta,
-      next_cursor: meta.next_cursor,
-      has_more: meta.has_more,
-      source: 'cache',
-      stale: true,
-      key,
+  } finally {
+    if (authorListRefreshes.get(key) === refreshToken) {
+      authorListRefreshes.delete(key)
     }
   }
 }
@@ -317,7 +392,11 @@ export async function loadPublicSnapshotWithFallback<T>(
   try {
     const data = await fetcher()
     if (isCacheablePublicData(data)) {
-      await setPublicSnapshot(scope, params, data)
+      try {
+        await setPublicSnapshot(scope, params, data)
+      } catch {
+        // Snapshot persistence must not discard a successful network response.
+      }
     }
     cacheStats.recordLayerHit('PUBLIC_SNAPSHOT', 'network')
     return { data, source: 'network', stale: false, key }

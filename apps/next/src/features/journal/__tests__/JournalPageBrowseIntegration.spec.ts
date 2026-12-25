@@ -7,12 +7,14 @@ import {
   type DiscussionListResponse,
 } from '@/api/discussionService'
 import { getConfig } from '../../../../scripts/generate-screenshots'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey } from '../context'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
+import { journalDateLabel } from '../localizedDate'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
 import type { JournalResourceStates } from '../resourceState'
 import { createJournalTestI18n } from './journalTestI18n'
@@ -42,9 +44,15 @@ const mocks = vi.hoisted(() => ({
   data: null as ControlledData | null,
   usedPages: [] as string[],
   load: vi.fn<(more?: boolean) => Promise<void>>(),
+  openDiscussion: vi.fn<(item: JournalDiscussion) => void>(),
+  publish: null as ((item: Discussion) => void) | null,
   router: { push: vi.fn(), replace: vi.fn() },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [] as { post_id: string }[] },
+  favorites: {
+    items: [] as { post_id: string }[],
+    checkFavorited: vi.fn<(id: string) => Promise<boolean>>(),
+  },
+  intersections: new Map<Element, () => void>(),
 }))
 
 vi.mock('@/config/designEdition', () => ({
@@ -67,11 +75,23 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
-  createVisibilityObserver: () => ({
-    observe: vi.fn(),
-    unobserve: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+  createVisibilityObserver: (
+    notify: (entries: Pick<IntersectionObserverEntry, 'target' | 'isIntersecting'>[]) => void
+  ) => {
+    const targets = new Set<Element>()
+    function unobserve(target: Element) {
+      targets.delete(target)
+      mocks.intersections.delete(target)
+    }
+    return {
+      observe(target: Element) {
+        targets.add(target)
+        mocks.intersections.set(target, () => notify([{ target, isIntersecting: true }]))
+      },
+      unobserve,
+      disconnect: () => targets.forEach(unobserve),
+    }
+  },
 }))
 vi.mock('../useJournalData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../useJournalData')>()
@@ -87,11 +107,21 @@ vi.mock('../useJournalData', async (importOriginal) => {
 vi.mock('../useJournalDialogs', () => ({ journalDialogsKey: Symbol('test-journal-dialogs') }))
 vi.mock('../useJournalEvents', () => ({ journalEventsKey: Symbol('test-journal-events') }))
 vi.mock('../useJournalDiscussion', () => ({
-  useJournalDiscussion: () => ({ open: vi.fn() }),
+  useJournalDiscussion: () => ({ open: mocks.openDiscussion }),
 }))
-vi.mock('../useJournalOperationScope', () => ({
-  useJournalOperationScope: () => ({ capture: () => () => true }),
-}))
+vi.mock('@/components/community/DiscussionComposer.vue', async () => {
+  const { defineComponent } = await import('vue')
+  return {
+    __esModule: true,
+    default: defineComponent({
+      emits: ['created'],
+      setup(_, { emit }) {
+        mocks.publish = (item) => emit('created', item)
+        return () => null
+      },
+    }),
+  }
+})
 vi.mock('../asyncView', async () => {
   const { defineAsyncComponent } = await import('vue')
   return {
@@ -164,7 +194,12 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
   data.loading.value = false
 }
 
-async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
+async function renderPage(
+  edition: Edition,
+  path: string,
+  data: ControlledData | null,
+  runtime: object | null = null
+) {
   mocks.edition = edition
   mocks.route.path = path
   mocks.route.name =
@@ -180,13 +215,14 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
   const i18n = createJournalTestI18n('en')
+  const dialogs = { remember: vi.fn(), openPost: vi.fn() }
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
       plugins: [i18n],
       provide: {
-        [journalKey as symbol]: shallowRef(null),
-        [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
+        [journalKey as symbol]: shallowRef(runtime),
+        [journalDialogsKey as symbol]: dialogs,
         [journalEventsKey as symbol]: { remember: vi.fn() },
       },
       stubs: {
@@ -206,13 +242,13 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
             ? edition === 'archive'
               ? '.archive-home'
               : '.editorial-home'
-            : `.${edition}-${path === '/community' ? 'community' : 'browse'}`
+            : `.${edition}-${['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'}`
         )
         .exists()
     ).toBe(true)
   })
   await flushPromises()
-  return { wrapper, i18n }
+  return { wrapper, i18n, dialogs }
 }
 
 function expectCount(
@@ -259,35 +295,135 @@ beforeEach(() => {
   mocks.data = null
   mocks.usedPages.length = 0
   mocks.route = reactive({ path: '/explore', name: 'explore', params: {}, query: {} })
+  mocks.auth = reactive({ user: undefined as { id: string } | undefined, isAuthenticated: false })
   mocks.load.mockReset().mockResolvedValue(undefined)
+  mocks.openDiscussion.mockReset()
+  mocks.publish = null
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
   mocks.favorites.items = []
+  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(true)
+  mocks.intersections.clear()
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
   const rows = edition === 'archive' ? '.forum-thread' : '.editorial-discussion'
+  const count =
+    edition === 'archive' ? '.forum-threads .meta-count' : '.editorial-page-heading h1 em'
   const cursor = 'discussion-next+/='
 
-  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
-    const discussion: Discussion = {
+  function discussion(id: string, category: Discussion['category'] = 'general'): Discussion {
+    return {
       id,
       title: `Discussion ${id}`,
       content: `Discussion body ${id}`,
       author: { id: 'author', username: 'Author' },
-      category: 'general',
+      category,
       tags: [],
       view_count: 0,
       likes_count: 0,
       comments_count: 0,
       created_at: '2026-11-30T00:00:00Z',
     }
-    return { items: [discussion], has_more: next !== null, next_cursor: next }
+  }
+
+  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
+    return { items: [discussion(id)], has_more: next !== null, next_cursor: next }
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    [' \t\u3000 ', ['match', 'other']],
+    [' \twinter  festival\u3000 ', ['match']],
+  ] as const)('matches community discussions for a padded route query (%j)', async (query, ids) => {
+    mocks.route.query['q'] = query
+    const list = vi.spyOn(discussionService, 'list').mockResolvedValueOnce({
+      items: [
+        { ...discussion('match'), title: 'winter  festival' },
+        { ...discussion('other'), title: 'winter festival' },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/community', null)
+
+    expect(
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    ).toEqual(ids)
+    expect(list).toHaveBeenCalledOnce()
+    expect(mocks.route.query['q']).toBe(query)
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
+  async function openComposer() {
+    mocks.auth.user = { id: 'author' }
+    mocks.auth.isAuthenticated = true
+    const { wrapper } = await renderPage(edition, '/community', null, {
+      mount: vi.fn(),
+      UI: { openDialog: (html: string) => document.body.insertAdjacentHTML('beforeend', html) },
+    })
+    await wrapper.get('header button').trigger('click')
+    await vi.waitFor(() => expect(mocks.publish).toBeTypeOf('function'))
+    return wrapper
+  }
+
+  it('keeps a published discussion and its live reply count through a late first page and pagination', async () => {
+    const first = Promise.withResolvers<DiscussionListResponse>()
+    const next = discussionPage('published')
+    next.items.push(...discussionPage('last').items)
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(next)
+    const wrapper = await openComposer()
+    mocks.publish!(discussionPage('published').items[0]!)
+    await nextTick()
+    const ids = () =>
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    expect(ids()).toEqual(['published'])
+    expect(mocks.openDiscussion).toHaveBeenCalledOnce()
+    const opened = mocks.openDiscussion.mock.calls[0]![0]
+    expect(opened.id).toBe('published')
+    opened.replies = 7
+    await nextTick()
+    expect(wrapper.get(rows).get('small').text()).toContain('7')
+
+    const initial = discussionPage('pinned', cursor)
+    initial.items[0]!.is_pinned = true
+    initial.items.push(...discussionPage('older').items)
+    first.resolve(initial)
+    await flushPromises()
+    expect(ids()).toEqual(['pinned', 'published', 'older'])
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20 },
+      { limit: 20, cursor },
+    ])
+    expect(ids()).toEqual(['pinned', 'published', 'older', 'last'])
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('7')
+  })
+
+  it('keeps the current filter and shows the published discussion once the filter matches', async () => {
+    mocks.route.query['q'] = 'existing'
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('existing', cursor))
+    const wrapper = await openComposer()
+    mocks.publish!(discussionPage('published').items[0]!)
+    await nextTick()
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion existing')
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+    delete mocks.route.query['q']
+    await nextTick()
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(wrapper.get(rows).text()).toContain('Discussion published')
+    expect(list).toHaveBeenCalledOnce()
+  })
 
   it('retries a failed discussion continuation with the same cursor and keeps existing rows', async () => {
     const failure = Promise.withResolvers<DiscussionListResponse>()
@@ -379,6 +515,81 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
   })
 
+  it.each([
+    ['general', '日常闲聊'],
+    ['question', '提问'],
+    ['sharing', '分享'],
+    ['feedback', '反馈'],
+  ] as const)('filters by both %s and %s links without rewriting the query', async (key, label) => {
+    mocks.route.query = { category: key, q: 'match' }
+    const page = discussionPage('match-general')
+    page.items.push(
+      discussion('match-question', 'question'),
+      discussion('match-sharing', 'sharing'),
+      discussion('match-feedback', 'feedback'),
+      discussion('other', key)
+    )
+    const list = vi.spyOn(discussionService, 'list').mockResolvedValueOnce(page)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    const categories = wrapper.findAll('.forum-categories button, .community-index-bar .chip')
+    for (const value of [key, label]) {
+      mocks.route.query['category'] = value
+      await nextTick()
+      expect(wrapper.findAll(rows)).toHaveLength(1)
+      expect(wrapper.get(rows).text()).toContain(`Discussion match-${key}`)
+      const active = categories.filter((button) => button.classes('active'))
+      expect(active.map((button) => button.text())).toEqual([
+        i18n.global.t(`journal.community.${key}`),
+      ])
+      for (const button of categories) {
+        expect(button.attributes('aria-pressed')).toBe(String(button === active[0]))
+      }
+    }
+    expect(list).toHaveBeenCalledOnce()
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
+  it('waits for later pages before declaring a filtered discussion list empty', async () => {
+    mocks.route.query['category'] = '提问'
+    const last = discussionPage('later')
+    last.items[0]!.category = 'question'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(last)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.findAll(rows)).toHaveLength(0)
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noDiscussions'))
+    expect(wrapper.find(count).exists()).toBe(false)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion later')
+    expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '1' : '01')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="later"]').element)
+    expect(mocks.route.query['category']).toBe('提问')
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
+  it('shows a single empty state only after the search runs out of pages', async () => {
+    mocks.route.query['q'] = 'missing'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.empty-state')).toHaveLength(1)
+    expect(wrapper.get('.empty-state').text()).toContain(
+      i18n.global.t('journal.states.noDiscussions')
+    )
+    expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '0' : '00')
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+  })
+
   it('keeps focus on the continuation control when new discussions do not match the search', async () => {
     mocks.route.query['q'] = 'first'
     const list = vi
@@ -449,6 +660,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const { wrapper } = await renderPage(edition, '/community', null)
     expect(wrapper.findAll(rows)).toHaveLength(0)
     expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find(count).exists()).toBe(false)
 
     await wrapper.get('.journal-state button').trigger('click')
     await flushPromises()
@@ -492,7 +705,733 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+describe.each(['.idol-photo-open', '.idol-story-open'])(
+  'Next home featured opener %s',
+  (selector) => {
+    async function featuredHome() {
+      const data = controlledData()
+      data.posts.value = [
+        { ...post('019be0c0-0000-7000-8000-000000000001'), image: '/first.webp' },
+        { ...post('019be0c0-0000-7000-8000-000000000002'), image: '/second.webp' },
+      ]
+      finishRequest(data, 'ready')
+      const page = await renderPage('archive', '/', data)
+      await page.wrapper.findAll('.idol-feature-frame')[1]!.trigger('click')
+      const selected = data.posts.value[1]!
+      expect(page.wrapper.get(selector).attributes('data-open')).toBe(selected.id)
+      return { ...page, data, selected }
+    }
+
+    it('opens the selected record exactly once while it is in the current list', async () => {
+      const { wrapper, dialogs, selected } = await featuredHome()
+      await wrapper.get(selector).trigger('click')
+      expect(dialogs.openPost).toHaveBeenCalledExactlyOnceWith(selected)
+    })
+
+    it.each(['loading', 'error'] as const)(
+      'opens the retained record after a refresh clears the list (%s)',
+      async (state) => {
+        const { wrapper, dialogs, data, selected } = await featuredHome()
+        beginRequest(data, false)
+        if (state === 'error') finishRequest(data, 'error')
+        await nextTick()
+
+        expect(data.posts.value).toEqual([])
+        expect(wrapper.get(selector).attributes('data-open')).toBe(selected.id)
+        await wrapper.get(selector).trigger('click')
+        expect(dialogs.openPost).toHaveBeenCalledExactlyOnceWith(selected)
+      }
+    )
+  }
+)
+
+describe('Next home featured platform recovery', () => {
+  function photographs(offset: number): JournalPost[] {
+    return ['official', 'x'].map((platform, index) => ({
+      ...post('019be0c0-0000-7000-8000-' + String(offset + index).padStart(12, '0')),
+      platform,
+      image: '/featured-' + (offset + index) + '.webp',
+    }))
+  }
+
+  beforeEach(() => {
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+      mocks.route.query = location.query
+      return Promise.resolve()
+    })
+  })
+
+  it('initializes unfiltered recommendations from a platform URL and keeps them after clearing', async () => {
+    mocks.route.query = { platform: 'x' }
+    const data = controlledData()
+    beginRequest(data, false)
+    const { wrapper } = await renderPage('archive', '/', data)
+    const loaded = photographs(11)
+    data.posts.value = loaded
+    finishRequest(data, 'ready')
+    await nextTick()
+
+    expect(
+      wrapper.findAll('.next-gallery > [data-post]').map((row) => row.attributes('data-post'))
+    ).toEqual([loaded[1]!.id])
+    expect
+      .soft(wrapper.findAll('.idol-photo-open').map((button) => button.attributes('data-open')))
+      .toEqual([loaded[0]!.id])
+    await wrapper.get('.next-collection-filters .stream-tabs button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(wrapper.getComponent(ArchiveHome).props('allPosts')).toEqual(loaded)
+    expect(
+      wrapper.findAll('.idol-photo-open').map((button) => button.attributes('data-open'))
+    ).toEqual([loaded[0]!.id])
+  })
+
+  it('restores refreshed recommendations after the platform changes while the feed is loading', async () => {
+    const data = controlledData()
+    const original = photographs(21)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    beginRequest(data, false)
+    mocks.route.query = { platform: 'x' }
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+    const refreshed = photographs(31)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    await wrapper.get('.next-collection-filters .stream-tabs button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(wrapper.getComponent(ArchiveHome).props('allPosts')).toEqual(refreshed)
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+    expect(wrapper.get('.idol-feature-title').text()).toBe(refreshed[0]!.title)
+  })
+
+  it('keeps search results out of recommendations while clearing search and the platform', async () => {
+    const data = controlledData()
+    const original = photographs(41)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+
+    mocks.route.query = { q: 'summer', platform: 'x' }
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('summer')
+    data.posts.value = photographs(51)
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.find('.idol-photo-open').exists()).toBe(false)
+
+    mocks.route.query = {}
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    const refreshed = photographs(61)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+  })
+
+  it('refreshes recommendations from ordinary posts for a whitespace-only query while clearing the platform', async () => {
+    const data = controlledData()
+    const original = photographs(71)
+    data.posts.value = original
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+
+    mocks.route.query = { q: '   ', platform: 'x' }
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('')
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    const ordinary = photographs(81)
+    data.posts.value = ordinary
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(original[0]!.id)
+
+    mocks.route.query = {}
+    await nextTick()
+    expect(wrapper.getComponent(ArchiveHome).props('query')).toBe('')
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(ordinary[0]!.id)
+    beginRequest(data, false)
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(ordinary[0]!.id)
+
+    const refreshed = photographs(91)
+    data.posts.value = refreshed
+    finishRequest(data, 'ready')
+    await nextTick()
+    expect(wrapper.get('.idol-photo-open').attributes('data-open')).toBe(refreshed[0]!.id)
+  })
+})
+
+describe.each(['editorial', 'archive'] as const)(
+  'JournalPage → %s Schedule reminders',
+  (edition) => {
+    const reminderKey = 'momichan-journal:reminders:reader'
+    const eventIds = ['first', 'second']
+    let stored: string | null
+
+    beforeEach(() => {
+      mocks.auth.user = { id: 'reader' }
+      stored = JSON.stringify(['first'])
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) =>
+        key === reminderKey ? stored : null
+      )
+    })
+    afterEach(() => vi.restoreAllMocks())
+
+    async function schedule(savedOnly = false) {
+      const data = controlledData()
+      data.month.value = mocks.route.query['month'] ?? data.month.value
+      data.events.value = eventIds.map((id, index) => ({
+        id,
+        title: `Schedule ${id}`,
+        day: 15 + index,
+        month: Number(data.month.value.slice(5)),
+        date: `${data.month.value}-${15 + index}`,
+        week: 'Sun',
+        time: '18:00',
+        venue: 'Test venue',
+        type: 'Live',
+        tone: 'live',
+        description: '',
+        url: null,
+      }))
+      data.resourceStates.value.events = 'ready'
+      if (savedOnly) mocks.route.query['saved'] = '1'
+      return renderPage(edition, '/schedule', data)
+    }
+
+    it.each([
+      ['2026-11', '15', ['15'], ['first']],
+      ['2026-11', '08', ['8'], []],
+      ['2026-11', '31', [], eventIds],
+      ['2026-11', '0', [], eventIds],
+      ['2026-11', '15.0', [], eventIds],
+      ['2026-11', 'bad', [], eventIds],
+      ['2026-02', '29', [], eventIds],
+      ['2028-02', '29', ['29'], []],
+    ] as const)(
+      'matches calendar selection to events for %s day %s',
+      async (month, day, selected, events) => {
+        mocks.route.query = { month, day }
+        const { wrapper } = await schedule()
+        expect(
+          wrapper
+            .findAll('[data-day][aria-pressed="true"]')
+            .map((button) => button.attributes('data-day'))
+        ).toEqual(selected)
+        expect(
+          wrapper.findAll('[data-remind]').map((card) => card.attributes('data-remind'))
+        ).toEqual(events)
+        expect(mocks.router.replace).not.toHaveBeenCalled()
+      }
+    )
+
+    it('only announces an empty calendar and zero events after a successful retry', async () => {
+      mocks.route.query = { day: '8' }
+      const data = controlledData()
+      data.resourceStates.value.events = 'error'
+      data.error.value = 'Controlled request failure'
+      const { wrapper, i18n } = await renderPage(edition, '/schedule', data)
+      const count =
+        edition === 'archive'
+          ? '.archive-calendar-inspector .meta-count'
+          : '.editorial-page-heading h1 em'
+      const date = journalDateLabel('2026-11-08', 'en')
+      const day = wrapper.get('[data-day="8"]')
+      const dayLabel = () =>
+        edition === 'archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
+
+      expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+      expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('common.loadingFailed'))
+      expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.text()).not.toContain(data.error.value)
+      expect(wrapper.find(count).exists()).toBe(false)
+      expect(dayLabel()).toBe(date)
+
+      await wrapper.get('.journal-state button').trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(undefined)
+      data.error.value = ''
+      data.loading.value = true
+      data.resourceStates.value.events = 'loading'
+      await nextTick()
+      expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('common.loading'))
+      expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.find(count).exists()).toBe(false)
+      expect(dayLabel()).toBe(date)
+
+      data.loading.value = false
+      data.resourceStates.value.events = 'ready'
+      await nextTick()
+      expect(wrapper.get('.empty-state').text()).toContain(i18n.global.t('journal.states.noEvents'))
+      expect(wrapper.get(count).text()).toBe(edition === 'archive' ? '0' : '00')
+      expect(dayLabel()).toBe(i18n.global.t('journal.calendar.dayLabel', { date, count: 0 }))
+      expect(day.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.find('.journal-state').exists()).toBe(false)
+    })
+
+    async function storage(key: string | null, storageArea: Storage | null = localStorage) {
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea, newValue: stored }))
+      await nextTick()
+    }
+
+    function expectSaved(
+      wrapper: VueWrapper,
+      i18n: ReturnType<typeof createJournalTestI18n>,
+      savedOnly: boolean,
+      selected: string[]
+    ) {
+      expect(wrapper.get('[data-action="notifications"]').text()).toBe(
+        `${i18n.global.t('journal.nav.savedSchedule')} ${selected.length}`
+      )
+      const cards = wrapper.findAll('[data-remind]')
+      expect(cards.map((card) => card.attributes('data-remind'))).toEqual(
+        savedOnly ? selected : eventIds
+      )
+      for (const card of cards)
+        expect(card.attributes('aria-pressed')).toBe(
+          String(selected.some((id) => id === card.attributes('data-remind')))
+        )
+    }
+
+    it('counts each non-blank reminder once in the saved calendar', async () => {
+      stored = JSON.stringify(['', '   ', null, 'first', 'first'])
+      const { wrapper, i18n } = await schedule(true)
+      expectSaved(wrapper, i18n, true, ['first'])
+      expect(wrapper.find('.empty-state').exists()).toBe(false)
+    })
+
+    it.each([false, true])(
+      'synchronizes changed, removed and cleared reminders with saved-only %s',
+      async (savedOnly) => {
+        const { wrapper, i18n } = await schedule(savedOnly)
+        expectSaved(wrapper, i18n, savedOnly, ['first'])
+
+        stored = JSON.stringify(['second'])
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, ['second'])
+
+        stored = null
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, [])
+
+        stored = JSON.stringify(['first'])
+        await storage(reminderKey)
+        expectSaved(wrapper, i18n, savedOnly, ['first'])
+
+        stored = null
+        await storage(null)
+        expectSaved(wrapper, i18n, savedOnly, [])
+        expect(wrapper.find('.empty-state').exists()).toBe(savedOnly)
+      }
+    )
+
+    it('ignores unrelated storage and stops reading reminders after unmount', async () => {
+      const { wrapper, i18n } = await schedule()
+      stored = null
+      for (const [key, area] of [
+        ['unrelated-setting', localStorage],
+        ['momichan-journal:reminders:other-reader', localStorage],
+        [reminderKey, sessionStorage],
+        [null, sessionStorage],
+        [reminderKey, null],
+        [null, null],
+      ] as const) {
+        await storage(key, area)
+        expectSaved(wrapper, i18n, false, ['first'])
+      }
+
+      wrapper.unmount()
+      wrappers.splice(wrappers.indexOf(wrapper), 1)
+      const getItem = vi.mocked(Storage.prototype.getItem).mockClear()
+      await storage(reminderKey)
+      await storage(null)
+      expect(getItem).not.toHaveBeenCalled()
+    })
+  }
+)
+
+describe('JournalPage → editorial Home filter reset', () => {
+  it('clears every reading filter while preserving unrelated route state', async () => {
+    const preserved = { view: 'list', month: '2026-11' }
+    mocks.route.query = {
+      ...preserved,
+      type: '写真',
+      q: 'missing',
+      collection: 'saved',
+      platform: 'official',
+      sort: 'popular',
+    }
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+      mocks.route.query = location.query
+      return Promise.resolve()
+    })
+    const data = controlledData()
+    data.posts.value = [post('existing')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/', data)
+    expect(wrapper.findAll('.home-reading-grid > [data-post]')).toHaveLength(0)
+    const allSources = wrapper.get<HTMLButtonElement>(
+      '.editorial-source-bar .chips > button'
+    ).element
+    const button = wrapper.get('.reading-filter-empty button')
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect
+      .soft(mocks.router.replace)
+      .toHaveBeenCalledExactlyOnceWith({ path: '/', query: preserved })
+    expect.soft(mocks.route.query).toEqual(preserved)
+    expect.soft(wrapper.find('.reading-filter-empty').exists()).toBe(false)
+    expect.soft(button.element.isConnected).toBe(false)
+    expect(wrapper.get('.editorial-source-bar .chips > button').element).toBe(allSources)
+    expect(
+      wrapper
+        .findAll('.home-reading-grid > [data-post]')
+        .map((item) => item.attributes('data-post'))
+    ).toEqual(['existing'])
+  })
+
+  it.each([
+    { name: 'the reset still owns focus', moveFocus: false },
+    { name: 'the user moved focus while waiting', moveFocus: true },
+  ])('recovers a platform-only empty list when $name', async ({ moveFocus }) => {
+    mocks.route.query = { platform: 'x' }
+    const navigation = deferred()
+    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) =>
+      navigation.promise.then(() => {
+        mocks.route.query = location.query
+      })
+    )
+    const data = controlledData()
+    data.posts.value = [post('existing')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/', data)
+    const allSources = wrapper.get<HTMLButtonElement>('.editorial-source-bar .chips > button')
+    const button = wrapper.get<HTMLButtonElement>('.reading-filter-empty button').element
+    button.focus()
+    button.click()
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+    expect(button.isConnected).toBe(true)
+    expect(document.activeElement === button).toBe(true)
+    const expectedFocus = moveFocus
+      ? wrapper.get<HTMLSelectElement>('.editorial-source-bar select').element
+      : allSources.element
+    if (moveFocus) expectedFocus.focus()
+    await nextTick()
+
+    navigation.complete()
+    await flushPromises()
+
+    expect(mocks.route.query).toEqual({})
+    expect(button.isConnected).toBe(false)
+    expect(wrapper.get('.editorial-source-bar .chips > button').element).toBe(allSources.element)
+    expect(document.activeElement === expectedFocus).toBe(true)
+    expect(
+      wrapper
+        .findAll('.home-reading-grid > [data-post]')
+        .map((item) => item.attributes('data-post'))
+    ).toEqual(['existing'])
+  })
+})
+
+describe('JournalPage → visible favorites', () => {
+  const first = '019ab001-0000-7000-8000-000000000001'
+  const second = '019ab001-0000-7000-8000-000000000002'
+  const third = '019ab001-0000-7000-8000-000000000003'
+
+  async function reveal(target: Element) {
+    const notify = mocks.intersections.get(target)
+    expect(notify).toBeDefined()
+    notify?.()
+    await flushPromises()
+  }
+
+  async function reportSaved(id: string, saved: boolean) {
+    document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail: { id, saved } }))
+    await nextTick()
+  }
+
+  it('matches saved UUIDs across casing without folding legacy IDs or rechecking events', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [{ post_id: first }, { post_id: 'legacy' }]
+    const data = controlledData()
+    data.posts.value = [post(first.toUpperCase()), post('LEGACY')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const card = wrapper.get('.post-card')
+    const saved = () => card.get('.post-save').attributes('aria-pressed')
+    expect(card.attributes('data-post')).toBe(first.toUpperCase())
+    expect(saved()).toBe('true')
+    expect(wrapper.get('[data-post="LEGACY"] .post-save').attributes('aria-pressed')).toBe('false')
+
+    await reportSaved(first, false)
+    expect(saved()).toBe('false')
+    await reveal(card.element)
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    await reportSaved(first, true)
+    expect(saved()).toBe('true')
+  })
+
+  it('shares a visible check across UUID spellings and keeps the request ID', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first.toUpperCase())]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const pending = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    await reveal(wrapper.get('.post-card').element)
+    data.posts.value = [post(first)]
+    await nextTick()
+    await reveal(wrapper.get('.post-card').element)
+    pending.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledExactlyOnceWith(first.toUpperCase())
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+  })
+
+  it('does not overwrite a newer preview change with a late visible check', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    const pending = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    await reveal(wrapper.get('.preview-face').element)
+    const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
+    await reportSaved(first, true)
+    expect(saved()).toBe('true')
+    pending.resolve(false)
+    await flushPromises()
+    expect(saved()).toBe('true')
+    await reportSaved(first.toUpperCase(), false)
+    expect(saved()).toBe('false')
+  })
+
+  it('checks only visible previews and follows selection and layout changes', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const data = controlledData()
+    data.posts.value = [post(first), post(second), post(third)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    const rows = wrapper.findAll('.archive-result-row')
+    expect(rows.some((row) => mocks.intersections.has(row.element))).toBe(false)
+    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
+    await reveal(wrapper.get('.preview-face').element)
+    expect(saved()).toBe('true')
+
+    await wrapper.get(`[data-select-post="${second}"]`).trigger('click')
+    expect(saved()).toBe('false')
+    await reveal(wrapper.get('.preview-face').element)
+    expect(saved()).toBe('true')
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second]])
+
+    await wrapper.get('.next-view-toggle button').trigger('click')
+    await flushPromises()
+    const cards = wrapper.findAll('.next-gallery-card')
+    expect(cards).toHaveLength(3)
+    await reveal(wrapper.get(`.next-gallery-card[data-post="${third}"]`).element)
+    for (const card of cards) {
+      mocks.intersections.get(card.element)?.()
+      expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
+    }
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second], [third]])
+  })
+
+  it('rechecks a mounted card after account restoration and same-user session reset', async () => {
+    const data = controlledData()
+    data.posts.value = [post(first)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    const card = wrapper.get('.post-card')
+    expect(mocks.intersections.has(card.element)).toBe(false)
+    const previous = Promise.withResolvers<boolean>()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(previous.promise)
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    await flushPromises()
+    await reveal(card.element)
+    resetPrivateSessionState()
+    await nextTick()
+    await reveal(card.element)
+    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [first]])
+    expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
+    previous.resolve(false)
+    await flushPromises()
+    expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
+  })
+})
+
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it.each([
+    ['/explore', ' \t\u3000 ', '', ['match', 'other']],
+    ['/explore', ' \twinter  festival\u3000 ', 'winter  festival', ['match', 'other']],
+    ['/profile/favorites', ' \t\u3000 ', '', ['match', 'other']],
+    ['/profile/favorites', ' \twinter  festival\u3000 ', 'winter  festival', ['match']],
+  ] as const)(
+    'normalizes the %s route query %j before displaying and matching it',
+    async (path, query, search, ids) => {
+      mocks.route.query = { q: query, view: 'list' }
+      const data = controlledData()
+      data.posts.value = [
+        { ...post('match'), title: 'winter  festival' },
+        { ...post('other'), title: 'winter festival' },
+      ]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+
+      expect(wrapper.get<HTMLInputElement>('#explore-input').element.value).toBe(search)
+      expectCount(wrapper, edition, i18n, ids.length)
+      const rows = edition === 'archive' ? '.archive-result-row' : '.editorial-grid > .post-card'
+      expect(
+        wrapper
+          .findAll(rows)
+          .map((row) => row.attributes(edition === 'archive' ? 'data-select-post' : 'data-post'))
+      ).toEqual(ids)
+      expect(mocks.route.query['q']).toBe(query)
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['/explore', 'compositionstart'],
+    ['/profile/favorites', 'input'],
+  ] as const)(
+    'waits for IME confirmation on %s when composition starts with %s',
+    async (path, start) => {
+      const filters = { platform: 'official', view: 'list' }
+      mocks.route.query = { ...filters, q: 'previous' }
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, path, data)
+      const input = wrapper.get<HTMLInputElement>('#explore-input')
+      await input.setValue('夏')
+      if (start === 'compositionstart') await input.trigger('compositionstart')
+      input.element.value = '夏まつ'
+      input.element.dispatchEvent(new InputEvent('input', { isComposing: true }))
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+
+      input.element.value = '夏祭り'
+      await input.trigger('compositionend')
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        path,
+        query: { ...filters, q: '夏祭り' },
+      })
+    }
+  )
+
+  it.each([
+    ['/explore', 'week', 1],
+    ['/explore', 'all', 1],
+    ['/explore', 'latest', 1],
+    ['/profile/favorites', '全部', 1],
+    ['/explore', '   ', 4],
+  ] as const)(
+    'submits %s search text "%s" independently of filter defaults',
+    async (path, text, count) => {
+      const filters = { platform: 'official', sort: 'popular', view: 'list' }
+      mocks.route.query = { ...filters, q: 'previous' }
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.fixture.value = path === '/explore'
+      data.posts.value = ['week', 'all', 'latest', '全部'].map(post)
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+      expectCount(wrapper, edition, i18n, 0)
+      await wrapper.get('input[type="search"]').setValue(text)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+        path,
+        query: text.trim() ? { ...filters, q: text } : filters,
+      })
+      expectCount(wrapper, edition, i18n, count)
+    }
+  )
+
+  it.runIf(edition === 'archive')('keeps a home search for the default sort name', async () => {
+    const data = controlledData()
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/', data)
+    await wrapper.get('input[type="search"]').setValue(' latest ')
+    await wrapper.get('form[role="search"]').trigger('submit')
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+      path: '/',
+      query: { q: 'latest' },
+    })
+  })
+
+  it.runIf(edition === 'archive')(
+    'cancels a pending home search when filters are cleared without an active query',
+    async () => {
+      mocks.route.query = { platform: 'official' }
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.posts.value = [post('summer'), post('winter')]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const input = wrapper.get<HTMLInputElement>('input[type="search"]')
+      vi.useFakeTimers()
+
+      try {
+        await input.setValue('summer')
+        expect(mocks.router.replace).not.toHaveBeenCalled()
+        const clear = wrapper.get('.next-filter-selects .text-button')
+        expect(clear.text()).toContain(i18n.global.t('common.clear'))
+        await clear.trigger('click')
+
+        expect.soft(input.element.value).toBe('')
+        expect(mocks.route.query).toEqual({})
+        expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+
+        await vi.advanceTimersByTimeAsync(300)
+        expect.soft(mocks.route.query).toEqual({})
+        expect.soft(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({ path: '/', query: {} })
+
+        await input.setValue('winter')
+        await vi.advanceTimersByTimeAsync(300)
+        expect(mocks.route.query).toEqual({ q: 'winter' })
+        expect(mocks.router.replace).toHaveBeenLastCalledWith({
+          path: '/',
+          query: { q: 'winter' },
+        })
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
       mocks.route.query = location.query
@@ -530,6 +1469,9 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(
       wrapper.getComponent(edition === 'archive' ? ArchiveHome : EditorialHome).props('allPosts')
     ).toEqual(data.posts.value)
+    mocks.route.query['q'] = 'latest'
+    await wrapper.get(sort).setValue('latest')
+    expect(mocks.router.replace).toHaveBeenLastCalledWith({ path: '/', query: { q: 'latest' } })
   })
   it.runIf(edition === 'archive')(
     'keeps an explicit list URL and returns to the photograph gallery',
@@ -641,6 +1583,68 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expectCount(wrapper, edition, i18n, 0)
   })
 
+  it('retries a failed favorites refresh from the first page while keeping old rows', async () => {
+    const data = controlledData()
+    data.posts.value = [post('old')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+
+    data.hasMore.value = false
+    finishRequest(data, 'error')
+    await nextTick()
+    expect(wrapper.text()).toContain('Original title old')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    expect(wrapper.get('.journal-browse-state').text()).toContain(
+      i18n.global.t('journal.browse.retryHint')
+    )
+
+    mocks.load.mockImplementationOnce(async () => {
+      data.posts.value = [post('new')]
+      data.hasMore.value = true
+      finishRequest(data, 'ready')
+    })
+    await wrapper.get('.browse-state-action').trigger('click')
+    await flushPromises()
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(false)
+    expect(wrapper.text()).toContain('Original title new')
+    expect(wrapper.text()).not.toContain('Original title old')
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+  })
+
+  it('keeps the next page available after the last loaded favorite is removed', async () => {
+    const data = controlledData()
+    data.posts.value = [post('last')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noFavorites'))
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    const button = wrapper.get('.load-more button')
+    mocks.load.mockImplementationOnce(async () => finishRequest(data, 'error'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('error')
+    expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+    expect(button.text()).toContain(i18n.global.t('common.retry'))
+
+    mocks.load.mockImplementationOnce(async () => {
+      data.hasMore.value = false
+      data.posts.value = [post('next')]
+      finishRequest(data, 'ready')
+    })
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.load.mock.calls).toEqual([[true], [true]])
+    expect(wrapper.text()).toContain('Original title next')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+  })
+
   it('retries an activated continuation even when the first page has no rows', async () => {
     const data = controlledData()
     data.hasMore.value = true
@@ -675,6 +1679,84 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     await flushPromises()
     expect(wrapper.find('.load-more button').exists()).toBe(false)
   })
+
+  it.runIf(edition === 'archive')(
+    'uses one retry control for a failed home continuation',
+    async () => {
+      const data = controlledData()
+      data.posts.value = [post('first'), post('second')]
+      data.hasMore.value = true
+      finishRequest(data, 'ready')
+      const failure = deferred()
+      const recovery = deferred()
+      mocks.route.query['q'] = 'home continuation'
+      mocks.load.mockImplementationOnce((more = false) => {
+        beginRequest(data, more)
+        return failure.promise
+      })
+      mocks.load.mockImplementationOnce((more = false) => {
+        beginRequest(data, more)
+        return recovery.promise
+      })
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const button = wrapper.get<HTMLButtonElement>('.load-more button')
+      await button.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+
+      finishRequest(data, 'error')
+      failure.complete()
+      await flushPromises()
+      expect(wrapper.findAll('.load-more button')).toHaveLength(1)
+      expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+      expect(button.text()).toContain(i18n.global.t('common.retry'))
+
+      await button.trigger('click')
+      expect(mocks.load.mock.calls).toEqual([[true], [true]])
+      data.hasMore.value = false
+      finishRequest(data, 'ready')
+      recovery.complete()
+      await flushPromises()
+      expect(wrapper.find('.load-more button').exists()).toBe(false)
+    }
+  )
+
+  it.runIf(edition === 'archive').each(['loading', 'error'] as const)(
+    'finishes home pagination while another section is %s',
+    async (state) => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      data.hasMore.value = true
+      data.resourceStates.value = { posts: 'ready', events: state, discussions: 'ready' }
+      data.loading.value = state === 'loading'
+      data.error.value = state === 'error' ? 'Calendar unavailable' : ''
+      const request = deferred()
+      mocks.load.mockImplementationOnce(() => {
+        data.resourceStates.value.posts = 'loading'
+        return request.promise
+      })
+      mocks.route.query = { q: 'home continuation', view: 'list' }
+      const { wrapper, i18n } = await renderPage(edition, '/', data)
+      const button = wrapper.get<HTMLButtonElement>('.load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+
+      data.posts.value = [...data.posts.value, post('second')]
+      data.hasMore.value = false
+      data.resourceStates.value.posts = 'ready'
+      request.complete()
+      await flushPromises()
+
+      expect(data.resourceStates.value.events).toBe(state)
+      expect(wrapper.find('.load-more button').exists()).toBe(false)
+      const status = wrapper.find('.browse-pagination-status')
+      expect(status.exists()).toBe(true)
+      expect(status.text()).toBe(i18n.global.t('common.noMoreItems'))
+      expect(document.activeElement).toBe(
+        wrapper.get('button.archive-result-row[data-select-post="second"]').element
+      )
+    }
+  )
 
   const paginationCases = [
     ['/explore', 'list'],
@@ -804,6 +1886,26 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       expectCaptureReady(false)
     }
   )
+
+  it('resets an unfinished favorites search when the account changes', async () => {
+    mocks.auth.user = { id: 'account-a' }
+    mocks.auth.isAuthenticated = true
+    mocks.route.query['q'] = 'submitted'
+    const data = controlledData()
+    data.posts.value = [post('saved')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    expect(input.element.value).toBe('submitted')
+    await input.setValue('unfinished draft')
+
+    mocks.auth.user = { id: 'account-b' }
+    await nextTick()
+
+    const refreshedInput = wrapper.get<HTMLInputElement>('#explore-input')
+    expect(refreshedInput.element).not.toBe(input.element)
+    expect(refreshedInput.element.value).toBe('submitted')
+  })
 
   it.each([
     {

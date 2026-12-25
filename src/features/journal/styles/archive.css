@@ -1107,6 +1107,11 @@ body.site-body.next-body {
 .site-body .journal-shell .forum-threads .panel-heading {
   padding: 17px;
 }
+@media (width > 760px) {
+  .site-body .journal-shell .forum-threads:last-child {
+    grid-column: span 2;
+  }
+}
 .site-body .journal-shell .forum-thread {
   display: block;
   width: 100%;
