@@ -346,6 +346,7 @@
               @keydown="handleCalendarKeydown"
               @touchstart.passive="onTouchStart"
               @touchend.passive="onTouchEnd"
+              @touchcancel.passive="cancelTouch"
             >
               <div class="calendar-weekdays">
                 <div v-for="d in weekdays" :key="d" class="weekday-cell">
@@ -850,8 +851,7 @@ onScopeDispose(invalidateDetailFeedback)
 const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
 const SCHEDULE_DETAIL_SNAPSHOT_SCOPE = 'schedule/detail'
 
-let touchStartX = 0
-let touchStartY = 0
+let touchStart: { identifier: number; x: number; y: number } | null = null
 
 const activeCategoryLabel = computed(() => {
   const matched = categories.find((category) => category.value === activeCategory.value)
@@ -1086,18 +1086,25 @@ function handleCalendarKeydown(e: KeyboardEvent) {
   cells[next]?.focus()
 }
 
+function cancelTouch() {
+  touchStart = null
+}
+
 function onTouchStart(e: TouchEvent) {
+  cancelTouch()
+  if (e.touches.length !== 1) return
   const touch = e.touches[0]
-  if (!touch) return
-  touchStartX = touch.clientX
-  touchStartY = touch.clientY
+  if (touch) touchStart = { identifier: touch.identifier, x: touch.clientX, y: touch.clientY }
 }
 
 function onTouchEnd(e: TouchEvent) {
+  const start = touchStart
+  cancelTouch()
+  if (!start || e.touches.length !== 0 || e.changedTouches.length !== 1) return
   const touch = e.changedTouches[0]
-  if (!touch) return
-  const dx = touch.clientX - touchStartX
-  const dy = touch.clientY - touchStartY
+  if (!touch || touch.identifier !== start.identifier) return
+  const dx = touch.clientX - start.x
+  const dy = touch.clientY - start.y
 
   const direction = resolveScheduleMonthSwipeDirection(dx, dy)
   if (direction === 'next') nextMonth()
