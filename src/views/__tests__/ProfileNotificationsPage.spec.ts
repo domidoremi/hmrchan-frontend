@@ -227,6 +227,39 @@ describe('ProfileNotificationsPage', () => {
     expect(store.savePreferences).not.toHaveBeenCalled()
   })
 
+  it('allows email only after in-app notifications are enabled for the same category', async () => {
+    const store = reactive(testState.store)
+    store.preferencesLoaded = true
+    const interaction = store.preferencesByCategory.interaction
+    interaction.inbox_enabled = false
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    try {
+      await wrapper.get('.notifications-header-actions button').trigger('click')
+      const row = wrapper.get('.notification-preference-row')
+      const inbox = row.get<HTMLButtonElement>('label:first-child button')
+      const email = row.get<HTMLButtonElement>('label:last-child button')
+      expect(inbox.element.disabled).toBe(false)
+      expect(email.element.disabled).toBe(true)
+      expect(wrapper.findAll('[role="switch"]:disabled')).toHaveLength(1)
+      await email.trigger('click')
+      expect(store.savePreferences).not.toHaveBeenCalled()
+
+      await inbox.trigger('click')
+      expect(store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', {
+        inbox_enabled: true,
+      })
+      expect(email.element.disabled).toBe(true)
+      interaction.inbox_enabled = true
+      await flushPromises()
+      expect(email.element.disabled).toBe(false)
+      await email.trigger('click')
+      expect(store.savePreferences).toHaveBeenLastCalledWith('interaction', { email_enabled: true })
+    } finally {
+      wrapper.unmount()
+      interaction.inbox_enabled = true
+    }
+  })
+
   it('names preference switches by notification category and delivery channel', async () => {
     testState.store.preferencesLoaded = true
     const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
