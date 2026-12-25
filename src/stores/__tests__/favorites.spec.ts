@@ -194,11 +194,18 @@ describe('favorites store', () => {
     })
   })
 
-  it.each(['before', 'after'] as const)(
-    'counts a refreshed favorite once when its summary settles %s the create response',
-    async (order) => {
+  it.each([
+    { order: 'before', uppercase: false },
+    { order: 'after', uppercase: false },
+    { order: 'before', uppercase: true },
+    { order: 'after', uppercase: true },
+  ])(
+    'counts a refreshed favorite once when its summary settles $order the create response (uppercase: $uppercase)',
+    async ({ order, uppercase }) => {
       const retained = favoriteFixture(10, 1)
-      const added = favoriteFixture(11, 2)
+      const added = favoriteFixture(11, 2, {
+        id: assertUuidV7String('01900000-0000-7000-8000-000000000abc'),
+      })
       const store = await seedFavorites([retained])
       const created = Promise.withResolvers<FavoriteResponse>()
       favoriteServiceMocks.create.mockReturnValueOnce(created.promise)
@@ -216,7 +223,11 @@ describe('favorites store', () => {
         summary.resolve({ total: 7 })
         await summary.promise
       }
-      created.resolve({ id: added.id, post_id: added.post_id, created_at: added.created_at })
+      created.resolve({
+        id: uppercase ? assertUuidV7String(added.id.toUpperCase()) : added.id,
+        post_id: added.post_id,
+        created_at: added.created_at,
+      })
       expect(await adding).toMatchObject({ success: true })
       if (order === 'after') {
         summary.resolve({ total: 7 })

@@ -345,7 +345,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       recordConfirmedFavorite(res)
       // A refresh can already include this creation and its updated summary.
-      if (!items.value.some((item) => item.id === res.id)) {
+      if (!items.value.some((item) => matchesPublicId(item.id, res.id))) {
         favoriteCountRevision += 1
         if (matchesCurrentFilter(res)) items.value.unshift(res)
         if (typeof total.value === 'number') total.value += 1
