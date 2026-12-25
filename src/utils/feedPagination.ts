@@ -1,3 +1,19 @@
+// Release pagination even when reading a response body or writing a snapshot outlives the page.
+export async function waitForFeedTask<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let detach: (() => void) | undefined
+  const cancelled = new Promise<never>((_, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort, { once: true })
+    detach = () => signal.removeEventListener('abort', abort)
+  })
+  try {
+    return await Promise.race([cancelled, task])
+  } finally {
+    detach?.()
+  }
+}
+
 export function readFeedCursor(
   page: { has_more: boolean; next_cursor?: string | null },
   seen?: ReadonlySet<string>

@@ -10,7 +10,7 @@ import {
 } from '@/api/favoriteService'
 import type { RequestConfig } from '@/api/client'
 import { normalizeFavoritesSummaryCount } from '@/api/summaryCounts'
-import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { mergeById, readFeedCursor, waitForFeedTask } from '@/utils/feedPagination'
 import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
@@ -113,16 +113,6 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchFavoritesReset = reset
     const requestToken = ++fetchFavoritesToken
     const initialIds = reset ? new Set(items.value.map(({ id }) => id)) : null
-    let cancelled: Promise<never> | undefined
-    let detachAbort: (() => void) | undefined
-    if (!reset) {
-      // Release the pagination button even if a cancelled response is still being read.
-      cancelled = new Promise<never>((_, reject) => {
-        const abort = () => reject(controller.signal.reason)
-        controller.signal.addEventListener('abort', abort, { once: true })
-        detachAbort = () => controller.signal.removeEventListener('abort', abort)
-      })
-    }
 
     isLoading.value = true
     error.value = null
@@ -140,7 +130,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         signal: controller.signal,
         skipErrorToast: true,
       })
-      const res = await (cancelled ? Promise.race([request, cancelled]) : request)
+      const res = await (reset ? request : waitForFeedTask(request, controller.signal))
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
       const next = readFeedCursor(res, reset ? undefined : seenCursors)
@@ -166,7 +156,6 @@ export const useFavoritesStore = defineStore('favorites', () => {
       hasPaginationError.value = !reset
       return false
     } finally {
-      detachAbort?.()
       if (requestToken === fetchFavoritesToken) {
         isLoading.value = false
         if (fetchFavoritesController === controller) {
