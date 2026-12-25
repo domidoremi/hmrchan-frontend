@@ -246,6 +246,62 @@ describe('navigation response redirect compatibility', () => {
     }
   )
 
+  it.each(['open', 'match'])(
+    'preserves the server response on a storage failure during %s',
+    async (operation) => {
+      const failure = new Error('storage unavailable')
+      if (operation === 'open') openCache.mockRejectedValueOnce(failure)
+      else cache.match.mockRejectedValueOnce(failure)
+      const unavailable = new Response('Try again later', {
+        status: 502,
+        headers: { 'Retry-After': '60' },
+      })
+      fetchMock.mockResolvedValueOnce(unavailable)
+      const { handleNavigationRequest } = await import('../strategies')
+
+      const response = await handleNavigationRequest(navigationEvent('manual'))
+
+      expect(response).toBe(unavailable)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(await response.text()).toBe('Try again later')
+    }
+  )
+
+  it('uses the offline page after a storage failure reading the public index', async () => {
+    const source = offlineResponse.clone()
+    cache.match.mockRejectedValueOnce(new Error('index unavailable')).mockResolvedValueOnce(source)
+    const { handleNavigationRequest } = await import('../strategies')
+
+    const response = await handleNavigationRequest(navigationEvent('manual'))
+
+    expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html', '/offline.html'])
+    expectReconstructed(response, source)
+    expect(await response.text()).toBe(offlineHtml)
+  })
+
+  it('returns the plain authentication fallback on offline page storage failure', async () => {
+    cache.match.mockRejectedValueOnce(new Error('offline page unavailable'))
+    const { handleNavigationRequest } = await import('../strategies')
+
+    const response = await handleNavigationRequest(navigationEvent('manual', '/login'))
+
+    expect(cache.match).toHaveBeenCalledExactlyOnceWith('/offline.html')
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(await response.text()).toBe('Authentication page unavailable offline')
+  })
+
+  it('retains a 503 for non-navigation HTML requests on storage failure', async () => {
+    openCache.mockRejectedValueOnce(new Error('storage unavailable'))
+    const { networkOnly } = await import('../strategies')
+    const request = new Request(new URL('/fragment', origin), { headers: { Accept: 'text/html' } })
+
+    const response = await networkOnly(request)
+
+    expect(response.status).toBe(503)
+    expect(await response.text()).toBe('Offline')
+  })
+
   it.each(authPaths)('skips the public index for an offline navigation to %s', async (path) => {
     const source = offlineResponse.clone()
     cache.match.mockResolvedValue(source)
