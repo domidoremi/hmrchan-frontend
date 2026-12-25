@@ -811,6 +811,7 @@
       "invalidFormat": "画像形式が無効です。使用可能: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "画像ファイルが大きすぎます（最大10MB）",
       "tooManyImages": "1コメントにつき最大9枚の画像",
+      "retryOrRemove": "アップロードに失敗した画像を再試行するか、削除してください。",
       "totalSizeTooLarge": "画像の合計サイズが大きすぎます（最大50MB）"
     },
     "toolbar": {

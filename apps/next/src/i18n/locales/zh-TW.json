@@ -811,6 +811,7 @@
       "invalidFormat": "圖片格式無效，支援: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "圖片檔案過大（最大10MB）",
       "tooManyImages": "每條評論最多9張圖片",
+      "retryOrRemove": "請重試或移除上傳失敗的圖片。",
       "totalSizeTooLarge": "圖片總大小過大（最大50MB）"
     },
     "toolbar": {

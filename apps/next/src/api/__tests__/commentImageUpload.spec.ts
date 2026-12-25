@@ -46,6 +46,9 @@ describe('single comment image upload', () => {
   it.each([
     { label: 'empty', images: [] },
     { label: 'multiple', images: [{ id: 'one' }, { id: 'two' }] },
+    { label: 'missing ID', images: [{ url: '/images/image.png' }] },
+    { label: 'blank ID', images: [{ id: '  ' }] },
+    { label: 'non-string ID', images: [{ id: 42 }] },
   ])('rejects a $label single-file result', async ({ images }) => {
     vi.mocked(apiClient.post).mockResolvedValue({ images })
     await expect(commentService.uploadImage(new File(['image'], 'comment.png'))).rejects.toThrow(

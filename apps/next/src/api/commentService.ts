@@ -103,7 +103,7 @@ export const commentService = {
   async uploadImage(file: File, config?: RequestConfig): Promise<CommentImageUploadResponse> {
     const images = await commentService.uploadImages([file], config)
     const image = images[0]
-    if (images.length !== 1 || !image) {
+    if (images.length !== 1 || typeof image?.id !== 'string' || !image.id.trim()) {
       throw new Error('Expected one uploaded image')
     }
     return image

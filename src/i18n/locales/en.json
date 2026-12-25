@@ -811,6 +811,7 @@
       "invalidFormat": "Invalid image format. Allowed: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "Image file is too large (max 10MB)",
       "tooManyImages": "Maximum 9 images per comment",
+      "retryOrRemove": "Retry or remove failed images before posting.",
       "totalSizeTooLarge": "Total image size is too large (max 50MB)"
     },
     "toolbar": {

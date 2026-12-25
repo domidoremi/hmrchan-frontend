@@ -84,7 +84,10 @@
             <span class="composer-chip">
               {{ successfulImageIds.length }} / {{ maxImages }} {{ t('comment.toolbar.media') }}
             </span>
-            <span v-if="isUploadingImages" class="form-footer__note">
+            <span v-if="hasFailedImages" class="form-footer__note" role="status">
+              {{ t('comment.image.retryOrRemove') }}
+            </span>
+            <span v-else-if="isUploadingImages" class="form-footer__note">
               {{ t('uploader.status.uploading') }}
             </span>
           </div>
@@ -184,11 +187,14 @@ const userAvatarFallbackLabel = computed(() => {
 })
 
 const successfulImageIds = computed(() =>
-  attachmentItems.value
-    .filter((item) => item.status === 'success' && item.remoteId)
-    .map((item) => item.remoteId as string)
+  attachmentItems.value.flatMap((item) =>
+    item.status === 'success' && item.remoteId ? [item.remoteId] : []
+  )
 )
 
+const hasFailedImages = computed(() =>
+  attachmentItems.value.some((item) => item.status === 'error')
+)
 const isUploadingImages = computed(() =>
   attachmentItems.value.some((item) => item.status === 'uploading')
 )
@@ -211,6 +217,7 @@ const canSubmit = computed(() => {
     validation.valid &&
     !isSubmitting.value &&
     !isUploadingImages.value &&
+    !hasFailedImages.value &&
     !uploaderRef.value?.isRemoving
   )
 })

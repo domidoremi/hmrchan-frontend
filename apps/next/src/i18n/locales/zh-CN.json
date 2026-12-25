@@ -811,6 +811,7 @@
       "invalidFormat": "图片格式无效，支持: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "图片文件过大（最大10MB）",
       "tooManyImages": "每条评论最多9张图片",
+      "retryOrRemove": "请重试或移除上传失败的图片。",
       "totalSizeTooLarge": "图片总大小过大（最大50MB）"
     },
     "toolbar": {

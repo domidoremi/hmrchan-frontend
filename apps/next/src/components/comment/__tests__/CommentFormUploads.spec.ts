@@ -97,7 +97,37 @@ it('reports an upload failure once through the composer', async () => {
   )
   expect(wrapper.text()).toContain('error.server.internalError')
   expect(wrapper.text()).toContain('uploader.status.error')
+  expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(true)
 })
+
+it.each(['retry', 'remove'])(
+  'keeps the draft and successful image until the failed upload is resolved (%s)',
+  async (action) => {
+    uploadImage.mockRejectedValueOnce(new Error('Upload failed'))
+    const wrapper = await mountUploadForm(['first.png', 'second.png'])
+    const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+    expect.soft(submit.element.disabled).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(addComment).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('My comment')
+    expect(wrapper.text()).toContain('comment.image.retryOrRemove')
+    expect(wrapper.find('[aria-label="common.remove: second.png"]').exists()).toBe(true)
+
+    await wrapper.get('[aria-label="common.' + action + ': first.png"]').trigger('click')
+    await flushPromises()
+    expect(submit.element.disabled).toBe(false)
+    expect(wrapper.text()).not.toContain('comment.image.retryOrRemove')
+    await wrapper.get('form').trigger('submit')
+    expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+      content: 'My comment',
+      image_ids:
+        action === 'retry' ? ['remote-first.png', 'remote-second.png'] : ['remote-second.png'],
+    })
+    expect(deleteImage).not.toHaveBeenCalled()
+    expect(error.mock.calls).toEqual([['Upload failed']])
+  }
+)
 
 it('reports an image deletion failure once through the composer', async () => {
   deleteImage.mockImplementationOnce((_id, config) => rejectImageRequest(config))
