@@ -74,8 +74,9 @@
           tabindex="0"
           :aria-label="$t('video.seek')"
           :aria-valuemin="0"
-          :aria-valuemax="Math.max(duration, 0)"
-          :aria-valuenow="Math.max(currentTime, 0)"
+          :aria-valuemax="duration"
+          :aria-valuenow="Math.min(duration, Math.max(currentTime, 0))"
+          :aria-disabled="duration <= 0 || undefined"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
           @click="updateSeek"
           @keydown="handleProgressKeydown"
@@ -940,11 +941,7 @@ function onVolumeChange() {
 
 function onSeeking() {
   const dur = duration.value
-  if (!isFinite(dur) || dur <= 0) {
-    isSeekPending.value = true
-    return
-  }
-  markSeekPending(((videoRef.value?.currentTime ?? 0) / dur) * 100)
+  markSeekPending(dur > 0 ? ((videoRef.value?.currentTime ?? 0) / dur) * 100 : undefined)
 }
 
 function onSeeked() {
@@ -954,13 +951,10 @@ function onSeeked() {
 // --- Seek ---
 
 function markSeekPending(percent?: number) {
-  if (typeof percent === 'number') seekPreviewPercent.value = Math.min(100, Math.max(0, percent))
+  seekPreviewPercent.value = percent === undefined ? null : Math.min(100, Math.max(0, percent))
   isSeekPending.value = true
   if (seekPendingTimeout) clearTimeout(seekPendingTimeout)
-  seekPendingTimeout = setTimeout(() => {
-    isSeekPending.value = false
-    seekPreviewPercent.value = null
-  }, 1200)
+  seekPendingTimeout = setTimeout(clearSeekPending, 1200)
 }
 
 function clearSeekPending() {
@@ -997,7 +991,7 @@ function handleProgressKeydown(event: KeyboardEvent) {
 }
 
 function startSeekDrag(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value) return
+  if (!videoRef.value || duration.value <= 0) return
   if ('touches' in event && event.touches.length !== 1) return
   isSeeking.value = true
   showControls.value = true

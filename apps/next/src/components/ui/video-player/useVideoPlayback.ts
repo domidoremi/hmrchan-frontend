@@ -120,9 +120,14 @@ export function useVideoPlayback({
     playbackEvents.ended()
   }
 
-  function onLoadedMetadata(element: HTMLVideoElement) {
+  function updateDuration(element: HTMLVideoElement) {
     const raw = element.duration
     duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    updateBufferedPercent(element)
+  }
+
+  function onLoadedMetadata(element: HTMLVideoElement) {
+    updateDuration(element)
     if (
       recovery.value === 'retrying' &&
       lastPlaybackTime > 0 &&
@@ -131,7 +136,6 @@ export function useVideoPlayback({
       element.currentTime = lastPlaybackTime
       currentTime.value = element.currentTime
     }
-    updateBufferedPercent(element)
     playbackEvents.ready()
   }
 
@@ -211,6 +215,7 @@ export function useVideoPlayback({
       play: forCurrentSource(onPlay),
       pause: forCurrentSource(onPause),
       ended: forCurrentSource(onEnded),
+      durationchange: forCurrentSource(updateDuration),
       loadedmetadata: forCurrentSource(onLoadedMetadata),
       timeupdate: forCurrentSource(onTimeUpdate),
       seeking: forCurrentSource(playbackEvents.seeking),

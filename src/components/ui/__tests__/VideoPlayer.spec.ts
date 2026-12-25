@@ -1066,6 +1066,53 @@ describe('VideoPlayer', () => {
       expect(wrapper.emitted('ready')).toHaveLength(1)
     })
 
+    it('updates the timeline and enables seeking when a stream duration becomes known', async () => {
+      const wrapper = createWrapper({ src: '/stream.mp4' })
+      const video = wrapper.get('video')
+      const slider = wrapper.get('[role="slider"]')
+      let duration = Number.POSITIVE_INFINITY
+      Object.defineProperty(video.element, 'duration', { get: () => duration })
+      await video.trigger('loadedmetadata')
+      video.element.currentTime = 15
+      await video.trigger('timeupdate')
+      await slider.trigger('keydown', { key: 'End' })
+      expect(video.element.currentTime).toBe(15)
+      expect(slider.attributes('aria-disabled')).toBe('true')
+      await slider.trigger('mousedown', { button: 0, clientX: 20 })
+      expect(slider.classes()).not.toContain('is-active')
+
+      duration = 40
+      await video.trigger('durationchange')
+      expect(slider.attributes('aria-disabled')).toBeUndefined()
+      expect(slider.attributes('aria-valuemax')).toBe('40')
+      expect(slider.attributes('aria-valuenow')).toBe('15')
+      expect(wrapper.get('.vp__progress-buffered').attributes('style')).toContain('width: 25%')
+      expect(wrapper.get('.vp__progress-fill').attributes('style')).toContain('width: 37.5%')
+      await slider.trigger('keydown', { key: 'End' })
+      expect(video.element.currentTime).toBe(40)
+      await video.trigger('seeked')
+
+      duration = Number.NaN
+      await video.trigger('durationchange')
+      expect(slider.attributes('aria-valuemax')).toBe('0')
+      expect(slider.attributes('aria-valuenow')).toBe('0')
+      expect(wrapper.get('.vp__progress-buffered').attributes('style')).toContain('width: 0%')
+      expect(wrapper.emitted('ready')).toHaveLength(1)
+    })
+
+    it('clears a pending seek even when the duration is unknown and seeked never arrives', async () => {
+      vi.useFakeTimers()
+      try {
+        const wrapper = createWrapper({ src: '/stream.mp4' })
+        await wrapper.get('video').trigger('seeking')
+        expect(wrapper.get('.vp').classes()).toContain('is-buffering')
+        await vi.advanceTimersByTimeAsync(1500)
+        expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('emits play event when video starts playing', async () => {
       const wrapper = createWrapper({
         src: 'https://example.com/video.mp4',
@@ -1297,6 +1344,8 @@ describe('VideoPlayer', () => {
         await video.trigger('timeupdate')
         expect(wrapper.emitted('timeupdate')).toBeUndefined()
 
+        await video.trigger('durationchange')
+        expect(wrapper.get('[role="slider"]').attributes('aria-valuemax')).toBe('0')
         await video.trigger('loadedmetadata')
         expect(wrapper.get('[role="slider"]').attributes('aria-valuemax')).toBe('0')
         expect(wrapper.emitted('ready')).toBeUndefined()
