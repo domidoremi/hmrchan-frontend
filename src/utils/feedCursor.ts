@@ -27,3 +27,14 @@ export function readFeedCursor(
   }
   return next
 }
+
+// Profile and inbox pages can omit the final cursor even when has_more is true.
+export function readOptionalFeedCursor(
+  page: CursorCollectionResponse<unknown>,
+  seen: ReadonlySet<string>
+) {
+  if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') {
+    throw new Error('Invalid feed page')
+  }
+  return page.next_cursor == null ? null : readFeedCursor(page, seen)
+}

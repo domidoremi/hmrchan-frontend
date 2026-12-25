@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import type { CursorCollectionResponse } from '@/api/client'
 import { publicIdKey } from '@/types/publicId'
+import { readOptionalFeedCursor } from '@/utils/feedCursor'
 
 interface ProfileRow {
   id: string | number
@@ -38,19 +39,7 @@ export function useProfilePagination() {
     incoming: readonly T[],
     reset: boolean
   ): T[] {
-    // A malformed response must not replace the current list or consume its retry cursor.
-    if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') {
-      throw new Error('Invalid profile pagination response')
-    }
-
-    // A missing cursor ends the list even if the endpoint still reports has_more.
-    const cursor = page.has_more ? (page.next_cursor ?? null) : null
-    if (
-      cursor !== null &&
-      (typeof cursor !== 'string' || !cursor.trim() || (!reset && seenCursors.has(cursor)))
-    ) {
-      throw new Error('Invalid profile pagination cursor')
-    }
+    const cursor = readOptionalFeedCursor(page, reset ? new Set<string>() : seenCursors)
 
     const rows = reset ? [] : [...current]
     const ids = new Set(rows.map((row) => profileRowKey(row.id)))

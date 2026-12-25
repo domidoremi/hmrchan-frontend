@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import type { RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
-import { readFeedCursor } from '@/utils/feedCursor'
+import { readOptionalFeedCursor } from '@/utils/feedCursor'
 import {
   consumeInboxStream,
   inboxService,
@@ -305,8 +305,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
 
-      // Inbox has historically treated a missing cursor as the end of the list.
-      const cursor = response.next_cursor == null ? null : readFeedCursor(response, seenCursors)
+      const cursor = readOptionalFeedCursor(response, seenCursors)
       // The response replaces older pages, but it may omit updates delivered during the request.
       const nextItems = streamedRows?.size
         ? [...response.items, ...streamedRows.values()]
