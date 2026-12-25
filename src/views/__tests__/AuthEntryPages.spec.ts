@@ -654,6 +654,33 @@ describe('Auth entry pages', () => {
     )
   })
 
+  it.each(['forgot', 'reset'] as const)(
+    'returns the %s form to login with only forward history',
+    async (page) => {
+      vi.spyOn(window.history, 'length', 'get').mockReturnValue(2)
+      vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: null, forward: '/login' })
+      const wrapper = mount(page === 'forgot' ? ForgotPasswordPage : ResetPasswordPage, {
+        global: globalConfig,
+      })
+
+      await wrapper.get('.auth-shell__back').trigger('click')
+
+      expect(testState.routerReplace).toHaveBeenCalledExactlyOnceWith('/login')
+      expect(testState.routerBack).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the previous login route when going back from the forgot form', async () => {
+    vi.spyOn(window.history, 'length', 'get').mockReturnValue(2)
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: '/login?redirect=/profile' })
+    const wrapper = mount(ForgotPasswordPage, { global: globalConfig })
+
+    await wrapper.get('.auth-shell__back').trigger('click')
+
+    expect(testState.routerBack).toHaveBeenCalledOnce()
+    expect(testState.routerReplace).not.toHaveBeenCalled()
+  })
+
   it('reuses the split auth shell on forgot and reset password pages', () => {
     const forgotWrapper = mount(ForgotPasswordPage, {
       global: globalConfig,

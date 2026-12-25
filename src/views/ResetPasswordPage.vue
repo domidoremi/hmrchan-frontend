@@ -124,6 +124,7 @@ import { scrubSensitiveUrlParameters } from '@/utils/sensitiveUrl'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import { AuthEntryShell } from '@/components/auth/entry'
+import { backOrReplace } from '@/router/backEntry'
 
 const route = useRoute()
 const router = useRouter()
@@ -206,12 +207,7 @@ const canSubmit = computed(() => {
 
 function handleBack() {
   cancelReset()
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/login')
+  backOrReplace(router, '/login')
 }
 
 async function handleReset() {

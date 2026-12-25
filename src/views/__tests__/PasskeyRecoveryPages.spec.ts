@@ -125,6 +125,7 @@ vi.mock('@/utils/webauthn', () => ({
 
 describe('Passkey recovery pages', () => {
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
@@ -156,6 +157,21 @@ describe('Passkey recovery pages', () => {
     vi.stubGlobal('PublicKeyCredential', BrowserPublicKeyCredential)
     state.webauthn.createWebAuthnCredential.mockResolvedValue(new BrowserPublicKeyCredential())
     state.webauthn.serializePublicKeyCredential.mockReturnValue({ id: 'credential-1' })
+  })
+
+  it.each([
+    { page: 'start', render: mountRecovery, target: '/login' },
+    { page: 'status', render: mountStatus, target: '/auth/passkeys/recovery' },
+  ])('uses the $page page fallback with only forward history', async ({ render, target }) => {
+    vi.spyOn(window.history, 'length', 'get').mockReturnValue(2)
+    vi.spyOn(window.history, 'state', 'get').mockReturnValue({ back: null, forward: '/explore' })
+    const wrapper = render()
+    await flushPromises()
+
+    await wrapper.get('.auth-shell__back').trigger('click')
+
+    expect(state.router.replace).toHaveBeenCalledExactlyOnceWith(target)
+    expect(state.router.back).not.toHaveBeenCalled()
   })
 
   it.each(['email', 'code'] as const)(

@@ -108,6 +108,7 @@ import { parseServerDate } from '@/utils/date'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { createWebAuthnCredential, serializePublicKeyCredential } from '@/utils/webauthn'
 import { AuthEntryShell } from '@/components/auth/entry'
+import { backOrReplace } from '@/router/backEntry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 
@@ -161,12 +162,7 @@ function cancelOperations() {
 }
 
 function handleBack() {
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/auth/passkeys/recovery')
+  backOrReplace(router, '/auth/passkeys/recovery')
 }
 
 function formatDateTime(value?: string | null) {
