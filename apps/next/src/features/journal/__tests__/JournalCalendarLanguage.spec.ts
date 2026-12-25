@@ -461,6 +461,23 @@ describe.each([
     expect(document.activeElement).toBe(savedFilter)
   })
 
+  it('syncs the saved list without re-adding the reminder when removal already happened', async () => {
+    const { wrapper, changed, other } = await calendar()
+    const button = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]').element
+    const savedFilter = wrapper.get<HTMLButtonElement>(savedFilterSelector).element
+    localStorage.setItem(reminderKey, JSON.stringify([other.id]))
+    const write = vi.spyOn(Storage.prototype, 'setItem')
+    button.focus()
+    button.click()
+    await nextTick()
+
+    expect(JSON.parse(localStorage.getItem(reminderKey) || '[]')).toEqual([other.id])
+    expect(write).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(savedFilter)
+  })
+
   it('keeps the reminder control focused when the calendar is not saved-only', async () => {
     const { wrapper, changed } = await calendar({ savedOnly: false })
     const reminder = wrapper.get<HTMLButtonElement>('[data-remind="calendar-event"]')

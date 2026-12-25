@@ -1070,6 +1070,31 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it('keeps an existing reminder when the reminder read recovers after opening the dialog', () => {
+    values = JSON.stringify(['other', id])
+    vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+      throw new Error('storage unavailable')
+    })
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    button.focus()
+    button.click()
+
+    expect(JSON.parse(values)).toEqual(['other', id])
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.removeReminderNamed', { title: item().title })
+    )
+    expect(document.activeElement).toBe(button)
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.actions.reminded'))
+
+    button.click()
+    expect(JSON.parse(values)).toEqual(['other'])
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it.each(['read error', 'broken JSON', 'non-array'] as const)(
     'does not overwrite existing reminders after a %s',
     (failure) => {

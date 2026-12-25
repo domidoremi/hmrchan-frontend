@@ -95,28 +95,32 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
   }
-  function saveReminders(selected: Set<string>) {
-    try {
-      localStorage.setItem(key.value, JSON.stringify([...selected]))
-    } catch {
-      ui().toast(t('journal.toast.saveFailed'))
-      return false
+  function syncReminders(selected: Set<string>, changed: boolean) {
+    if (changed) {
+      try {
+        localStorage.setItem(key.value, JSON.stringify([...selected]))
+      } catch {
+        ui().toast(t('journal.toast.saveFailed'))
+        return false
+      }
     }
     document.dispatchEvent(new Event('journalreminderschange'))
     return true
   }
-  function toggle(id: string) {
+  function setReminder(id: string, enabled: boolean) {
     if (!findEvent(id)) return
     const selected = reminders()
     if (!selected) {
       ui().toast(t('journal.toast.saveFailed'))
       return
     }
-    if (selected.has(id)) selected.delete(id)
-    else selected.add(id)
-    if (saveReminders(selected)) {
+    // Storage can be newer than the button, so apply the displayed action only once.
+    const changed = selected.has(id) !== enabled
+    if (enabled) selected.add(id)
+    else selected.delete(id)
+    if (syncReminders(selected, changed)) {
       refreshLocalizedControls()
-      ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
+      ui().toast(t(enabled ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
     }
   }
   async function notifications() {
@@ -172,8 +176,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         for (const id of removable) {
           if (isMissing(id)) current.delete(id)
         }
-        if (size !== current.size && !saveReminders(current)) return
-        render(current)
+        if (syncReminders(current, size !== current.size)) render(current)
       })
     }
     const missing = ids.filter(isMissing)
@@ -317,7 +320,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
             ? event.target.closest<HTMLElement>('[data-event],[data-remind],[data-event-detail]')
             : null
         if (target?.dataset['event']) openEvent(target.dataset['event'])
-        if (target?.dataset['remind']) toggle(target.dataset['remind'])
+        if (target?.dataset['remind']) {
+          setReminder(target.dataset['remind'], target.getAttribute('aria-pressed') !== 'true')
+        }
         const detailId = target?.dataset['eventDetail']
         if (
           detailId &&
