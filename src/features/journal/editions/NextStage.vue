@@ -127,6 +127,7 @@
             :aria-label="t('video.pause')"
             :title="t(paused ? 'video.play' : 'video.pause')"
             :aria-pressed="paused"
+            @keydown.enter="guardPauseRepeat"
             @click="paused = !paused"
           >
             <JournalIcon :name="paused ? 'play' : 'pause'" />
@@ -194,7 +195,7 @@ import { platforms, type JournalPost } from '../models'
 import { journalSourceLabel } from '../controlLabels'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
-import { isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
+import { guardPauseRepeat, isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
 import '../styles/idol-stage.css'
 
 const props = defineProps<{ posts: JournalPost[] }>()

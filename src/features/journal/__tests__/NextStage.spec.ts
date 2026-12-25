@@ -302,6 +302,38 @@ describe('Next photograph composition', () => {
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
   })
 
+  it('keeps autoplay paused after holding Enter and leaving the controls', async () => {
+    vi.useFakeTimers()
+    const stage = render()
+    await nextTick()
+    const pause = stage.get<HTMLButtonElement>('.idol-feature-pause').element
+    const enter = async (repeat: boolean) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
+      if (pause.dispatchEvent(event)) pause.click()
+      await nextTick()
+    }
+
+    pause.focus()
+    await enter(false)
+    expect(pause.getAttribute('aria-pressed')).toBe('true')
+    await enter(true)
+    pause.blur()
+    await vi.advanceTimersByTimeAsync(8500)
+    expect(pause.getAttribute('aria-pressed')).toBe('true')
+    expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
+
+    pause.focus()
+    await enter(false)
+    pause.blur()
+    await vi.advanceTimersByTimeAsync(8500)
+    expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[1]!.id)
+  })
+
   it('keeps manual selection available with reduced motion and omits autoplay controls', async () => {
     document.body.dataset['motion'] = 'reduced'
     const stage = render()

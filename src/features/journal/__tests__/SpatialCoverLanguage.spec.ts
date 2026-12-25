@@ -171,6 +171,21 @@ describe('SpatialCover public controls language', () => {
     expect(document.activeElement).toBe(wrapper.get('.cover-story:not([inert]) h1 button').element)
   })
 
+  it('prevents only repeated Enter activations on the pause control', () => {
+    const { wrapper } = createCover('en')
+    const pause = wrapper.get<HTMLButtonElement>('.cover-pause').element
+    const prevented = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...init })
+      pause.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(prevented({})).toBe(false)
+    expect(prevented({ repeat: true })).toBe(true)
+    expect(prevented({ key: ' ', repeat: true })).toBe(false)
+    expect(prevented({ isComposing: true, repeat: true })).toBe(false)
+    expect(prevented({ altKey: true, repeat: true })).toBe(false)
+  })
+
   it('leaves modified arrows and composition to the browser and retains stationary controls', async () => {
     const { wrapper } = createCover('en')
     const button = wrapper.get<HTMLButtonElement>('.cover-pause').element

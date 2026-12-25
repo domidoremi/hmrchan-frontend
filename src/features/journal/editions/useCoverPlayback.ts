@@ -27,6 +27,10 @@ export function isPlainCoverKey(event: KeyboardEvent) {
   )
 }
 
+export function guardPauseRepeat(event: KeyboardEvent) {
+  if (event.repeat && isPlainCoverKey(event)) event.preventDefault()
+}
+
 export function useCoverPlayback(
   posts: Readonly<Ref<JournalPost[]>>,
   { wheel = true, interval = 6500 } = {}
