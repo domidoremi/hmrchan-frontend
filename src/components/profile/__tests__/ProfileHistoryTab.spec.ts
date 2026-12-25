@@ -383,6 +383,51 @@ describe('ProfileHistoryTab', () => {
     }
   })
 
+  it.each(['focus', 'pageshow', 'visibilitychange'])(
+    'resyncs history after a clock change on %s without refetching',
+    async (event) => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      let wrapper: ReturnType<typeof mountHistory> | undefined
+      try {
+        vi.setSystemTime(new Date('2026-12-31T18:00:00'))
+        state.getBrowsingHistory.mockResolvedValueOnce({
+          items: [{ id: 1, post_id: 'post-1', viewed_at: new Date().toISOString() }],
+          has_more: false,
+        })
+        wrapper = mountHistory(false)
+        await flushPromises()
+        expect(wrapper.get('.group-label').text()).toBe('common.today')
+
+        if (event === 'visibilitychange') {
+          hidden.mockReturnValue(true)
+          document.dispatchEvent(new Event(event))
+          hidden.mockReturnValue(false)
+        }
+        expect(vi.getTimerCount()).toBe(event === 'visibilitychange' ? 0 : 1)
+        vi.setSystemTime(new Date('2027-01-01T00:05:00'))
+        const target = event === 'visibilitychange' ? document : window
+        target.dispatchEvent(new Event(event))
+        target.dispatchEvent(new Event(event))
+        await flushPromises()
+        expect(wrapper.get('.group-label').text()).toBe('common.yesterday')
+        expect(vi.getTimerCount()).toBe(1)
+        await vi.advanceTimersByTimeAsync((24 * 60 - 5) * 60 * 1000)
+        expect(wrapper.get('.group-label').text()).toBe('common.thisWeek')
+        expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+
+        wrapper.unmount()
+        wrapper = undefined
+        target.dispatchEvent(new Event(event))
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        wrapper?.unmount()
+        hidden.mockRestore()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('uses the same local day and badge for UTC, offset and unzoned server timestamps', async () => {
     vi.stubEnv('TZ', 'America/New_York')
     vi.useFakeTimers({ toFake: ['Date'] })

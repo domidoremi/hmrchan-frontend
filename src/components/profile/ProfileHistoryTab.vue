@@ -95,6 +95,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { defaultDocument, defaultWindow, useEventListener } from '@vueuse/core'
 import { Trash2 } from '@lucide/vue'
 import { useToastStore } from '@/stores'
 import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
@@ -137,8 +138,8 @@ interface HistoryGroup {
 
 const { t, locale } = useI18n()
 const toastStore = useToastStore()
-const currentDate = ref(new Date())
-let dayRolloverTimer: ReturnType<typeof setTimeout> | null = null
+const currentDay = ref(new Date().setHours(0, 0, 0, 0))
+let dayRolloverTimer: ReturnType<typeof setTimeout> | undefined
 const timeFormatter = computed(
   () => new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' })
 )
@@ -190,11 +191,10 @@ function abortHistorySummary() {
 }
 
 const groupedHistory = computed<HistoryGroup[]>(() => {
-  const now = currentDate.value
-  const year = now.getFullYear()
-  const month = now.getMonth()
-  const day = now.getDate()
-  const today = new Date(year, month, day)
+  const today = new Date(currentDay.value)
+  const year = today.getFullYear()
+  const month = today.getMonth()
+  const day = today.getDate()
   const yesterday = new Date(year, month, day - 1)
   const weekAgo = new Date(year, month, day - 7)
 
@@ -340,11 +340,16 @@ function goToPreview(preview: HistoryPreviewRecord['preview']) {
 }
 
 function scheduleDayRollover() {
-  const now = new Date()
-  currentDate.value = now
-  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-  dayRolloverTimer = setTimeout(scheduleDayRollover, nextMidnight.getTime() - now.getTime())
+  clearTimeout(dayRolloverTimer)
+  if (defaultDocument?.hidden) return
+  const now = Date.now()
+  currentDay.value = new Date(now).setHours(0, 0, 0, 0)
+  const nextMidnight = new Date(now).setHours(24, 0, 0, 0)
+  dayRolloverTimer = setTimeout(scheduleDayRollover, nextMidnight - now)
 }
+
+useEventListener(defaultDocument, 'visibilitychange', scheduleDayRollover)
+useEventListener(defaultWindow, ['focus', 'pageshow'], scheduleDayRollover)
 
 onMounted(() => {
   scheduleDayRollover()
@@ -358,7 +363,7 @@ watch(pageSize, () => {
 
 onUnmounted(() => {
   isUnmounted = true
-  if (dayRolloverTimer !== null) clearTimeout(dayRolloverTimer)
+  clearTimeout(dayRolloverTimer)
   abortHistoryRequest()
   abortHistorySummary()
 })
