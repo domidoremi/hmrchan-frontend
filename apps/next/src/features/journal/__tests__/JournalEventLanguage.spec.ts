@@ -990,6 +990,61 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it.each(['read error', 'broken JSON', 'non-array'] as const)(
+    'does not overwrite existing reminders after a %s',
+    (failure) => {
+      values = JSON.stringify(['other', id])
+      openEvent()
+      const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      if (failure === 'read error') {
+        vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+          throw new Error('storage unavailable')
+        })
+      } else {
+        values = failure === 'broken JSON' ? '[' : '{}'
+      }
+      const original = values
+      reminder.click()
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+      expect(values).toBe(original)
+      expect(reminder.getAttribute('aria-pressed')).toBe('true')
+      expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+
+      values = JSON.stringify(['other', id])
+      reminder.click()
+      expect(JSON.parse(values)).toEqual(['other'])
+      expect(reminder.getAttribute('aria-pressed')).toBe('false')
+    }
+  )
+
+  it('accepts the first reminder when the storage key does not exist', () => {
+    openEvent()
+    vi.mocked(localStorage.getItem).mockReturnValueOnce(null)
+    document.querySelector<HTMLButtonElement>('.event-dialog-remind')!.click()
+    expect(JSON.parse(values)).toEqual([id])
+  })
+
+  it('retries an unreadable reminder list without fetching blank IDs', async () => {
+    values = JSON.stringify(['', '  ', null, id, id])
+    vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+      throw new Error('storage unavailable')
+    })
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
+    document
+      .querySelector<HTMLButtonElement>('.notifications-dialog [data-action="notifications"]')!
+      .click()
+    await flushPromises()
+    expect(mocks.getById.mock.calls.map(([eventId]) => eventId)).toEqual([id])
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {
     openEvent()
     i18n.global.locale.value = 'ja'

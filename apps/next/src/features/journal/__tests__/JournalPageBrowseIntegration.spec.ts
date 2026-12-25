@@ -992,6 +992,13 @@ describe.each(['editorial', 'archive'] as const)(
         )
     }
 
+    it('counts each non-blank reminder once in the saved calendar', async () => {
+      stored = JSON.stringify(['', '   ', null, 'first', 'first'])
+      const { wrapper, i18n } = await schedule(true)
+      expectSaved(wrapper, i18n, true, ['first'])
+      expect(wrapper.find('.empty-state').exists()).toBe(false)
+    })
+
     it.each([false, true])(
       'synchronizes changed, removed and cleared reminders with saved-only %s',
       async (savedOnly) => {

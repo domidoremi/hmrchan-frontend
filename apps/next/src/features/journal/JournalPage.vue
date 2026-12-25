@@ -118,6 +118,7 @@ import { useJournalData } from './useJournalData'
 import { useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
+import { readJournalReminders } from './journalReminders'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import { journalFavoriteFeedback } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
@@ -307,14 +308,7 @@ const operations = useJournalOperationScope(
 const reminders = ref(new Set<string>())
 const reminderKey = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
 function readReminders() {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(reminderKey.value) || '[]')
-    reminders.value = new Set(
-      Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
-    )
-  } catch {
-    reminders.value = new Set()
-  }
+  reminders.value = readJournalReminders(reminderKey.value) ?? new Set()
 }
 watch(
   reminderKey,

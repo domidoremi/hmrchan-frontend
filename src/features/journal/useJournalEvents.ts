@@ -13,6 +13,7 @@ import { useAuthStore } from '@/stores'
 import { scheduleService } from '@/api/scheduleService'
 import { parseScheduleInstant, resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
+import { readJournalReminders } from './journalReminders'
 import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
 import type { JournalRuntime } from './runtime'
@@ -46,16 +47,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           ? t('journal.calendar.eventCount', { count: notificationState.count })
           : t('journal.states.noEvents')
   }
-  function reminders(): Set<string> {
-    try {
-      const values: unknown = JSON.parse(localStorage.getItem(key.value) || '[]')
-      return new Set(
-        Array.isArray(values) ? values.filter((id): id is string => typeof id === 'string') : []
-      )
-    } catch {
-      return new Set()
-    }
-  }
+  const reminders = () => readJournalReminders(key.value)
   function cacheEvents(items: JournalEvent[]) {
     for (const item of items) recentEvents.set(item.id, item)
     while (recentEvents.size > 300) recentEvents.delete(recentEvents.keys().next().value!)
@@ -93,7 +85,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const item = findEvent(id)
     if (!item) return
     const esc = ui().escape,
-      saved = reminders().has(id)
+      saved = reminders()?.has(id) ?? false
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     const detailHref = router.resolve(detailLocation(id)).href
     ui().openDialog(
@@ -105,6 +97,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function toggle(id: string) {
     if (!findEvent(id)) return
     const selected = reminders()
+    if (!selected) {
+      ui().toast(t('journal.toast.saveFailed'))
+      return
+    }
     if (selected.has(id)) selected.delete(id)
     else selected.add(id)
     try {
@@ -117,17 +113,18 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   async function notifications() {
-    const ids = [...reminders()]
+    const saved = reminders()
+    const ids = saved ? [...saved] : []
     const owner = key.value
     // Keep missing IDs in the snapshot so the calendar can fill them while details load.
     const snapshot = new Map(ids.map((id) => [id, findEvent(id)]))
     notificationEvents = { owner, items: snapshot }
-    const render = (loading = false, failed = false) => {
-      const selected = reminders()
+    const render = (selected: Set<string> | null, loading = false) => {
       const list = ids
-        .filter((id) => selected.has(id))
+        .filter((id) => selected?.has(id))
         .map((id) => snapshot.get(id))
         .filter((item) => item !== undefined)
+      const failed = !selected || (!loading && list.length < selected.size)
       const esc = ui().escape
       notificationState = { loading, failed, count: list.length }
       ui().openDialog(
@@ -144,7 +141,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
     const isMissing = (id: string) => !snapshot.get(id)
     const missing = ids.filter(isMissing)
-    render(Boolean(missing.length))
+    render(saved, missing.length > 0)
     if (!missing.length) return
     notificationLoad = new AbortController()
     const { signal } = notificationLoad
@@ -174,7 +171,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       }
     }
     notificationLoad = undefined
-    render(false, missing.some(isMissing))
+    render(reminders())
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
@@ -192,7 +189,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (date) date.textContent = journalDateLabel(date.dataset['date']!, locale.value)
       const button = root.querySelector<HTMLElement>('.event-dialog-remind')
       if (button) {
-        const saved = reminders().has(button.dataset['remind']!)
+        const saved = reminders()?.has(button.dataset['remind']!) ?? false
         if (button.getAttribute('aria-pressed') !== String(saved)) {
           const icon = button.querySelector('.icon')
           if (icon) icon.outerHTML = ui().icon(saved ? 'check' : 'bell')
