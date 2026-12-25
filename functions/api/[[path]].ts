@@ -2,7 +2,7 @@ import { hasMediaAuthContext, resolveMediaCacheControl } from './mediaCachePolic
 
 // Same-origin API facade; edge credentials never enter browser-visible configuration.
 import { resolveConfiguredApiBaseUrl, resolveUpstreamDomain } from '../../src/edge/upstream'
-import { buildProxyResponse } from '../../src/edge/proxyResponse'
+import { buildProxyResponse, cancelUnusedResponseBody } from '../../src/edge/proxyResponse'
 import {
   buildInternalGatewayUrl,
   fetchViaInternalApiGateway,
@@ -1578,6 +1578,7 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
 
       const location = upstream.response.headers.get('Location')
       if (location) {
+        cancelUnusedResponseBody(upstream.response)
         redirectHeaders.set(
           'Location',
           rewriteRedirectLocation(location, requestUrl, apiBaseUrl, compactPath)
@@ -1619,6 +1620,7 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
     }
 
     if (upstream.response.status === 404 && isMediaThumbnailRequest(compactPath, request.method)) {
+      cancelUnusedResponseBody(upstream.response)
       const fallbackResponse = buildMediaThumbnailPlaceholderResponse(request, isDev, env)
       fallbackResponse.headers.set('X-Proxy-Upstream-Source', upstream.source)
       fallbackResponse.headers.set('X-Proxy-Upstream-Domain', upstreamDomain)

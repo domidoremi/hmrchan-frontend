@@ -1280,7 +1280,8 @@ describe('functions/api proxy', () => {
   })
 
   it('serves a placeholder image for missing media thumbnails to avoid browser resource errors', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ detail: 'missing media' }, { status: 404 }))
+    const cancel = vi.fn()
+    mockFetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 404 }))
 
     const response = await onRequest(
       makeContext({
@@ -1297,6 +1298,7 @@ describe('functions/api proxy', () => {
     expect(response.headers.get('X-MomiChan-Media-Fallback')).toBe('thumbnail-placeholder')
     expect(response.headers.get('X-Proxy-Upstream-Domain')).toBe('content')
     await expect(response.text()).resolves.toContain('<svg')
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('keeps rotated cookies on a non-cacheable thumbnail fallback', async () => {
@@ -1966,10 +1968,11 @@ describe('functions/api proxy', () => {
   })
 
   it('forwards enabled Google start requests to the public auth upstream', async () => {
+    const cancel = vi.fn()
     mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url === `${BACKEND_ORIGIN}/api/v1/auth/google/start?intent=login&return_to=%2Fprofile`) {
-        return new Response(null, {
+        return new Response(new ReadableStream({ cancel }), {
           status: 302,
           headers: {
             Location: `${BACKEND_ORIGIN}/api/v1/auth/google/callback?code=test-code&state=test-state`,
@@ -1990,6 +1993,8 @@ describe('functions/api proxy', () => {
     )
 
     expect(response.status).toBe(302)
+    expect(response.body).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
     expect(response.headers.get('Location')).toBe(
       `${ORIGIN}/api/v1/auth/google/callback?code=test-code&state=test-state`
     )
