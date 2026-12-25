@@ -139,6 +139,126 @@ describe('journal default Taipei month', () => {
     }
   )
 
+  it('preserves loaded home pages and the next cursor at Taipei New Year', async () => {
+    mocks.search.mockResolvedValueOnce({
+      items: [{ id: 'post' }],
+      has_more: true,
+      next_cursor: 'page-2',
+    })
+    const data = start('home', { q: 'Original' })
+    await flushPromises()
+    mocks.search.mockResolvedValueOnce({
+      items: [{ id: 'post-2' }],
+      has_more: true,
+      next_cursor: 'page-3',
+    })
+    await data.load(true)
+    const discussions = data.discussions.value
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+
+    expect(requestCounts()).toEqual({ posts: 0, search: 2, schedules: 2, discussions: 1 })
+    expect(data.events.value.map(({ id }) => id)).toEqual(['event-2027-01'])
+    expect(data.discussions.value).toBe(discussions)
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post', 'post-2'])
+    expect(data.hasMore.value).toBe(true)
+    mocks.search.mockResolvedValueOnce({ items: [{ id: 'post-3' }], has_more: false })
+    await data.load(true)
+    expect(mocks.search.mock.lastCall?.[0]).toEqual({ q: 'Original', limit: 24, cursor: 'page-3' })
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post', 'post-2', 'post-3'])
+    expect(data.hasMore.value).toBe(false)
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'ignores late calendar %s without cancelling an ongoing home feed request',
+    async (outcome) => {
+      const calendar = Promise.withResolvers<unknown>()
+      const feed = Promise.withResolvers<unknown>()
+      mocks.schedules.mockReturnValueOnce(calendar.promise)
+      mocks.posts.mockReturnValueOnce(feed.promise)
+      const data = start('home')
+      await flushPromises()
+      const firstCalendar = mocks.schedules.mock.calls[0]?.[1].signal
+      const firstFeed = mocks.posts.mock.calls[0]?.[1].signal
+
+      mocks.route.query['month'] = '2027-02'
+      await flushPromises()
+      expect(firstCalendar.aborted).toBe(true)
+      expect(firstFeed.aborted).toBe(false)
+      expect(data.resourceStates.value).toEqual({
+        posts: 'loading',
+        events: 'ready',
+        discussions: 'ready',
+      })
+      expect(data.loading.value).toBe(true)
+      feed.resolve({ items: [{ id: 'first' }], has_more: false })
+      await flushPromises()
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+      expect(data.loading.value).toBe(false)
+
+      if (outcome === 'failure') calendar.reject(new Error('old calendar failed'))
+      else {
+        calendar.resolve({
+          calendar_month: '2026-12',
+          items: [{ id: 'stale', display_day: '2026-12-10' }],
+          has_more: false,
+        })
+      }
+      await flushPromises()
+      expect(data.events.value.map(({ id }) => id)).toEqual(['event-2027-02'])
+      expect(data.resourceStates.value.events).toBe('ready')
+      expect(data.error.value).toBe('')
+      expect(requestCounts()).toEqual({ posts: 1, search: 0, schedules: 2, discussions: 1 })
+    }
+  )
+
+  it('clears the prior month during a failed change and retries only the calendar', async () => {
+    const data = start('home')
+    await flushPromises()
+    const posts = data.posts.value
+    const calendar = Promise.withResolvers<unknown>()
+    mocks.schedules.mockReturnValueOnce(calendar.promise)
+    mocks.route.query['month'] = '2027-02'
+    await flushPromises()
+    expect(data.events.value).toEqual([])
+    expect(data.resourceStates.value.events).toBe('loading')
+    calendar.reject(new Error('offline'))
+    await flushPromises()
+    expect(data.resourceStates.value.events).toBe('error')
+    expect(data.loading.value).toBe(false)
+    expect(data.posts.value).toBe(posts)
+
+    await data.retryHome('events')
+    expect(data.events.value.map(({ id }) => id)).toEqual(['event-2027-02'])
+    expect(data.error.value).toBe('')
+    expect(requestCounts()).toEqual({ posts: 1, search: 0, schedules: 3, discussions: 1 })
+  })
+
+  it('cancels both the current calendar and the original feed on unmount', async () => {
+    const feed = Promise.withResolvers<unknown>()
+    const calendar = Promise.withResolvers<unknown>()
+    mocks.posts.mockReturnValueOnce(feed.promise)
+    const data = start('home')
+    await flushPromises()
+    mocks.schedules.mockReturnValueOnce(calendar.promise)
+    mocks.route.query['month'] = '2027-02'
+    await flushPromises()
+    const feedSignal = mocks.posts.mock.calls[0]?.[1].signal
+    const calendarSignal = mocks.schedules.mock.lastCall?.[1].signal
+    expect(feedSignal.aborted).toBe(false)
+    expect(calendarSignal.aborted).toBe(false)
+
+    wrappers.pop()?.unmount()
+    expect(feedSignal.aborted).toBe(true)
+    expect(calendarSignal.aborted).toBe(true)
+    feed.resolve({ items: [{ id: 'stale' }], has_more: false })
+    calendar.reject(new Error('offline'))
+    await flushPromises()
+    expect(data.posts.value).toEqual([])
+    expect(data.error.value).toBe('')
+  })
+
   it.each(['focus', 'pageshow'])(
     'catches a visible clock change on %s only once',
     async (event) => {
