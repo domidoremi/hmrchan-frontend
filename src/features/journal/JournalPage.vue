@@ -403,6 +403,7 @@ function change(key: string, value: string) {
   replaceQuery((query) => {
     if (!value || value === queryDefaults[key]) delete query[key]
     else query[key] = value
+    if (key === 'day' && query['day']) query['month'] = month.value
     if (key === 'month') delete query['day']
   })
 }
