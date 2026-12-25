@@ -224,6 +224,43 @@ describe('Author directory pagination', () => {
     expect(detailLoaded).toHaveBeenCalledOnce()
   })
 
+  it('uses the live cards and cursor before a slow directory cache returns', async () => {
+    const read = Promise.withResolvers<unknown>()
+    getAuthorsCache.mockReturnValueOnce(read.promise)
+    listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'live-cursor'))
+      .mockResolvedValueOnce(page([author('second')]))
+    const wrapper = render()
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['first'])
+
+    read.resolve({ data: [author('stale')], meta: { has_more: true, next_cursor: 'old-cursor' } })
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, 'live-cursor'])
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
+    expect(getAuthorsCache).toHaveBeenCalledOnce()
+  })
+
+  it('retains the slow cached directory and retry if the live request fails first', async () => {
+    const read = Promise.withResolvers<unknown>()
+    getAuthorsCache.mockReturnValueOnce(read.promise)
+    listAuthors.mockRejectedValueOnce(new ApiError('Offline'))
+    isUnavailable.mockReturnValueOnce(true)
+    const wrapper = render()
+    await flushPromises()
+    expect(listAuthors).toHaveBeenCalledOnce()
+
+    read.resolve({ data: [author('cached')] })
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['cached'])
+    expect(wrapper.get('.state-indicator--error .state-indicator__description').text()).toBe(
+      'Offline'
+    )
+    expect(getSnapshot).not.toHaveBeenCalled()
+  })
+
   it('reads the initial author cache only once on KeepAlive activation', async () => {
     const isActive = ref(true)
     const host = defineComponent({

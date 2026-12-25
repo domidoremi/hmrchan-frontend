@@ -3,7 +3,7 @@ import { defineComponent, h, KeepAlive, nextTick, reactive, ref, type Component 
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
-import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { authorCache, getPublicSnapshot, setPublicSnapshot, type CachedAuthor } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
@@ -291,6 +291,46 @@ it('continues to show fallback content when the same author remains unavailable'
   }
 })
 
+it('loads both live resources without waiting for a slow author cache', async () => {
+  const read = Promise.withResolvers<CachedAuthor>()
+  vi.mocked(authorCache.getAuthor).mockReturnValueOnce(read.promise)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(mocks.author).toHaveBeenCalledOnce()
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(wrapper.get('.test-post').text()).toBe('First item')
+
+    read.resolve({ id: 'author-one', cached_at: Date.now(), data: { username: 'Old author' } })
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(vi.mocked(applyPageMeta).mock.lastCall?.[0].title).toBe('Author')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('still uses early author metadata while waiting for live posts', async () => {
+  const posts = Promise.withResolvers<unknown>()
+  mocks.posts.mockReset().mockReturnValueOnce(posts.promise)
+  vi.mocked(authorCache.getAuthor).mockResolvedValueOnce({
+    id: 'author-one',
+    cached_at: Date.now(),
+    data: { username: 'Cached author' },
+  })
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(vi.mocked(applyPageMeta).mock.lastCall?.[0].title).toBe('Cached author')
+    posts.resolve({ items: [], has_more: false })
+    await flushPromises()
+    expect(vi.mocked(applyPageMeta).mock.lastCall?.[0].title).toBe('Author')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
   const older = {
     author: { id: 'author-one', username: 'first', display_name: 'First author', bio: 'Old bio' },
@@ -376,6 +416,8 @@ it('prevents a late author write from replacing a newer snapshot after returning
 it.each(['author', 'posts'])(
   'aborts the sibling request when %s fails and displays the snapshot',
   async (failed) => {
+    const read = Promise.withResolvers<CachedAuthor>()
+    vi.mocked(authorCache.getAuthor).mockReturnValueOnce(read.promise)
     const pending = Promise.withResolvers<unknown>()
     const error = new Error('Service Unavailable')
     if (failed === 'author') {
@@ -398,6 +440,9 @@ it.each(['author', 'posts'])(
           : mocks.author.mock.lastCall?.[1].signal
       expect(signal?.aborted).toBe(true)
       expect(wrapper.get('h1').text()).toBe('Offline author')
+      read.resolve({ id: 'author-one', cached_at: Date.now(), data: { username: 'Old author' } })
+      await flushPromises()
+      expect(vi.mocked(applyPageMeta).mock.lastCall?.[0].title).toBe('Offline author')
       expect(wrapper.get('.test-post').text()).toBe('Offline post')
       expect(wrapper.find('.author-load-more').exists()).toBe(false)
     } finally {

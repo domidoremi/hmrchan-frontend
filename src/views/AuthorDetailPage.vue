@@ -279,7 +279,15 @@ async function fetchAuthor() {
   setPostsCursor(null)
 
   try {
-    const cached = await authorCache.getAuthor(targetAuthorId)
+    const config = { signal: controller.signal, skipErrorToast: true }
+    const live = Promise.all([
+      authorService.getAuthor(targetAuthorId, config),
+      authorService.listAuthorPosts(targetAuthorId, { cursor: null, limit: 24 }, config),
+    ])
+    const cached = await Promise.race([
+      authorCache.getAuthor(targetAuthorId),
+      live.then(() => undefined),
+    ])
     if (authorController !== controller) return
 
     if (cached) {
@@ -287,12 +295,7 @@ async function fetchAuthor() {
       syncAuthorMeta(author.value)
     }
 
-    const config = { signal: controller.signal, skipErrorToast: true }
-    const [authorRes, postsRes] = await Promise.all([
-      authorService.getAuthor(targetAuthorId, config),
-      authorService.listAuthorPosts(targetAuthorId, { cursor: null, limit: 24 }, config),
-    ])
-
+    const [authorRes, postsRes] = await live
     if (authorController !== controller) return
 
     const next = readFeedCursor(postsRes)
