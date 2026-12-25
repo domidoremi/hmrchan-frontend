@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
 const routeState = reactive(mocks.route)
 const authState = ref(false) as typeof mocks.isAuthenticated
 const accountId = ref('account-a')
+const translations = ref<Record<string, string>>({})
 const pageSizeState = ref(20) as typeof mocks.pageSize
 
 mocks.isAuthenticated = authState
@@ -48,7 +49,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: (key: string) => translations.value[key] ?? key,
     }),
   }
 })
@@ -159,6 +160,7 @@ describe('useSearchPageState', () => {
     mocks.cachePostThumbnailPreview.mockReset()
     authState.value = false
     accountId.value = 'account-a'
+    translations.value = {}
     pageSizeState.value = 20
 
     mocks.searchPosts.mockResolvedValue({ items: [], next_cursor: null, has_more: false })
@@ -1581,6 +1583,43 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('updates search and pagination errors in the new language without refetching', async () => {
+    const first = { items: [{ id: 'one' }], next_cursor: 'next', has_more: true }
+    for (const request of [mocks.searchPosts, mocks.searchAuthors]) {
+      request
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(first)
+        .mockRejectedValueOnce(new Error('offline'))
+    }
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.error.value).toBe('common.error')
+      expect(state.authorError.value).toBe('common.error')
+      translations.value = { 'common.error': '読み込みに失敗しました' }
+      await flushAsync()
+      expect(state.error.value).toBe('読み込みに失敗しました')
+      expect(state.authorError.value).toBe('読み込みに失敗しました')
+      expect(mocks.searchPosts).toHaveBeenCalledOnce()
+      expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+
+      await Promise.all([state.search(), state.searchAuthors()])
+      await Promise.all([state.loadMore(), state.loadMoreAuthors()])
+      expect(state.loadMoreError.value).toBe('読み込みに失敗しました')
+      expect(state.authorLoadMoreError.value).toBe('読み込みに失敗しました')
+      translations.value = { 'common.error': '加载失败' }
+      await flushAsync()
+      expect(state.loadMoreError.value).toBe('加载失败')
+      expect(state.authorLoadMoreError.value).toBe('加载失败')
+      expect(state.error.value).toBeNull()
+      expect(state.authorError.value).toBeNull()
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(3)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(3)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('surfaces discover, post, author, and history errors without crashing the state machine', async () => {
     routeState.query = {}
     routeState.fullPath = '/search'
@@ -1604,8 +1643,19 @@ describe('useSearchPageState', () => {
 
     expect(state.discoverError.value).toBe('common.error')
     expect(state.historyError.value).toBe('search.historyLoadFailed')
+    translations.value = {
+      'common.error': '加载失败',
+      'search.historyLoadFailed': '无法加载历史记录',
+    }
+    await flushAsync()
+    expect(state.discoverError.value).toBe('加载失败')
+    expect(state.historyError.value).toBe('无法加载历史记录')
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+    expect(mocks.getSearchHistory).toHaveBeenCalledOnce()
+    expect(mocks.getStats).toHaveBeenCalledOnce()
 
     wrapper.unmount()
+    translations.value = {}
 
     routeState.query = { q: 'editorial' }
     routeState.fullPath = '/search?q=editorial'
