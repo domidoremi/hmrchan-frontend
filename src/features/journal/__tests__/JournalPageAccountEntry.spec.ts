@@ -8,7 +8,8 @@ import JournalPage from '../JournalPage.vue'
 import { journalKey } from '../context'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
-import type { JournalRuntime } from '../runtime'
+import type { JournalRuntime, JournalToastAction } from '../runtime'
+import { journalFavoriteFeedback } from '../feedback'
 import { createJournalTestI18n } from './journalTestI18n'
 
 const mocks = vi.hoisted(() => ({
@@ -18,7 +19,10 @@ const mocks = vi.hoisted(() => ({
   },
   ensureAccount: vi.fn<() => Promise<void>>(),
   checkFavorited: vi.fn<() => Promise<boolean>>(),
+  favorites: [] as { post_id: string; notes?: string }[],
   addFavorite: vi.fn<() => Promise<{ success: boolean }>>(),
+  removeFavoriteByPostId: vi.fn(),
+  restoreFavorite: vi.fn(),
   push: vi.fn(),
   toast: vi.fn(),
   openDialog: vi.fn(),
@@ -36,9 +40,11 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useToastStore: () => ({ success: mocks.toast, error: mocks.toast }),
   useFavoritesStore: () => ({
-    items: [],
+    items: mocks.favorites,
     checkFavorited: mocks.checkFavorited,
     addFavorite: mocks.addFavorite,
+    removeFavoriteByPostId: mocks.removeFavoriteByPostId,
+    restoreFavorite: mocks.restoreFavorite,
   }),
 }))
 vi.mock('@/stores/settings', () => ({
@@ -108,8 +114,11 @@ beforeEach(async () => {
   vi.resetAllMocks()
   mocks.auth = reactive({ user: { id: 'account-a' }, isAuthenticated: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
+  mocks.favorites.length = 0
   mocks.checkFavorited.mockResolvedValue(false)
   mocks.addFavorite.mockResolvedValue({ success: true })
+  mocks.removeFavoriteByPostId.mockResolvedValue({ success: true })
+  mocks.restoreFavorite.mockResolvedValue({ success: true })
   const runtime = {
     UI: { toast: mocks.toast, openDialog: mocks.openDialog },
     Experience: { savedFeedback: vi.fn() },
@@ -134,6 +143,65 @@ afterEach(() => {
   wrapper = undefined
   document.body.innerHTML = ''
   localStorage.removeItem('momichan:discussion-draft:v1:account-a')
+})
+
+describe('favorite undo', () => {
+  const id = '019ab001-0000-7000-8000-000000000001'
+
+  async function toggle(saved: boolean): Promise<JournalToastAction> {
+    mocks.checkFavorited.mockResolvedValueOnce(saved)
+    if (!wrapper) throw new Error('Expected a mounted journal page')
+    await wrapper.get('[data-save]').trigger('click')
+    await flushPromises()
+    const action: JournalToastAction | undefined = mocks.toast.mock.calls.at(-1)?.[1]
+    if (!action) throw new Error('Expected an Undo action')
+    return action
+  }
+
+  it('does not undo a later save even when the post is saved again', async () => {
+    const first = await toggle(false)
+    await toggle(true)
+    const last = await toggle(false)
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+
+    await first.run()
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    await last.run()
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a failed undo retryable but consumes it on success', async () => {
+    const undo = await toggle(false)
+    mocks.removeFavoriteByPostId.mockResolvedValueOnce({ success: false })
+    await expect(undo.run()).rejects.toThrow('journal-action-failed')
+    await undo.run()
+    await undo.run()
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+  })
+
+  it('restores the original metadata and position for an equivalent UUID', async () => {
+    const original = { post_id: id.toUpperCase(), notes: 'Keep these notes' }
+    mocks.favorites.push({ post_id: 'another-post' }, original)
+    const undo = await toggle(true)
+    await undo.run()
+
+    expect(mocks.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      original,
+      1,
+      journalFavoriteFeedback
+    )
+    expect(mocks.addFavorite).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('scopes dialog changes to the same post: %s', async (samePost) => {
+    const undo = await toggle(false)
+    const changedId = samePost ? id.toUpperCase() : '019ab001-0000-7000-8000-000000000002'
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id: changedId, saved: false } })
+    )
+    await undo.run()
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledTimes(samePost ? 0 : 1)
+  })
 })
 
 it('saves the draft and cancels the pending publish on native dialog close', async () => {

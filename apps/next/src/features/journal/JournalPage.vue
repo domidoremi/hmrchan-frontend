@@ -109,7 +109,7 @@ import { getAppearancePresetSpec } from '@/config/appearance'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { designEdition } from '@/config/designEdition'
 import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
@@ -294,6 +294,9 @@ const savedPosts = computed(
     )
 )
 const pendingSaves = new Set<string>()
+type FavoriteChange = { id: string; saved: boolean }
+// A queued Undo belongs to one change, even if a later toggle restores the same state.
+const latestChanges = new Map<string, FavoriteChange>()
 const saveSession = ref(0)
 const saveTargets = new Map<Element, string>()
 let saveObserver: IntersectionObserver | undefined
@@ -301,6 +304,7 @@ const operations = useJournalOperationScope(
   () => auth.user?.id,
   () => {
     pendingSaves.clear()
+    latestChanges.clear()
     confirmedSaves.value.clear()
     saveSession.value++
   }
@@ -364,46 +368,49 @@ async function requireAccount() {
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
   return null
 }
-async function save(post: JournalPost, event: MouseEvent) {
-  if (!isUuidV7String(post.id)) {
+function announceFavorite(id: string, saved: boolean) {
+  const detail = { id, saved }
+  document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail }))
+  return detail
+}
+async function save({ id }: JournalPost, event: MouseEvent) {
+  if (!isUuidV7String(id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
   const currentSession = await requireAccount()
-  if (!currentSession?.() || pendingSaves.has(post.id)) return
+  const key = id.toLowerCase()
+  if (!currentSession?.() || pendingSaves.has(key)) return
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
       : event.target instanceof Element
         ? event.target.closest('button')
         : null
-  pendingSaves.add(post.id)
+  pendingSaves.add(key)
   try {
-    const wasSaved = await favorites.checkFavorited(post.id)
+    const wasSaved = await favorites.checkFavorited(id)
     if (!currentSession()) return
-    const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
+    const originalPosition = favorites.items.findIndex((item) => matchesPublicId(item.post_id, id))
     const original = favorites.items[originalPosition]
     const result = wasSaved
-      ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-      : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
+      ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+      : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
     if (!currentSession()) return
     if (!result.success) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
     }
-    confirmedSaves.value.set(post.id, !wasSaved)
-    document.dispatchEvent(
-      new CustomEvent('journalfavoritechange', { detail: { id: post.id, saved: !wasSaved } })
-    )
-    if (button) runtime.value?.Experience.savedFeedback(button, post.id, !wasSaved)
+    const change = announceFavorite(id, !wasSaved)
+    if (button) runtime.value?.Experience.savedFeedback(button, id, !wasSaved)
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
       {
         label: t('spatial.undo'),
         run: async () => {
-          if (!currentSession()) return
-          if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-          pendingSaves.add(post.id)
+          if (!currentSession() || latestChanges.get(key) !== change) return
+          if (pendingSaves.has(key)) throw new Error('journal-action-busy')
+          pendingSaves.add(key)
           try {
             const restored = wasSaved
               ? original
@@ -412,25 +419,20 @@ async function save(post: JournalPost, event: MouseEvent) {
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
-                : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-              : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-            if (!currentSession()) return
+                : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
+              : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+            if (!currentSession() || latestChanges.get(key) !== change) return
             if (!restored.success) throw new Error('journal-action-failed')
-            confirmedSaves.value.set(post.id, wasSaved)
-            document.dispatchEvent(
-              new CustomEvent('journalfavoritechange', {
-                detail: { id: post.id, saved: wasSaved },
-              })
-            )
+            announceFavorite(id, wasSaved)
           } finally {
-            if (currentSession()) pendingSaves.delete(post.id)
+            if (currentSession()) pendingSaves.delete(key)
           }
         },
       },
       { type: 'success' }
     )
   } finally {
-    if (currentSession()) pendingSaves.delete(post.id)
+    if (currentSession()) pendingSaves.delete(key)
   }
 }
 function handleClick(event: MouseEvent) {
@@ -481,7 +483,9 @@ function created(item: Discussion) {
   discussionDialog.open(addDiscussion(item))
 }
 function favoriteChanged(event: Event) {
-  const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
+  const value = (event as CustomEvent<FavoriteChange>).detail
+  if (!isUuidV7String(value?.id) || typeof value.saved !== 'boolean') return
+  latestChanges.set(value.id.toLowerCase(), value)
   confirmedSaves.value.set(value.id, value.saved)
 }
 function storage(event: StorageEvent) {
