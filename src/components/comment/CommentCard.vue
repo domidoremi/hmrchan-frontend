@@ -217,13 +217,13 @@
     />
 
     <Dialog v-model:isOpen="showReportDialog" :title="t('comment.reportTitle')" size="sm">
-      <div class="report-form">
+      <div :key="reportDraft.key" class="report-form">
         <label :for="`${reportFormId}-reason`" class="report-label">
           {{ t('comment.reportReasonLabel') }}
         </label>
         <Select
           :id="`${reportFormId}-reason`"
-          v-model="reportReason"
+          v-model="reportDraft.reason"
           size="sm"
           :aria-label="t('comment.reportReasonLabel')"
         >
@@ -238,10 +238,10 @@
         </label>
         <Textarea
           :id="`${reportFormId}-description`"
-          v-model="reportDescription"
+          v-model="reportDraft.description"
           size="sm"
           :maxlength="200"
-          @input="reportDescriptionRevision++"
+          @input="reportDraft.revision++"
         />
       </div>
 
@@ -291,7 +291,7 @@ import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useSessionConfirmation } from '@/composables/useSessionConfirmation'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
-import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { useCommentReportDraft } from '@/composables/useCommentReportDraft'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
@@ -361,13 +361,14 @@ const isLiking = liking.busy
 const favoriting = useAuthEntryAttempt()
 const isFavoriting = favoriting.busy
 const reportFormId = `comment-report-${useId()}`
-const showReportDialog = ref(false)
-useUpdateBlocker(reportFormId, showReportDialog)
-const reporting = useAuthEntryAttempt()
-const isSubmittingReport = reporting.busy
-const reportReason = ref('spam')
-const reportDescription = ref('')
-const reportDescriptionRevision = ref(0)
+const {
+  showReportDialog,
+  reportDraft,
+  isSubmittingReport,
+  beginReport,
+  cancelReport,
+  resetReportDraft,
+} = useCommentReportDraft(reportFormId)
 const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
 let openedFromReplyForm = false
@@ -377,19 +378,20 @@ function cancelCardActions() {
   showDeleteDialog.value = false
   liking.cancel()
   favoriting.cancel()
-  reporting.cancel()
+  cancelReport()
 }
 
 watch(
-  showReportDialog,
-  (isOpen) => {
-    if (!isOpen) reporting.cancel()
+  [() => props.comment.id, () => props.postId, isAuthenticated, () => user.value?.id],
+  ([comment, parent, signedIn], [oldComment, oldParent, wasSignedIn]) => {
+    cancelCardActions()
+    if (comment !== oldComment || parent !== oldParent || signedIn !== wasSignedIn) {
+      showReportDialog.value = false
+    }
+    resetReportDraft()
   },
   { flush: 'sync' }
 )
-watch([() => props.comment.id, () => props.postId, () => user.value?.id], cancelCardActions, {
-  flush: 'sync',
-})
 onDeactivated(cancelCardActions)
 
 async function moveReplyFocus(id: string | null) {
@@ -665,12 +667,9 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
-  const attempt = reporting.begin()
+  const attempt = beginReport()
   if (!attempt) return
-  const reason = reportReason.value
-  const description = reportDescription.value
-  const descriptionRevision = reportDescriptionRevision.value
+  const { reason, description } = attempt
   try {
     const result = await commentsStore.reportComment(
       String(props.comment.id),
@@ -686,15 +685,7 @@ async function submitReport() {
     }
 
     toastStore.success(t('comment.reportSubmitted'))
-    if (
-      reportReason.value === reason &&
-      reportDescription.value === description &&
-      reportDescriptionRevision.value === descriptionRevision
-    ) {
-      showReportDialog.value = false
-      reportReason.value = 'spam'
-      reportDescription.value = ''
-    }
+    attempt.clearIfUnchanged()
   } finally {
     attempt.dispose()
   }

@@ -223,6 +223,11 @@ function mountCommentCard({
   return { wrapper, onDeleted, onReplySubmitted }
 }
 
+async function openReportDialog(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+  await wrapper.get('.menu-btn').trigger('click')
+  await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+}
+
 async function openDeleteDialog() {
   state.authStore.user.is_admin = true
   const card = mountCommentCard()
@@ -858,6 +863,88 @@ describe('CommentCard', () => {
     await flushPromises()
     expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
     expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['comment', 'post', 'sign out'])(
+    'clears a report draft and dismisses the dialog after a %s change',
+    async (change) => {
+      const { wrapper } = mountCommentCard()
+      await openReportDialog(wrapper)
+      await wrapper.get('select').setValue('other')
+      await wrapper.get('textarea').setValue('Old report')
+      if (change === 'comment') await wrapper.setProps({ comment: createComment({ id: 'other' }) })
+      else if (change === 'post') await wrapper.setProps({ postId: 'other' })
+      else {
+        state.authStore.isAuthenticated = false
+        state.authStore.isAuthenticated = true
+        await wrapper.vm.$nextTick()
+      }
+      expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+      await openReportDialog(wrapper)
+      expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('spam')
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+      wrapper.unmount()
+    }
+  )
+
+  it('discards a closed report only when its owner changes', async () => {
+    const { wrapper } = mountCommentCard()
+    await openReportDialog(wrapper)
+    await wrapper.get('select').setValue('other')
+    await wrapper.get('textarea').setValue('Private report')
+    await wrapper.get('.dialog-stub .button-stub').trigger('click')
+    transitionAuthSessionScope('viewer-1')
+    await openReportDialog(wrapper)
+    expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('other')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Private report')
+    await wrapper.get('.dialog-stub .button-stub').trigger('click')
+    state.authStore.user.id = 'viewer-2'
+    await openReportDialog(wrapper)
+    expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('spam')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('isolates unfinished report composition when the viewer changes', async () => {
+    const { wrapper } = mountCommentCard()
+    await openReportDialog(wrapper)
+    await wrapper.get('select').setValue('other')
+    const original = wrapper.get<HTMLTextAreaElement>('textarea')
+    await original.trigger('compositionstart')
+    original.element.value = '未提交的举报'
+    await original.trigger('input')
+    state.authStore.user.id = 'viewer-2'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    await original.trigger('compositionend')
+    expect(wrapper.getComponent(Textarea).props('modelValue')).toBe('')
+    expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('spam')
+    wrapper.unmount()
+  })
+
+  it('rejects a report click from the previous viewer before the dialog rerenders', async () => {
+    const { wrapper } = mountCommentCard()
+    await openReportDialog(wrapper)
+    await wrapper.get('textarea').setValue('Private report')
+    const submit = wrapper.findAll('.button-stub').at(-1)!
+    state.authStore.user.id = 'viewer-2'
+    await submit.trigger('click')
+    expect(state.reportComment).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('resets the reason and description before reusing the report dialog after success', async () => {
+    const { wrapper } = mountCommentCard()
+    await openReportDialog(wrapper)
+    await wrapper.get('select').setValue('other')
+    await wrapper.get('textarea').setValue('Completed report')
+    await wrapper.findAll('.button-stub').at(-1)!.trigger('click')
+    await flushPromises()
+    await openReportDialog(wrapper)
+    expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('spam')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
     wrapper.unmount()
   })
 

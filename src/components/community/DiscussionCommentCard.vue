@@ -178,13 +178,13 @@
     />
 
     <Dialog v-model:isOpen="showReportDialog" :title="$t('comment.reportTitle')" size="sm">
-      <div class="report-form">
+      <div :key="reportDraft.key" class="report-form">
         <label :for="`${reportFormId}-reason`" class="report-label">
           {{ $t('comment.reportReasonLabel') }}
         </label>
         <Select
           :id="`${reportFormId}-reason`"
-          v-model="reportReason"
+          v-model="reportDraft.reason"
           size="sm"
           :aria-label="$t('comment.reportReasonLabel')"
         >
@@ -199,10 +199,10 @@
         </label>
         <Textarea
           :id="`${reportFormId}-description`"
-          v-model="reportDescription"
+          v-model="reportDraft.description"
           size="sm"
           :maxlength="200"
-          @input="reportDescriptionRevision++"
+          @input="reportDraft.revision++"
         />
       </div>
 
@@ -248,7 +248,7 @@ import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useSessionConfirmation } from '@/composables/useSessionConfirmation'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
-import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { useCommentReportDraft } from '@/composables/useCommentReportDraft'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
@@ -307,35 +307,37 @@ const seenReplyCursors = new Set<string>()
 const deleting = useAuthEntryAttempt()
 const isDeleting = deleting.busy
 const reportFormId = `discussion-comment-report-${useId()}`
-const showReportDialog = ref(false)
-useUpdateBlocker(reportFormId, showReportDialog)
-const reporting = useAuthEntryAttempt()
-const isSubmittingReport = reporting.busy
-const reportReason = ref('spam')
-const reportDescription = ref('')
-const reportDescriptionRevision = ref(0)
+const {
+  showReportDialog,
+  reportDraft,
+  isSubmittingReport,
+  beginReport,
+  cancelReport,
+  resetReportDraft,
+} = useCommentReportDraft(reportFormId)
 const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>('replyFormRef')
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
 
-watch(
-  showReportDialog,
-  (isOpen) => {
-    if (!isOpen) reporting.cancel()
-  },
-  { flush: 'sync' }
-)
 function cancelCardActions() {
   showDeleteDialog.value = false
   liking.cancel()
   deleting.cancel()
-  reporting.cancel()
+  cancelReport()
 }
 
-watch([() => props.comment.id, () => props.discussionId, () => user.value?.id], cancelCardActions, {
-  flush: 'sync',
-})
+watch(
+  [() => props.comment.id, () => props.discussionId, isAuthenticated, () => user.value?.id],
+  ([comment, parent, signedIn], [oldComment, oldParent, wasSignedIn]) => {
+    cancelCardActions()
+    if (comment !== oldComment || parent !== oldParent || signedIn !== wasSignedIn) {
+      showReportDialog.value = false
+    }
+    resetReportDraft()
+  },
+  { flush: 'sync' }
+)
 onDeactivated(cancelCardActions)
 
 watch(
@@ -608,12 +610,9 @@ function openReportDialog() {
 }
 
 async function submitReport() {
-  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
-  const attempt = reporting.begin()
+  const attempt = beginReport()
   if (!attempt) return
-  const reason = reportReason.value
-  const description = reportDescription.value
-  const descriptionRevision = reportDescriptionRevision.value
+  const { reason, description } = attempt
   try {
     await discussionService.reportComment(String(props.comment.id), reason, description, {
       signal: attempt.signal,
@@ -621,14 +620,7 @@ async function submitReport() {
     })
     if (!attempt.isCurrent()) return
     toastStore.success(t('comment.reportSubmitted'))
-    if (
-      reportReason.value === reason &&
-      reportDescription.value === description &&
-      reportDescriptionRevision.value === descriptionRevision
-    ) {
-      showReportDialog.value = false
-      reportDescription.value = ''
-    }
+    attempt.clearIfUnchanged()
   } catch (err) {
     if (!attempt.isCurrent()) return
     if (err instanceof ApiError) {
