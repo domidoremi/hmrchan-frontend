@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
+import { createMemoryHistory, createRouter, routerKey, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
@@ -81,13 +82,6 @@ const toastStoreState = reactive({
   success: vi.fn(),
   error: vi.fn(),
 })
-
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: profileMocks.push,
-    replace: profileMocks.replace,
-  }),
-}))
 
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
@@ -275,27 +269,57 @@ vi.mock('@/components/layout/SettingsPanel.vue', async () => {
 import ProfileSettingsPage from '../ProfileSettingsPage.vue'
 import { ApiError } from '@/api'
 
-function createWrapper() {
-  return mount(ProfileSettingsPage, {
-    global: {
-      stubs: {
-        JournalDisplaySettings: {
-          template: '<div class="journal-display-settings" />',
-        },
-        teleport: true,
-        transition: false,
-        ImageCropper: {
-          name: 'ImageCropper',
-          props: ['imageSrc'],
-          emits: ['crop', 'cancel'],
-          template: '<div data-testid="image-cropper" :data-image-src="imageSrc" />',
-        },
+function createPageOptions() {
+  return {
+    stubs: {
+      JournalDisplaySettings: {
+        template: '<div class="journal-display-settings" />',
       },
-      mocks: {
-        $t: (key: string) => key,
+      teleport: true,
+      transition: false,
+      ImageCropper: {
+        name: 'ImageCropper',
+        props: ['imageSrc'],
+        emits: ['crop', 'cancel'],
+        template: '<div data-testid="image-cropper" :data-image-src="imageSrc" />',
       },
     },
+    mocks: {
+      $t: (key: string) => key,
+    },
+  }
+}
+
+function createWrapper() {
+  const global = createPageOptions()
+  return mount(ProfileSettingsPage, {
+    global: {
+      ...global,
+      stubs: { ...global.stubs, ProfileDraftLeaveGuard: true },
+      provide: { [routerKey]: { push: profileMocks.push, replace: profileMocks.replace } },
+    },
   })
+}
+
+async function mountSettingsRoute() {
+  const target = { template: '<div />' }
+  const history = createMemoryHistory()
+  const router = createRouter({
+    history,
+    routes: [
+      { path: '/profile/settings', name: 'profile-settings', component: ProfileSettingsPage },
+      { path: '/profile', component: target },
+      { path: '/', component: target },
+      { path: '/login', name: 'login', component: target },
+      { path: '/session-unavailable', name: 'session-unavailable', component: target },
+    ],
+  })
+  await router.push('/')
+  await router.push('/profile')
+  await router.push('/profile/settings')
+  const wrapper = mount(RouterView, { global: { ...createPageOptions(), plugins: [router] } })
+  await flushPromises()
+  return { wrapper, router, history }
 }
 
 async function selectAvatar(wrapper: ReturnType<typeof createWrapper>) {
@@ -953,6 +977,151 @@ describe('ProfileSettingsPage', () => {
     )
     expect(form.get('[type="submit"]').attributes('disabled')).toBeDefined()
     expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('preserves edits on cancel and only discards them when navigation succeeds', async () => {
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Unsaved bio')
+    const firstLeave = router.push('/profile')
+    await flushPromises()
+    const dialog = wrapper.get('[role="alertdialog"]')
+    expect(dialog.text()).toContain('spatial.draftFailed')
+    await dialog.get('button:first-child').trigger('click')
+    await firstLeave
+    expect(router.currentRoute.value.path).toBe('/profile/settings')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Unsaved bio')
+
+    const stop = router.beforeResolve(() => false)
+    const rejected = router.push('/profile')
+    await flushPromises()
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await rejected
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Unsaved bio')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+    stop()
+
+    const confirmed = router.push('/profile')
+    await flushPromises()
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await confirmed
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/profile')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('only warns on a tab close while there are unsaved edits', async () => {
+    const { wrapper, router } = await mountSettingsRoute()
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canUnload()).toBe(true)
+    await wrapper.get('#bio').setValue('Updated bio')
+    expect(canUnload()).toBe(false)
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(canUnload()).toBe(true)
+    await router.push('/profile')
+    expect(router.currentRoute.value.path).toBe('/profile')
+  })
+
+  it('resolves repeated navigation attempts and only confirms the last destination', async () => {
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Draft')
+    const first = router.push('/profile')
+    await flushPromises()
+    const second = router.push('/')
+    await flushPromises()
+    expect(wrapper.findAll('[role="alertdialog"]')).toHaveLength(1)
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await Promise.all([first, second])
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('restores the settings history entry when repeated back navigation is canceled', async () => {
+    const { wrapper, router, history } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Draft')
+    router.back()
+    await flushPromises()
+    router.back()
+    await flushPromises()
+    expect(history.location).toBe('/')
+    await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+    await flushPromises()
+    expect(history.location).toBe('/profile/settings')
+    expect(router.currentRoute.value.fullPath).toBe('/profile/settings')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Draft')
+  })
+
+  it.each(['', 'Draft'])(
+    'includes edits made while checking access with initial changes %j',
+    async (initial) => {
+      const { wrapper, router } = await mountSettingsRoute()
+      const access = Promise.withResolvers<boolean>()
+      router.beforeEach(() => access.promise)
+      if (initial) await wrapper.get('#bio').setValue(initial)
+      const pending = router.push('/profile')
+      await flushPromises()
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+      await wrapper.get('#bio').setValue('Last edit')
+      access.resolve(true)
+      await flushPromises()
+      await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+      await pending
+      expect(router.currentRoute.value.path).toBe('/profile/settings')
+      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Last edit')
+    }
+  )
+
+  it.each(['/login?reauth=sensitive', '/session-unavailable'])(
+    'does not obstruct a session redirect to %s',
+    async (destination) => {
+      const { wrapper, router } = await mountSettingsRoute()
+      await wrapper.get('#bio').setValue('Draft')
+      const pending = router.push('/profile')
+      await flushPromises()
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+      await Promise.all([pending, router.replace(destination)])
+      expect(router.currentRoute.value.fullPath).toBe(destination)
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    }
+  )
+
+  it('ends the prompt and allows further navigation after session reset', async () => {
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Draft')
+    const pending = router.push('/profile')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    resetPrivateSessionState()
+    await pending
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+    await router.replace('/')
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('settles the pending navigation and releases the tab guard on unmount', async () => {
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#full_name').setValue('Draft name')
+    const pending = router.push('/profile')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    wrapper.unmount()
+    await pending
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  })
+
+  it('continues leaving when the pending save confirms the last edits', async () => {
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Updated bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    const pending = router.push('/profile')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    save.resolve({ ...baseProfile, bio: 'Updated bio' })
+    await pending
+    expect(router.currentRoute.value.path).toBe('/profile')
   })
 
   it.each([{ full_name: '' }, { bio: '' }, { full_name: '', bio: '' }])(
