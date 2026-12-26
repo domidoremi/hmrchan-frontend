@@ -217,6 +217,8 @@ describe('discussion dialog loading', () => {
     reply_count: 0,
   }
 
+  const olderReply = { ...reply, id: reply.id.toUpperCase(), content: 'Older reply snapshot' }
+
   function delayDetails() {
     let finish!: (value: unknown) => void
     mocks.get.mockReturnValueOnce(
@@ -796,10 +798,9 @@ describe('discussion dialog loading', () => {
   ])(
     'skips an already visible reply and focuses $focus on first-page retry',
     async ({ hasNew, more, focus }) => {
-      const snapshot = { ...reply, content: 'Older snapshot' }
       const added = { ...reply, id: 'new', content: 'New reply' }
       mocks.getComments.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({
-        items: hasNew ? [snapshot, added] : [snapshot],
+        items: hasNew ? [olderReply, added] : [olderReply],
         has_more: more,
         next_cursor: more ? 'more' : null,
       })
@@ -1155,13 +1156,28 @@ describe('discussion dialog loading', () => {
     expect(input.value).toBe('Draft reply')
   })
 
+  it('keeps the first spelling of a reply UUID without folding ordinary comment IDs', async () => {
+    mocks.getComments.mockResolvedValueOnce({
+      items: [reply, olderReply, { ...reply, id: 'legacy' }, { ...reply, id: 'LEGACY' }],
+      has_more: false,
+    })
+    discussion.open(item())
+    await flushPromises()
+    expect([...document.querySelectorAll('.comment-entry')].map((node) => node.id)).toEqual([
+      'journal-comment-' + reply.id,
+      'journal-comment-legacy',
+      'journal-comment-LEGACY',
+    ])
+    expect(document.querySelector('.comment-entry p')?.textContent).toBe(reply.content)
+  })
+
   it('focuses the first new reply and then the localized end message on a duplicate-only page', async () => {
     const next = { ...reply, id: 'next', content: 'Next reply' }
     mocks.getComments
       .mockResolvedValueOnce({ items: [reply], has_more: true, next_cursor: 'a' })
-      .mockResolvedValueOnce({ items: [reply, next], has_more: true, next_cursor: 'b' })
-      .mockResolvedValueOnce({ items: [next], has_more: true, next_cursor: 'c' })
-      .mockResolvedValueOnce({ items: [next], has_more: false, next_cursor: null })
+      .mockResolvedValueOnce({ items: [olderReply, next], has_more: true, next_cursor: 'b' })
+      .mockResolvedValueOnce({ items: [next, olderReply], has_more: true, next_cursor: 'c' })
+      .mockResolvedValueOnce({ items: [olderReply], has_more: false, next_cursor: null })
     discussion.open(item())
     await flushPromises()
     const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
@@ -1411,7 +1427,7 @@ describe('discussion dialog loading', () => {
     const finishDetails = delayDetails()
     let finishReply!: (value: unknown) => void
     mocks.getComments.mockResolvedValueOnce({
-      items: [{ ...reply }],
+      items: [olderReply],
       has_more: false,
       next_cursor: null,
     })
@@ -1433,8 +1449,11 @@ describe('discussion dialog loading', () => {
     expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(true)
     expect(runtime.UI.toast).not.toHaveBeenCalled()
 
+    const focused = document.querySelector<HTMLElement>('.comment-entry')!
+    focused.focus()
     finishReply(reply)
     await flushPromises()
+    expect(document.activeElement?.id).toBe(focused.id)
     expect(entry.replies).toBe(5)
     expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
       id,
@@ -1453,7 +1472,9 @@ describe('discussion dialog loading', () => {
     const finishDetails = delayDetails()
     const page = Promise.withResolvers<{ items: (typeof reply)[]; has_more: boolean }>()
     mocks.getComments.mockReturnValueOnce(page.promise)
-    mocks.addComment.mockResolvedValueOnce(reply).mockResolvedValueOnce(reply)
+    mocks.addComment
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce({ ...reply, id: olderReply.id })
     discussion.open(entry)
     submitReply()
     await flushPromises()

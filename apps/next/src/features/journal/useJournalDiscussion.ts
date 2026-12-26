@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { discussionService, type DiscussionComment } from '@/api/discussionService'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore } from '@/stores'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, publicIdKey } from '@/types/publicId'
 import { mergeById } from '@/utils/mergeById'
 import { createTextComposition } from '@/utils/textComposition'
 import { journalCategoryLabel } from './controlLabels'
@@ -108,13 +108,22 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const next = readFeedCursor(page, cursors)
         const start = requestedCursor ? comments.length : 0
         let firstNew = start
-        if (requestedCursor) comments = mergeById(comments, page.items)
+        if (requestedCursor) comments = mergeById(comments, page.items, publicIdKey)
         else {
-          const visible = new Set(comments.map(({ id }) => id))
-          const loaded = new Map(page.items.map((comment) => [comment.id, comment]))
-          for (const comment of comments) loaded.set(comment.id, comment)
+          const loaded = new Map<string, DiscussionComment>()
+          for (const comment of page.items) {
+            const key = publicIdKey(comment.id)
+            if (!loaded.has(key)) loaded.set(key, comment)
+          }
+          // Keep server order but prefer replies already submitted while the page was loading.
+          const visible = new Set<string>()
+          for (const comment of comments) {
+            const key = publicIdKey(comment.id)
+            visible.add(key)
+            loaded.set(key, comment)
+          }
           comments = [...loaded.values()]
-          firstNew = comments.findIndex(({ id }) => !visible.has(id))
+          firstNew = comments.findIndex(({ id }) => !visible.has(publicIdKey(id)))
         }
         if (next) cursors.add(next)
         cursor = next
@@ -190,14 +199,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (session.aborted) return
             // The first comments page may include this reply before the POST resolves.
             const counted = countedReplies.get(item) ?? new Set<string>()
-            if (response.id && !counted.has(response.id)) {
-              counted.add(response.id)
+            const key = publicIdKey(response.id)
+            if (key && !counted.has(key)) {
+              counted.add(key)
               countedReplies.set(item, counted)
               item.replies++
             }
-            const existing = comments.findIndex((comment) => comment.id === response.id)
-            if (existing < 0) comments.push(response)
-            else comments[existing] = response
+            const index = comments.findIndex(({ id }) => publicIdKey(id) === key)
+            const existing = comments[index]
+            if (existing) comments[index] = { ...response, id: existing.id }
+            else comments.push(response)
             if (!isCurrent()) {
               completedContent = content
               return
