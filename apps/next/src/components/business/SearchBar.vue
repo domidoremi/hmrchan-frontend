@@ -153,11 +153,6 @@ import ControlButton from '@/components/appearance/ControlButton.vue'
 let suggestionController: AbortController | null = null
 let suggestionRequestToken = 0
 
-function isAbortError(error: unknown): boolean {
-  if (error instanceof DOMException) return error.name === 'AbortError'
-  return error instanceof Error && /abort/i.test(error.message)
-}
-
 function abortActiveSuggestionRequest() {
   if (suggestionController) {
     suggestionController.abort()
@@ -257,37 +252,41 @@ watch(
   { flush: 'post' }
 )
 
+function readHistoryItem(value: unknown, now: number): HistoryItem | null {
+  if (typeof value === 'string') return { term: value.trim(), timestamp: now }
+  if (!value || typeof value !== 'object') return null
+  const { term, timestamp }: Partial<Record<keyof HistoryItem, unknown>> = value
+  if (typeof term !== 'string' || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+    return null
+  }
+  const age = now - timestamp
+  if (age < 0 || age >= HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000) return null
+  return { term: term.trim(), timestamp }
+}
+
 function loadHistory(saved: string | null) {
   searchHistory.value = []
+  if (!saved) return
+  let parsed: unknown
   try {
-    if (saved) {
-      const parsed: unknown = JSON.parse(saved)
-      const now = Date.now()
-      const expiryMs = HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000
-
-      if (Array.isArray(parsed)) {
-        const validItems = parsed
-          .map((item: unknown): HistoryItem | null => {
-            if (typeof item === 'string') return { term: item, timestamp: now }
-            if (typeof item !== 'object' || item === null) return null
-            const { term, timestamp } = item as Partial<HistoryItem>
-            return typeof term === 'string' &&
-              typeof timestamp === 'number' &&
-              Number.isFinite(timestamp)
-              ? { term, timestamp }
-              : null
-          })
-          .filter((item): item is HistoryItem => item !== null && now - item.timestamp < expiryMs)
-        searchHistory.value = validItems.slice(0, MAX_HISTORY)
-
-        if (parsed.some((item) => typeof item === 'string') || validItems.length < parsed.length) {
-          optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
-        }
-      }
-    }
+    parsed = JSON.parse(saved)
   } catch {
     optionalLocalStorage.removeItem(HISTORY_KEY)
+    return
   }
+  if (!Array.isArray(parsed)) return
+
+  const now = Date.now()
+  const history = new Map<string, HistoryItem>()
+  for (const value of parsed) {
+    const item = readHistoryItem(value, now)
+    if (!item?.term || history.has(item.term)) continue
+    history.set(item.term, item)
+    if (history.size === MAX_HISTORY) break
+  }
+  searchHistory.value = Array.from(history.values())
+  const normalized = JSON.stringify(searchHistory.value)
+  if (normalized !== saved) optionalLocalStorage.setItem(HISTORY_KEY, normalized)
 }
 
 function syncHistory(event: StorageEvent) {
@@ -392,9 +391,8 @@ async function fetchSuggestions(normalizedQuery: string) {
     })
     if (controller.signal.aborted || requestToken !== suggestionRequestToken) return
     suggestions.value = result.map((item) => ({ ...item, text: item.text ?? item.label }))
-  } catch (error) {
-    if (controller.signal.aborted || isAbortError(error) || requestToken !== suggestionRequestToken)
-      return
+  } catch {
+    if (controller.signal.aborted || requestToken !== suggestionRequestToken) return
     suggestions.value = []
   } finally {
     if (requestToken === suggestionRequestToken && suggestionController === controller) {

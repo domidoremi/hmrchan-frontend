@@ -319,6 +319,48 @@ describe('SearchBar keyboard options', () => {
     }
   )
 
+  it('keeps the first ten usable history entries and lets Enter select the first real term', async () => {
+    const timestamp = Date.now() - 3000
+    const terms = Array.from({ length: 11 }, (_, index) => ({ term: 'term ' + index, timestamp }))
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify([
+        '    ',
+        { term: ' ', timestamp },
+        { term: 'future', timestamp: Date.now() + 60_000 },
+        { term: '  term 0  ', timestamp },
+        'term 0',
+        ...terms,
+      ])
+    )
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await nextTick()
+    expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(
+      terms.slice(0, 5).map(({ term }) => term)
+    )
+    expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual(terms.slice(0, 10))
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'term 0' } })
+  })
+
+  it('discards invalid local history on a storage update without leaving a selectable blank', async () => {
+    const wrapper = mountBar()
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.trigger('keydown', { key: 'ArrowDown' })
+    localStorage.setItem(
+      'search_history',
+      JSON.stringify([{ term: ' \t ', timestamp: Date.now() }])
+    )
+    await notifyHistoryChange()
+    expect(input.attributes('aria-expanded')).toBe('false')
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+    expect(wrapper.find('.dropdown-item').exists()).toBe(false)
+  })
+
   it('refreshes history without confirming a replacement at the previous index', async () => {
     const wrapper = mountBar()
     const input = wrapper.get<HTMLInputElement>('input')
@@ -695,6 +737,26 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
     expect(wrapper.findAll('.dropdown-item.selected')).toHaveLength(0)
   })
+
+  it.each([
+    new DOMException('Interrupted', 'AbortError'),
+    new Error('Upstream aborted the request'),
+  ])(
+    'does not restore previous suggestions after the current request fails: %s',
+    async (failure) => {
+      const wrapper = mountBar()
+      const input = await showSuggestions(wrapper)
+      getSuggestions.mockRejectedValueOnce(failure)
+      await input.setValue('southern')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(getSuggestions).toHaveBeenLastCalledWith('southern', expect.anything())
+      expect(wrapper.find('.dropdown-loading').exists()).toBe(false)
+      expect(input.attributes('aria-expanded')).toBe('false')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'southern' } })
+    }
+  )
 
   it('does not select stale options while the replacement request is loading', async () => {
     const wrapper = mountBar()
