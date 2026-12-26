@@ -1342,6 +1342,34 @@ describe('comments store', () => {
     expect(commentRateLimiter.record).toHaveBeenCalledOnce()
   })
 
+  it('keeps a successful submission when image lookups return empty or mismatched data', async () => {
+    const store = useCommentsStore()
+    const imageIds = ['empty', 'missing', 'wrong', 'no-url', 'blank', 'invalid', 'valid']
+    const image = { id: 'valid', url: '/photo.png', width: 100 }
+    apiMocks.post.mockResolvedValueOnce(commentFixture('new', 'With images'))
+    apiMocks.get
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ id: 'other', url: '/other.png' })
+      .mockResolvedValueOnce({ id: 'no-url' })
+      .mockResolvedValueOnce({ id: 'blank', url: '  ' })
+      .mockResolvedValueOnce({ id: 'invalid', url: 42 })
+      .mockResolvedValueOnce(image)
+
+    const result = await store.addComment('post-1', {
+      content: 'With images',
+      image_ids: imageIds,
+    })
+
+    const created = { id: 'new', image_ids: imageIds, images: [image] }
+    expect(result).toMatchObject({ success: true, data: created })
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([created])
+    expect(apiMocks.post).toHaveBeenCalledOnce()
+    expect(commentRateLimiter.record).toHaveBeenCalledOnce()
+    expect(store.error).toBeNull()
+    expect(store.isLoading).toBe(false)
+  })
+
   it('prepends a newly created top-level comment to local state after the api succeeds', async () => {
     const store = useCommentsStore()
 
