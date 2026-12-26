@@ -90,6 +90,7 @@
           :events="events"
           :states="states"
           :month-name="monthName"
+          :schedule-to="scheduleTo"
           @retry="$emit('retry', 'events')"
         />
       </div>
@@ -102,12 +103,12 @@
         <div class="section-heading">
           <span class="section-number">03</span>
           <h2>{{ t('schedule.title') }}</h2>
-          <RouterLink to="/schedule"
+          <RouterLink :to="scheduleTo"
             >{{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow-up-right"
           /></RouterLink>
         </div>
         <div class="editorial-calendar-body">
-          <RouterLink class="month-poster" to="/schedule" data-tilt
+          <RouterLink class="month-poster" :to="scheduleTo" data-tilt
             ><small>{{ month.slice(0, 4) }}</small
             ><b>{{ month.slice(5) }}</b
             ><span>{{ monthName }}<JournalIcon name="arrow-up-right" /></span><i aria-hidden="true"
@@ -204,18 +205,22 @@ import { sourceGroups } from '../presentation'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import { journalKey } from '../context'
 const { locale, t } = useI18n({ useScope: 'global' })
-const props = defineProps<{
-  states: JournalResourceStates
-  posts: JournalPost[]
-  allPosts: JournalPost[]
-  events: JournalEvent[]
-  discussions: JournalDiscussion[]
-  savedPosts: Set<string>
-  reminders: Set<string>
-  platform: string
-  sort: string
-  month: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    states: JournalResourceStates
+    posts: JournalPost[]
+    allPosts: JournalPost[]
+    events: JournalEvent[]
+    discussions: JournalDiscussion[]
+    savedPosts: Set<string>
+    reminders: Set<string>
+    platform: string
+    sort: string
+    month: string
+    scheduleTo?: string
+  }>(),
+  { scheduleTo: '/schedule' }
+)
 const emit = defineEmits<{
   retry: [resource: JournalResource]
   save: [post: JournalPost, event: MouseEvent]

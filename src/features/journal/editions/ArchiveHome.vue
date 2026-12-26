@@ -58,7 +58,7 @@
       <section class="archive-panel idol-home-panel" data-reveal>
         <div class="panel-heading">
           <h2>{{ t('journal.home.monthEvents', { month: monthName }) }}</h2>
-          <RouterLink class="icon-button" to="/schedule"
+          <RouterLink class="icon-button" :to="scheduleTo"
             ><JournalIcon name="arrow-up-right" /><span class="sr-only">{{
               t('journal.home.openCalendar')
             }}</span></RouterLink
@@ -165,13 +165,14 @@ const props = withDefaults(
     platform: string
     sort: string
     month: string
+    scheduleTo?: string
     query?: string
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
     loadMore?: () => Promise<boolean>
   }>(),
-  { query: '', layout: 'grid', hasMore: false }
+  { scheduleTo: '/schedule', query: '', layout: 'grid', hasMore: false }
 )
 const emit = defineEmits<{
   retry: [resource: JournalResource]

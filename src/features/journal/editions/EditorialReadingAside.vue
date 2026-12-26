@@ -25,7 +25,7 @@
       <header>
         <span class="reading-panel-symbol"><JournalIcon name="calendar" /></span>
         <h3>{{ t('journal.home.monthEvents', { month: monthName }) }}</h3>
-        <RouterLink to="/schedule" :aria-label="t('journal.home.openCalendar')">
+        <RouterLink :to="scheduleTo" :aria-label="t('journal.home.openCalendar')">
           <JournalIcon name="arrow-up-right" />
         </RouterLink>
       </header>
@@ -83,6 +83,7 @@ const props = defineProps<{
   events: JournalEvent[]
   states: JournalResourceStates
   monthName: string
+  scheduleTo: string
 }>()
 defineEmits<{ retry: [] }>()
 const { t } = useI18n({ useScope: 'global' })
