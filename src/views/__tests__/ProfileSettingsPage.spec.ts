@@ -137,7 +137,8 @@ vi.mock('@/api/verificationBridge', () => ({
   isVerificationCancelledError: profileMocks.isVerificationCancelledError,
 }))
 
-vi.mock('@/views/profile-settings/profileSettingsModel', () => ({
+vi.mock('@/views/profile-settings/profileSettingsModel', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/views/profile-settings/profileSettingsModel')>()),
   buildDataSummaryItems: profileMocks.buildDataSummaryItems,
   buildPasswordToggleLabel: profileMocks.buildPasswordToggleLabel,
   buildRestoreAccountRouteQuery: profileMocks.buildRestoreAccountRouteQuery,
@@ -571,6 +572,52 @@ describe('ProfileSettingsPage', () => {
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
+  it('shows a retryable error when the initial profile is invalid', async () => {
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, username: ' ' })
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-variant')).toBe('error')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe(baseProfile.full_name)
+  })
+
+  it.each([
+    null,
+    undefined,
+    {},
+    { ...baseProfile, full_name: 42 },
+    { ...baseProfile, email: null },
+  ])('keeps the existing profile and draft when refresh returns %o', async (invalidResponse) => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('')
+    profileMocks.getProfile.mockResolvedValueOnce(invalidResponse)
+
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe(baseProfile.full_name)
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, full_name: 'Server name' })
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Server name')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { bio: '' },
+      expect.anything()
+    )
+  })
+
   it('aborts stale account status and summary reads when refreshing settings data', async () => {
     const staleStatus = Promise.withResolvers<{
       is_deleted: boolean
@@ -986,6 +1033,38 @@ describe('ProfileSettingsPage', () => {
     expect(form.get('button[type="submit"]').attributes('disabled')).toBeDefined()
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
+
+  it.each([null, undefined, {}, { ...baseProfile, bio: 42 }, { ...baseProfile, bio: undefined }])(
+    'keeps the form and allows retry when save returns %o',
+    async (invalidResponse) => {
+      profileMocks.updateProfile
+        .mockResolvedValueOnce(invalidResponse)
+        .mockResolvedValueOnce({ ...baseProfile, bio: 'Saved bio' })
+      const wrapper = createWrapper()
+      await flushPromises()
+      await wrapper.get('#bio').setValue('Draft bio')
+      await wrapper.get('form.settings-form').trigger('submit')
+      await flushPromises()
+
+      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Draft bio')
+      expect(authStoreState.user.bio).toBe(baseProfile.bio)
+      expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+
+      await wrapper.get('form.settings-form').trigger('submit')
+      await flushPromises()
+      expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
+      expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+        { bio: 'Draft bio' },
+        expect.anything()
+      )
+      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Saved bio')
+      expect(authStoreState.user.bio).toBe('Saved bio')
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
 
   it('blocks updates while saving even after the submitted edit is reverted', async () => {
     const pending = Promise.withResolvers<typeof baseProfile>()

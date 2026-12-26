@@ -1,3 +1,4 @@
+import type { UserProfile } from '@/api/userService'
 import { parseServerDate } from '@/utils/date'
 
 export type PasswordStrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
@@ -98,6 +99,26 @@ const DATA_SUMMARY_DEFINITIONS: ReadonlyArray<Omit<DataSummaryItem, 'value'>> = 
   { key: 'notifications', labelKey: 'profile.dataSummaryNotifications' },
   { key: 'reports', labelKey: 'profile.dataSummaryReports' },
 ]
+
+export const editableFields = ['full_name', 'bio'] as const
+
+export function validateProfileResponse(
+  data: UserProfile,
+  submitted?: Partial<Record<(typeof editableFields)[number], string>>
+) {
+  if (
+    typeof data?.username !== 'string' ||
+    !data.username.trim() ||
+    typeof data.email !== 'string' ||
+    !data.email.trim() ||
+    [data.full_name, data.bio, data.avatar_url, data.identity_provider, data.created_at].some(
+      (value) => value != null && typeof value !== 'string'
+    ) ||
+    editableFields.some((field) => submitted?.[field]?.trim() && data[field] === undefined)
+  ) {
+    throw new Error('Invalid profile response')
+  }
+}
 
 export function resolveProfileDisplayName(options: {
   fullName?: string | null | undefined

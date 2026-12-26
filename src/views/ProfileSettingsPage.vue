@@ -563,10 +563,12 @@ import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import {
   buildDataSummaryItems,
   buildRestoreAccountRouteQuery,
+  editableFields,
   formatOptionalDateTime,
   resolveAuthSourceSummaryKey,
   resolveIdentityProvider,
   resolveProfileDisplayName,
+  validateProfileResponse,
 } from '@/views/profile-settings/profileSettingsModel'
 
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
@@ -691,7 +693,6 @@ const dataSummaryItems = computed(() => {
   }))
 })
 
-const editableFields = ['full_name', 'bio'] as const
 const form = ref({ full_name: '', bio: '' })
 const editRevisions = { full_name: 0, bio: 0 }
 const profileChanges = computed(() => {
@@ -740,13 +741,16 @@ async function fetchProfile(options: { resetForm?: boolean } = {}) {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
+    validateProfileResponse(data)
     profile.value = data
     for (const field of editableFields) {
       if (!preservedFields.has(field)) form.value[field] = data[field] ?? ''
     }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    error.value = { message: err instanceof ApiError ? err.message : null }
+    const message = err instanceof ApiError ? err.message : null
+    if (profile.value) toastStore.error(message ?? t('common.error'))
+    else error.value = { message }
   } finally {
     if (requestToken === profileFetchToken) {
       isLoading.value = false
@@ -833,6 +837,7 @@ async function saveProfile() {
   try {
     const updated = await userService.updateProfile(changes, { signal, skipErrorToast: true })
     if (signal.aborted) return
+    validateProfileResponse(updated, changes)
     profile.value = updated
     for (const field of editableFields) {
       const confirmed = updated[field] ?? ''
