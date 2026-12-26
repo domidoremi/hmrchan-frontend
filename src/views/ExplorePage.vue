@@ -624,7 +624,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     }
     const items = result.data
     const validCursor = applyPageCursor(result.meta?.['next_cursor'], result.meta?.['has_more'])
-    if (!validCursor && !reset) return false
+    if (!validCursor && (!reset || hadData)) return false
 
     dataSource.value = result.source === 'network' ? 'live' : 'cached'
     total.value = result.total
@@ -640,6 +640,11 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
     return validCursor
   } catch (err) {
     if (requestSignal?.aborted || isAbortError(err) || requestToken !== fetchPostsToken) {
+      return false
+    }
+
+    if (hadData && cursor === null) {
+      paginationFailed.value = true
       return false
     }
 
@@ -677,7 +682,7 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
 
     if (!reset) {
       paginationFailed.value = true
-    } else if (posts.value.length === 0) {
+    } else {
       errorState.value =
         err instanceof ApiError ? { kind: 'api', message: err.message } : { kind: 'generic' }
     }

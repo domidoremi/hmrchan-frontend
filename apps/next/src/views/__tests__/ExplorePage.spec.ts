@@ -851,6 +851,80 @@ describe('ExplorePage', () => {
     wrapper.unmount()
   })
 
+  it.each(['offline', 'unavailable', 'missing cursor'])(
+    'retries a failed page-size refresh from the start without losing loaded pages: %s',
+    async (failure) => {
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce(createPage(1, 1))
+        .mockResolvedValueOnce(createPage(2, 1))
+      if (failure === 'missing cursor') {
+        exploreMocks.getPublicPostList.mockResolvedValueOnce({
+          ...createPage(3, 0),
+          meta: { has_more: true },
+        })
+      } else {
+        exploreMocks.isServiceUnavailableError.mockReturnValue(failure === 'unavailable')
+        exploreMocks.getPublicPostList.mockRejectedValueOnce(new Error(failure))
+      }
+      exploreMocks.getFallbackExplorePosts.mockReturnValue({
+        items: createPage(100, 1).data,
+        has_more: false,
+      })
+      exploreMocks.getPublicPostList
+        .mockRejectedValueOnce(new Error('unavailable'))
+        .mockResolvedValueOnce(createPage(50, 1))
+        .mockResolvedValueOnce(createPage(51, 1))
+
+      const wrapper = await mountExploreFeed()
+      const cards = () => wrapper.findAll('.post-card-stub').map((card) => card.text())
+      const section = wrapper.get('[data-testid="load-more-section"]')
+      await section.get('button').trigger('click')
+      await flushPromises()
+      exploreMocks.preferredPageSize!.value = 12
+      await flushPromises()
+      exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(cards()).toEqual(['Post 1', 'Post 2'])
+        expect(section.get('button').text()).toBe('common.retry')
+        expect(section.attributes('data-has-more')).toBe('true')
+        await section.get('button').trigger('click')
+        await flushPromises()
+      }
+      expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+      expect(cards()).toEqual(['Post 50'])
+      expect(section.find('[role="status"]').exists()).toBe(false)
+      await section.get('button').trigger('click')
+      await flushPromises()
+      expect(cards()).toEqual(['Post 50', 'Post 51'])
+      expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params)).toEqual([
+        { cursor: null, pageSize: 24 },
+        { cursor: 'next-1', pageSize: 24 },
+        { cursor: null, pageSize: 12 },
+        { cursor: null, pageSize: 12 },
+        { cursor: null, pageSize: 12 },
+        { cursor: 'next-50', pageSize: 12 },
+      ])
+      wrapper.unmount()
+    }
+  )
+
+  it('reveals remaining cards after a failed page-size refresh before offering retry', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createPage())
+      .mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await mountExploreFeed()
+    exploreMocks.preferredPageSize!.value = 30
+    await flushPromises()
+    const section = wrapper.get('[data-testid="load-more-section"]')
+    expect(section.get('button').text()).toBe('common.loadMore')
+    await section.get('button').trigger('click')
+    await flushPromises()
+    expect(section.attributes('data-count')).toBe('24')
+    expect(section.get('button').text()).toBe('common.retry')
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
   it.each([null, '  ', 42])(
     'retries the first page without losing cards when the cursor is %j',
     async (cursor) => {
