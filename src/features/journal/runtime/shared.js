@@ -287,6 +287,12 @@ export function installUI(runtime, environment) {
     const el = document.querySelector('#app-dialog')
     if (!el.open) return
     backdropPointerGesture = null
+    // Check for unsaved edits before dialogwillchange tears down the active view.
+    if (
+      immediate !== true &&
+      !el.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
+    )
+      return
     document.dispatchEvent(new Event('dialogwillchange'))
     runtime.Experience?.clearBook?.()
     if (toastElement) document.body.append(toastElement)

@@ -1190,13 +1190,17 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(mocks.ui.openDialog).toHaveBeenCalledOnce()
   })
 
-  async function submitDiscussion(wrapper: VueWrapper, created: Discussion) {
+  async function openComposer(wrapper: VueWrapper) {
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
     await wrapper.get('header button').trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
-    const form = new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
+    return new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
+  }
+
+  async function submitDiscussion(wrapper: VueWrapper, created: Discussion) {
+    const form = await openComposer(wrapper)
     await form.get('input[name=title]').setValue(created.title)
     await form.get('textarea').setValue(created.content)
     await form.get('select').setValue(created.category)
@@ -1215,6 +1219,115 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(mocks.openDiscussion.mock.calls[0]?.[0].id).toBe(created.id)
     return mocks.openDiscussion.mock.calls[0]?.[1]
   }
+
+  describe('closing the discussion editor', () => {
+    const key = 'momichan:discussion-draft:v1:reader'
+    let runtime: JournalRuntime
+    let dialog: HTMLDialogElement
+    let close: HTMLButtonElement
+
+    beforeEach(() => {
+      dialog = prepareJournalDialogHost().dialog
+      close = dialog.querySelector<HTMLButtonElement>('[data-close]')!
+      vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
+      runtime = createJournalRuntime(vi.fn())
+      vi.spyOn(discussionService, 'list').mockResolvedValue(discussionPage('first'))
+      mocks.ui.openDialog.mockImplementation(runtime.UI.openDialog)
+    })
+
+    afterEach(() => {
+      runtime.dispose()
+      vi.unstubAllGlobals()
+      mocks.ui.openDialog.mockReset()
+    })
+
+    it.each(['close', 'cancel'])(
+      'keeps unsaved text on %s if another tab replaced the draft',
+      async (action) => {
+        const { wrapper, i18n } = await renderPage(edition, '/community', null)
+        const form = await openComposer(wrapper)
+        const body = form.get<HTMLTextAreaElement>('textarea')
+        await body.setValue('Only in this editor')
+        if (action === 'cancel') window.dispatchEvent(new Event('pagehide'))
+        const other = JSON.stringify({
+          title: 'Other tab',
+          content: 'Other body',
+          version: 1,
+          savedAt: Date.now(),
+        })
+        localStorage.setItem(key, other)
+        if (action === 'close') close.click()
+        else dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+        await flushPromises()
+        expect(dialog.open).toBe(true)
+        expect(dialog.querySelector('textarea')).toBe(body.element)
+        expect(body.element.value).toBe('Only in this editor')
+        expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+        close.click()
+        await flushPromises()
+        expect(dialog.open).toBe(true)
+        expect(localStorage.getItem(key)).toBe(other)
+
+        await form.get('[data-draft-clear]').trigger('click')
+        close.click()
+        await flushPromises()
+        expect(dialog.open).toBe(false)
+        expect(localStorage.getItem(key)).toBe(other)
+      }
+    )
+
+    it('retries a failed backdrop save and closes once storage recovers', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      await form.get('textarea').setValue('Recoverable draft')
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      })
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: -1 }))
+      await flushPromises()
+      expect(write).toHaveBeenCalledWith(key, expect.any(String))
+      expect(dialog.open).toBe(true)
+      write.mockRestore()
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ content: 'Recoverable draft' })
+    })
+
+    it('rechecks a saved copy after a temporary read failure without rewriting it', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      await form.get('textarea').setValue('Saved in this tab')
+      window.dispatchEvent(new Event('pagehide'))
+      const saved = localStorage.getItem(key)
+      expect(saved).toContain('Saved in this tab')
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+        throw new Error('Storage temporarily unavailable')
+      })
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(true)
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(localStorage.getItem(key)).toBe(saved)
+    })
+
+    it('protects unfinished composition on cancel without blocking forced teardown', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.trigger('compositionstart')
+      body.element.value = '草稿'
+      await body.trigger('input')
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await flushPromises()
+      expect(dialog.querySelector('textarea')).toBe(body.element)
+      expect(body.element.value).toBe('草稿')
+      runtime.UI.closeDialog(true)
+      expect(dialog.open).toBe(false)
+    })
+  })
 
   it.each(['published', 'edited while publishing', 'replaced in another editor'])(
     'returns to the current draft after publishing: %s',
