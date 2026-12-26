@@ -746,6 +746,76 @@ describe('discussion dialog language', () => {
     }
   )
 
+  async function startGuestRedirect() {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    const navigation = Promise.withResolvers<unknown>()
+    mocks.push.mockReturnValueOnce(navigation.promise)
+    discussion.open(item())
+    await flushPromises()
+    const input = await setReplyDraft('待发送')
+    const form = input.form!
+    const submit = form.querySelector('button')!
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(mocks.push).toHaveBeenCalledOnce()
+    expect(submit.disabled).toBe(true)
+    return { navigation, input, form, submit }
+  }
+
+  it.each(['cancelled', 'rejected'])(
+    'preserves the latest reply draft when login navigation is %s',
+    async (outcome) => {
+      const { navigation, input, form, submit } = await startGuestRedirect()
+      await setReplyDraft('补充后的回复', input)
+      if (outcome === 'cancelled') navigation.resolve(new Error('Navigation aborted'))
+      else navigation.reject(new Error('Offline'))
+      await flushPromises()
+
+      expect(host.dialog.open).toBe(true)
+      expect(host.dialog.querySelector('#comment-form input')).toBe(input)
+      expect(input.value).toBe('补充后的回复')
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+      expect(submit.disabled).toBe(false)
+      expect(submit.hasAttribute('aria-busy')).toBe(false)
+      expect(mocks.addComment).not.toHaveBeenCalled()
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('journal.toast.connectFailed'),
+        undefined,
+        { type: 'error' }
+      )
+
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+      expect(mocks.push).toHaveBeenCalledTimes(2)
+      expect(host.dialog.open).toBe(false)
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
+
+  it.each(['dialog replacement', 'session reset'])(
+    'ignores a late login navigation result after %s',
+    async (change) => {
+      mocks.auth.isInitialized = false
+      mocks.ensureAccount.mockImplementationOnce(async () => {
+        mocks.auth.isInitialized = true
+      })
+      const { navigation } = await startGuestRedirect()
+      if (change === 'dialog replacement') {
+        runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog')
+        navigation.resolve(undefined)
+      } else {
+        resetPrivateSessionState()
+        navigation.reject(new Error('Offline'))
+      }
+      await flushPromises()
+
+      expect(host.dialog.open).toBe(true)
+      expect(runtime.UI.toast).not.toHaveBeenCalled()
+      expect(mocks.addComment).not.toHaveBeenCalled()
+    }
+  )
+
   it('still redirects a guest submitting from the current dialog', async () => {
     mocks.auth.user.id = undefined
     mocks.auth.isAuthenticated = false

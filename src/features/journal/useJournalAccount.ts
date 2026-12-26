@@ -23,7 +23,7 @@ export function useJournalAccount(
     const path = route.path
     // The first check can establish a session. Later checks must stay in the same one.
     const restoring = !auth.isInitialized && !auth.user?.id
-    const session = restoring ? undefined : capture()
+    let session = restoring ? undefined : capture()
     const active = () => route.path === path && available() && (session?.() ?? true)
     try {
       await ensureAuthStoreLoaded({ initialize: true })
@@ -37,8 +37,17 @@ export function useJournalAccount(
       unavailable()
       return
     }
-    if (surface === 'dialog') runtime.value?.UI.closeDialog(true)
-    await router.push({ path: '/login', query: { redirect: route.fullPath } })
+    session ??= capture()
+    let failed: boolean
+    try {
+      const failure = await router.push({ path: '/login', query: { redirect: route.fullPath } })
+      failed = Boolean(failure)
+    } catch {
+      failed = true
+    }
+    if (!active()) return
+    if (failed) unavailable()
+    else if (surface === 'dialog') runtime.value?.UI.closeDialog(true)
     return undefined
   }
   return { capture, requireAccount }
