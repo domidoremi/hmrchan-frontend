@@ -256,6 +256,45 @@ function searchRequests() {
 }
 
 it.each(['posts', 'authors'])(
+  'retries %s at the same cursor after receiving a broken row',
+  async (tab) => {
+    get.mockReset()
+    const cursors: Array<string | null> = []
+    const row = (id: string) => ({ id, title: id, username: id })
+    const end = { has_more: false, next_cursor: null }
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== '/search/' + tab) return { ...end, items: [] }
+      cursors.push(searchParams.get('cursor'))
+      if (cursors.length === 1) return { items: [row('first')], has_more: true, next_cursor: 'A' }
+      if (cursors.length === 2) {
+        const items = [row('partial'), tab === 'posts' ? null : row('  ')]
+        return { items, has_more: true, next_cursor: 'B' }
+      }
+      return { ...end, items: [row('recovered')] }
+    })
+    const { wrapper } = await mountCachedSearch('/search?q=editorial')
+    try {
+      await flushPromises()
+      if (tab === 'authors') await wrapper.get('.filter-tab:last-child').trigger('click')
+      const rows = () =>
+        wrapper.findAll('.posts-masonry__item, .authors-grid > *').map((item) => item.text())
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(rows()).toEqual(['first'])
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(cursors).toEqual([null, 'A', 'A'])
+      expect(rows()).toEqual(['first', 'recovered'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  }
+)
+
+it.each(['posts', 'authors'])(
   'continues an empty first page of %s until results or the end',
   async (tab) => {
     get.mockReset()

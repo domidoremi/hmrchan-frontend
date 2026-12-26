@@ -68,6 +68,9 @@ describe('postService', () => {
 
   it.each([
     { items: null, has_more: false },
+    { items: [{ id: 'valid' }, {}], has_more: false },
+    { items: [{ id: 123 }], has_more: false },
+    { items: [{ id: '  ' }], has_more: false },
     { items: [], has_more: 'false', next_cursor: 'next' },
     { items: [], has_more: 0 },
     { items: [], has_more: null },

@@ -1,10 +1,13 @@
 import type { CursorCollectionResponse } from '@/api/client'
 
-export function normalizeFeedPage<T>(
+export function normalizeFeedPage<T extends { id: string }>(
   page: Partial<CursorCollectionResponse<T>>,
   cursor?: string | null
 ): CursorCollectionResponse<T> {
   if (!Array.isArray(page?.items)) throw new Error('Invalid feed page')
+  for (const item of page.items) {
+    if (typeof item?.id !== 'string' || !item.id.trim()) throw new Error('Invalid feed page')
+  }
 
   const next = page.next_cursor ?? null
   // Only a first request without pagination metadata can be a legacy single-page list.
