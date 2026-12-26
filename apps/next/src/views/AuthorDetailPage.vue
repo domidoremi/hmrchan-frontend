@@ -1,12 +1,12 @@
 <template>
   <div class="author-detail-page">
-    <div class="container">
+    <div ref="detail" class="container">
       <RouterLink class="author-back-link" to="/authors">← {{ $t('nav.authors') }}</RouterLink>
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
         :description="error"
-        @action="fetchAuthor"
+        @action="fetchAuthor()"
       />
 
       <template v-else>
@@ -57,6 +57,7 @@
               v-for="post in posts"
               :key="post.id"
               v-memo="getPostMemo(post)"
+              :data-pagination-id="post.id"
               :post="post"
               aspect-ratio="1"
               thumbnail-size="small"
@@ -67,19 +68,30 @@
             />
 
             <StateIndicator
-              v-if="posts.length === 0 && !hasMorePosts && !postsError && !needsPostsRefresh"
+              v-if="posts.length === 0 && !showPostAction"
               variant="empty"
+              tabindex="-1"
             />
           </template>
         </div>
-        <div v-if="hasMorePosts || postsError || needsPostsRefresh" class="author-load-more">
+        <div v-if="showPostAction" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError }}</p>
           <Button
-            :loading="isLoadingMore || isLoading"
-            :disabled="isLoadingMore || isLoading"
-            @click="needsPostsRefresh ? fetchAuthor() : loadMorePosts()"
-            >{{ $t(needsPostsRefresh || postsError ? 'common.retry' : 'common.loadMore') }}</Button
+            class="load-more-btn"
+            :aria-disabled="postsBusy ? 'true' : undefined"
+            :aria-busy="postsBusy ? 'true' : undefined"
+            @click="loadMorePosts"
           >
+            {{
+              t(
+                postsBusy
+                  ? 'common.loadingMore'
+                  : needsPostsRefresh || postsError
+                    ? 'common.retry'
+                    : 'common.loadMore'
+              )
+            }}
+          </Button>
         </div>
       </template>
     </div>
@@ -89,11 +101,12 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, shallowRef, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onBeforeUnmount, useTemplateRef } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { usePaginationFocus } from '@/composables/usePaginationFocus'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
@@ -136,6 +149,15 @@ const postsError = computed(() => resolveRequestError(postsRequestError.value) ?
 let paginationController: AbortController | null = null
 const seenPostCursors = new Set<string>()
 const isLoading = ref(false)
+const postsBusy = computed(() => isLoading.value || isLoadingMore.value)
+const showPostAction = computed(
+  () => hasMorePosts.value || needsPostsRefresh.value || !!postsError.value
+)
+const detail = useTemplateRef<HTMLElement>('detail')
+const paginationFocus = usePaginationFocus(
+  detail,
+  '.posts-grid > button, .state-indicator--error button'
+)
 const requestError = shallowRef<AuthorRequestError>(null)
 const error = computed(() => resolveRequestError(requestError.value))
 const dataSource = ref<PublicPageDataSource>('live')
@@ -214,10 +236,19 @@ function syncAuthorMeta(targetAuthorId: string, currentAuthor: AuthorMeta | null
   })
 }
 
+watch(showPostAction, (visible) => {
+  const targetId = authorId.value
+  if (visible || !targetId || postsBusy.value) return
+  const restoreFocus = paginationFocus.prepareCompletion()
+  void restoreFocus?.(() => authorId.value === targetId && !postsBusy.value)
+})
+
 async function loadMorePosts() {
   const targetId = authorId.value
+  if (!targetId || postsBusy.value) return
+  if (needsPostsRefresh.value) return fetchAuthor(true)
   const requestCursor = postsCursor.value
-  if (!targetId || isLoading.value || isLoadingMore.value || !requestCursor) return
+  if (!requestCursor) return
 
   const controller = new AbortController()
   paginationController = controller
@@ -264,7 +295,7 @@ async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal)
   }
 }
 
-async function fetchAuthor() {
+async function fetchAuthor(retryPosts = false) {
   const targetAuthorId = authorId.value
   if (!targetAuthorId) return
   abortAuthorRequests()
@@ -277,7 +308,7 @@ async function fetchAuthor() {
   requestError.value = null
   dataSource.value = 'live'
   postsRequestError.value = null
-  needsPostsRefresh.value = false
+  needsPostsRefresh.value = retryPosts
   postsCursor.value = null
   seenPostCursors.clear()
 
@@ -358,6 +389,7 @@ async function fetchAuthor() {
       }
     }
 
+    needsPostsRefresh.value = false
     if (serviceUnavailable) {
       const fallbackAuthor = getFallbackAuthorById(targetAuthorId)
       if (fallbackAuthor) {
@@ -484,6 +516,10 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
   gap: var(--spacing-3);
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .post-card {

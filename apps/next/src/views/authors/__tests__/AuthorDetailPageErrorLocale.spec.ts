@@ -61,7 +61,7 @@ vi.mock('@/components/business/PublicAuthorAvatar.vue', () => ({
 vi.mock('@/components/business/PostCard.vue', () => ({
   default: {
     props: ['post'],
-    template: '<article class="test-post">{{ post.title }}</article>',
+    template: '<button class="test-post">{{ post.title }}</button>',
   },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: { template: '<div />' } }))
@@ -147,6 +147,66 @@ async function switchErrorLanguages(
   }
   return retry
 }
+
+describe('AuthorDetailPage pagination focus', () => {
+  it.each(['append', 'first-page retry'])(
+    'keeps the button focused and blocks repeated requests during %s',
+    async (action) => {
+      const pending = Promise.withResolvers<{ items: never[]; has_more: boolean }>()
+      mocks.posts
+        .mockResolvedValueOnce({
+          items: [],
+          has_more: true,
+          next_cursor: action === 'append' ? 'cursor-two' : null,
+        })
+        .mockReturnValueOnce(pending.promise)
+      const wrapper = render()
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      expect(button.element.disabled).toBe(false)
+      expect(document.activeElement).toBe(button.element)
+      expect(button.attributes('aria-busy')).toBe('true')
+      expect(button.attributes('aria-disabled')).toBe('true')
+      expect(button.text()).toBe(ja.common.loadingMore)
+      await button.trigger('click')
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+      pending.resolve({ items: [], has_more: false })
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.state-indicator--empty').element)
+    }
+  )
+
+  it('focuses the page retry action if a first-page retry fails', async () => {
+    mocks.posts
+      .mockResolvedValueOnce({ ...firstPage, next_cursor: null })
+      .mockRejectedValueOnce(new Error('Invalid page'))
+    const wrapper = render()
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.state-indicator--error button').element)
+  })
+
+  it('leaves focus on the previous post if the reader moves during a request', async () => {
+    const pending = Promise.withResolvers<typeof firstPage>()
+    mocks.posts.mockResolvedValueOnce(firstPage).mockReturnValueOnce(pending.promise)
+    const wrapper = render()
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    const first = wrapper.get<HTMLButtonElement>('.test-post')
+    first.element.focus()
+    pending.resolve({ ...firstPage, items: [{ id: 'second', title: 'Next' }], has_more: false })
+    await flushPromises()
+    expect(wrapper.find('.author-load-more').exists()).toBe(false)
+    expect(document.activeElement).toBe(first.element)
+  })
+})
 
 describe('AuthorDetailPage error language', () => {
   it.each([
@@ -263,8 +323,11 @@ describe('AuthorDetailPage error language', () => {
       await flushPromises()
       const firstPost = wrapper.get('.test-post')
       const author = wrapper.get('h1')
-      await wrapper.get('.author-load-more button').trigger('click')
+      const more = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      more.element.focus()
+      await more.trigger('click')
       await flushPromises()
+      expect(document.activeElement).toBe(more.element)
       const retry = await switchErrorLanguages(
         wrapper,
         '.author-load-more [role="alert"]',
@@ -291,6 +354,7 @@ describe('AuthorDetailPage error language', () => {
       )
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
       expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.findAll('.test-post')[1]?.element)
       expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
         'First item',
         'Second item',

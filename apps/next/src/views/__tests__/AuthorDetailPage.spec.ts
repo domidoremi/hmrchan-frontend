@@ -425,7 +425,12 @@ describe('author detail pagination', () => {
         expect.soft(empty()).toBe(false)
         expect(button.text()).toBe('common.loadMore')
         await button.trigger('click')
-        expect(button.attributes('disabled')).toBeDefined()
+        expect(button.attributes('disabled')).toBeUndefined()
+        expect(button.attributes('aria-disabled')).toBe('true')
+        expect(button.attributes('aria-busy')).toBe('true')
+        expect(button.text()).toBe('common.loadingMore')
+        await button.trigger('click')
+        expect(mocks.posts).toHaveBeenCalledTimes(2)
         expect.soft(empty()).toBe(false)
 
         if (failure === 'request failure') pending.reject(new Error('offline'))
@@ -434,6 +439,8 @@ describe('author detail pagination', () => {
         expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
         expect.soft(empty()).toBe(false)
         expect.soft(button.text()).toBe('common.retry')
+        expect(button.attributes('aria-disabled')).toBeUndefined()
+        expect(button.attributes('aria-busy')).toBeUndefined()
 
         await button.trigger('click')
         await flushPromises()
