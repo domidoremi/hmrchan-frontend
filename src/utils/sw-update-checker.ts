@@ -53,7 +53,8 @@ let pendingActivationMode: 'auto' | 'manual' | null = null
 let pendingActivationScriptUrl: string | null = null
 let activatedScriptUrlPendingReload: string | null = null
 let autoReloadTimerId: number | null = null
-let updateToastId: string | null = null
+type UpdatePrompt = { id: string; worker: ServiceWorker }
+let updatePrompt: UpdatePrompt | null = null
 let lastPromptDowngradeKey: string | null = null
 let lastAutoReloadBlockedKey: string | null = null
 let showToastEnabled = true
@@ -130,9 +131,9 @@ function logDebug(message: string, extra?: unknown): void {
 }
 
 function dismissUpdateToast(): void {
-  if (!updateToastId) return
-  currentToastStore()?.removeToast(updateToastId)
-  updateToastId = null
+  if (!updatePrompt) return
+  currentToastStore()?.removeToast(updatePrompt.id)
+  updatePrompt = null
 }
 
 function clearWaitingPrompt(): void {
@@ -168,17 +169,23 @@ function updateTitle(): string {
   return String(i18n.global.t('appUpdate.title'))
 }
 
-function showAvailableToast(): void {
+function showAvailableToast(worker: ServiceWorker): void {
   const store = currentToastStore()
-  if (!store || updateToastId) return
+  if (!store || updatePrompt?.worker === worker) return
 
-  updateToastId = store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
-    title: updateTitle(),
-    action: {
-      label: updateNowLabel(),
-      onClick: handleManualUpdateAction,
-    },
-  })
+  // Successive versions use the same script URL. Bind the click to the shown worker.
+  dismissUpdateToast()
+  const prompt: UpdatePrompt = {
+    worker,
+    id: store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
+      title: updateTitle(),
+      action: {
+        label: updateNowLabel(),
+        onClick: () => handleManualUpdateAction(prompt),
+      },
+    }),
+  }
+  updatePrompt = prompt
 }
 
 function showActivatedNextNavigationToast(): void {
@@ -375,7 +382,7 @@ function activateWaitingWorker(
 }
 
 function handlePromptState(
-  scriptUrl: string,
+  worker: ServiceWorker,
   snapshot: AppUpdatePolicySnapshot,
   showToast: boolean
 ): void {
@@ -384,9 +391,9 @@ function handlePromptState(
     return
   }
 
-  reportPromptDowngrade(scriptUrl, snapshot)
+  reportPromptDowngrade(worker.scriptURL || 'waiting', snapshot)
   if (showToast) {
-    showAvailableToast()
+    showAvailableToast(worker)
   }
 }
 
@@ -517,7 +524,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       if (snapshot.shouldAutoActivate) {
         activateWaitingWorker(registration, 'auto', snapshot)
       } else {
-        handlePromptState(scriptUrl, snapshot, showToast)
+        handlePromptState(registration.waiting, snapshot, showToast)
       }
     }
   } catch (error) {
@@ -540,14 +547,18 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
   await checkForUpdates(showToastEnabled)
 }
 
-async function handleManualUpdateAction(): Promise<void> {
-  if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
-  const token = initToken
+async function handleManualUpdateAction(prompt: UpdatePrompt): Promise<void> {
+  if (prompt !== updatePrompt || !('serviceWorker' in navigator) || !coordinator?.isLeader()) return
 
   const registration = await navigator.serviceWorker.getRegistration()
-  if (token !== initToken) return
+  if (prompt !== updatePrompt) return
   if (!registration?.waiting) {
     clearWaitingPrompt()
+    return
+  }
+  if (registration.waiting !== prompt.worker) {
+    lastKnownWaitingScriptUrl = registration.waiting.scriptURL || 'waiting'
+    showAvailableToast(registration.waiting)
     return
   }
 

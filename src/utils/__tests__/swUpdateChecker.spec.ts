@@ -596,6 +596,51 @@ describe('sw-update-checker', () => {
     expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
   })
 
+  it.each(['missing', 'replacement'])(
+    'ignores an old manual lookup returning %s after a new prompt appears',
+    async (result) => {
+      const { registration, serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+      const lookup = Promise.withResolvers<ServiceWorkerRegistration | undefined>()
+      serviceWorker.getRegistration.mockReturnValueOnce(lookup.promise)
+      const firstClick = action.onClick()
+      registration.waiting = null
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      const next = { scriptURL: waitingWorker.scriptURL, postMessage: vi.fn() }
+      registration.waiting = next
+      mocks.toastStore.info.mockReturnValueOnce('next-toast')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+
+      lookup.resolve(result === 'missing' ? undefined : await serviceWorker.ready)
+      await firstClick
+      expect(next.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).toHaveBeenCalledExactlyOnceWith('toast-id')
+      await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+      expect(next.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    }
+  )
+
+  it.each(['background', 'click'])(
+    'replaces a prompt when a different worker reuses the same script URL (%s)',
+    async (source) => {
+      const { registration, waitingWorker, action } = await prepareManualUpdate()
+      const next = { scriptURL: waitingWorker.scriptURL, postMessage: vi.fn() }
+      registration.waiting = next
+      if (source === 'background') document.dispatchEvent(new Event('visibilitychange'))
+      else await action.onClick()
+      await flushMicrotasks()
+      expect(next.postMessage).not.toHaveBeenCalled()
+      expect(mocks.toastStore.removeToast).toHaveBeenCalledOnce()
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+      await action.onClick()
+      expect(next.postMessage).not.toHaveBeenCalled()
+      await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+      expect(next.postMessage).toHaveBeenCalledOnce()
+    }
+  )
+
   it('does not activate an old ready worker after unregistration', async () => {
     const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
     serviceWorker.getRegistration.mockResolvedValueOnce(undefined)
