@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService } from '@/api'
+import { notifyFavoriteChange } from '@/features/journal/feedback'
 import { assertUuidV7String } from '@/types/publicId'
 import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
@@ -244,6 +245,112 @@ describe('PostActionStrip favorite actions', () => {
     expect(info).toHaveBeenCalledWith('Queued for sync')
     expect(error).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([true, false])(
+    'follows a synced offline action (saved: %s) on the next click',
+    async (saved) => {
+      vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: !saved })
+      const remove = vi
+        .spyOn(favoriteService, 'removeByPostId')
+        .mockRejectedValue(new TypeError('Offline'))
+      enqueue.mockResolvedValue('action-1')
+      const { wrapper, favorites, info, success } = await setup()
+      const button = wrapper.get('button')
+      await button.trigger('click')
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Queued for sync'))
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+        saved ? 'favorite' : 'unfavorite',
+        POST_ID,
+        'owner-a'
+      )
+
+      notifyFavoriteChange(NEXT_POST_ID, saved)
+      await flushPromises()
+      expect(button.attributes('aria-pressed')).toBe(String(!saved))
+
+      favorites.setKnownFavoriteStatus(POST_ID, saved)
+      notifyFavoriteChange(POST_ID, saved)
+      await flushPromises()
+      expect(button.attributes('aria-pressed')).toBe(String(saved))
+      expect(button.attributes('aria-label')).toBe(saved ? 'Unfavorite' : 'Favorite')
+      expect(success).not.toHaveBeenCalled()
+      expect(favoriteService.check).toHaveBeenCalledOnce()
+
+      remove.mockResolvedValue(undefined)
+      vi.mocked(favoriteService.create).mockResolvedValue(
+        {} as Awaited<ReturnType<typeof favoriteService.create>>
+      )
+      await button.trigger('click')
+      await flushPromises()
+      expect(favoriteService.create).toHaveBeenCalledExactlyOnceWith(POST_ID)
+      expect(remove).toHaveBeenCalledExactlyOnceWith(POST_ID)
+      expect(enqueue).toHaveBeenCalledOnce()
+      expect(button.attributes('aria-pressed')).toBe(String(!saved))
+    }
+  )
+
+  it('ignores invalid notifications and confirmations received after sign-out', async () => {
+    vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: true })
+    const { wrapper, auth } = await setup()
+    const button = wrapper.get('button')
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id: POST_ID, saved: 'false' } })
+    )
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+
+    auth.user = null
+    await flushPromises()
+    notifyFavoriteChange(POST_ID, true)
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('disabled')).toBeDefined()
+  })
+
+  it('accepts a confirmation before the initial read without releasing a later write', async () => {
+    const read = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    const write =
+      Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.removeByPostId>>>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(read.promise)
+    const remove = vi.spyOn(favoriteService, 'removeByPostId').mockReturnValueOnce(write.promise)
+    const { wrapper } = await setup()
+    const button = wrapper.get('button')
+    notifyFavoriteChange(POST_ID, true)
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    notifyFavoriteChange(POST_ID, true)
+    read.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(remove).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    write.resolve(undefined)
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('disabled')).toBeUndefined()
+  })
+
+  it('does not repeat a confirmed favorite when an older recheck reports absence', async () => {
+    const retry = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(new TypeError('Offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    notifyFavoriteChange(POST_ID, true)
+    retry.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
   })
 
   it('handles enqueue failure without a success toast or an unhandled rejection', async () => {
