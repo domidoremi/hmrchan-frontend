@@ -253,6 +253,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     status,
     hasDraft,
     canUndo: computed(() => undoDraft.value !== null),
+    flush,
     clear,
     restore,
     discard,

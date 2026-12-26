@@ -26,12 +26,13 @@ import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
-import type { JournalRuntime } from '../runtime'
+import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
 import type { JournalResourceStates } from '../resourceState'
+import { prepareJournalDialogHost } from './journalDialogHost'
 import { createJournalTestI18n } from './journalTestI18n'
 
 type Edition = 'editorial' | 'archive'
@@ -1187,25 +1188,119 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(mocks.ui.openDialog).toHaveBeenCalledOnce()
   })
 
-  async function publishDiscussion(wrapper: VueWrapper) {
+  async function submitDiscussion(wrapper: VueWrapper, created: Discussion) {
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
-    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
-      document.body.insertAdjacentHTML('beforeend', html)
-    })
-    const created = discussionPage('new').items[0]!
-    vi.spyOn(discussionService, 'create').mockResolvedValueOnce(created)
     await wrapper.get('header button').trigger('click')
     await vi.dynamicImportSettled()
     await flushPromises()
     const form = new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
     await form.get('input[name=title]').setValue(created.title)
     await form.get('textarea').setValue(created.content)
+    await form.get('select').setValue(created.category)
     await form.trigger('submit')
+    return form
+  }
+
+  async function publishDiscussion(wrapper: VueWrapper) {
+    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+    })
+    const created = discussionPage('new').items[0]!
+    vi.spyOn(discussionService, 'create').mockResolvedValueOnce(created)
+    await submitDiscussion(wrapper, created)
     await flushPromises()
     expect(mocks.openDiscussion.mock.calls[0]?.[0].id).toBe(created.id)
     return mocks.openDiscussion.mock.calls[0]?.[1]
   }
+
+  it.each(['published', 'edited while publishing', 'replaced in another editor'])(
+    'returns to the current draft after publishing: %s',
+    async (scenario) => {
+      const { dialog, content } = prepareJournalDialogHost()
+      vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
+      const runtime = createJournalRuntime(vi.fn())
+      const key = 'momichan:discussion-draft:v1:reader'
+      const created = discussionPage('new', null, 'question').items[0]!
+      const pending = Promise.withResolvers<Discussion>()
+      vi.spyOn(discussionService, 'list').mockResolvedValue(discussionPage('new'))
+      vi.spyOn(discussionService, 'create').mockReturnValueOnce(pending.promise)
+      mocks.ui.openDialog.mockImplementation(runtime.UI.openDialog)
+      mocks.openDiscussion.mockImplementationOnce(({ id }) => {
+        runtime.UI.openDialog('<h2 id="dialog-title">Published</h2>', 'discussion-dialog', {
+          key: id,
+          render: vi.fn(),
+        })
+      })
+      try {
+        const { wrapper } = await renderPage(edition, '/community', null)
+        const form = await submitDiscussion(wrapper, created)
+        const next = { title: 'Next note', content: 'Next discussion body', category: 'sharing' }
+        if (scenario === 'edited while publishing') {
+          await form.get('input').setValue(next.title)
+          await form.get('textarea').setValue(next.content)
+          await form.get('select').setValue(next.category)
+        } else if (scenario === 'replaced in another editor') {
+          localStorage.setItem(key, JSON.stringify({ ...next, version: 1, savedAt: Date.now() }))
+        }
+        pending.resolve(created)
+        await flushPromises()
+        expect(content.textContent).toBe('Published')
+        const saved = localStorage.getItem(key)
+        expect(saved === null).toBe(scenario === 'published')
+        dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+        await flushPromises()
+        const returned = new DOMWrapper(content)
+        const empty = scenario === 'published'
+        const title = returned.get<HTMLInputElement>('input').element
+        expect(title.value).toBe(empty ? '' : next.title)
+        expect(returned.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+          empty ? '' : next.content
+        )
+        expect(returned.get<HTMLSelectElement>('select').element.value).toBe(
+          empty ? 'general' : next.category
+        )
+        expect(returned.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(empty)
+        expect(document.activeElement).toBe(title)
+        runtime.UI.closeDialog(true)
+        expect(localStorage.getItem(key)).toBe(saved)
+        expect(discussionService.create).toHaveBeenCalledOnce()
+      } finally {
+        runtime.dispose()
+        vi.unstubAllGlobals()
+        mocks.ui.openDialog.mockReset()
+      }
+    }
+  )
+
+  it('keeps unsaved edits visible when the published discussion refreshes', async () => {
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce({ items: [], has_more: false })
+      .mockResolvedValueOnce(discussionPage('new'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+    })
+    const created = discussionPage('new').items[0]!
+    const pending = Promise.withResolvers<Discussion>()
+    vi.spyOn(discussionService, 'create').mockReturnValueOnce(pending.promise)
+    const form = await submitDiscussion(wrapper, created)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    await form.get('textarea').setValue('Still writing the next draft')
+    pending.resolve(created)
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(wrapper.get(rows).text()).toContain(created.title)
+    expect(mocks.openDiscussion).not.toHaveBeenCalled()
+    expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+    expect(form.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+      'Still writing the next draft'
+    )
+    expect(form.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+  })
 
   it('refreshes the empty list in server order without delaying the new discussion', async () => {
     const refresh = Promise.withResolvers<DiscussionListResponse>()
@@ -1609,6 +1704,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')
+  localStorage.removeItem('momichan:discussion-draft:v1:reader')
   document.body.innerHTML = ''
 })
 

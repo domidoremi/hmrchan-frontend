@@ -269,7 +269,7 @@ onMounted(() => {
   if (props.journal) journalTitle.value?.focus({ preventScroll: true })
 })
 const emit = defineEmits<{
-  created: [discussion: Discussion]
+  created: [discussion: Discussion, action?: 'keep-editing']
 }>()
 
 const { t } = useI18n()
@@ -592,9 +592,13 @@ async function handleSubmit() {
 
     if (controller.signal.aborted) return
     if (readForm() === submittedForm) draft.discard()
+    else if (props.journal) draft.flush()
 
     toastStore.success(t('community.publishSuccess'))
-    emit('created', discussion)
+    if (props.journal && draft.hasDraft.value && draft.status.value === 'failed') {
+      // Opening the detail dialog would unmount the only copy of the new edits.
+      emit('created', discussion, 'keep-editing')
+    } else emit('created', discussion)
   } catch (err) {
     if (controller.signal.aborted) return
     if (isValidationError(err)) {
