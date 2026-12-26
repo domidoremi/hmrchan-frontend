@@ -176,10 +176,12 @@ export function installUI(runtime, environment) {
   }
   function dialogSnapshot() {
     const content = document.querySelector('#dialog-content')
+    const fields =
+      dialogView?.restoreFields === false ? [] : content.querySelectorAll('input,textarea,select')
     return {
       scroll: content.scrollTop,
       focus: focusSelector(document.activeElement),
-      fields: [...content.querySelectorAll('input,textarea,select')].map((el, index) => ({
+      fields: Array.from(fields, (el, index) => ({
         index,
         value: el.value,
         checked: el.checked,

@@ -574,6 +574,8 @@ function renderComposer() {
   runtime.value.UI.openDialog('<div id="journal-composer-root"></div>', 'compose-dialog', {
     key: 'compose',
     labelKey: 'journal.community.draft',
+    // The editor restores its own draft. Its DOM may still show the just-published text.
+    restoreFields: false,
     render: renderComposer,
   })
   composerHost = document.querySelector('#journal-composer-root')
@@ -582,9 +584,14 @@ function renderComposer() {
   vnode.appContext = appContext
   render(vnode, composerHost)
 }
-async function created(item: Discussion) {
+async function created(item: Discussion, action?: 'keep-editing') {
+  const refreshCommunity = page.value === 'community' && !fixture.value
+  if (action === 'keep-editing') {
+    if (refreshCommunity) await load()
+    return
+  }
   const discussion = discussionModel(item)
-  if (page.value !== 'community' || fixture.value) return discussionDialog.open(discussion)
+  if (!refreshCommunity) return discussionDialog.open(discussion)
 
   // The server owns visibility and ordering. Open immediately, even if the list is slow.
   const refresh = load()
