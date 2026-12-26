@@ -26,6 +26,7 @@ async function setup() {
     messages: {
       en: {
         common: { error: 'Could not save' },
+        favorite: { error: { fetchFailed: 'Could not load favorites' } },
         post: { favorite: 'Favorite', unfavorite: 'Unfavorite', offlineQueued: 'Queued for sync' },
       },
     },
@@ -149,6 +150,79 @@ describe('PostActionStrip favorite actions', () => {
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
   })
+
+  it('rechecks an unknown favorite without toggling off an existing favorite', async () => {
+    const retry = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(new TypeError('Offline'))
+      .mockReturnValueOnce(retry.promise)
+    const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+    const { wrapper, error, success } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+
+    retry.resolve({ is_favorited: true })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('never queues a failed recheck and saves once when a later recheck confirms absence', async () => {
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(new TypeError('Offline'))
+      .mockRejectedValueOnce(new TypeError('Offline'))
+    vi.mocked(favoriteService.create).mockResolvedValueOnce(
+      {} as Awaited<ReturnType<typeof favoriteService.create>>
+    )
+    const { wrapper, error, success } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenCalledWith('Could not load favorites')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.check).toHaveBeenCalledTimes(3)
+    expect(favoriteService.create).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    expect(success).toHaveBeenCalledWith('Favorite')
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it.each(['post', 'account', 'unmount'] as const)(
+    'cancels a recheck on %s change without writing for the previous target',
+    async (change) => {
+      const retry = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.check>>>()
+      vi.mocked(favoriteService.check)
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockReturnValueOnce(retry.promise)
+      const { wrapper, auth, error } = await setup()
+      await wrapper.get('button').trigger('click')
+      const signal = vi.mocked(favoriteService.check).mock.calls[1]?.[1]?.signal
+      expect(signal?.aborted).toBe(false)
+      if (change === 'post') await wrapper.setProps({ postId: NEXT_POST_ID })
+      else if (change === 'account') auth.user = null
+      else wrapper.unmount()
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+
+      retry.resolve({ is_favorited: false })
+      await flushPromises()
+      expect(favoriteService.create).not.toHaveBeenCalled()
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(error).not.toHaveBeenCalled()
+    }
+  )
 
   it('shows queued success only after durable enqueue resolves', async () => {
     let commit: (id: string) => void = () => {}

@@ -38,7 +38,7 @@
       type="button"
       class="action-btn"
       :class="{ active: isFavorited }"
-      :disabled="!isAuthenticated || isFavoriteLoading || isFavoriteStatusLoading"
+      :disabled="!isAuthenticated || isFavoriteLoading"
       :aria-label="isFavorited ? t('post.unfavorite') : t('post.favorite')"
       :aria-pressed="isFavorited"
       @click="toggleFavorite"
@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onWatcherCleanup } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -80,7 +80,7 @@ import {
 import { useAuthStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, type PublicResourceId } from '@/types/publicId'
 
 const props = withDefaults(
   defineProps<{
@@ -141,110 +141,76 @@ function navigateToLinkedPost(
   return navigate(event)
 }
 
-const isFavorited = ref(false)
+const favoriteStatus = ref<boolean>()
+const isFavorited = computed(() => favoriteStatus.value === true)
 const isFavoriteLoading = ref(false)
-const isFavoriteStatusLoading = ref(false)
-let favoriteActionToken = 0
-let favoriteStatusController: AbortController | null = null
-let favoriteStatusToken = 0
+let favoriteScope: AbortSignal | undefined
 
-function isAbortError(error: unknown): boolean {
-  if (error instanceof DOMException) return error.name === 'AbortError'
-  return error instanceof Error && /abort/i.test(error.message)
-}
-
-function abortFavoriteStatusRequest() {
-  if (favoriteStatusController) {
-    favoriteStatusController.abort()
-    favoriteStatusController = null
-  }
-  favoriteStatusToken += 1
-  isFavoriteStatusLoading.value = false
-}
-
-async function fetchFavoriteStatus(signal?: AbortSignal) {
-  const postId = props.postId
-  if (!postId || !isUuidV7String(postId)) return
-
-  if (!isAuthenticated.value) {
-    abortFavoriteStatusRequest()
-    isFavorited.value = false
-    return
-  }
-
-  const controller = signal ? null : new AbortController()
-  if (controller) {
-    if (favoriteStatusController) {
-      favoriteStatusController.abort()
-    }
-    favoriteStatusController = controller
-  }
-  const activeSignal = signal ?? controller?.signal
-  const requestToken = ++favoriteStatusToken
-  isFavoriteStatusLoading.value = true
-
+async function readFavoriteStatus(postId: PublicResourceId, signal: AbortSignal) {
   try {
-    const res = await favoriteService.check(
-      postId,
-      activeSignal ? { signal: activeSignal } : undefined
-    )
-    if (activeSignal?.aborted || requestToken !== favoriteStatusToken) return
-    isFavorited.value = res.is_favorited
-  } catch (error) {
-    if (activeSignal?.aborted || isAbortError(error) || requestToken !== favoriteStatusToken) return
-    isFavorited.value = false
-  } finally {
-    if (requestToken === favoriteStatusToken) isFavoriteStatusLoading.value = false
-    if (
-      controller &&
-      favoriteStatusController === controller &&
-      requestToken === favoriteStatusToken
-    ) {
-      favoriteStatusController = null
-    }
+    const result = await favoriteService.check(postId, { signal })
+    return result.is_favorited
+  } catch {
+    // A failed read is not evidence that the post is missing from favorites.
+    return undefined
   }
 }
 
 watch(
   [() => props.postId, isAuthenticated, () => authStore.user?.id],
-  () => {
-    favoriteActionToken += 1
+  async ([postId, authenticated]) => {
+    favoriteStatus.value = undefined
     isFavoriteLoading.value = false
-    isFavorited.value = false
-    abortFavoriteStatusRequest()
+    if (!authenticated || !isUuidV7String(postId)) return
+
     const controller = new AbortController()
-    void fetchFavoriteStatus(controller.signal)
+    favoriteScope = controller.signal
     onWatcherCleanup(() => controller.abort())
+    isFavoriteLoading.value = true
+    const status = await readFavoriteStatus(postId, controller.signal)
+    if (controller.signal.aborted) return
+    favoriteStatus.value = status
+    isFavoriteLoading.value = false
   },
   { immediate: true }
 )
 
 async function toggleFavorite() {
-  if (!isAuthenticated.value) return
-  if (isFavoriteLoading.value || isFavoriteStatusLoading.value) return
+  const signal = favoriteScope
+  if (!isAuthenticated.value || !signal || signal.aborted || isFavoriteLoading.value) return
   if (!isUuidV7String(props.postId)) return
   const postId = props.postId
   const ownerId = authStore.user?.id
-  const actionToken = ++favoriteActionToken
   const isCurrentAction = () =>
-    actionToken === favoriteActionToken && props.postId === postId && authStore.user?.id === ownerId
+    !signal.aborted && props.postId === postId && authStore.user?.id === ownerId
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
-  abortFavoriteStatusRequest()
 
   isFavoriteLoading.value = true
 
   try {
-    if (isFavorited.value) {
+    if (favoriteStatus.value === undefined) {
+      const status = await readFavoriteStatus(postId, signal)
+      if (!isCurrentAction()) return
+      if (status === undefined) {
+        toastStore.error(t('favorite.error.fetchFailed'))
+        return
+      }
+      favoriteStatus.value = status
+      // The user chose Favorite, not Unfavorite, while the status was unknown.
+      if (status) return
+    }
+
+    if (actionType === 'unfavorite') {
       await favoriteService.removeByPostId(postId)
       if (!isCurrentAction()) return
-      isFavorited.value = false
+      favoriteStatus.value = false
       toastStore.success(t('post.unfavorite'))
       return
     }
 
     await favoriteService.create(postId)
     if (!isCurrentAction()) return
-    isFavorited.value = true
+    favoriteStatus.value = true
     toastStore.success(t('post.favorite'))
   } catch (err) {
     if (!isCurrentAction()) return
@@ -275,11 +241,6 @@ async function toggleFavorite() {
     if (isCurrentAction()) isFavoriteLoading.value = false
   }
 }
-
-onBeforeUnmount(() => {
-  favoriteActionToken += 1
-  abortFavoriteStatusRequest()
-})
 
 async function sharePost() {
   if (typeof window === 'undefined' || !props.postId) return
