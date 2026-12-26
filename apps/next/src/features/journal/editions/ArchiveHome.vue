@@ -237,6 +237,7 @@ function commitSearch() {
 }
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
+  if (key === 'q') clearTimeout(timer)
   if (key === 'platform') emit('platform', value)
   else if (key === 'sort') emit('sort', value)
   else emit('change', key, value)

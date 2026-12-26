@@ -95,6 +95,7 @@ import {
   createVNode,
   render,
   ref,
+  shallowRef,
   watch,
   nextTick,
   onMounted,
@@ -348,41 +349,44 @@ watch(
   },
   { immediate: true }
 )
-let pendingFilters: { query: LocationQueryRaw; search: SearchSubmission | undefined } | undefined
+const pendingFilters = shallowRef<{
+  query: LocationQueryRaw
+  search: SearchSubmission | undefined
+}>()
 let appliedSearch: SearchSubmission | undefined
 provide(journalSearchNavigationKey, {
-  pending: () => pendingFilters?.search,
+  pending: () => pendingFilters.value?.search,
   applied: () => appliedSearch,
 })
 watch(
   () => route.fullPath,
   () => {
     // Keep the submitted value for this route update, not for later history navigation.
-    appliedSearch = pendingFilters?.search
-    pendingFilters = undefined
+    appliedSearch = pendingFilters.value?.search
+    pendingFilters.value = undefined
   },
   { flush: 'sync' }
 )
 async function replaceFilters(query: LocationQueryRaw, search?: SearchSubmission) {
-  pendingFilters = { query, search }
+  pendingFilters.value = { query, search }
   try {
     await router.replace({ path: route.path, query })
   } finally {
-    if (pendingFilters?.query === query) pendingFilters = undefined
+    if (pendingFilters.value?.query === query) pendingFilters.value = undefined
   }
 }
 function change(key: string, input: string) {
-  const next: LocationQueryRaw = { ...(pendingFilters?.query ?? route.query) }
+  const next: LocationQueryRaw = { ...(pendingFilters.value?.query ?? route.query) }
   const value = key === 'q' ? input.trim() : input
   if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
-  void replaceFilters(next, key === 'q' ? { value } : pendingFilters?.search)
+  void replaceFilters(next, key === 'q' ? { value } : pendingFilters.value?.search)
 }
 function resetFilters() {
-  const next: LocationQueryRaw = { ...(pendingFilters?.query ?? route.query) }
+  const next: LocationQueryRaw = { ...(pendingFilters.value?.query ?? route.query) }
   for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete next[key]
-  void replaceFilters(next)
+  void replaceFilters(next, { value: '' })
 }
 async function requireAccount() {
   const user = auth.user?.id

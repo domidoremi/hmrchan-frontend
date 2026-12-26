@@ -13,14 +13,20 @@ export function useSearchDraft(query: () => string, submit: (value: string) => v
   const navigation = inject(journalSearchNavigationKey, null)
   const search = ref(query())
   let submitted: { request: SearchSubmission; draft: string } | undefined
+  // Capture the draft when any local search starts, including a chip removal or filter reset.
+  if (navigation) {
+    watch(
+      navigation.pending,
+      (request) => {
+        if (request) submitted = { request, draft: search.value }
+      },
+      { flush: 'sync' }
+    )
+  }
   function submitDraft() {
-    const draft = search.value
-    submit(draft)
-    const request = navigation?.pending()
-    submitted = request ? { request, draft } : undefined
+    submit(search.value)
   }
   function syncSearch(value: string, composing: boolean) {
-    // Only a response to this input's own submission can be older than its draft.
     const previous = submitted
     submitted = undefined
     if (

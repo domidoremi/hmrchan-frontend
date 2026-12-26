@@ -56,11 +56,11 @@ vi.mock('../asyncView', async () => {
   }
 })
 
-function holdSearch(router: Router) {
+function holdSearch(router: Router, query = 'summer') {
   const pending = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
   const removeGuard = router.beforeEach((to) => {
-    if (to.query['q'] !== 'summer') return true
+    if ((to.query['q'] ?? '') !== query) return true
     removeGuard()
     started.resolve()
     return pending.promise
@@ -209,6 +209,64 @@ describe.each(['editorial', 'archive'] as const)('%s page route identity', (edit
       }
     }
   )
+
+  it.each([
+    ['reset', '.browse-filter-row > .text-button, .archive-querybar > .text-button'],
+    ...(edition === 'archive' ? [['chip', '.active-query-summary > button']] : []),
+  ])('keeps newer input when clearing search via %s finishes late', async (_action, selector) => {
+    mocks.edition = edition
+    const { router, wrapper } = await openPage('/explore?q=summer')
+    const input = wrapper.get<HTMLInputElement>('#explore-input')
+    const { started, release } = holdSearch(router, '')
+    try {
+      await wrapper.get(selector).trigger('click')
+      await started
+      await input.setValue('winter')
+      release()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(input.element.value).toBe('winter')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ q: 'winter' })
+      await router.replace('/explore')
+      expect(input.element.value).toBe('')
+    } finally {
+      release()
+      await flushPromises()
+    }
+  })
+
+  it.runIf(edition === 'archive').each([
+    ['reset', '.next-filter-selects > .text-button'],
+    ['chip removal', '.active-query-summary > button'],
+  ])('only schedules home input typed after a delayed %s', async (_action, selector) => {
+    mocks.edition = edition
+    const { router, wrapper } = await openPage('/?q=summer')
+    const input = wrapper.get<HTMLInputElement>('.next-searchbar input')
+    const { started, release } = holdSearch(router, '')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await input.setValue('before reset')
+      await wrapper.get(selector).trigger('click')
+      await started
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ q: 'summer' })
+      await input.setValue('winter')
+      release()
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({})
+      expect(input.element.value).toBe('winter')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ q: 'winter' })
+    } finally {
+      vi.useRealTimers()
+      release()
+      await flushPromises()
+    }
+  })
 
   it('keeps a pending search when sorting changes before navigation completes', async () => {
     mocks.edition = edition
