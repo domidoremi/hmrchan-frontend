@@ -181,16 +181,9 @@ function mockFallbackModules(pendingModule?: 'public' | 'explore') {
   return { started: started.promise, resolve: ready.resolve }
 }
 
-vi.mock('@/views/explore/exploreFeed', () => ({
+vi.mock('@/views/explore/exploreFeed', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/views/explore/exploreFeed')>()),
   buildExploreListParams: (params: Record<string, unknown>) => params,
-  extractExploreCursorState: (meta: { next_cursor?: string | null; has_more?: boolean }) => ({
-    nextCursor: meta.next_cursor ?? null,
-    hasMore: Boolean(meta.has_more),
-  }),
-  mergeUniquePostsById: (current: Array<{ id: string }>, incoming: Array<{ id: string }>) => {
-    const seen = new Set(current.map((item) => item.id))
-    return [...current, ...incoming.filter((item) => !seen.has(item.id))]
-  },
 }))
 
 vi.mock('@/components/ui/StateIndicator.vue', async () => {
@@ -298,6 +291,16 @@ function createWrapper() {
   })
 
   return { router }
+}
+
+async function mountExploreFeed() {
+  const { router } = createWrapper()
+  await router.push('/explore')
+  const wrapper = mount(ExplorePage, {
+    global: { plugins: [router], mocks: { $t: (key: string) => key } },
+  })
+  await flushPromises()
+  return wrapper
 }
 
 function createPage(start = 1, count = 24) {
@@ -745,6 +748,93 @@ describe('ExplorePage', () => {
     ])
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(options?.enabled === undefined ? true : toValue(options.enabled)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each([null, '  ', 42])(
+    'retries the first page without losing cards when the cursor is %j',
+    async (cursor) => {
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce({
+          ...createPage(1, 1),
+          meta: { next_cursor: cursor, has_more: true },
+        })
+        .mockResolvedValueOnce({ ...createPage(2, 1), meta: { has_more: true } })
+        .mockResolvedValueOnce(createPage(3, 1))
+        .mockResolvedValueOnce({ ...createPage(4, 1), meta: { has_more: false } })
+
+      const wrapper = await mountExploreFeed()
+      const cards = () => wrapper.findAll('.post-card-stub').map((card) => card.text())
+      const section = wrapper.get('[data-testid="load-more-section"]')
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(cards()).toEqual(['Post 1'])
+        expect(section.attributes('data-has-more')).toBe('true')
+        expect(section.get('button').text()).toBe('common.retry')
+        await section.get('button').trigger('click')
+        await flushPromises()
+      }
+      expect(cards()).toEqual(['Post 3'])
+      expect(section.find('[role="status"]').exists()).toBe(false)
+      await section.get('button').trigger('click')
+      await flushPromises()
+      expect(cards()).toEqual(['Post 3', 'Post 4'])
+      expect(section.attributes('data-has-more')).toBe('false')
+      expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        null,
+        'next-3',
+      ])
+      wrapper.unmount()
+    }
+  )
+
+  it('keeps an empty first page retryable across a network error', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({ ...createPage(1, 0), source: 'cache', meta: { has_more: true } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(createPage(2, 1))
+    const wrapper = await mountExploreFeed()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+      const button = wrapper.get('[data-testid="load-more-section"] button')
+      expect(button.text()).toBe('common.retry')
+      await button.trigger('click')
+      await flushPromises()
+    }
+    expect(wrapper.get('.post-card-stub').text()).toBe('Post 2')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('continues past an empty first page with a valid cursor', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce(createPage(1, 0))
+      .mockResolvedValueOnce(createPage(2, 1))
+    const wrapper = await mountExploreFeed()
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    const button = wrapper.get('[data-testid="load-more-section"] button')
+    expect(button.text()).toBe('common.loadMore')
+    await button.trigger('click')
+    await flushPromises()
+    expect(exploreMocks.getPublicPostList.mock.calls[1]?.[0].cursor).toBe('next-1')
+    expect(wrapper.get('.post-card-stub').text()).toBe('Post 2')
+    wrapper.unmount()
+  })
+
+  it('reveals loaded cards before offering to retry a missing first cursor', async () => {
+    exploreMocks.getPublicPostList.mockResolvedValueOnce({
+      ...createPage(),
+      meta: { next_cursor: null, has_more: true },
+    })
+    const wrapper = await mountExploreFeed()
+    const section = wrapper.get('[data-testid="load-more-section"]')
+    expect(section.get('button').text()).toBe('common.loadMore')
+    await section.get('button').trigger('click')
+    await flushPromises()
+    expect(section.attributes('data-count')).toBe('24')
+    expect(section.get('button').text()).toBe('common.retry')
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 

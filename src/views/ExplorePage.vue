@@ -160,7 +160,11 @@
             </aside>
           </section>
 
-          <StateIndicator v-if="filteredVisiblePosts.length === 0" variant="empty" title-tag="h2" />
+          <StateIndicator
+            v-if="filteredVisiblePosts.length === 0 && (posts.length > 0 || !hasMore)"
+            variant="empty"
+            title-tag="h2"
+          />
 
           <section
             v-if="feedLayout === 'wall' && masonryVisiblePosts.length > 0"
@@ -208,12 +212,12 @@
           </TransitionGroup>
 
           <LoadMoreSection
-            v-if="posts.length > 0"
+            v-if="posts.length > 0 || hasMore"
             :count="visiblePosts.length"
             :total="loadMoreTotal"
             :has-more="hasMoreForUi"
             :loading="isLoadingMore"
-            :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
+            :error-message="showPageRetry ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -323,7 +327,6 @@ const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 const nextCursor = ref<string | null>(null)
-const hasMoreFromCursor = ref(false)
 const seenCursors = new Set<string>()
 
 const total = ref(0)
@@ -357,7 +360,7 @@ const {
 })
 
 const hasKnownTotal = computed(() => false)
-const hasMore = computed(() => hasMoreFromCursor.value)
+const hasMore = computed(() => nextCursor.value !== null || paginationFailed.value)
 
 const skeletonColumnCount = computed(() => columnCount.value)
 const skeletonPerColumn = computed(() => Math.ceil(12 / skeletonColumnCount.value))
@@ -440,6 +443,9 @@ let renderedMasonryPosts: PostListItem[] = []
 const isActive = ref(true)
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const showPageRetry = computed(
+  () => paginationFailed.value && !hasMoreToRender.value && !isLoadingMore.value
+)
 const heroBadgeLabel = computed(() => {
   if (visiblePosts.value.length > 0) {
     return `${visiblePosts.value.length} ${t('search.tab.posts')}`
@@ -536,14 +542,18 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-function canContinueFromCursor(next: string | null, hasMore: boolean): boolean {
-  return !hasMore || Boolean(next?.trim() && !seenCursors.has(next))
-}
+function applyPageCursor(cursor: unknown, more: unknown): boolean {
+  const state = extractExploreCursorState({
+    next_cursor: typeof cursor === 'string' ? cursor : null,
+    has_more: more === true,
+  })
+  paginationFailed.value =
+    more === true && (!state.hasMore || !state.nextCursor || seenCursors.has(state.nextCursor))
+  if (paginationFailed.value) return false
 
-function rememberCursor(next: string | null, hasMore: boolean): void {
-  if (hasMore && next?.trim()) {
-    seenCursors.add(next)
-  }
+  nextCursor.value = state.hasMore ? state.nextCursor : null
+  if (nextCursor.value) seenCursors.add(nextCursor.value)
+  return true
 }
 
 function abortFetchPostsRequest() {
@@ -568,11 +578,12 @@ function loadPublicFallbackModule() {
 }
 
 async function fetchPosts(reset = true, signal?: AbortSignal) {
+  if (!reset && (isLoadingMore.value || isLoading.value)) return false
+
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
   const controller = signal ? null : new AbortController()
   const requestSignal = signal ?? controller?.signal
-  paginationFailed.value = false
 
   if (controller) {
     if (reset) {
@@ -584,23 +595,23 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
   if (reset) {
     isLoading.value = true
     isLoadingMore.value = false
+    paginationFailed.value = false
     total.value = 0
     nextCursor.value = null
-    hasMoreFromCursor.value = false
     seenCursors.clear()
     if (!hadData) {
       posts.value = []
     }
   } else {
-    if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
 
   errorState.value = null
+  const cursor = reset ? null : nextCursor.value
 
   try {
     const requestParams = buildExploreListParams({
-      cursor: reset ? null : nextCursor.value,
+      cursor,
       pageSize: pageSize.value,
     })
     const result = await getPublicPostList(
@@ -608,44 +619,25 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
       (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
       requestSignal ? { signal: requestSignal } : undefined
     )
-    const items = result.data as PostListItem[]
-    const meta = result.meta ?? {}
-    const cursorState = extractExploreCursorState({
-      next_cursor:
-        typeof meta['next_cursor'] === 'string' || meta['next_cursor'] === null
-          ? (meta['next_cursor'] as string | null)
-          : null,
-      has_more: Boolean(meta['has_more']),
-    })
-    const responseHasMore = Boolean(meta['has_more'])
-
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
       return false
     }
-    if (!reset && !canContinueFromCursor(cursorState.nextCursor, responseHasMore)) {
-      paginationFailed.value = true
-      return false
-    }
+    const items = result.data
+    const validCursor = applyPageCursor(result.meta?.['next_cursor'], result.meta?.['has_more'])
+    if (!validCursor && !reset) return false
 
     dataSource.value = result.source === 'network' ? 'live' : 'cached'
     total.value = result.total
 
-    if (reset) {
-      posts.value = items
-    } else {
-      posts.value = mergeUniquePostsById(posts.value, items)
-    }
-    nextCursor.value = cursorState.nextCursor
-    hasMoreFromCursor.value = cursorState.hasMore
-    rememberCursor(cursorState.nextCursor, cursorState.hasMore)
+    posts.value = cursor === null ? items : mergeUniquePostsById(posts.value, items)
 
     await nextTick()
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
       return false
     }
-    applyVisiblePosts(reset)
+    applyVisiblePosts(cursor === null)
 
-    return true
+    return validCursor
   } catch (err) {
     if (requestSignal?.aborted || isAbortError(err) || requestToken !== fetchPostsToken) {
       return false
@@ -661,44 +653,33 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
         return false
       }
       const fallbackResult = getFallbackExplorePosts({
-        cursor: reset ? null : nextCursor.value,
+        cursor,
         limit: pageSize.value,
       })
-      const fallbackCursorState = extractExploreCursorState(fallbackResult)
-      const fallbackHasMore = Boolean(fallbackResult.has_more)
-
-      if (!reset && !canContinueFromCursor(fallbackCursorState.nextCursor, fallbackHasMore)) {
-        paginationFailed.value = true
-        return false
-      }
+      const validCursor = applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more)
+      if (!validCursor && !reset) return false
 
       dataSource.value = 'fallback'
       errorState.value = null
 
-      if (reset) {
-        posts.value = fallbackResult.items
-      } else {
-        posts.value = mergeUniquePostsById(posts.value, fallbackResult.items)
-      }
-      nextCursor.value = fallbackCursorState.nextCursor
-      hasMoreFromCursor.value = fallbackCursorState.hasMore
-      rememberCursor(fallbackCursorState.nextCursor, fallbackCursorState.hasMore)
+      posts.value =
+        cursor === null
+          ? fallbackResult.items
+          : mergeUniquePostsById(posts.value, fallbackResult.items)
 
       await nextTick()
       if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
         return false
       }
-      applyVisiblePosts(reset)
-      return true
-    }
-
-    if (posts.value.length === 0) {
-      errorState.value =
-        err instanceof ApiError ? { kind: 'api', message: err.message } : { kind: 'generic' }
+      applyVisiblePosts(cursor === null)
+      return validCursor
     }
 
     if (!reset) {
       paginationFailed.value = true
+    } else if (posts.value.length === 0) {
+      errorState.value =
+        err instanceof ApiError ? { kind: 'api', message: err.message } : { kind: 'generic' }
     }
 
     return false
@@ -754,7 +735,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     hasMoreForUi.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
-    !paginationFailed.value,
+    !showPageRetry.value,
 })
 
 function calculateColumnCount(): number {
