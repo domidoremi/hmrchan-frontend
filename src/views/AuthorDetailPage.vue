@@ -11,7 +11,7 @@
 
       <template v-else>
         <div class="author-header empty-surface">
-          <template v-if="isLoading">
+          <template v-if="showSkeleton">
             <Skeleton variant="avatar" width="80px" height="80px" />
             <div class="author-info">
               <Skeleton width="12.5rem" height="1.75rem" />
@@ -46,7 +46,7 @@
 
         <h2 class="author-section-title">{{ $t('author.posts') }}</h2>
         <div class="posts-grid">
-          <template v-if="isLoading">
+          <template v-if="showSkeleton">
             <div v-for="i in 6" :key="i" class="post-card page-list-card">
               <Skeleton variant="image" width="100%" />
             </div>
@@ -149,6 +149,7 @@ const postsError = computed(() => resolveRequestError(postsRequestError.value) ?
 let paginationController: AbortController | null = null
 const seenPostCursors = new Set<string>()
 const isLoading = ref(false)
+const showSkeleton = computed(() => isLoading.value && !needsPostsRefresh.value)
 const postsBusy = computed(() => isLoading.value || isLoadingMore.value)
 const showPostAction = computed(
   () => hasMorePosts.value || needsPostsRefresh.value || !!postsError.value
@@ -330,16 +331,19 @@ async function fetchAuthor(retryPosts = false) {
   const { signal } = controller
   authorController = controller
 
-  liveAuthorId = ''
+  const keepPage = retryPosts && matchesPublicId(author.value?.id, targetAuthorId)
   isLoading.value = true
   requestError.value = null
-  dataSource.value = 'live'
   postsRequestError.value = null
-  needsPostsRefresh.value = retryPosts
+  needsPostsRefresh.value = keepPage
   postsCursor.value = null
   seenPostCursors.clear()
 
-  void loadCachedAuthorMeta(targetAuthorId, signal)
+  if (!keepPage) {
+    liveAuthorId = ''
+    dataSource.value = 'live'
+    void loadCachedAuthorMeta(targetAuthorId, signal)
+  }
   try {
     const [authorRes, postsRes] = await Promise.all([
       authorService.getAuthor(targetAuthorId, { signal, skipErrorToast: true }),
@@ -353,10 +357,13 @@ async function fetchAuthor(retryPosts = false) {
     if (signal.aborted) return
 
     if (!isAuthorMeta(authorRes)) throw new Error('Invalid author metadata')
-    author.value = authorRes
     const firstPagePosts = mergeById([], postsRes.items, publicIdKey)
+    // An empty retry with no way to continue cannot replace a readable page.
+    if (keepPage && !firstPagePosts.length) readFeedCursor(postsRes, seenPostCursors)
+    author.value = authorRes
     posts.value = firstPagePosts
     const firstPageCursor = applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
+    dataSource.value = 'live'
     liveAuthorId = targetAuthorId
     syncAuthorMeta(targetAuthorId, authorRes)
     isLoading.value = false
@@ -390,9 +397,14 @@ async function fetchAuthor(retryPosts = false) {
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
+    const accessLost = err instanceof ApiError && [401, 403, 404, 410].includes(err.status)
+    if (keepPage && !accessLost) {
+      postsRequestError.value = err instanceof ApiError ? err : 'common.error'
+      return
+    }
     liveAuthorId = ''
 
-    const serviceUnavailable = isServiceUnavailableError(err)
+    const serviceUnavailable = !accessLost && isServiceUnavailableError(err)
     if (serviceUnavailable || isNetworkTransportError(err)) {
       controller.abort()
       const cachedSnapshot = await readAuthorSnapshot(targetAuthorId)
@@ -446,7 +458,7 @@ watch(
   authorId,
   (nextAuthorId) => {
     if (!nextAuthorId) {
-      if (authorController && !liveAuthorId) abortAuthorRequests()
+      if (authorController && (isLoading.value || !liveAuthorId)) abortAuthorRequests()
       return
     }
     if (nextAuthorId === liveAuthorId) {

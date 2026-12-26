@@ -128,7 +128,8 @@ async function switchErrorLanguages(
   selector: string,
   retrySelector: string,
   kind: Failure | 'cursor',
-  postsRequests: number
+  postsRequests: number,
+  authorRequests = 1
 ) {
   const description = wrapper.get(selector)
   const retry = wrapper.get<HTMLButtonElement>(retrySelector)
@@ -142,7 +143,7 @@ async function switchErrorLanguages(
     expect(wrapper.get(retrySelector).element).toBe(retry.element)
     expect(retry.text()).toBe(translations[locale].common.retry)
     expect(document.activeElement).toBe(retry.element)
-    expect(mocks.author).toHaveBeenCalledOnce()
+    expect(mocks.author).toHaveBeenCalledTimes(authorRequests)
     expect(mocks.posts).toHaveBeenCalledTimes(postsRequests)
   }
   return retry
@@ -178,18 +179,69 @@ describe('AuthorDetailPage pagination focus', () => {
     }
   )
 
-  it('focuses the page retry action if a first-page retry fails', async () => {
-    mocks.posts
-      .mockResolvedValueOnce({ ...firstPage, next_cursor: null })
-      .mockRejectedValueOnce(new Error('Invalid page'))
-    const wrapper = render()
-    await flushPromises()
-    const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
-    button.element.focus()
-    await button.trigger('click')
-    await flushPromises()
-    expect(document.activeElement).toBe(wrapper.get('.state-indicator--error button').element)
-  })
+  it.each(['transport', 'generic', 'custom'] as const)(
+    'keeps the current page and retry focus after a %s refresh failure',
+    async (kind) => {
+      const pending = Promise.withResolvers<typeof firstPage>()
+      mocks.posts
+        .mockResolvedValueOnce({ ...firstPage, next_cursor: null })
+        .mockReturnValueOnce(pending.promise)
+      const wrapper = render()
+      await flushPromises()
+      const author = wrapper.get('h1')
+      const post = wrapper.get('.test-post')
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      expect(wrapper.get('h1').element).toBe(author.element)
+      expect(wrapper.get('.test-post').element).toBe(post.element)
+      expect(button.attributes('aria-busy')).toBe('true')
+      pending.reject(await requestFailure(kind))
+      await flushPromises()
+      expect(document.activeElement).toBe(button.element)
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      expect(button.attributes('aria-disabled')).toBeUndefined()
+      const retry = await switchErrorLanguages(
+        wrapper,
+        '.author-load-more [role="alert"]',
+        '.author-load-more button',
+        kind,
+        2,
+        2
+      )
+      expect(wrapper.get('h1').element).toBe(author.element)
+      expect(wrapper.get('.test-post').element).toBe(post.element)
+      expect(mocks.snapshot).toHaveBeenCalledOnce()
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'recovered', title: 'Recovered' }],
+        has_more: false,
+      })
+      await retry.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.findAll('.test-post').map((item) => item.text())).toEqual(['Recovered'])
+      expect(document.activeElement).toBe(wrapper.get('.test-post').element)
+    }
+  )
+
+  it.each([401, 403, 404, 410])(
+    'focuses the page retry action when access is lost (%i)',
+    async (status) => {
+      mocks.posts.mockResolvedValueOnce({ ...firstPage, next_cursor: null })
+      const wrapper = render()
+      await flushPromises()
+      mocks.snapshot.mockClear()
+      mocks.author.mockRejectedValueOnce(new ApiError(customMessage, status))
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.snapshot).not.toHaveBeenCalled()
+      expect(wrapper.find('h1').exists()).toBe(false)
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.get('.state-indicator--error button').element)
+    }
+  )
 
   it('leaves focus on the previous post if the reader moves during a request', async () => {
     const pending = Promise.withResolvers<typeof firstPage>()

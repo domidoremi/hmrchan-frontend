@@ -623,6 +623,86 @@ describe('author detail pagination', () => {
     }
   })
 
+  it.each(['unavailable', 'stalled'] as const)(
+    'keeps a saved page when the retry is %s until a usable first page arrives',
+    async (failure) => {
+      mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+        author: { id: 'author-one', display_name: 'Saved author' },
+        posts: [{ id: 'saved-post', title: 'Saved item' }],
+      })
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        const retry = wrapper.get('.author-load-more button')
+        if (failure === 'unavailable')
+          mocks.posts.mockRejectedValueOnce(new Error('Service Unavailable'))
+        else mocks.posts.mockResolvedValueOnce({ items: [], next_cursor: ' ', has_more: true })
+        await retry.trigger('click')
+        await flushPromises()
+        expect(wrapper.get('h1').text()).toBe('Saved author')
+        expect(wrapper.get('.test-post').text()).toBe('Saved item')
+        expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+        expect(wrapper.get('.author-load-more button').element).toBe(retry.element)
+        expect(getPublicSnapshot).toHaveBeenCalledOnce()
+        expect(authorCache.getAuthor).toHaveBeenCalledOnce()
+        expect(authorCache.setAuthor).not.toHaveBeenCalled()
+        expect(applyPageMeta).toHaveBeenLastCalledWith(
+          expect.objectContaining({ title: 'Saved author' })
+        )
+        mocks.posts.mockResolvedValueOnce({
+          items: [{ id: 'fresh', title: 'New post' }],
+          has_more: false,
+        })
+        await retry.trigger('click')
+        await flushPromises()
+        expect(wrapper.get('h1').text()).toBe('Author')
+        expect(wrapper.get('.test-post').text()).toBe('New post')
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['author', 'session'] as const)(
+    'drops the retry page when the %s changes',
+    async (change) => {
+      const old = Promise.withResolvers<never>()
+      const next = Promise.withResolvers<{ items: never[]; has_more: boolean }>()
+      mocks.posts
+        .mockReset()
+        .mockResolvedValueOnce({ items: [{ id: 'post-one', title: 'First item' }], has_more: true })
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(next.promise)
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        await wrapper.get('.author-load-more button').trigger('click')
+        const signal = mocks.posts.mock.lastCall?.[2]?.signal
+        const id = change === 'author' ? 'author-two' : 'author-one'
+        mocks.author.mockResolvedValueOnce({ id, display_name: 'Current author' })
+        if (change === 'author') {
+          route.params.id = id
+          route.path = '/author/author-two'
+        } else transitionAuthSessionScope('another-user')
+        await flushPromises()
+        expect(signal?.aborted).toBe(true)
+        expect(wrapper.find('h1').exists()).toBe(false)
+        expect(wrapper.find('.test-post').exists()).toBe(false)
+        next.resolve({ items: [], has_more: false })
+        await flushPromises()
+        old.reject(new Error('Late retry failure'))
+        await flushPromises()
+        expect(wrapper.get('h1').text()).toBe('Current author')
+        expect(wrapper.find('.test-post').exists()).toBe(false)
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps a completed retry when an older snapshot check finishes late', async () => {
     const read = Promise.withResolvers<undefined>()
     vi.mocked(getPublicSnapshot).mockReturnValueOnce(read.promise)
