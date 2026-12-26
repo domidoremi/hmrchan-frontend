@@ -213,11 +213,11 @@ async function toggleFavorite() {
     }
 
     if (actionType === 'unfavorite') {
-      await favoriteService.removeByPostId(postId)
+      const removed = await favoriteService.removeByPostId(postId)
       syncConfirmedFavoriteStatus(postId, ownerId, false)
       if (!isCurrentAction()) return
       favoriteStatus.value = false
-      toastStore.success(t('post.unfavorite'))
+      if (removed) toastStore.success(t('post.unfavorite'))
       return
     }
 

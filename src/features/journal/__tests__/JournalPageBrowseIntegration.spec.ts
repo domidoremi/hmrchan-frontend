@@ -388,7 +388,9 @@ beforeEach(() => {
   mocks.favorites.items = []
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
-  mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.removeFavoriteByPostId
+    .mockReset()
+    .mockImplementation(async (post_id: string) => ({ success: true, data: { post_id } }))
   mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
 })
 
@@ -1909,11 +1911,22 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
   })
 
+  it('removes an already absent favorite without offering an undo and keeps keyboard focus', async () => {
+    const { buttons, finish } = await startRemoval(2, 0, { alreadyAbsent: true })
+    await finish()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(buttons[1])
+  })
+
   it.each([false, true])(
     'keeps an undo action after leaving only within its original session (reset: %s)',
     async (reset) => {
       const { wrapper: previous } = await openSavedCards()
-      const original = mocks.favorites.items[0]
+      const original = { ...mocks.favorites.items[0], notes: 'New', tags: ['live'] }
+      mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({
+        success: true,
+        data: original,
+      })
       await previous.get('.post-save').trigger('click')
       await flushPromises()
       const action = mocks.ui.toast.mock.lastCall?.[1]
@@ -1929,10 +1942,13 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
 
   it('does not unlock a newer save when the old session finishes', async () => {
     const old = Promise.withResolvers<{ success: boolean }>()
-    const latest = Promise.withResolvers<{ success: boolean }>()
+    const latest = Promise.withResolvers<void>()
     mocks.favorites.removeFavoriteByPostId
       .mockReturnValueOnce(old.promise)
-      .mockReturnValueOnce(latest.promise)
+      .mockImplementationOnce(async (post_id: string) => {
+        await latest.promise
+        return { success: true, data: { post_id } }
+      })
     const { wrapper: previous } = await openSavedCards()
     await previous.get('.post-save').trigger('click')
     await flushPromises()
@@ -1947,7 +1963,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     await flushPromises()
     expect(mocks.ui.toast).not.toHaveBeenCalled()
     expect.soft(button.attributes('aria-busy')).toBe('true')
-    latest.resolve({ success: true })
+    latest.resolve()
     await flushPromises()
     expect(button.attributes('aria-busy')).toBeUndefined()
     expect(mocks.ui.toast).toHaveBeenCalledOnce()
@@ -1974,7 +1990,11 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   async function startRemoval(
     count: number,
     index: number,
-    { hasMore = false, view = 'grid' }: { hasMore?: boolean; view?: 'grid' | 'list' } = {}
+    {
+      hasMore = false,
+      view = 'grid',
+      alreadyAbsent = false,
+    }: { hasMore?: boolean; view?: 'grid' | 'list'; alreadyAbsent?: boolean } = {}
   ) {
     const { wrapper, ids, data } = await openSavedCards(count, view, hasMore)
     if (view === 'list') {
@@ -1992,7 +2012,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       await removal.promise
       mocks.favorites.items = mocks.favorites.items.filter((item) => item.post_id !== id)
       data.posts.value = data.posts.value.filter((item) => item.id !== id)
-      return { success: true }
+      return alreadyAbsent ? { success: true } : { success: true, data: { post_id: id } }
     })
     source.focus()
     source.click()

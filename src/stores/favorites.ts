@@ -445,15 +445,23 @@ export const useFavoritesStore = defineStore('favorites', () => {
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
-      if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
-      else await favoriteService.removeByPostId(publicPostId)
+      const removed = requestConfig
+        ? await favoriteService.removeByPostId(publicPostId, requestConfig)
+        : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
       items.value = items.value.filter((f) => f.post_id !== postId)
-      adjustTotal(-1)
       rememberCheckedPost(postId, false)
       invalidateFavoritesAfterRemoval()
-      return { success: true }
+      if (!removed) {
+        // Another tab may have removed it before the last summary was read.
+        totalRevision += 1
+        total.value = null
+        if (!fetchFavoritesController) void refreshSummary()
+        return { success: true }
+      }
+      adjustTotal(-1)
+      return { success: true, data: removed }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
     } finally {

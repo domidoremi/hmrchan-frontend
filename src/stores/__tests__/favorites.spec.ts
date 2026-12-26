@@ -361,12 +361,13 @@ describe('favorites store', () => {
           resolveCheck = resolve
         })
       )
-      favoriteServiceMocks.create.mockResolvedValueOnce({
+      const favorite = {
         id: postId(10),
         post_id: postId(1),
         created_at: '2026-12-12',
-      })
-      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+      }
+      favoriteServiceMocks.create.mockResolvedValueOnce(favorite)
+      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(favorite)
 
       const check = store.checkFavorited(postId(1))
       const duplicateCheck = store.checkFavorited(postId(1))
@@ -397,6 +398,36 @@ describe('favorites store', () => {
     }
     const id = favorite.post_id
 
+    it('reconciles a stale favorite without decrementing a total that may already exclude it', async () => {
+      const store = useFavoritesStore()
+      const other = { ...favorite, id: postId(20), post_id: postId(2) }
+      favoriteServiceMocks.list.mockResolvedValueOnce({ items: [favorite, other], has_more: false })
+      favoriteServiceMocks.getSummary.mockResolvedValueOnce({ total: 1 })
+      await store.fetchFavorites(true)
+      expect(await store.getFavoriteStatus(id)).toBe(true)
+      const summary = Promise.withResolvers<{ total: number }>()
+      favoriteServiceMocks.getSummary.mockReturnValueOnce(summary.promise)
+      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+      expect(store.items).toEqual([other])
+      expect(await store.getFavoriteStatus(id)).toBe(false)
+      expect(store.total).toBeNull()
+      summary.resolve({ total: 1 })
+      await summary.promise
+      expect(store.total).toBe(1)
+      expect(favoriteServiceMocks.getSummary).toHaveBeenCalledTimes(2)
+    })
+
+    it('offers undo with the removed record instead of stale local metadata', async () => {
+      const store = useFavoritesStore()
+      store.items = [{ ...favorite, notes: 'Old', tags: ['old'] }]
+      const removed = { ...favorite, notes: 'New', tags: ['live'], folder_name: 'Tour' }
+      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(removed)
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true, data: removed })
+      expect(store.items).toEqual([])
+    })
+
     it.each(['add', 'remove'] as const)(
       'shares the %s request and waits for confirmation before returning status',
       async (action) => {
@@ -404,7 +435,7 @@ describe('favorites store', () => {
         const adding = action === 'add'
         const service = adding ? favoriteServiceMocks.create : favoriteServiceMocks.removeByPostId
         const submit = () => (adding ? store.addFavorite(id) : store.removeFavoriteByPostId(id))
-        const response = Promise.withResolvers<typeof favorite | undefined>()
+        const response = Promise.withResolvers<typeof favorite>()
         service.mockReturnValue(response.promise)
         favoriteServiceMocks.check.mockResolvedValue({ is_favorited: !adding })
         expect(await store.getFavoriteStatus(id)).toBe(!adding)
@@ -414,7 +445,7 @@ describe('favorites store', () => {
         const first = submit()
         const repeated = submit()
         const duringWrite = store.getFavoriteStatus(id)
-        response.resolve(adding ? favorite : undefined)
+        response.resolve(favorite)
         const results = await Promise.all([first, repeated])
         expect.soft(service).toHaveBeenCalledOnce()
         expect(results[0]?.success).toBe(true)
@@ -461,31 +492,37 @@ describe('favorites store', () => {
       expect(await status).toBeUndefined()
       expect(await store.getFavoriteStatus(id)).toBe(true)
       expect(store.total).toBe(7)
-      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+      favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(favorite)
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true, data: favorite })
       expect(store.total).toBe(6)
       expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledTimes(2)
     })
 
     it('allows unrelated posts and keeps a new session write separate from the old one', async () => {
       const store = useFavoritesStore()
-      const old = Promise.withResolvers<void>()
-      const current = Promise.withResolvers<void>()
+      const old = Promise.withResolvers<typeof favorite>()
+      const current = Promise.withResolvers<typeof favorite>()
+      const other = { ...favorite, id: postId(20), post_id: postId(2) }
       favoriteServiceMocks.removeByPostId
         .mockReturnValueOnce(old.promise)
         .mockReturnValueOnce(current.promise)
+        .mockResolvedValueOnce(other)
       const first = store.removeFavoriteByPostId(id)
       const status = store.getFavoriteStatus(id)
       store.$reset()
       store.total = 7
       const second = store.removeFavoriteByPostId(id)
-      old.resolve()
+      old.resolve(favorite)
       expect(await first).toMatchObject({ success: false })
       expect(await status).toBeUndefined()
       const repeated = store.removeFavoriteByPostId(id)
-      expect(await store.removeFavoriteByPostId(postId(2))).toEqual({ success: true })
+      expect(await store.removeFavoriteByPostId(postId(2))).toEqual({ success: true, data: other })
       expect(store.total).toBe(6)
-      current.resolve()
-      expect(await Promise.all([second, repeated])).toEqual([{ success: true }, { success: true }])
+      current.resolve(favorite)
+      expect(await Promise.all([second, repeated])).toEqual([
+        { success: true, data: favorite },
+        { success: true, data: favorite },
+      ])
       expect(favoriteServiceMocks.removeByPostId.mock.calls).toEqual([[id], [id], [postId(2)]])
       expect(store.total).toBe(5)
     })
@@ -1152,7 +1189,7 @@ describe('favorites store', () => {
       await summary.promise
       await nextTick()
       const totalBeforeConfirmation = store.total
-      change.resolve(adding ? addedFavorite : undefined)
+      change.resolve(adding ? addedFavorite : action === 'removeByPost' ? favorite : undefined)
       expect(await mutation).toMatchObject({ success: true })
 
       expect({ before: totalBeforeConfirmation, after: store.total }).toEqual({
@@ -1488,7 +1525,7 @@ describe('favorites store', () => {
       .mockReturnValueOnce(pendingPage.promise)
       .mockReturnValueOnce(retryPage.promise)
     favoriteServiceMocks.getSummary.mockResolvedValue({ total: 3 })
-    favoriteServiceMocks.removeByPostId.mockResolvedValue(undefined)
+    favoriteServiceMocks.removeByPostId.mockResolvedValue(favorite)
 
     await store.fetchFavorites(true)
     const settled = vi.fn()
@@ -1497,7 +1534,10 @@ describe('favorites store', () => {
 
     const pendingPageSignal = favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal as
       AbortSignal | undefined
-    expect(await store.removeFavoriteByPostId(favorite.post_id)).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(favorite.post_id)).toEqual({
+      success: true,
+      data: favorite,
+    })
     expect(pendingPageSignal?.aborted).toBe(true)
     await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith(false))
     expect(store.isLoading).toBe(false)
@@ -1565,7 +1605,9 @@ describe('favorites store', () => {
       if (operation === 'removeFavorite') {
         favoriteServiceMocks.remove.mockReturnValueOnce(pendingRemoval.promise)
       } else {
-        favoriteServiceMocks.removeByPostId.mockReturnValueOnce(pendingRemoval.promise)
+        favoriteServiceMocks.removeByPostId.mockReturnValueOnce(
+          pendingRemoval.promise.then(() => removed)
+        )
       }
 
       let removalRequest: Promise<{ success: boolean }> | undefined
