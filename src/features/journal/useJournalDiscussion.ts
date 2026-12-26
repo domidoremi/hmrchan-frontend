@@ -16,9 +16,13 @@ import { useJournalAccount } from './useJournalAccount'
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const lifetime = new AbortController()
-  const operations = useJournalAccount(runtime, 'dialog')
+  const failedReplies = reactive(new Map<symbol, Set<string>>())
+  const operations = useJournalAccount(runtime, 'dialog', () => {
+    failedReplies.clear()
+    document.querySelectorAll('#app-dialog [data-failed-reply]').forEach((row) => row.remove())
+  })
   const protectedReplies = reactive(new Set<symbol>())
-  useUpdateBlocker('journal-discussion', () => protectedReplies.size > 0)
+  useUpdateBlocker('journal-discussion', () => protectedReplies.size > 0 || failedReplies.size > 0)
   let dialogController: AbortController | null = null
   function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
@@ -29,6 +33,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let viewController: AbortController | null = null
     function onDiscard() {
       discarded = true
+      failedReplies.delete(protection)
       viewController?.abort()
       protectedReplies.delete(protection)
     }
@@ -89,8 +94,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
       const status = document.querySelector<HTMLElement>('[data-comment-status]')
+      const failures = document.createElement('div')
+      const canRestore = () => !pending && !composing && input?.value === ''
       function syncReplyState() {
         if (submit) submit.disabled = pending || composing || state !== 'ready'
+        for (const edit of failures.querySelectorAll<HTMLButtonElement>('[data-edit-reply]')) {
+          edit.disabled = !canRestore()
+        }
         if (!discarded && (replyPending || composing || Boolean(input?.value.trim()))) {
           protectedReplies.add(protection)
         } else protectedReplies.delete(protection)
@@ -115,6 +125,47 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       dialogController = controller
       viewController = controller
       const options = { signal: controller.signal }
+      function removeFailure(content: string) {
+        const saved = failedReplies.get(protection)
+        if (!saved?.delete(content)) return
+        if (!saved.size) failedReplies.delete(protection)
+        for (const row of failures.children) {
+          if (row.getAttribute('data-failed-reply') === content) {
+            row.remove()
+            break
+          }
+        }
+      }
+      let failureId = 0
+      function showFailure(content: string) {
+        if (!input?.form) return
+        // Use text rather than extra fields: the dialog snapshots controls by index on Back.
+        const id = `failed-reply-${++failureId}`
+        const row = document.createElement('div')
+        row.className = 'comment-entry'
+        row.dataset['failedReply'] = content
+        row.innerHTML = `<b>${esc(t('comment.error.addFailed'))}</b><p id="${id}" style="white-space:pre-wrap;user-select:text">${esc(content)}</p><div class="dialog-actions"><button type="button" class="text-button" data-edit-reply aria-describedby="${id}">${esc(t('common.edit'))}</button><button type="button" class="text-button" data-clear-reply aria-describedby="${id}">${esc(t('spatial.clearDraft'))}</button></div>`
+        failures.append(row)
+        if (!failures.isConnected) input.form.after(failures)
+      }
+      failures.addEventListener(
+        'click',
+        (event) => {
+          if (!input || !(event.target instanceof Element)) return
+          const button = event.target.closest('[data-edit-reply],[data-clear-reply]')
+          const content = button?.closest('[data-failed-reply]')?.getAttribute('data-failed-reply')
+          if (!button || !content || !failedReplies.get(protection)?.has(content)) return
+          if (button.hasAttribute('data-edit-reply')) {
+            if (!canRestore()) return
+            input.value = content
+            edited()
+          }
+          removeFailure(content)
+          input.focus()
+        },
+        options
+      )
+      for (const content of failedReplies.get(protection) ?? []) showFailure(content)
       function edited() {
         draftRevision++
         syncReplyState()
@@ -141,6 +192,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         () => {
           replyPending = false
           composing = false
+          failures.remove()
           // Back can restore this view before a deferred refresh has rendered its read-only field.
           if (refreshPending && state === 'closed') hasClosedDraft = Boolean(input?.value.trim())
           syncReplyState()
@@ -191,6 +243,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               onReplies?.(discussion.replies)
             }
             if (draftRevision === submittedRevision && input.value === submitted) input.value = ''
+            removeFailure(content)
             if (
               form.contains(document.activeElement) ||
               (hadReplyFocus && document.activeElement === document.body)
@@ -199,7 +252,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             ui.toast(t('comment.submitSuccess'))
           } catch {
-            if (active()) ui.toast(t('comment.error.addFailed'))
+            if (!active()) return
+            const saved = failedReplies.get(protection) ?? new Set<string>()
+            if (input.value.trim() !== content && !saved.has(content)) {
+              saved.add(content)
+              failedReplies.set(protection, saved)
+              showFailure(content)
+            }
+            ui.toast(t('comment.error.addFailed'))
           } finally {
             if (!controller.signal.aborted) setPending(null)
           }
@@ -303,6 +363,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const submit = root.querySelector('#comment-form button[type="submit"]')
     if (submit)
       submit.textContent = t(submit.hasAttribute('aria-busy') ? 'common.loading' : 'comment.reply')
+    for (const label of root.querySelectorAll('[data-failed-reply] b')) {
+      label.textContent = t('comment.error.addFailed')
+    }
+    for (const edit of root.querySelectorAll('[data-edit-reply]'))
+      edit.textContent = t('common.edit')
+    for (const clear of root.querySelectorAll('[data-clear-reply]'))
+      clear.textContent = t('spatial.clearDraft')
     const failure = root.querySelector('[data-discussion-error]')
     if (failure) failure.textContent = t('journal.toast.discussionFailed')
     const retry = root.querySelector('[data-discussion-retry]')
