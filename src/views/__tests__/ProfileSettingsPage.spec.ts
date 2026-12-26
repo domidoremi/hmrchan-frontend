@@ -1005,6 +1005,47 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
   })
 
+  it.each(['full_name', 'bio'] as const)(
+    'keeps %s retyped during save when the server normalizes both fields',
+    async (field) => {
+      const pending = Promise.withResolvers<typeof baseProfile>()
+      profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
+      const wrapper = createWrapper()
+      await flushPromises()
+      const form = wrapper.get('form.settings-form')
+      const fields = {
+        full_name: wrapper.get<HTMLInputElement>('#full_name'),
+        bio: wrapper.get<HTMLTextAreaElement>('#bio'),
+      }
+      const submitted = { full_name: ' New name ', bio: ' New bio ' }
+      await fields.full_name.setValue(submitted.full_name)
+      await fields.bio.setValue(submitted.bio)
+      await form.trigger('submit')
+      await fields[field].setValue('')
+      await fields[field].setValue(submitted[field])
+
+      const confirmed = { ...baseProfile, full_name: 'New name', bio: 'New bio' }
+      pending.resolve(confirmed)
+      await flushPromises()
+
+      const other = field === 'full_name' ? 'bio' : 'full_name'
+      expect(fields[field].element.value).toBe(submitted[field])
+      expect(fields[other].element.value).toBe(confirmed[other])
+      expect(authStoreState.user[field]).toBe(confirmed[field])
+      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+      expect(form.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      profileMocks.updateProfile.mockResolvedValueOnce(confirmed)
+      await form.trigger('submit')
+      await flushPromises()
+      expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+        { [field]: submitted[field] },
+        expect.anything()
+      )
+      expect(fields[field].element.value).toBe(confirmed[field])
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+    }
+  )
+
   it('keeps newer edits in the form while the account reflects the confirmed save', async () => {
     const pending = Promise.withResolvers<typeof baseProfile>()
     profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
