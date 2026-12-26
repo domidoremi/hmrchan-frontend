@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
-import { commentService } from '@/api/commentService'
+import { commentService, type CommentImageUploadResponse } from '@/api/commentService'
 import CommentForm from '../CommentForm.vue'
 
 const { addComment, error } = vi.hoisted(() => ({
@@ -177,26 +177,43 @@ it('keeps an upload without an image ID out of the submitted comment until recov
   )
 })
 
-it.each(['retry', 'remove'])(
-  'keeps a failed attachment in the draft until the user chooses to %s it',
-  async (action) => {
+it.each([
+  ['error', 'retry'],
+  ['error', 'remove'],
+  ['canceled', 'retry'],
+  ['canceled', 'remove'],
+])(
+  'keeps an attachment with status %s in the draft until the user chooses to %s it',
+  async (status, action) => {
     const { wrapper, select, upload } = await mountComposer()
     await select(image('a'))
-    upload.mockRejectedValueOnce(new Error('Upload failed'))
-    await select(image('b'))
+    if (status === 'canceled') {
+      const pending = Promise.withResolvers<CommentImageUploadResponse>()
+      upload.mockReturnValueOnce(pending.promise)
+      await select(image('b'))
+      await wrapper.get('.is-uploading [aria-label="common.cancel"]').trigger('click')
+      pending.resolve({ id: 'late', url: '/late.png' })
+      await flushPromises()
+    } else {
+      upload.mockRejectedValueOnce(new Error('Upload failed'))
+      await select(image('b'))
+    }
 
     const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
-    const failed = wrapper.get('.sketch-uploader__item.is-error')
+    const selector = `.sketch-uploader__item.is-${status}`
+    const unresolved = wrapper.get(selector)
     expect(submit.element.disabled).toBe(true)
     expect(wrapper.get('.form-footer__note').text()).toBe('uploader.status.error')
     await wrapper.get('form').trigger('submit')
-    expect(addComment).not.toHaveBeenCalled()
-    expect(wrapper.get('textarea').element.value).toBe('My comment')
-    expect(failed.text()).toContain('b.png')
-
-    await failed.get(`[aria-label="common.${action}"]`).trigger('click')
     await flushPromises()
-    expect(wrapper.find('.sketch-uploader__item.is-error').exists()).toBe(false)
+    expect(addComment).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.sketch-uploader__item')).toHaveLength(2)
+    expect(wrapper.get('textarea').element.value).toBe('My comment')
+    expect(unresolved.text()).toContain('b.png')
+
+    await unresolved.get(`[aria-label="common.${action}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.find(selector).exists()).toBe(false)
     expect(wrapper.find('.form-footer__note').exists()).toBe(false)
     expect(submit.element.disabled).toBe(false)
     const imageIds = action === 'retry' ? ['remote-a.png', 'remote-b.png'] : ['remote-a.png']

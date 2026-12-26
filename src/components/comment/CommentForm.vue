@@ -89,7 +89,7 @@
             <span v-if="isUploadingImages" class="form-footer__note">
               {{ t('uploader.status.uploading') }}
             </span>
-            <span v-else-if="hasFailedUploads" class="form-footer__note">
+            <span v-else-if="hasIncompleteUploads" class="form-footer__note">
               {{ t('uploader.status.error') }}
             </span>
           </div>
@@ -188,16 +188,16 @@ const composerSubtitle = computed(() =>
 const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
 
 const successfulImageIds = computed(() =>
-  attachmentItems.value
-    .filter((item) => item.status === 'success' && item.remoteId)
-    .map((item) => item.remoteId as string)
+  attachmentItems.value.flatMap((item) =>
+    item.status === 'success' && item.remoteId ? [item.remoteId] : []
+  )
 )
 
 const isUploadingImages = computed(() =>
   attachmentItems.value.some((item) => item.status === 'uploading')
 )
-const hasFailedUploads = computed(() =>
-  attachmentItems.value.some((item) => item.status === 'error')
+const hasIncompleteUploads = computed(
+  () => successfulImageIds.value.length !== attachmentItems.value.length
 )
 const shouldBlockUpdate = computed(() => {
   return (
@@ -216,8 +216,7 @@ const canSubmit = computed(() => {
     isAuthenticated.value &&
     isContentValid.value &&
     !isSubmitting.value &&
-    !isUploadingImages.value &&
-    !hasFailedUploads.value &&
+    !hasIncompleteUploads.value &&
     !uploaderRef.value?.isRemoving
   )
 })
