@@ -9,6 +9,7 @@ import {
 import { getFallbackScheduleById } from '@/fallbacks/scheduleFallback'
 import { publicIdKey } from '@/types/publicId'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
 import { matchScheduleDetail } from '@/utils/scheduleDetail'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './scheduleDetailDates'
 import { resolveScheduleDetailRecoverySource } from './schedulePageModel'
@@ -86,7 +87,13 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       if (!isCurrent()) return
       const serviceUnavailable = isServiceUnavailableError(err)
       const snapshot = serviceUnavailable
-        ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, snapshotParams)
+        ? await getPublicSnapshot<ScheduleResponse>(
+            SCHEDULE_DETAIL_SNAPSHOT_SCOPE,
+            snapshotParams
+          ).catch((readError: unknown) => {
+            reportClientError('schedule.cache_read_failed', readError, { source: 'detail' })
+            return undefined
+          })
         : undefined
       if (!isCurrent()) return
       const cachedDetail = matchScheduleDetail(snapshot, eventId)

@@ -286,6 +286,26 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('selects the default day from local events when the calendar snapshot read fails', async () => {
+    scheduleApi.calendar.mockRejectedValueOnce(new ApiError('unavailable', 503))
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockRejectedValueOnce(new Error('Calendar cache unavailable'))
+    vi.mocked(getFallbackScheduleCalendar).mockReturnValueOnce([
+      { id: 'show', title: 'Local show', start: '2026-07-01', allDay: true, category: 'live' },
+    ])
+    const { wrapper, router } = await mountSchedule('/schedule?view=week&month=2026-07')
+    try {
+      expect(getFallbackScheduleCalendar).toHaveBeenCalledExactlyOnceWith(
+        scheduleApi.calendar.mock.calls[0]?.[0]
+      )
+      expect(router.currentRoute.value.query['date']).toBe('2026-07-01')
+      expect(wrapper.get('.day-events .event-title').text()).toBe('Local show')
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows the default day and its events before the calendar snapshot finishes writing', async () => {
     const write = Promise.withResolvers<void>()
     vi.mocked(setPublicSnapshot).mockReturnValueOnce(write.promise)
@@ -1150,6 +1170,22 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('retains the detail error and retry when the detail snapshot read fails', async () => {
+    scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockRejectedValueOnce(new Error('Detail cache unavailable'))
+    const { wrapper } = await mountSchedule()
+    try {
+      expect(wrapper.get('.schedule-detail-state').attributes('variant')).toBe('error')
+      await wrapper.get('.schedule-detail-state button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Morning live')
+      expect(scheduleApi.getById).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['cached', 'fallback'] as const)(
     'renders the current %s detail after a 503 and preserves its source behavior on return',
     async (source) => {
@@ -1349,7 +1385,7 @@ describe('SchedulePage', () => {
     expect(applyPageMeta).not.toHaveBeenCalled()
   })
 
-  it.each(['cached', 'missing'] as const)(
+  it.each(['cached', 'missing', 'rejected'] as const)(
     'keeps the new month when an older %s calendar snapshot finishes',
     async (snapshot) => {
       const pending = Promise.withResolvers<ScheduleCalendarItem[] | undefined>()
@@ -1385,7 +1421,8 @@ describe('SchedulePage', () => {
         expect(wrapper.text()).toContain(current.title)
         expect(scheduleApi.calendar.mock.calls[0]?.[1]?.signal.aborted).toBe(true)
 
-        pending.resolve(snapshot === 'cached' ? [older] : undefined)
+        if (snapshot === 'rejected') pending.reject(new Error('Old calendar cache unavailable'))
+        else pending.resolve(snapshot === 'cached' ? [older] : undefined)
         await flushPromises()
         expect(wrapper.text()).toContain(current.title)
         expect(wrapper.text()).not.toContain(older.title)

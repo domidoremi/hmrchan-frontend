@@ -7,6 +7,7 @@ import {
 } from '@/fallbacks/publicPageFallback'
 import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
 
 interface ScheduleCalendarLoaderOptions {
   events: Ref<ScheduleCalendarItem[]>
@@ -74,7 +75,10 @@ export function useScheduleCalendarLoader({
         const cachedEvents = await getPublicSnapshot<ScheduleCalendarItem[]>(
           SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
           { start, end }
-        )
+        ).catch((readError: unknown) => {
+          reportClientError('schedule.cache_read_failed', readError, { source: 'calendar' })
+          return undefined
+        })
         if (signal.aborted) return
         if (cachedEvents) {
           events.value = cachedEvents
