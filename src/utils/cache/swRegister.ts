@@ -24,13 +24,33 @@ function buildSwConfig(): { apiBase: string; apiHostnames: string[] } {
   return { apiBase, apiHostnames: Array.from(hostnames) }
 }
 
-function postConfigToSW(registration: ServiceWorkerRegistration): void {
-  const message = { type: 'CONFIG', payload: buildSwConfig() }
-  if (registration.active) {
-    registration.active.postMessage(message)
-    return
+function setupWorkerConfig(
+  container: ServiceWorkerContainer,
+  registration: ServiceWorkerRegistration,
+  options: AddEventListenerOptions
+): void {
+  const { signal } = options
+  let configured: ServiceWorker | null = null
+  const configure = (worker: ServiceWorker | null) => {
+    if (!worker || configured === worker || signal?.aborted) return
+    try {
+      worker.postMessage({ type: 'CONFIG', payload: buildSwConfig() })
+      configured = worker
+    } catch (error) {
+      console.warn('[SW] Failed to send runtime config:', error)
+    }
   }
-  navigator.serviceWorker.controller?.postMessage(message)
+
+  // A protected page may keep running through multiple controller changes without reloading.
+  container.addEventListener('controllerchange', () => configure(container.controller), options)
+  configure(registration.active ?? container.controller)
+  if (!registration.active) {
+    void container.ready
+      .then(() => configure(registration.active ?? container.controller))
+      .catch((error: unknown) => {
+        if (!signal?.aborted) console.warn('[SW] Worker not ready for runtime config:', error)
+      })
+  }
 }
 
 interface SWRegistrationResult {
@@ -39,39 +59,40 @@ interface SWRegistrationResult {
   error?: Error
 }
 
-export async function registerServiceWorker(): Promise<SWRegistrationResult> {
+export async function registerServiceWorker(signal?: AbortSignal): Promise<SWRegistrationResult> {
   if (!('serviceWorker' in navigator)) {
     return { success: false, error: new Error('Service Worker not supported') }
   }
 
-  if (import.meta.env.DEV && !isVitestRuntime) {
+  if (signal?.aborted || (import.meta.env.DEV && !isVitestRuntime)) {
     return { success: false }
   }
 
   try {
-    const registration = await navigator.serviceWorker.register(SW_PATH, {
+    const container = navigator.serviceWorker
+    const registration = await container.register(SW_PATH, {
       scope: '/',
       updateViaCache: 'none',
     })
+    if (signal?.aborted) return { success: false }
 
-    postConfigToSW(registration)
+    const options = signal ? { signal } : {}
+    setupWorkerConfig(container, registration, options)
 
-    registration.addEventListener('updatefound', () => {
+    const onUpdateFound = () => {
       const newWorker = registration.installing
       if (!newWorker) return
 
-      newWorker.addEventListener('statechange', () => {
-        if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+      const onStateChange = () => {
+        if (newWorker.state === 'installed' && container.controller) {
           dispatchSWUpdateEvent()
         }
-      })
-    })
+      }
+      newWorker.addEventListener('statechange', onStateChange, options)
+    }
+    registration.addEventListener('updatefound', onUpdateFound, options)
 
     registration.update().catch(() => {})
-
-    navigator.serviceWorker.ready.then((ready) => {
-      postConfigToSW(ready)
-    })
 
     return { success: true, registration }
   } catch (error) {

@@ -523,7 +523,11 @@ scheduleTask(
   () => {
     if (scheduledTasksDisposed) return
     import('./utils/cache').then(({ registerServiceWorker }) => {
-      registerServiceWorker().then((result) => {
+      if (scheduledTasksDisposed) return
+      const lifetime = import.meta.hot ? new AbortController() : undefined
+      if (lifetime) import.meta.hot?.dispose(() => lifetime.abort())
+      registerServiceWorker(lifetime?.signal).then((result) => {
+        if (scheduledTasksDisposed) return
         if (!result.success && result.error) {
           reportClientError('sw.register_failed', result.error, undefined, { severity: 'warn' })
         } else if (result.success) {
@@ -533,6 +537,7 @@ scheduleTask(
 
       import('./utils/sw-update-checker').then(
         ({ initSwUpdateChecker, disposeSwUpdateChecker }) => {
+          if (scheduledTasksDisposed) return
           initSwUpdateChecker({
             checkInterval: 30 * 60 * 1000,
             showToast: true,
