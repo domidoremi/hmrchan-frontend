@@ -260,57 +260,42 @@ export async function consumeInboxStream(
   }
 
   const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let abortHandler: (() => void) | null = null
-
-  if (signal?.aborted) {
-    await reader.cancel().catch(() => undefined)
-    reader.releaseLock()
-    throw new DOMException('Aborted', 'AbortError')
+  async function readEvents() {
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (signal?.aborted) return
+      buffer += decoder.decode(value, { stream: !done })
+      const { frames, remainder } = splitInboxSseFrames(done ? `${buffer}\n\n` : buffer)
+      buffer = remainder
+      for (const frame of frames) {
+        const parsed = decodeInboxStreamEvent(frame)
+        if (parsed) {
+          await onEvent(parsed)
+          if (signal?.aborted) return
+        }
+      }
+      if (done) return
+    }
   }
 
-  const abortPromise = signal
-    ? new Promise<never>((_, reject) => {
-        abortHandler = () => {
-          reject(new DOMException('Aborted', 'AbortError'))
-        }
-        signal.addEventListener('abort', abortHandler, { once: true })
-      })
-    : null
-
+  let abortHandler: (() => void) | null = null
   try {
-    while (true) {
-      const readResult = abortPromise
-        ? await Promise.race([reader.read(), abortPromise])
-        : await reader.read()
-
-      if (readResult.done) break
-
-      buffer += decoder.decode(readResult.value, { stream: true })
-      const { frames, remainder } = splitInboxSseFrames(buffer)
-      buffer = remainder
-
-      for (const frame of frames) {
-        const parsed = decodeInboxStreamEvent(frame)
-        if (parsed) {
-          await onEvent(parsed)
-        }
-      }
+    if (!signal) {
+      await readEvents()
+      return
     }
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
 
-    buffer += decoder.decode()
-    if (buffer.trim()) {
-      const { frames } = splitInboxSseFrames(`${buffer}\n\n`)
-      for (const frame of frames) {
-        const parsed = decodeInboxStreamEvent(frame)
-        if (parsed) {
-          await onEvent(parsed)
-        }
-      }
-    }
+    // Race once per connection, including time spent awaiting an event handler.
+    const aborted = new Promise<never>((_, reject) => {
+      abortHandler = () => reject(new DOMException('Aborted', 'AbortError'))
+      signal.addEventListener('abort', abortHandler, { once: true })
+    })
+    await Promise.race([readEvents(), aborted])
   } catch (error) {
-    await reader.cancel(error).catch(() => undefined)
+    void reader.cancel(error).catch(() => undefined)
     throw error
   } finally {
     if (signal && abortHandler) {

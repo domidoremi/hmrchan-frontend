@@ -146,6 +146,26 @@ describe('inboxService', () => {
       expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'snapshot', data: summary })
     })
 
+    it('flushes a final unterminated message split inside a UTF-8 character', async () => {
+      const data = { ...message, title: '新回复' }
+      const bytes = new TextEncoder().encode(
+        `event: message.created\ndata: ${JSON.stringify(data)}`
+      )
+      const split = bytes.findIndex((byte) => byte > 127) + 1
+      const response = new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(bytes.subarray(0, split))
+            stream.enqueue(bytes.subarray(split))
+            stream.close()
+          },
+        })
+      )
+      const onEvent = vi.fn()
+      await consumeInboxStream(response, { onEvent, signal: new AbortController().signal })
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'message.created', data })
+    })
+
     it('normalizes optional inbox fields in a write receipt and a stream update', async () => {
       const row = { ...message, action_url: {}, last_actor: true }
       const expected = { ...message, action_url: null, last_actor: null }
@@ -407,6 +427,57 @@ describe('inboxService', () => {
     expect(cancel).toHaveBeenCalledOnce()
     expect(response.body?.locked).toBe(false)
   })
+
+  it('stops dispatching buffered events when the first callback aborts the reader', async () => {
+    const controller = new AbortController()
+    const response = new Response('event: heartbeat\n\nevent: heartbeat\n\n')
+    const onEvent = vi.fn(() => controller.abort())
+    await expect(
+      consumeInboxStream(response, { signal: controller.signal, onEvent })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(onEvent).toHaveBeenCalledOnce()
+    expect(response.body?.locked).toBe(false)
+  })
+
+  it.each(['read', 'callback'] as const)(
+    'releases the inbox reader during a pending %s without waiting for cancellation',
+    async (phase) => {
+      const cancellation = Promise.withResolvers<void>()
+      const handler = Promise.withResolvers<void>()
+      const started = Promise.withResolvers<void>()
+      const cancel = vi.fn(() => cancellation.promise)
+      const controller = new AbortController()
+      const response = new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            if (phase === 'callback') {
+              stream.enqueue(new TextEncoder().encode('event: heartbeat\n\nevent: heartbeat\n\n'))
+            }
+          },
+          cancel,
+        })
+      )
+      const onEvent = vi.fn(() => {
+        started.resolve()
+        return handler.promise
+      })
+      const result = consumeInboxStream(response, { signal: controller.signal, onEvent }).catch(
+        (error: unknown) => error
+      )
+      if (phase === 'callback') await started.promise
+      controller.abort()
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      try {
+        expect(cancel).toHaveBeenCalledOnce()
+        expect(response.body?.locked).toBe(false)
+      } finally {
+        cancellation.resolve()
+        handler.resolve()
+        expect(await result).toMatchObject({ name: 'AbortError' })
+      }
+      expect(onEvent).toHaveBeenCalledTimes(phase === 'callback' ? 1 : 0)
+    }
+  )
 
   it('cancels the reader when an incomplete frame exceeds the size limit', async () => {
     const cancel = vi.fn()
