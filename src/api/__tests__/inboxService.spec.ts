@@ -70,7 +70,7 @@ describe('inboxService', () => {
     )
   })
 
-  describe('inbox action receipts', () => {
+  describe('inbox response validation', () => {
     const none = { count: 0, is_capped: false }
     const summary = { total: none, categories: { interaction: none, security: none, system: none } }
     const message = {
@@ -87,6 +87,81 @@ describe('inboxService', () => {
       created_at: '2026-03-31T00:00:00Z',
       updated_at: '2026-03-31T01:00:00Z',
     }
+
+    it('keeps readable rows and strips invalid inbox links and actor fields from a page', async () => {
+      const actor = { id: 'actor', username: 'Reader' }
+      const items = [
+        { ...message, action_url: 42, last_actor: { ...actor, username: 7 } },
+        { ...message, id: 'next', action_url: '/post', last_actor: { ...actor, avatar_url: {} } },
+        { ...message, id: 'valid', last_actor: { ...actor, avatar_url: '/avatar.png' } },
+      ]
+      clientMocks.get.mockResolvedValueOnce({ items, has_more: true, next_cursor: 'next' })
+      await expect(inboxService.getInbox()).resolves.toEqual({
+        items: [
+          { ...message, action_url: null, last_actor: null },
+          {
+            ...message,
+            id: 'next',
+            action_url: '/post',
+            last_actor: { ...actor, avatar_url: null },
+          },
+          items[2],
+        ],
+        has_more: true,
+        next_cursor: 'next',
+      })
+    })
+
+    it.each([
+      null,
+      { ...message, id: ' ' },
+      { ...message, archived_at: true },
+      { ...message, aggregate_count: -1 },
+    ])('rejects a malformed inbox row before accepting any page changes (%#)', async (bad) => {
+      clientMocks.get.mockResolvedValueOnce({ items: [message, bad], has_more: false })
+      await expect(inboxService.getInbox({ cursor: 'page' })).rejects.toThrow(
+        'Invalid inbox message'
+      )
+    })
+
+    it('rejects incomplete or invalid unread counts without suppressing the next valid snapshot', async () => {
+      const invalid = [
+        null,
+        { total: none },
+        { ...summary, total: { ...none, count: -1 } },
+        { ...summary, categories: { ...summary.categories, interaction: { ...none, count: 1.5 } } },
+      ]
+      for (const data of invalid) {
+        clientMocks.get.mockResolvedValueOnce(data)
+        await expect(inboxService.getInboxSummary()).rejects.toThrow('Invalid inbox summary')
+      }
+      clientMocks.get.mockResolvedValueOnce(summary)
+      await expect(inboxService.getInboxSummary()).resolves.toEqual(summary)
+
+      const onEvent = vi.fn()
+      const frames = [...invalid, summary].map(
+        (data) => `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`
+      )
+      await consumeInboxStream(new Response(frames.join('')), { onEvent })
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'snapshot', data: summary })
+    })
+
+    it('normalizes optional inbox fields in a write receipt and a stream update', async () => {
+      const row = { ...message, action_url: {}, last_actor: true }
+      const expected = { ...message, action_url: null, last_actor: null }
+      clientMocks.patch.mockResolvedValueOnce({ message: row, summary })
+      await expect(inboxService.markInboxRead(message.id)).resolves.toEqual({
+        message: expected,
+        summary,
+      })
+
+      const onEvent = vi.fn()
+      const frames = [{ ...message, id: '' }, row].map(
+        (data) => `event: message.updated\ndata: ${JSON.stringify(data)}\n\n`
+      )
+      await consumeInboxStream(new Response(frames.join('')), { onEvent })
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'message.updated', data: expected })
+    })
 
     describe.each([
       { method: 'markInboxRead', path: 'read' },

@@ -110,20 +110,22 @@ function isInboxCategory(value: unknown): value is InboxCategory {
   return value === 'interaction' || value === 'security' || value === 'system'
 }
 
+function isInboxCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSummaryCount(value: InboxSummaryCount | undefined): boolean {
+  return isInboxCount(value?.count) && typeof value?.is_capped === 'boolean'
+}
+
 function isInboxSummary(value: unknown): value is InboxSummary {
   if (!value || typeof value !== 'object') return false
   const summary = value as Partial<InboxSummary>
-  return Boolean(
-    summary.total &&
-    typeof summary.total.count === 'number' &&
-    typeof summary.total.is_capped === 'boolean' &&
-    summary.categories &&
-    typeof summary.categories.interaction?.count === 'number' &&
-    typeof summary.categories.interaction?.is_capped === 'boolean' &&
-    typeof summary.categories.security?.count === 'number' &&
-    typeof summary.categories.security?.is_capped === 'boolean' &&
-    typeof summary.categories.system?.count === 'number' &&
-    typeof summary.categories.system?.is_capped === 'boolean'
+  return (
+    isSummaryCount(summary.total) &&
+    isSummaryCount(summary.categories?.interaction) &&
+    isSummaryCount(summary.categories?.security) &&
+    isSummaryCount(summary.categories?.system)
   )
 }
 
@@ -132,15 +134,36 @@ function isInboxMessage(value: unknown): value is InboxMessage {
   const item = value as Partial<InboxMessage>
   return Boolean(
     typeof item.id === 'string' &&
+    item.id.trim().length > 0 &&
     isInboxCategory(item.category) &&
     typeof item.event_type === 'string' &&
     typeof item.title === 'string' &&
     typeof item.last_event_at === 'string' &&
     typeof item.created_at === 'string' &&
     typeof item.updated_at === 'string' &&
-    typeof item.aggregate_count === 'number' &&
+    isInboxCount(item.aggregate_count) &&
+    (item.archived_at == null || typeof item.archived_at === 'string') &&
     typeof item.is_read === 'boolean'
   )
+}
+
+function readInboxMessage(value: unknown): InboxMessage | null {
+  if (!isInboxMessage(value)) return null
+
+  // Keep readable notifications when optional navigation or avatar data is unusable.
+  const message = { ...value }
+  if (message.action_url != null && typeof message.action_url !== 'string') {
+    message.action_url = null
+  }
+  const actor = message.last_actor
+  if (actor != null) {
+    if (typeof actor.id !== 'string' || typeof actor.username !== 'string') {
+      message.last_actor = null
+    } else if (actor.avatar_url != null && typeof actor.avatar_url !== 'string') {
+      message.last_actor = { ...actor, avatar_url: null }
+    }
+  }
+  return message
 }
 
 function decodeInboxStreamEvent(frame: RawSseFrame): InboxStreamEvent | null {
@@ -165,7 +188,8 @@ function decodeInboxStreamEvent(frame: RawSseFrame): InboxStreamEvent | null {
 
   if (event === 'message.created' || event === 'message.updated') {
     const data = envelope ? ('message' in envelope ? envelope.message : undefined) : parsed
-    return isInboxMessage(data) ? { event, data } : null
+    const message = readInboxMessage(data)
+    return message ? { event, data: message } : null
   }
 
   return null
@@ -306,17 +330,13 @@ async function patchInboxMessage(
     undefined,
     config
   )
-  if (
-    !isInboxMessage(response?.message) ||
-    !matchesPublicId(response.message.id, messageId) ||
-    !isInboxSummary(response.summary)
-  ) {
+  const message = readInboxMessage(response?.message)
+  if (!message || !matchesPublicId(message.id, messageId) || !isInboxSummary(response.summary)) {
     throw new Error('Invalid inbox message response')
   }
   // The list and confirmed-message cache use the original row ID as their key.
-  return response.message.id === messageId
-    ? response
-    : { ...response, message: { ...response.message, id: messageId } }
+  message.id = messageId
+  return { ...response, message }
 }
 
 async function postInboxBulkAction(
@@ -328,11 +348,7 @@ async function postInboxBulkAction(
     undefined,
     config
   )
-  if (
-    !Number.isSafeInteger(response?.count) ||
-    response.count < 0 ||
-    !isInboxSummary(response.summary)
-  ) {
+  if (!isInboxCount(response?.count) || !isInboxSummary(response.summary)) {
     throw new Error('Invalid inbox bulk response')
   }
   // Extra fields on a bulk receipt must never identify a single row for the store.
@@ -362,11 +378,20 @@ export const inboxService = {
       params.set('category', options.category)
     }
 
-    return apiClient.get<InboxListResponse>(`/inbox?${params.toString()}`, config)
+    const page = await apiClient.get<InboxListResponse>(`/inbox?${params.toString()}`, config)
+    if (!Array.isArray(page?.items)) throw new Error('Invalid inbox page')
+    const items = page.items.map((item) => {
+      const message = readInboxMessage(item)
+      if (!message) throw new Error('Invalid inbox message')
+      return message
+    })
+    return { ...page, items }
   },
 
   async getInboxSummary(config?: RequestConfig): Promise<InboxSummary> {
-    return apiClient.get<InboxSummary>('/inbox/summary', config)
+    const summary = await apiClient.get<InboxSummary>('/inbox/summary', config)
+    if (!isInboxSummary(summary)) throw new Error('Invalid inbox summary')
+    return summary
   },
 
   async getInboxPreferences(config?: RequestConfig): Promise<InboxPreferencesResponse> {
