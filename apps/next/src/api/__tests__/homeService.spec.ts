@@ -200,6 +200,39 @@ describe('homeService', () => {
     })
   })
 
+  it.each(['aggregate', 'cached'] as const)(
+    'uses the spotlight post link instead of a stale ID from the %s homepage',
+    async (source) => {
+      const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a309'
+      const target = '/post/' + id + '?from=home#read'
+      mockHomeResponse(source, {
+        ...buildHomepageBootstrapFallback(),
+        hero: {
+          spotlight: {
+            post_id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a308',
+            deep_link: ' ' + target + ' ',
+          },
+        },
+      })
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe(source)
+      expect(result.payload.hero.spotlight).toMatchObject({ post_id: id, deep_link: target })
+    }
+  )
+
+  it('keeps the spotlight key for non-post links', async () => {
+    const target = '/discussion/0195fe30-6f9d-7f31-9e6f-c9a5c478a309'
+    mockApiClient.get.mockResolvedValueOnce({
+      hero: { spotlight: { post_id: ' story ', deep_link: target } },
+    })
+
+    const result = await homeService.getHome()
+
+    expect(result.payload.hero.spotlight).toMatchObject({ post_id: 'story', deep_link: target })
+  })
+
   it('filters invalid latest text posts before composing support data', async () => {
     mockApiClient.get.mockResolvedValueOnce({
       items: [
@@ -336,6 +369,16 @@ describe('homeService', () => {
       expect(result.payload.featured.items[0]?.related_posts?.[0]?.post_id).toBe('legacy')
     }
   )
+
+  it('uses a bare post target when the support card has no related post', async () => {
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a310'
+    mockSuccessfulSupportRequests([{ primary_cta: { target: id } }])
+
+    const result = await homeService.loadHomepageBootstrap()
+
+    expect(result.payload.hero.spotlight?.post_id).toBe(id)
+    expect(result.payload.featured.items[0]?.id).toBe(id)
+  })
 
   it('keeps the spotlight on the primary post when the related post is different', async () => {
     const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a306'

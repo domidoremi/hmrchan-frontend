@@ -308,11 +308,13 @@ function buildQuery(params: Record<string, string | number | null | undefined>):
   return serialized ? `?${serialized}` : ''
 }
 
+const HOME_POST_LINK = /^\/post\/([^/?#]+)(.*)$/
+
 function normalizeHomeLink(link: string | null | undefined): string {
   const value = String(link ?? '').trim()
   if (!value) return ''
   if (value.startsWith('/post/')) {
-    const parsed = value.match(/^\/post\/([^/?#]+)(.*)$/i)
+    const parsed = value.match(HOME_POST_LINK)
     if (!parsed) return ''
     const publicPostId = getContractResourceId(parsed[1])
     return publicPostId ? `/post/${publicPostId}${parsed[2] ?? ''}` : ''
@@ -380,7 +382,8 @@ function normalizeFeaturedAction(action: HomeFeaturedAction | null | undefined) 
 }
 
 function featuredActionPostId(action: HomeFeaturedAction | null | undefined): string | null {
-  return getContractResourceId(action?.target.replace(/^\/post\//, '').split(/[?#]/, 1)[0])
+  const target = action?.target
+  return getContractResourceId(target?.match(HOME_POST_LINK)?.[1] ?? target?.split(/[?#]/, 1)[0])
 }
 
 function normalizeFeaturedPost(post: HomeFeaturedRelatedPost): HomeFeaturedRelatedPost {
@@ -481,6 +484,7 @@ function normalizeHomeHero(
 ): HomeAggregateResponse['hero'] {
   const editorialCard = hero?.editorial_card
   const spotlight = hero?.spotlight
+  const spotlightLink = normalizeHomeLink(spotlight?.deep_link)
   return {
     editorial_card: editorialCard
       ? {
@@ -495,14 +499,14 @@ function normalizeHomeHero(
     spotlight: spotlight
       ? {
           ...spotlight,
-          post_id: nonEmptyString(spotlight.post_id),
+          post_id: spotlightLink.match(HOME_POST_LINK)?.[1] ?? nonEmptyString(spotlight.post_id),
           author: normalizeAuthorBrief(spotlight.author),
           primary_tag:
             spotlight.primary_tag && typeof spotlight.primary_tag === 'object'
               ? normalizeTagBrief(spotlight.primary_tag)
               : null,
           image: normalizeImageAsset(spotlight.image),
-          deep_link: normalizeHomeLink(spotlight.deep_link),
+          deep_link: spotlightLink,
         }
       : null,
     stats: objectItems(hero?.stats),

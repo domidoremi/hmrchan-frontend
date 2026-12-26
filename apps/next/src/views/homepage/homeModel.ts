@@ -560,23 +560,17 @@ export function resolvePostIdFromLink(link: string | null | undefined): string |
   return match?.[1] ?? null
 }
 
+function homePostDetailPath(id: string | null | undefined): string {
+  const postId = getContractResourceId(id)
+  return postId ? `/post/${postId}` : '/explore'
+}
+
 export function resolvePreviewablePostLink(
   link: string | null | undefined,
   fallbackId: string | null | undefined
 ): string {
-  const postId = resolvePostIdFromLink(link)
-  if (postId) {
-    const detailPostId = getContractResourceId(postId)
-    return detailPostId ? `/post/${detailPostId}` : '/explore'
-  }
-
-  const fallback = normalizeText(fallbackId)
-  if (fallback) {
-    const detailPostId = getContractResourceId(fallback)
-    return detailPostId ? `/post/${detailPostId}` : '/explore'
-  }
-
-  return resolvePostLink(link, fallbackId)
+  const postId = resolvePostIdFromLink(link) ?? normalizeText(fallbackId)
+  return postId ? homePostDetailPath(postId) : normalizeText(link) || '/explore'
 }
 
 export function resolvePostLink(
@@ -584,18 +578,9 @@ export function resolvePostLink(
   fallbackId: string | null | undefined
 ): string {
   const value = normalizeText(link)
-  if (value) {
-    const postId = resolvePostIdFromLink(value)
-    if (postId) {
-      const detailPostId = getContractResourceId(postId)
-      return detailPostId ? `/post/${detailPostId}` : '/explore'
-    }
-    return value
-  }
-  const fallback = normalizeText(fallbackId)
-  if (!fallback) return '/explore'
-  const detailPostId = getContractResourceId(fallback)
-  return detailPostId ? `/post/${detailPostId}` : '/explore'
+  if (!value) return homePostDetailPath(fallbackId)
+  const postId = resolvePostIdFromLink(value)
+  return postId ? homePostDetailPath(postId) : value
 }
 
 export function normalizePlatform(value: string | null | undefined, fallback = 'story'): string {
