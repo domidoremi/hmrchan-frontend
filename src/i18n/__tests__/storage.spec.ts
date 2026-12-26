@@ -39,14 +39,19 @@ describe('locale storage resilience', () => {
       const setItem = vi.fn()
       vi.stubGlobal('localStorage', { getItem: () => 'en', setItem })
 
-      const { default: i18n, setLocale } = await import('../index')
+      const { default: i18n, latestLocaleChange, setLocale } = await import('../index')
       const japaneseRequest = setLocale('ja')
-      await setLocale(locale)
+      const first = latestLocaleChange.value
+      const nextRequest = setLocale(locale)
+      const latest = latestLocaleChange.value
+      expect(latest).not.toBe(first)
+      await nextRequest
       expect(document.documentElement.lang).toBe(locale)
 
       japanese.resolve({ default: {} })
       await japaneseRequest
 
+      expect(latestLocaleChange.value).toBe(latest)
       expect(i18n.global.locale.value).toBe(locale)
       expect(document.documentElement.lang).toBe(locale)
       expect(document.documentElement.dataset['locale']).toBe(locale)
