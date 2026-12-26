@@ -201,6 +201,7 @@ const rememberFilterFocus = useBrowseFilterFocus(
   searchInput
 )
 function change(key: string, value: string, event?: MouseEvent) {
+  if (key === 'q' && !value) cancelSearch()
   if (event) rememberFilterFocus(event)
   if (key === 'platform') emit('platform', value)
   else if (key === 'sort') emit('sort', value)

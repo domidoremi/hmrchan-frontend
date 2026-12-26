@@ -427,6 +427,28 @@ describe('JournalPage → archive Home search pagination', () => {
     expect(input.element.value).toBe('second')
   })
 
+  it('does not reinstate a removed search chip while its navigation is pending', async () => {
+    const { router, wrapper, input, finish } = await holdSearch('archive', '/')
+    await finish()
+    const removal = deferred()
+    const stop = router.beforeEach((to) => {
+      if (to.query['q'] === undefined) return removal.promise
+    })
+    vi.useFakeTimers()
+    await input.setValue('second')
+    await wrapper.get('.active-query-summary .chip').trigger('click')
+    await vi.advanceTimersByTimeAsync(300)
+    removal.complete()
+    await flushPromises()
+    stop()
+
+    expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+    expect(input.element.value).toBe('')
+    await input.setValue('third')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(router.currentRoute.value.query['q']).toBe('third')
+  })
+
   it('supersedes a pending search when live input returns to the current URL', async () => {
     const { router, input, finish } = await holdSearch('archive', '/')
     vi.useFakeTimers()
