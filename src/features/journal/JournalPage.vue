@@ -121,7 +121,7 @@ import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { resolveJournalPage } from './journalRoute'
 import { useJournalData } from './useJournalData'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
-import { favoriteCardKey, useJournal } from './context'
+import { favoriteCardKey, journalSavesKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
@@ -352,7 +352,9 @@ const savedPosts = computed(
       ].filter((id) => confirmedSaves.value.get(id) !== false)
     )
 )
-const pendingSaves = new Set<string>()
+const saves = inject(journalSavesKey)
+if (!saves) throw new Error('Journal save scope is required')
+const { pending: pendingSaves, capture: captureSaveSession } = saves
 const favoriteButton = '.post-save, .preview-actions button[aria-pressed]'
 const removedFavorites = new WeakMap<Element, { container: HTMLElement; index?: number }>()
 const saveCards = new Map<Element, string>()
@@ -360,7 +362,6 @@ const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
 const checkingSaves = new Set<string>()
 const operations = useJournalAccount(runtime, 'page', () => {
-  pendingSaves.clear()
   checkingSaves.clear()
   confirmedSaves.value.clear()
   saveSession.value++
@@ -457,6 +458,7 @@ function favoriteRemovalFocus(button: Element | null) {
   }
 }
 async function save(post: JournalPost, event: MouseEvent) {
+  if (pendingSaves.has(post.id)) return
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
@@ -469,12 +471,13 @@ async function save(post: JournalPost, event: MouseEvent) {
         : null
   const requested = button?.getAttribute('aria-pressed') !== 'true'
   const restoreFocus = requested ? undefined : favoriteRemovalFocus(button)
-  const currentSession = await requireAccount()
-  if (!currentSession?.() || pendingSaves.has(post.id)) return
+  const currentPage = await requireAccount()
+  if (!currentPage?.() || pendingSaves.has(post.id)) return
+  const currentSession = captureSaveSession()
   pendingSaves.add(post.id)
   try {
     const wasSaved = await favorites.getFavoriteStatus(post.id)
-    if (!currentSession()) return
+    if (!currentPage()) return
     if (wasSaved === undefined) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
@@ -494,7 +497,7 @@ async function save(post: JournalPost, event: MouseEvent) {
       return
     }
     notifyFavoriteChange(post.id, requested)
-    if (button) runtime.value?.Experience.savedFeedback(button, post.id, requested)
+    if (button && currentPage()) runtime.value?.Experience.savedFeedback(button, post.id, requested)
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
       {
@@ -523,9 +526,9 @@ async function save(post: JournalPost, event: MouseEvent) {
       },
       { type: 'success' }
     )
-    if (restoreFocus) {
+    if (restoreFocus && currentPage()) {
       await nextTick()
-      if (currentSession()) restoreFocus()
+      if (currentPage()) restoreFocus()
     }
   } finally {
     if (currentSession()) pendingSaves.delete(post.id)
@@ -671,3 +674,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('journalfavoritechange', favoriteChanged)
 })
 </script>
+
+<style scoped>
+.journal-page :deep(:is(.post-save, .preview-actions button)[aria-busy='true']) {
+  cursor: progress;
+  opacity: 0.65;
+}
+</style>

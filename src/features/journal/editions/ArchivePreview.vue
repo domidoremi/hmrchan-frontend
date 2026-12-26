@@ -68,6 +68,7 @@
               {{ t('journal.actions.open') }} <JournalIcon name="arrow-up-right" /></button
             ><button
               class="button button-outline"
+              v-bind="saveButtonState(post.id)"
               :aria-pressed="saved"
               :aria-label="
                 t(saved ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', {
@@ -108,13 +109,14 @@ import { useI18n } from 'vue-i18n'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
-import { useFavoriteCard } from '../context'
+import { useFavoriteCard, useSaveButtonState } from '../context'
 import { journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const { locale, t } = useI18n({ useScope: 'global' })
 const vFavoriteCard = useFavoriteCard()
+const saveButtonState = useSaveButtonState()
 const props = defineProps<{
   post?: JournalPost | undefined
   saved: boolean

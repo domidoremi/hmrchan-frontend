@@ -25,7 +25,8 @@ import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
-import { journalKey } from '../context'
+import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
+import type { JournalRuntime } from '../runtime'
 import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
@@ -68,12 +69,13 @@ const mocks = vi.hoisted(() => ({
     isInitialized: true,
   },
   ensureAccount: vi.fn(),
-  ui: { openDialog: vi.fn(), toast: vi.fn() },
+  ui: { openDialog: vi.fn(), toast: vi.fn<JournalRuntime['UI']['toast']>() },
   favorites: {
     items: [] as { post_id: string }[],
     getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
+    restoreFavorite: vi.fn(),
   },
 }))
 
@@ -137,6 +139,7 @@ vi.mock('../asyncView', async () => {
 })
 
 const wrappers: VueWrapper[] = []
+let saves: ReturnType<typeof useJournalSaveScope>
 function unmountPage(wrapper: VueWrapper) {
   wrapper.unmount()
   wrappers.splice(wrappers.indexOf(wrapper), 1)
@@ -232,8 +235,16 @@ async function renderPage(
     global: {
       plugins: [i18n, ...(router ? [router] : [])],
       provide: {
+        [journalSavesKey as symbol]: saves,
         [journalKey as symbol]: shallowRef(
-          path === '/community' ? { UI: mocks.ui, mount: vi.fn() } : null
+          path === '/community' || path === '/profile/favorites'
+            ? {
+                UI: mocks.ui,
+                mount: vi.fn(),
+                Experience: { savedFeedback: vi.fn() },
+                SpatialMotion: { layout: (_root: Element, change: () => void) => change() },
+              }
+            : null
         ),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: {
@@ -359,6 +370,14 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.useRealRouter = false
   mocks.auth = reactive({ user: undefined, isAuthenticated: false, isInitialized: true })
+  wrappers.push(
+    mount({
+      setup() {
+        saves = useJournalSaveScope(() => mocks.auth.user?.id)
+        return () => null
+      },
+    })
+  )
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.ui.openDialog.mockClear()
   mocks.ui.toast.mockClear()
@@ -366,6 +385,7 @@ beforeEach(() => {
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
 })
 
 describe('JournalPage → archive Home search pagination', () => {
@@ -1631,11 +1651,95 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   })
 
-  async function startRemoval(
-    count: number,
-    index: number,
-    { hasMore = false, view = 'grid' }: { hasMore?: boolean; view?: 'grid' | 'list' } = {}
-  ) {
+  it('does not start a write if the page closes during the status check', async () => {
+    const { wrapper } = await openSavedCards()
+    const status = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(status.promise)
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('aria-busy')).toBe('true')
+    unmountPage(wrapper)
+    status.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    const { wrapper: current } = await openSavedCards()
+    expect(current.get('.post-save').attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps a pending save on a reopened page and permits retry after failure', async () => {
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.removeFavoriteByPostId.mockReturnValueOnce(removal.promise)
+    const { wrapper: previous } = await openSavedCards()
+    await previous.get('.post-save').trigger('click')
+    await flushPromises()
+    unmountPage(previous)
+    const { wrapper: current } = await openSavedCards()
+    const button = current.get('.post-save')
+    expect.soft(button.attributes('aria-busy')).toBe('true')
+    expect.soft(button.attributes('aria-disabled')).toBe('true')
+    expect(current.findAll('.post-save').at(1)?.attributes('aria-busy')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect.soft(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    removal.resolve({ success: false })
+    await flushPromises()
+    expect(mocks.ui.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+      type: 'error',
+    })
+    expect(button.attributes('aria-busy')).toBeUndefined()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])(
+    'keeps an undo action after leaving only within its original session (reset: %s)',
+    async (reset) => {
+      const { wrapper: previous } = await openSavedCards()
+      const original = mocks.favorites.items[0]
+      await previous.get('.post-save').trigger('click')
+      await flushPromises()
+      const action = mocks.ui.toast.mock.lastCall?.[1]
+      if (!action) throw new Error('Expected an undo action')
+      unmountPage(previous)
+      if (reset) resetPrivateSessionState()
+      await action.run()
+      expect(mocks.favorites.restoreFavorite.mock.calls).toEqual(
+        reset ? [] : [[original, 0, { skipErrorToast: true }]]
+      )
+    }
+  )
+
+  it('does not unlock a newer save when the old session finishes', async () => {
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const latest = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.removeFavoriteByPostId
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(latest.promise)
+    const { wrapper: previous } = await openSavedCards()
+    await previous.get('.post-save').trigger('click')
+    await flushPromises()
+    unmountPage(previous)
+    resetPrivateSessionState()
+    const { wrapper: current } = await openSavedCards()
+    const button = current.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+    old.resolve({ success: true })
+    await flushPromises()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect.soft(button.attributes('aria-busy')).toBe('true')
+    latest.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('aria-busy')).toBeUndefined()
+    expect(mocks.ui.toast).toHaveBeenCalledOnce()
+  })
+
+  async function openSavedCards(count = 2, view: 'grid' | 'list' = 'grid', hasMore = false) {
     const ids = Array.from(
       { length: count },
       (_, i) => '019ab001-0000-7000-8000-00000000000' + (i + 1)
@@ -1650,6 +1754,15 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     data.hasMore.value = hasMore
     finishRequest(data, 'ready')
     const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    return { wrapper, ids, data }
+  }
+
+  async function startRemoval(
+    count: number,
+    index: number,
+    { hasMore = false, view = 'grid' }: { hasMore?: boolean; view?: 'grid' | 'list' } = {}
+  ) {
+    const { wrapper, ids, data } = await openSavedCards(count, view, hasMore)
     if (view === 'list') {
       await wrapper.get(`.archive-result-row[data-select-post="${ids[index]}"]`).trigger('click')
       await flushPromises()
@@ -1703,7 +1816,9 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
 
   describe.runIf(edition === 'archive')('favorite list preview', () => {
     it('returns focus to the selected result after removing a preview', async () => {
-      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      const { wrapper, source, finish } = await startRemoval(3, 1, { view: 'list' })
+      expect(source.getAttribute('aria-disabled')).toBe('true')
+      expect(source.getAttribute('aria-busy')).toBe('true')
       await finish()
       const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
       expect(document.activeElement).toBe(row.element)
