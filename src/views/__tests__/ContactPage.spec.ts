@@ -117,6 +117,13 @@ describe('ContactPage', () => {
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.get('input[value="bug"]').element).toHaveProperty('checked', true)
     expect(getActiveUpdateBlockerIds()).toEqual([])
+
+    const message = wrapper.get('#contact-message')
+    await message.setValue('A second message')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(message.element).toHaveProperty('value', 'A second message')
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
   it('retains the message and exposes a retryable error when submission fails', async () => {
@@ -132,6 +139,17 @@ describe('ContactPage', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+
+    const topic = wrapper.get('input[value="feature"]')
+    await topic.setValue(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(topic.element).toHaveProperty('checked', true)
+    expect(wrapper.get('#contact-message').element).toHaveProperty(
+      'value',
+      'A photo does not load.'
+    )
+    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
   it('keeps the message when the server declines submission', async () => {

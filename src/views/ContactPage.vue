@@ -7,7 +7,7 @@
         ></template
       >
     </PageHeroShell>
-    <form class="contact-workflow" @submit.prevent="handleSubmit">
+    <form class="contact-workflow" @input="submissionResult = null" @submit.prevent="handleSubmit">
       <fieldset class="contact-topics" :disabled="isSubmitting">
         <legend>{{ $t('contact.topicTitle') }}</legend>
         <div class="contact-topic-grid">
@@ -63,10 +63,14 @@
             required
           />
         </div>
-        <p v-if="hasError" class="contact-result contact-result--error" role="alert">
+        <p
+          v-if="submissionResult === 'error'"
+          class="contact-result contact-result--error"
+          role="alert"
+        >
           {{ $t('contact.error') }}
         </p>
-        <p v-else-if="submitted" class="contact-result" role="status">
+        <p v-else-if="submissionResult === 'success'" class="contact-result" role="status">
           {{ $t('contact.success') }}
         </p>
         <div class="contact-submit">
@@ -104,9 +108,8 @@ const topics = computed(() => [
   { value: 'other', label: t('contact.topicOther') },
 ])
 const form = reactive({ name: '', email: '', subject: '', message: '' })
-const isSubmitting = ref(false),
-  submitted = ref(false),
-  hasError = ref(false)
+const isSubmitting = ref(false)
+const submissionResult = ref<'success' | 'error' | null>(null)
 useUpdateBlocker(
   'contact-form',
   computed(() => isSubmitting.value || Object.values(form).some((value) => value.trim()))
@@ -125,8 +128,7 @@ async function handleSubmit() {
   const controller = new AbortController()
   submissionController = controller
   isSubmitting.value = true
-  submitted.value = false
-  hasError.value = false
+  submissionResult.value = null
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
     const response = await contactService.sendMessage(
@@ -138,11 +140,11 @@ async function handleSubmit() {
     )
     if (controller.signal.aborted) return
     if (!response.success) throw new Error('Contact submission failed')
-    submitted.value = true
+    submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
     if (controller.signal.aborted) return
-    hasError.value = true
+    submissionResult.value = 'error'
   } finally {
     if (submissionController === controller) {
       submissionController = null
