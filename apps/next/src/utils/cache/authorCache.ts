@@ -1,6 +1,7 @@
 import { matchesPublicId } from '@/types/publicId'
-import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
+import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
+import { readMemoryRecord, readStoredRecord } from './readCacheRecord'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
 
@@ -41,23 +42,15 @@ export const authorCache = {
   async getAuthor(id: string): Promise<CachedAuthor | undefined> {
     const startTime = performance.now()
     const memKey = `author:${id}`
-    const memCached = memoryCache.get<CachedAuthor>(memKey)
-    const stored = memCached ?? (await idbGet<CachedAuthor>(STORES.META, memKey))
-    const currentMemCached = memoryCache.get<CachedAuthor>(memKey)
-    let cached = currentMemCached ?? stored
-    if (cached) {
-      if (
-        !isCacheExpired(cached.cached_at, CACHE_TTL.AUTHOR_DETAIL) &&
-        matchesPublicId(cached.id, id) &&
-        matchesAuthorData(cached.data, id)
-      ) {
-        if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY_EXTENDED)
-      } else {
-        memoryCache.delete(memKey)
-        await idbDelete(STORES.META, memKey)
-        cached = undefined
-      }
-    }
+    const isValid = (record: CachedAuthor) =>
+      !isCacheExpired(record.cached_at, CACHE_TTL.AUTHOR_DETAIL) &&
+      matchesPublicId(record.id, id) &&
+      matchesAuthorData(record.data, id)
+    const cached =
+      readMemoryRecord(memKey, isValid) ??
+      (await readStoredRecord(STORES.META, memKey, isValid, {
+        memoryTtl: CACHE_TTL.MEMORY_EXTENDED,
+      }))
 
     if (cached) cacheStats.recordHit('AUTHOR_DETAIL')
     else cacheStats.recordMiss('AUTHOR_DETAIL')
@@ -90,30 +83,22 @@ export const authorCache = {
     const startTime = performance.now()
     const cacheKey = generateCacheKey('author_list', params)
 
-    const memCached = memoryCache.get<CachedAuthorList>(cacheKey)
-    const stored = memCached ?? (await idbGet<CachedAuthorList>(STORES.META, cacheKey))
-    const currentMemCached = memoryCache.get<CachedAuthorList>(cacheKey)
-    const cached = currentMemCached ?? stored
-    if (cached) {
-      if (
-        !isCacheExpired(cached.cached_at, CACHE_TTL.AUTHOR_LIST) &&
-        cached.cache_key === cacheKey &&
-        Array.isArray(cached.data) &&
-        Number.isSafeInteger(cached.total) &&
-        cached.total >= 0
-      ) {
-        if (!currentMemCached) memoryCache.set(cacheKey, cached, CACHE_TTL.MEMORY_EXTENDED)
-        cacheStats.recordHit('AUTHOR_LIST')
-        cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-        return cached
-      }
-      memoryCache.delete(cacheKey)
-      await idbDelete(STORES.META, cacheKey)
-    }
+    const isValid = (record: CachedAuthorList) =>
+      !isCacheExpired(record.cached_at, CACHE_TTL.AUTHOR_LIST) &&
+      record.cache_key === cacheKey &&
+      Array.isArray(record.data) &&
+      Number.isSafeInteger(record.total) &&
+      record.total >= 0
+    const cached =
+      readMemoryRecord(cacheKey, isValid) ??
+      (await readStoredRecord(STORES.META, cacheKey, isValid, {
+        memoryTtl: CACHE_TTL.MEMORY_EXTENDED,
+      }))
 
-    cacheStats.recordMiss('AUTHOR_LIST')
+    if (cached) cacheStats.recordHit('AUTHOR_LIST')
+    else cacheStats.recordMiss('AUTHOR_LIST')
     cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-    return undefined
+    return cached
   },
 
   async setList(

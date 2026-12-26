@@ -96,6 +96,40 @@ describe('author cache with IndexedDB persistence', () => {
     })
   })
 
+  it.each(['detail', 'list'])(
+    'recovers another tab’s fresh author %s when memory expires',
+    async (kind) => {
+      const params = { limit: 20 }
+      const profile = { id: 'one', display_name: 'Current' }
+      const key = kind === 'detail' ? 'author:one' : generateCacheKey('author_list', params)
+      const read = () => (kind === 'detail' ? authors.getAuthor('one') : authors.getList(params))
+      const expected = kind === 'detail' ? { data: profile } : { data: [profile], total: 1 }
+      if (kind === 'detail') await authors.setAuthor('one', profile)
+      else await authors.setList(params, [profile], 1)
+      memory.set(key, { ...memory.get<object>(key), cached_at: 0 })
+
+      expect(await read()).toMatchObject(expected)
+      expect(memory.get(key)).toMatchObject(expected)
+      memory.clear()
+      expect(await read()).toMatchObject(expected)
+    }
+  )
+
+  it('preserves an author refreshed after a stale IndexedDB read but before cleanup', async () => {
+    const profile = { id: 'one', display_name: 'Current' }
+    await authors.setAuthor('one', profile)
+    memory.clear()
+    vi.spyOn(idb, 'idbGet').mockResolvedValueOnce({
+      id: 'one',
+      data: { display_name: 'Expired' },
+      cached_at: 0,
+    })
+
+    await authors.getAuthor('one')
+    memory.clear()
+    expect((await authors.getAuthor('one'))?.data).toEqual(profile)
+  })
+
   it.each([
     { kind: 'detail', ttl: CACHE_TTL.AUTHOR_DETAIL },
     { kind: 'list', ttl: CACHE_TTL.AUTHOR_LIST },

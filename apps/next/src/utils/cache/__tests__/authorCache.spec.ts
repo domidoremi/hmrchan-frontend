@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { authorCache, type CachedAuthor, type CachedAuthorList } from '../authorCache'
 import { CACHE_TTL, generateCacheKey } from '../config'
-import { idbDelete, idbGet, idbSet } from '../idb'
+import { idbDelete, idbGet, idbMutate, idbSet } from '../idb'
 import { memoryCache } from '../memoryCache'
 
 vi.mock('../idb', () => ({
@@ -9,6 +9,7 @@ vi.mock('../idb', () => ({
   idbGet: vi.fn(),
   idbSet: vi.fn(),
   idbDelete: vi.fn(),
+  idbMutate: vi.fn(),
   idbPruneByIndex: vi.fn(),
 }))
 
@@ -57,6 +58,7 @@ it.each([1, CACHE_TTL.AUTHOR_DETAIL])(
     expect((await pending)?.data).toEqual(fresh)
     expect((await authorCache.getAuthor('one'))?.data).toEqual(fresh)
     expect(idbDelete).not.toHaveBeenCalled()
+    expect(idbMutate).not.toHaveBeenCalled()
   }
 )
 
@@ -85,5 +87,6 @@ it.each([1, CACHE_TTL.AUTHOR_LIST])(
     expect(await pending).toMatchObject(fresh)
     expect(await authorCache.getList(params)).toMatchObject(fresh)
     expect(idbDelete).not.toHaveBeenCalled()
+    expect(idbMutate).not.toHaveBeenCalled()
   }
 )
