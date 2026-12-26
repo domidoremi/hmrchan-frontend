@@ -122,6 +122,12 @@ async function mountSchedule(
   return { wrapper, router }
 }
 
+function findCalendarError(wrapper: VueWrapper) {
+  return wrapper
+    .findAllComponents({ name: 'StateIndicator' })
+    .find((state) => state.props('variant') === 'error')
+}
+
 function raceDetail(id: string, title: string, day: number): ScheduleResponse {
   return {
     id,
@@ -726,6 +732,49 @@ describe('SchedulePage', () => {
         }
       }
     )
+
+    it('offers a retry for the new month after a previous calendar used fallback data', async () => {
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true).mockReturnValue(false)
+      scheduleApi.calendar
+        .mockRejectedValueOnce(new ApiError('Unavailable', 503))
+        .mockRejectedValueOnce(new ApiError('October failed', 400))
+      const { wrapper } = await mountSchedule('/schedule?view=month&month=2026-09', plannerStubs)
+      expect(getFallbackScheduleCalendar).toHaveBeenCalledOnce()
+      expect(findCalendarError(wrapper)).toBeUndefined()
+
+      await wrapper.get('.month-nav-btn[aria-label="schedule.nextMonth"]').trigger('click')
+      await flushPromises()
+      const failure = findCalendarError(wrapper)
+      expect(failure?.props('description')).toBe('October failed')
+      failure?.vm.$emit('action')
+      await flushPromises()
+
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(3)
+      expect(scheduleApi.calendar.mock.calls[2]?.[0]).toEqual({
+        start: new Date(2026, 8, 1).toISOString(),
+        end: new Date(2026, 10, 30).toISOString(),
+      })
+      expect(wrapper.text()).toContain(octoberEvent.title)
+      expect(findCalendarError(wrapper)).toBeUndefined()
+    })
+
+    it('cancels a manual calendar retry before a late response can update the snapshot', async () => {
+      const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+      scheduleApi.calendar
+        .mockRejectedValueOnce(new ApiError('Failed', 400))
+        .mockReturnValueOnce(pending.promise)
+      const { wrapper } = await mountSchedule('/schedule?view=month&month=2026-10', plannerStubs)
+      findCalendarError(wrapper)?.vm.$emit('action')
+      await flushPromises()
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+      const signal = scheduleApi.calendar.mock.calls[1]?.[1]?.signal
+      wrapper.unmount()
+      pending.resolve([octoberEvent])
+      await flushPromises()
+
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(signal?.aborted).toBe(true)
+    })
 
     it('keeps an explicitly selected adjacent-month week day when switching to day view', async () => {
       const mounted = await mountSchedule(
@@ -1469,11 +1518,7 @@ describe('SchedulePage', () => {
       scheduleApi.calendar.mockRejectedValueOnce(error)
 
       const { wrapper } = await mountSchedule('/schedule')
-      const findCalendarError = () =>
-        wrapper
-          .findAllComponents({ name: 'StateIndicator' })
-          .find((state) => state.props('variant') === 'error')
-      const calendarState = findCalendarError()
+      const calendarState = findCalendarError(wrapper)
 
       expect(calendarState?.props('variant')).toBe('error')
       expect(calendarState?.props('description')).toBe(initialMessage)
@@ -1483,7 +1528,7 @@ describe('SchedulePage', () => {
       i18nLocale.value = 'ja'
       await flushPromises()
 
-      const localizedCalendarState = findCalendarError()
+      const localizedCalendarState = findCalendarError(wrapper)
       expect(localizedCalendarState?.props('variant')).toBe('error')
       expect(scheduleApi.calendar).toHaveBeenCalledTimes(1)
       expect(scheduleApi.getById).not.toHaveBeenCalled()
