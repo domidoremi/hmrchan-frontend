@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
 
 const enqueue = vi.hoisted(() => vi.fn())
@@ -37,12 +37,13 @@ async function setup() {
   })
   const auth = useAuthStore(pinia)
   auth.user = { id: 'owner-a', username: 'owner', email: 'owner@example.test', created_at: '' }
+  const favorites = useFavoritesStore(pinia)
   const toast = useToastStore(pinia)
   const info = vi.spyOn(toast, 'info')
   const error = vi.spyOn(toast, 'error')
   const success = vi.spyOn(toast, 'success')
   await flushPromises()
-  return { wrapper, auth, info, error, success }
+  return { wrapper, auth, favorites, info, error, success }
 }
 
 describe('PostActionStrip favorite actions', () => {
@@ -269,6 +270,65 @@ describe('PostActionStrip favorite actions', () => {
     await flushPromises()
     expect(enqueue).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
+  })
+
+  it('synchronizes the shared favorite status after a confirmed add', async () => {
+    vi.mocked(favoriteService.create).mockResolvedValueOnce(
+      {} as Awaited<ReturnType<typeof favoriteService.create>>
+    )
+    const { wrapper, favorites } = await setup()
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(false)
+    const changes = vi.fn()
+    document.addEventListener('journalfavoritechange', changes)
+
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(true)
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+    expect(changes).toHaveBeenCalledOnce()
+    expect(changes.mock.calls[0]?.[0]).toMatchObject({ detail: { id: POST_ID, saved: true } })
+    document.removeEventListener('journalfavoritechange', changes)
+  })
+
+  it('synchronizes the shared favorite status after a confirmed removal', async () => {
+    vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: true })
+    const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+    const { wrapper, favorites } = await setup()
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(true)
+
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    expect(remove).toHaveBeenCalledWith(POST_ID)
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(false)
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a completed write in the same session after the action strip unmounts', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.create>>>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(pending.promise)
+
+    const { wrapper, favorites } = await setup()
+    await wrapper.get('button').trigger('click')
+    wrapper.unmount()
+    pending.resolve({} as Awaited<ReturnType<typeof favoriteService.create>>)
+    await flushPromises()
+
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(true)
+  })
+
+  it('does not copy a completed write into a replacement account', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof favoriteService.create>>>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(pending.promise)
+
+    const { wrapper, auth, favorites } = await setup()
+    await wrapper.get('button').trigger('click')
+    auth.user = { id: 'owner-b', username: 'other', email: 'other@example.test', created_at: '' }
+    pending.resolve({} as Awaited<ReturnType<typeof favoriteService.create>>)
+    await flushPromises()
+
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(false)
   })
 
   it('ignores a favorite request that completes after its post changes', async () => {

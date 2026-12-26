@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 
 const {
   claimNext,
@@ -66,10 +67,12 @@ import {
   triggerSync,
 } from '../syncManager'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { useFavoritesStore } from '@/stores/favorites'
 
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setActivePinia(createPinia())
     cleanupFailed.mockResolvedValue(undefined)
     completeClaim.mockResolvedValue(true)
     failClaim.mockResolvedValue(true)
@@ -148,6 +151,74 @@ describe('syncManager', () => {
       failed: 0,
       errors: [],
     })
+  })
+
+  it('publishes confirmed queued favorite changes to the store and Journal views', async () => {
+    const postId = '01900000-0000-7000-8000-000000000004'
+    const favorites = useFavoritesStore()
+    favorites.setKnownFavoriteStatus(postId, false)
+    const changes: Array<{ id: string; saved: boolean }> = []
+    const cachedStatuses: Array<Promise<boolean | undefined>> = []
+    const onFavoriteChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; saved: boolean }>).detail
+      changes.push(detail)
+      cachedStatuses.push(favorites.getFavoriteStatus(detail.id))
+    }
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    claimNext
+      .mockResolvedValueOnce({
+        id: 'favorite-queued',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: postId,
+        idempotencyKey: 'favorite-queued',
+        leaseId: 'lease-favorite-queued',
+      })
+      .mockResolvedValueOnce(undefined)
+
+    try {
+      favoriteCreate.mockResolvedValueOnce(undefined)
+      const result = await syncOfflineActions('user-a')
+
+      expect(result).toEqual({ success: 1, failed: 0, errors: [] })
+      expect(changes).toEqual([{ id: postId, saved: true }])
+      await expect(Promise.all(cachedStatuses)).resolves.toEqual([true])
+      await expect(favorites.getFavoriteStatus(postId)).resolves.toBe(true)
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
+  })
+
+  it('does not apply queued favorite results after the session changes during completion', async () => {
+    const postId = '01900000-0000-7000-8000-000000000005'
+    const favorites = useFavoritesStore()
+    favorites.setKnownFavoriteStatus(postId, false)
+    const setStatus = vi.spyOn(favorites, 'setKnownFavoriteStatus')
+    const onFavoriteChange = vi.fn()
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    claimNext.mockResolvedValueOnce({
+      id: 'favorite-session-change',
+      ownerId: 'user-a',
+      type: 'favorite',
+      resourceId: postId,
+      idempotencyKey: 'favorite-session-change',
+      leaseId: 'lease-favorite-session-change',
+    })
+    favoriteCreate.mockResolvedValueOnce(undefined)
+    completeClaim.mockImplementationOnce(async () => {
+      transitionAuthSessionScope('user-b')
+      return true
+    })
+
+    try {
+      const result = await syncOfflineActions('user-a')
+
+      expect(result).toMatchObject({ success: 1, failed: 1 })
+      expect(setStatus).not.toHaveBeenCalled()
+      expect(onFavoriteChange).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
   })
 
   it('syncs post like and unlike actions and completes their claims', async () => {

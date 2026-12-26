@@ -107,6 +107,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
     cache.set(postId, value)
   }
 
+  function setKnownFavoriteStatus(postId: string, value: boolean): void {
+    if (!isUuidV7String(postId)) return
+    rememberCheckedPost(postId, value)
+  }
+
   async function fetchFavorites(reset = false): Promise<boolean> {
     if (reset) {
       abortFetchFavorites()
@@ -570,6 +575,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchTags,
     checkFavorited,
     getFavoriteStatus,
+    setKnownFavoriteStatus,
     addFavorite,
     restoreFavorite,
     removeFavorite,
