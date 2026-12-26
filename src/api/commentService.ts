@@ -14,6 +14,8 @@ export interface CommentImage {
   created_at: string
 }
 
+export class InvalidCommentImageUploadError extends Error {}
+
 export interface CommentImageUploadResponse {
   id: string
   url: string
@@ -110,7 +112,7 @@ export const commentService = {
     const images = await commentService.uploadImages([file], config)
     const image = images[0]
     if (images.length !== 1 || !image) {
-      throw new Error('Expected one uploaded image')
+      throw new InvalidCommentImageUploadError('Expected one uploaded image')
     }
     return image
   },
@@ -128,6 +130,12 @@ export const commentService = {
       formData,
       { ...config, headers: {} }
     )
+    if (
+      !Array.isArray(response?.images) ||
+      response.images.some((image) => typeof image?.id !== 'string' || !image.id.trim())
+    ) {
+      throw new InvalidCommentImageUploadError('Expected an ID for each uploaded image')
+    }
     return response.images
   },
 

@@ -101,7 +101,7 @@
             <X :size="16" />
           </button>
           <button
-            v-else-if="item.status === 'error' && Boolean(uploadFn)"
+            v-else-if="(item.status === 'error' || item.status === 'canceled') && Boolean(uploadFn)"
             type="button"
             class="sketch-uploader__action"
             :disabled="disabled"

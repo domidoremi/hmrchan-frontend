@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { commentService } from '../commentService'
+import { commentService, InvalidCommentImageUploadError } from '../commentService'
 import { apiClient } from '../client'
 
 vi.mock('../client', () => ({ apiClient: { post: vi.fn() } }))
@@ -66,5 +66,23 @@ describe('single comment image upload', () => {
     await expect(commentService.uploadImage(new File(['image'], 'comment.png'))).rejects.toThrow(
       'Expected one uploaded image'
     )
+  })
+
+  it.each([
+    { label: 'missing list', images: undefined },
+    { label: 'missing ID', images: [{ url: '/images/a.png' }] },
+    { label: 'blank ID', images: [{ id: '   ' }] },
+    { label: 'numeric ID', images: [{ id: 123 }] },
+  ])('rejects a malformed upload response: $label', async ({ images }) => {
+    vi.mocked(apiClient.post).mockResolvedValue({ images })
+    await expect(commentService.uploadImage(new File(['image'], 'comment.png'))).rejects.toThrow(
+      InvalidCommentImageUploadError
+    )
+  })
+
+  it('checks every image in a batch before returning the result', async () => {
+    vi.mocked(apiClient.post).mockResolvedValue({ images: [{ id: 'first' }, null] })
+    const files = [new File(['image'], 'comment.png'), new File(['image'], 'second.png')]
+    await expect(commentService.uploadImages(files)).rejects.toThrow(InvalidCommentImageUploadError)
   })
 })
