@@ -372,6 +372,7 @@ import {
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { reportClientError } from '@/utils/clientReporter'
+import { matchesPublicId } from '@/types/publicId'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
@@ -784,11 +785,13 @@ function syncNavigationContext() {
     return
   }
 
-  const currentIndex = context.ids.indexOf(postId.value)
+  const currentIndex = context.ids.findIndex((id) => matchesPublicId(id, postId.value))
   if (currentIndex >= 0 && currentIndex !== context.index) {
+    // A failed session storage write must not strand the active detail page.
+    context.index = currentIndex
     updatePostNavigationIndex(currentIndex)
   }
-  navigationContext.value = getPostNavigationContext()
+  navigationContext.value = context
 }
 
 function disconnectCommentsObserver() {

@@ -1,4 +1,5 @@
 import { normalizePostExternalLinks, type PostListItem } from '@/api/postService'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
 
 export interface PostNavigationContext {
@@ -126,10 +127,7 @@ function clearExpiredNavigationState(): void {
   optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
 }
 
-function readStoredPostNavigationSummaries(): {
-  timestamp: number
-  items: Record<string, PostListItem>
-} | null {
+function readStoredPostNavigationSummaries(): Map<string, PostListItem> | null {
   const raw = optionalSessionStorage.getItem(SUMMARY_STORAGE_KEY)
   if (!raw) return null
 
@@ -149,30 +147,26 @@ function readStoredPostNavigationSummaries(): {
     return null
   }
 
-  return {
-    timestamp,
-    items: parsed.items ?? {},
+  // Older sessions used the original spelling of each UUID as the storage key.
+  const summaries = new Map<string, PostListItem>()
+  for (const [id, summary] of Object.entries(parsed.items ?? {})) {
+    if (matchesPublicId(summary?.id, id)) summaries.set(publicIdKey(id), summary)
   }
+  return summaries
 }
 
 function storePostNavigationSummaries(items: PostIdSource[], timestamp: number): void {
-  const summaries = items.reduce<Record<string, PostListItem>>((acc, item) => {
+  const recentSummaries = readStoredPostNavigationSummaries() ?? new Map<string, PostListItem>()
+  let changed = false
+  for (const item of items) {
     const summary = normalizePostSummary(item)
-    if (!summary) return acc
-    acc[summary.id] = summary
-    return acc
-  }, {})
-
-  if (Object.keys(summaries).length === 0) {
-    return
+    if (!summary) continue
+    const key = publicIdKey(summary.id)
+    recentSummaries.delete(key)
+    recentSummaries.set(key, summary)
+    changed = true
   }
-
-  const existing = readStoredPostNavigationSummaries()
-  const recentSummaries = new Map(Object.entries(existing?.items ?? {}))
-  for (const summary of Object.values(summaries)) {
-    recentSummaries.delete(summary.id)
-    recentSummaries.set(summary.id, summary)
-  }
+  if (!changed) return
 
   optionalSessionStorage.setItem(
     SUMMARY_STORAGE_KEY,
@@ -193,7 +187,7 @@ export function storePostNavigationContext(
     const ids = navigationItems.map(({ id }) => id)
     if (ids.length === 0) return
 
-    const currentIndex = ids.indexOf(currentId)
+    const currentIndex = ids.findIndex((id) => matchesPublicId(id, currentId))
     if (currentIndex < 0) return
 
     let start = 0
@@ -258,10 +252,8 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
   if (!postId) return null
 
   try {
-    const stored = readStoredPostNavigationSummaries()
-    if (!stored) return null
-    const summary = stored.items[postId]
-    return summary ? { ...summary } : null
+    const summary = readStoredPostNavigationSummaries()?.get(publicIdKey(postId))
+    return summary ? { ...summary, id: postId } : null
   } catch (error) {
     console.warn('[postNavigation] Failed to load summary:', error)
     return null

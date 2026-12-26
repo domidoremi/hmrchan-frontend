@@ -1,4 +1,5 @@
 import type { SubtitleTrack } from '@/types'
+import { matchesPublicId } from '@/types/publicId'
 import {
   getMediaStreamUrl,
   hasTopLevelMedia,
@@ -336,13 +337,13 @@ export function resolvePostDetailNavigationTarget({
   currentPostId: string
   offset: PostDetailNavigationDirection
 }): PostDetailNavigationTarget | null {
-  if (!context || context.ids[context.index] !== currentPostId) return null
+  if (!context || !matchesPublicId(context.ids[context.index], currentPostId)) return null
 
   const nextIndex = context.index + offset
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null
 
   const nextId = context.ids[nextIndex]
-  if (!nextId || nextId === currentPostId) return null
+  if (!nextId || matchesPublicId(nextId, currentPostId)) return null
 
   return {
     index: nextIndex,

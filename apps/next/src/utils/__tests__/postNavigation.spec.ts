@@ -52,6 +52,37 @@ describe('post navigation hints', () => {
     expect(getPostNavigationSummary('post-2')).toBeNull()
   })
 
+  it('finds the current mixed-case UUID without changing the list IDs', () => {
+    const id = '0195FE30-6F9D-7F31-9E6F-C9A5C478A336'
+    storePostNavigationContext([...posts, { id }], id.toLowerCase(), 'search')
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-1', 'post-2', id],
+      index: 2,
+    })
+  })
+
+  it('reuses and refreshes a legacy UUID summary under either spelling', () => {
+    const id = '0195FE30-6F9D-7F31-9E6F-C9A5C478A336'
+    const routeId = id.toLowerCase()
+    sessionStorage.setItem(
+      summaryStorageKey,
+      JSON.stringify({ timestamp: Date.now(), items: { [id]: { id, title: 'Older' } } })
+    )
+    expect(getPostNavigationSummary(routeId)).toMatchObject({ id: routeId, title: 'Older' })
+
+    const latest = { id: routeId, title: 'Updated' }
+    storePostNavigationContext([latest], routeId, 'author')
+    expect(getPostNavigationSummary(id)).toMatchObject({ id, title: 'Updated' })
+    expect(getPostNavigationSummary(routeId)).toMatchObject(latest)
+  })
+
+  it('keeps navigation and summary keys case-sensitive for non-UUID IDs', () => {
+    storePostNavigationContext(posts, 'POST-1', 'search')
+    expect(getPostNavigationContext()).toBeNull()
+    storePostNavigationContext(posts, 'post-1', 'search')
+    expect(getPostNavigationSummary('POST-1')).toBeNull()
+  })
+
   it('replaces malformed cached summaries and keeps merging later lists', () => {
     sessionStorage.setItem(summaryStorageKey, '{')
 

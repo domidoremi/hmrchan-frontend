@@ -2479,6 +2479,49 @@ describe('PostDetailPage', () => {
     }
   )
 
+  it.each(['mixed-case UUID', 'read-only navigation storage'])(
+    'continues swiping from a linked post in search results with %s',
+    async (scenario) => {
+      const current = scenario === 'mixed-case UUID' ? basePost.id.toUpperCase() : basePost.id
+      const next = '0195FE30-6F9D-7F31-9E6F-C9A5C478A337'
+      mocks.settingsRef.value.enableSwipeNavigation = true
+      mocks.mockedRoute.params.id = current
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, id: current },
+        fromCache: false,
+      })
+      const context = {
+        ids: ['0195fe30-6f9d-7f31-9e6f-c9a5c478a335', basePost.id, next],
+        index: 0,
+        source: 'search',
+        timestamp: Date.now(),
+      }
+      mocks.getPostNavigationContextMock.mockImplementation(() => ({ ...context }))
+      if (scenario === 'mixed-case UUID') {
+        mocks.updatePostNavigationIndexMock.mockImplementation((index: number) => {
+          context.index = index
+        })
+      }
+
+      const wrapper = mountDetailPage({ attachToBody: true, stubTransition: true })
+      try {
+        await flushPromises()
+        window.dispatchEvent(new PointerEvent('pointerdown'))
+        const stage = wrapper.get('.post-stage').element
+        stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+        await flushPromises()
+        expect(wrapper.find('.post-nav-hint').exists()).toBe(true)
+        expect(mocks.pushSpy).not.toHaveBeenCalled()
+        stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+        await flushPromises()
+        expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${next}`)
+        expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledWith(1)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)
     const nextId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
