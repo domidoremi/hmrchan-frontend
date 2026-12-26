@@ -49,8 +49,7 @@ let routerRef: Pick<Router, 'currentRoute'> = appRouter
 
 let lastInteractionAt = Date.now()
 let lastKnownWaitingScriptUrl: string | null = null
-let pendingActivationMode: 'auto' | 'manual' | null = null
-let pendingActivationScriptUrl: string | null = null
+let pendingActivation: { worker: ServiceWorker; mode: 'auto' | 'manual' } | null = null
 let activatedScriptUrlPendingReload: string | null = null
 let autoReloadTimerId: number | null = null
 type UpdatePrompt = { id: string; worker: ServiceWorker }
@@ -138,7 +137,7 @@ function dismissUpdateToast(): void {
 
 function clearWaitingPrompt(): void {
   // A worker can leave waiting before controllerchange confirms its activation.
-  if (!pendingActivationMode) lastKnownWaitingScriptUrl = null
+  if (!pendingActivation) lastKnownWaitingScriptUrl = null
   dismissUpdateToast()
 }
 
@@ -149,8 +148,7 @@ function clearAutoReloadTimer(): void {
 }
 
 function resetActivationState(): void {
-  pendingActivationMode = null
-  pendingActivationScriptUrl = null
+  pendingActivation = null
   activatedScriptUrlPendingReload = null
   clearAutoReloadTimer()
 }
@@ -274,8 +272,7 @@ function handleCoordinatorMessage(message: AppUpdateCoordinatorMessage): void {
       lastKnownWaitingScriptUrl = null
       // Preserve any reload already scheduled by this tab's controllerchange.
       dismissUpdateToast()
-      pendingActivationMode = null
-      pendingActivationScriptUrl = null
+      pendingActivation = null
       break
 
     case 'toast-release':
@@ -339,21 +336,16 @@ function isInvalidStateError(error: unknown): boolean {
 }
 
 function activateWaitingWorker(
-  registration: ServiceWorkerRegistration,
+  worker: ServiceWorker,
   mode: 'auto' | 'manual',
   snapshot: AppUpdatePolicySnapshot
-): boolean {
-  if (!registration.waiting || !coordinator?.isLeader()) return false
+): void {
+  if (!coordinator?.isLeader() || pendingActivation?.worker === worker) return
 
-  const scriptUrl = registration.waiting.scriptURL || lastKnownWaitingScriptUrl || 'waiting'
-  if (pendingActivationScriptUrl === scriptUrl) {
-    return true
-  }
-
-  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
+  const scriptUrl = worker.scriptURL || lastKnownWaitingScriptUrl || 'waiting'
+  worker.postMessage({ type: 'SKIP_WAITING' })
   lastKnownWaitingScriptUrl = scriptUrl
-  pendingActivationMode = mode
-  pendingActivationScriptUrl = scriptUrl
+  pendingActivation = { worker, mode }
   lastPromptDowngradeKey = null
   lastAutoReloadBlockedKey = null
   dismissUpdateToast()
@@ -377,8 +369,6 @@ function activateWaitingWorker(
       blockerIds: snapshot.blockerIds,
     }
   )
-
-  return true
 }
 
 function handlePromptState(
@@ -501,6 +491,8 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       return
     }
 
+    if (pendingActivation?.worker === registration.waiting) return
+
     const scriptUrl = registration.waiting.scriptURL || 'waiting'
     const isFirstSeen = lastKnownWaitingScriptUrl !== scriptUrl
     lastKnownWaitingScriptUrl = scriptUrl
@@ -522,7 +514,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
 
       const snapshot = createPolicySnapshot()
       if (snapshot.shouldAutoActivate) {
-        activateWaitingWorker(registration, 'auto', snapshot)
+        activateWaitingWorker(registration.waiting, 'auto', snapshot)
       } else {
         handlePromptState(registration.waiting, snapshot, showToast)
       }
@@ -563,7 +555,7 @@ async function handleManualUpdateAction(prompt: UpdatePrompt): Promise<void> {
   }
 
   const snapshot = createPolicySnapshot()
-  activateWaitingWorker(registration, 'manual', snapshot)
+  activateWaitingWorker(prompt.worker, 'manual', snapshot)
 }
 
 function attachReactiveReevaluation(showToast: boolean): void {
@@ -694,25 +686,24 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
         const nextControllerScriptUrl = nextController?.scriptURL ?? null
         logDebug('controllerchange', {
           scriptUrl: nextControllerScriptUrl,
-          pendingActivationMode,
-          pendingActivationScriptUrl,
+          pendingActivationMode: pendingActivation?.mode,
+          pendingActivationScriptUrl: pendingActivation?.worker.scriptURL,
         })
 
         const changedExistingController =
           previousController && nextController && previousController !== nextController
-        if (!pendingActivationMode && !changedExistingController) {
+        if (!pendingActivation && !changedExistingController) {
           return
         }
 
-        const mode = pendingActivationMode ?? 'auto'
+        const mode = pendingActivation?.mode ?? 'auto'
         const scriptUrl =
-          pendingActivationScriptUrl ||
+          pendingActivation?.worker.scriptURL ||
           nextControllerScriptUrl ||
           lastKnownWaitingScriptUrl ||
           'active'
 
-        pendingActivationMode = null
-        pendingActivationScriptUrl = null
+        pendingActivation = null
         lastKnownWaitingScriptUrl = null
         dismissUpdateToast()
 

@@ -641,6 +641,35 @@ describe('sw-update-checker', () => {
     }
   )
 
+  it('does not prompt again while the confirmed worker is still waiting', async () => {
+    const { waitingWorker, action } = await prepareManualUpdate()
+    await action.onClick()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+    expect(mocks.toastStore.info).toHaveBeenCalledOnce()
+  })
+
+  it.each(['prompt', 'auto'] as const)(
+    'allows a replacement worker at the same URL while activation is pending (%s)',
+    async (mode) => {
+      const { registration, waitingWorker, action } = await prepareManualUpdate()
+      await action.onClick()
+      const next = { scriptURL: waitingWorker.scriptURL, postMessage: vi.fn() }
+      registration.waiting = next
+      if (mode === 'auto') setRoute('/explore', 'auto')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(next.postMessage).toHaveBeenCalledTimes(mode === 'prompt' ? 0 : 1)
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(mode === 'prompt' ? 2 : 1)
+      if (mode === 'prompt') {
+        await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
+      }
+      expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+      expect(next.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+    }
+  )
+
   it('does not activate an old ready worker after unregistration', async () => {
     const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
     serviceWorker.getRegistration.mockResolvedValueOnce(undefined)
