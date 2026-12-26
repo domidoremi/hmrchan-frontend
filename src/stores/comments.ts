@@ -512,6 +512,9 @@ export const useCommentsStore = defineStore('comments', () => {
         options
       )
       config.signal?.throwIfAborted()
+      if (typeof newComment?.id !== 'string' || !newComment.id.trim()) {
+        throw new Error('Expected an ID for the created comment')
+      }
       const hydratedImages =
         newComment.images && newComment.images.length > 0
           ? newComment.images
