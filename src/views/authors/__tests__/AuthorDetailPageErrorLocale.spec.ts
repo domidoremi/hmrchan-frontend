@@ -149,6 +149,18 @@ async function switchErrorLanguages(
 }
 
 describe('AuthorDetailPage error language', () => {
+  it('keeps the original network error and retry when the author snapshot read fails', async () => {
+    mocks.author.mockRejectedValueOnce(await requestFailure('transport'))
+    mocks.snapshot.mockRejectedValueOnce(new Error('Snapshot unavailable'))
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.get('.state-indicator__description').text()).toBe(ja.error.networkError)
+    await wrapper.get('.state-indicator__actions button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Current author')
+    expect(wrapper.get('.test-post').text()).toBe('First item')
+  })
+
   it.each(['author', 'posts'] as const)(
     'restores the saved page and cursor when the %s response stream breaks',
     async (request) => {

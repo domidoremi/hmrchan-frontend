@@ -104,6 +104,7 @@ import { applyPageMeta } from '@/utils/pageMeta'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import { getFallbackAuthorById, getFallbackAuthorPosts } from '@/fallbacks/authorsFallback'
 import {
+  isNetworkTransportError,
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
@@ -307,16 +308,17 @@ async function fetchAuthor() {
     liveAuthorId = ''
 
     const serviceUnavailable = isServiceUnavailableError(err)
-    const networkError =
-      err instanceof ApiError && err.status === 0 && err.messageKey === 'error.networkError'
-    if (serviceUnavailable || networkError) {
+    if (serviceUnavailable || isNetworkTransportError(err)) {
       controller.abort()
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
         next_cursor?: string | null
         has_more?: boolean
-      }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
+      }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId }).catch((readError: unknown) => {
+        reportClientError('author.cache_read_failed', readError, { source: 'snapshot' })
+        return undefined
+      })
       if (authorController !== controller) return
 
       if (

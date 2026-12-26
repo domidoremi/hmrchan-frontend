@@ -59,7 +59,12 @@ vi.mock('@/components/business/AuthorCard.vue', () => ({
     template: '<article class="test-author-card">{{ author.username }}</article>',
   },
 }))
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
+  default: {
+    emits: ['load-more'],
+    template: '<button class="load-more" @click="$emit(\'load-more\')" />',
+  },
+}))
 vi.mock('@/components/ui/Skeleton.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/components/ui/Button.vue', () => ({
   default: { props: ['loading'], template: '<button type="button"><slot /></button>' },
@@ -126,6 +131,48 @@ async function switchErrorLanguages(
 }
 
 describe('AuthorsPage error language', () => {
+  it('restores the directory snapshot and its cursor after an interrupted response', async () => {
+    mocks.listAuthors
+      .mockRejectedValueOnce(await interruptedResponseError())
+      .mockResolvedValueOnce({
+        items: [{ id: 'second', platform: 'youtube', username: 'Live', is_verified: false }],
+        next_cursor: null,
+        has_more: false,
+      })
+    mocks.getPublicSnapshot.mockResolvedValueOnce({
+      items: [{ id: 'first', platform: 'youtube', username: 'Saved', is_verified: false }],
+      next_cursor: 'saved-cursor',
+      has_more: true,
+    })
+    const wrapper = render()
+    await flushPromises()
+    expect(mocks.getPublicSnapshot).toHaveBeenCalledExactlyOnceWith('authors/list', {
+      cursor: null,
+      limit: 24,
+    })
+    expect(wrapper.get('.test-author-card').text()).toBe('Saved')
+    expect(mocks.setList).not.toHaveBeenCalled()
+    await wrapper.get('.load-more').trigger('click')
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: 'saved-cursor', limit: 24 },
+      expect.anything()
+    )
+    expect(wrapper.findAll('.test-author-card').map((card) => card.text())).toEqual([
+      'Saved',
+      'Live',
+    ])
+  })
+
+  it('does not replace an unmarked status-zero directory error with a snapshot', async () => {
+    const message = 'Directory request failed'
+    mocks.listAuthors.mockRejectedValueOnce(new ApiError(message, 0))
+    const wrapper = render()
+    await flushPromises()
+    expect(mocks.getPublicSnapshot).not.toHaveBeenCalled()
+    expect(wrapper.get('.state-indicator__description').text()).toBe(message)
+  })
+
   it('retranslates a response-body transport failure without a new request or lost retry focus', async () => {
     const error = await interruptedResponseError()
     expect(error.status).toBe(0)

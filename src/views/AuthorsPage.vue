@@ -89,6 +89,7 @@ import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
 import {
+  isNetworkTransportError,
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
@@ -278,21 +279,21 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
 
-    if (isServiceUnavailableError(err) && authors.value.length === 0) {
+    if (authors.value.length > 0) return false
+    const serviceUnavailable = isServiceUnavailableError(err)
+    if (serviceUnavailable || isNetworkTransportError(err)) {
       const cachedSnapshot = await readCachedAuthorsPage(params, 'snapshot')
       if (controller !== fetchAuthorsController) return false
-      const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
-      applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more, true)
-      authors.value = mergeUniqueAuthorsById([], fallbackResult.items)
-      dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
-      requestError.value = null
-      return true
+      const page = cachedSnapshot ?? (serviceUnavailable ? getFallbackAuthors(params) : null)
+      if (page) {
+        applyPageCursor(page.next_cursor, page.has_more, true)
+        authors.value = mergeUniqueAuthorsById([], page.items)
+        dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
+        return true
+      }
     }
 
-    if (authors.value.length === 0) {
-      requestError.value = err instanceof ApiError ? err : 'common.error'
-    }
-
+    requestError.value = err instanceof ApiError ? err : 'common.error'
     return false
   } finally {
     if (fetchAuthorsController === controller) {

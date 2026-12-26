@@ -25,6 +25,12 @@ export function resolvePublicFallbackReason(error: unknown): string | null {
   return null
 }
 
+export function isNetworkTransportError(error: unknown): boolean {
+  return (
+    error instanceof ApiError && error.status === 0 && error.messageKey === 'error.networkError'
+  )
+}
+
 export function isServiceUnavailableError(error: unknown): boolean {
   if (error instanceof ApiError) {
     return [403, 408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530].includes(
