@@ -429,6 +429,17 @@ async function cacheFirstMediaResponse(
   }
 }
 
+async function readCachedPost(
+  cache: Cache | null,
+  request: Request
+): Promise<Response | undefined> {
+  const cached = await matchRuntimeCache(cache, request, CACHE_NAMES.posts)
+  if (!cached) return undefined
+  if (isCacheableResponse(cached) && cacheAge(cached) < POST_CACHE_CONFIG.maxAge) return cached
+  await deleteRuntimeCache(cache, request, CACHE_NAMES.posts)
+  return undefined
+}
+
 export async function staleWhileRevalidatePost(request: Request): Promise<Response> {
   if (request.method !== 'GET') {
     return fetch(request)
@@ -440,11 +451,7 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     method: request.method,
     headers: request.headers,
   })
-  let cached = await matchRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
-  if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= POST_CACHE_CONFIG.maxAge)) {
-    await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
-    cached = undefined
-  }
+  const cached = await readCachedPost(cache, normalizedRequest)
 
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
@@ -461,7 +468,6 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
           await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
           await managePostCache(cache)
         } else if (invalidatesCachedResponse(response)) {
-          cached = undefined
           await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
         }
       } catch (error) {
@@ -488,8 +494,10 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
   if (networkResponse) {
     return networkResponse
   }
-  if (cached && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
-    return addCacheHeader(cached, true)
+  // Revalidation may have raced with another request that replaced or removed this entry.
+  const fallback = await readCachedPost(cache, normalizedRequest)
+  if (fallback && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
+    return addCacheHeader(fallback, cacheAge(fallback) >= POST_CACHE_CONFIG.staleWhileRevalidate)
   }
 
   return new Response(JSON.stringify({ error: 'Offline', message: '帖子数据不可用' }), {

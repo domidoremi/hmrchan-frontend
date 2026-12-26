@@ -1088,6 +1088,96 @@ describe('service worker cache strategies', () => {
     })
   })
 
+  it.each([
+    { change: 'deletion', status: 410, expected: 503 },
+    { change: 'no-store', status: 200, expected: 503 },
+    { change: 'refresh', status: 200, expected: 200 },
+  ])(
+    'rechecks the post fallback after concurrent $change',
+    async ({ change, status, expected }) => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      memory.seed(request)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const started = Promise.withResolvers<void>()
+      const first = Promise.withResolvers<Response>()
+      const replacement = new Response('updated', {
+        status,
+        headers: { 'Cache-Control': change === 'no-store' ? 'no-store' : 'public' },
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockImplementationOnce(() => {
+            started.resolve()
+            return first.promise
+          })
+          .mockResolvedValueOnce(replacement)
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const pending = staleWhileRevalidatePost(request)
+      await started.promise
+      expect(await staleWhileRevalidatePost(request)).toBe(replacement)
+      first.reject(new Error('offline'))
+      const response = await pending
+
+      expect(response.status).toBe(expected)
+      expect(response.headers.get('X-From-Cache')).toBe(expected === 200 ? 'true' : null)
+      expect(await response.text()).toBe(
+        expected === 200
+          ? 'updated'
+          : JSON.stringify({ error: 'Offline', message: '帖子数据不可用' })
+      )
+    }
+  )
+
+  it('rejects a post that crosses the age limit while revalidating', async () => {
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    vi.useFakeTimers()
+    try {
+      const timestamp = new Date(Date.now() - 86400000 + 1000).toISOString()
+      cache.match.mockImplementation(
+        async () => new Response('almost expired', { headers: { 'X-Cached-At': timestamp } })
+      )
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          vi.advanceTimersByTime(1000)
+          throw new Error('offline')
+        })
+      )
+
+      const response = await staleWhileRevalidatePost(contentRequest('post'))
+      expect(response.status).toBe(503)
+      expect(cache.delete).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('can use a newly cached post if the concurrent lookup initially missed', async () => {
+    const memory = createMemoryCache()
+    const request = contentRequest('post')
+    vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        memory.seed(
+          request,
+          new Response('latest', { headers: { 'X-Cached-At': new Date().toISOString() } })
+        )
+        throw new Error('offline')
+      })
+    )
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    const response = await staleWhileRevalidatePost(request)
+    expect(response.headers.get('X-From-Cache')).toBe('true')
+    expect(response.headers.has('X-Cache-Stale')).toBe(false)
+    expect(await response.text()).toBe('latest')
+  })
+
   it.each(['open', 'delete'] as const)(
     'rejects an already-read post fallback after another request cache %s fails',
     async (failure) => {
