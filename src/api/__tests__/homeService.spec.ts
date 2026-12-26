@@ -291,6 +291,77 @@ describe('homeService', () => {
     }
   )
 
+  it.each(['aggregate', 'cached'] as const)(
+    'keeps usable entries in homepage sections from %s data',
+    async (source) => {
+      const base = buildHomepageBootstrapFallback()
+      mockHomeResponse(source, {
+        ...base,
+        hero: { ...base.hero, stats: [null, { key: 'authors', value: 4 }] },
+        portal: { items: [null, { key: 'schedule', count: 1, deep_link: ' /schedule ' }] },
+        trends: {
+          authors: [null, buildAuthor()],
+          tags: [false, { name: 'live', deep_link: ' /explore ' }],
+          schedules: [[], { id: 'schedule-1' }],
+          community: [null, { discussion_id: 'discussion-1' }],
+        },
+      })
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe(source)
+      expect(mockApiClient.get).toHaveBeenCalledTimes(1)
+      expect(result.payload.hero.stats).toMatchObject([{ key: 'authors', value: 4 }])
+      expect(result.payload.portal.items).toMatchObject([
+        { key: 'schedule', deep_link: '/schedule' },
+      ])
+      expect(result.payload.trends).toMatchObject({
+        authors: [{ id: 'author-1' }],
+        tags: [{ name: 'live', deep_link: '/explore' }],
+        schedules: [{ id: 'schedule-1' }],
+        community: [{ discussion_id: 'discussion-1' }],
+      })
+    }
+  )
+
+  it.each(['aggregate', 'cached'] as const)(
+    'ignores malformed homepage collections without losing posts (%s)',
+    async (source) => {
+      mockHomeResponse(source, {
+        ...buildHomepageBootstrapFallback(),
+        hero: { stats: 'missing' },
+        portal: { items: {} },
+        trends: { tags: {}, authors: 'invalid', schedules: false, community: null },
+        latest_text_posts: [{ post_id: 'text-1' }],
+      })
+
+      await expect(homeService.loadHomepageBootstrap()).resolves.toMatchObject({
+        source,
+        payload: {
+          hero: { stats: [] },
+          portal: { items: [] },
+          trends: { tags: [], authors: [], schedules: [], community: [] },
+          latest_text_posts: [{ post_id: 'text-1' }],
+        },
+      })
+    }
+  )
+
+  it('filters malformed entries in separate homepage sections', async () => {
+    mockApiClient.get
+      .mockResolvedValueOnce({ tags: {}, authors: [null, buildAuthor()] })
+      .mockResolvedValueOnce({ items: [null, { id: 'schedule-1' }] })
+      .mockResolvedValueOnce({ items: [null, { discussion_id: 'discussion-1' }] })
+
+    const trends = await homeService.getTrendsSummary()
+    const schedules = await homeService.getScheduleHighlights()
+    const community = await homeService.getCommunityHighlights()
+
+    expect(trends.payload).toMatchObject({ tags: [], authors: [{ id: 'author-1' }] })
+    expect(schedules.payload.items).toMatchObject([{ id: 'schedule-1' }])
+    expect(community.payload.items).toMatchObject([{ discussion_id: 'discussion-1' }])
+  })
+
   it('keeps a successful aggregate result when its snapshot write fails', async () => {
     const payload = { ...buildHomepageBootstrapFallback(), version: 'home.v1.live' }
     mockGetPublicSnapshot.mockResolvedValueOnce({ ...payload, version: 'home.v1.cached' })

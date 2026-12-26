@@ -511,39 +511,37 @@ function normalizeHomeHero(
           deep_link: normalizeHomeLink(spotlight.deep_link),
         }
       : null,
-    stats: hero?.stats ?? [],
+    stats: objectItems(hero?.stats),
     trending_tags: normalizeTagList(hero?.trending_tags),
   }
 }
 
-function normalizeHomeCards(payload: HomeAggregateResponse): HomeAggregateResponse {
+function normalizeTrendAuthors(authors: TrendsSummaryAuthor[] | undefined): TrendsSummaryAuthor[] {
+  return objectItems(authors).map((author) => ({
+    ...author,
+    deep_link: normalizeHomeLink(author.deep_link),
+  }))
+}
+
+function normalizeAggregate(payload: HomeAggregateResponse): HomeAggregateResponse {
   return {
     ...payload,
     hero: normalizeHomeHero(payload.hero),
     featured: { items: normalizeFeaturedItems(payload.featured?.items) },
     latest_text_posts: normalizeLatestTextPosts(payload.latest_text_posts),
     story_deck: normalizeStoryDeck(payload.story_deck),
-  }
-}
-
-function normalizeAggregate(payload: HomeAggregateResponse): HomeAggregateResponse {
-  return {
-    ...normalizeHomeCards(payload),
     portal: {
-      items: (payload.portal?.items ?? []).map((item) => ({
+      items: objectItems(payload.portal?.items).map((item) => ({
         ...item,
         deep_link: normalizeHomeLink(item.deep_link),
         preview: normalizePortalPreview(item.preview),
       })),
     },
     trends: {
-      authors: (payload.trends?.authors ?? []).map((author) => ({
-        ...author,
-        deep_link: normalizeHomeLink(author.deep_link),
-      })),
-      tags: (payload.trends?.tags ?? []).map(normalizeTagBrief),
-      schedules: (payload.trends?.schedules ?? []).map(normalizeScheduleHighlight),
-      community: (payload.trends?.community ?? []).map(normalizeCommunityHighlight),
+      authors: normalizeTrendAuthors(payload.trends?.authors),
+      tags: normalizeTagList(payload.trends?.tags),
+      schedules: objectItems(payload.trends?.schedules).map(normalizeScheduleHighlight),
+      community: objectItems(payload.trends?.community).map(normalizeCommunityHighlight),
     },
   }
 }
@@ -789,11 +787,8 @@ export const homeService = {
       ...result,
       payload: {
         ...result.payload,
-        tags: (result.payload.tags ?? []).map(normalizeTagBrief),
-        authors: (result.payload.authors ?? []).map((author) => ({
-          ...author,
-          deep_link: normalizeHomeLink(author.deep_link),
-        })),
+        tags: normalizeTagList(result.payload.tags),
+        authors: normalizeTrendAuthors(result.payload.authors),
       },
     }
   },
@@ -810,7 +805,7 @@ export const homeService = {
       ...result,
       payload: {
         ...result.payload,
-        items: (result.payload.items ?? []).map(normalizeScheduleHighlight),
+        items: objectItems(result.payload.items).map(normalizeScheduleHighlight),
       },
     }
   },
@@ -827,7 +822,7 @@ export const homeService = {
       ...result,
       payload: {
         ...result.payload,
-        items: (result.payload.items ?? []).map(normalizeCommunityHighlight),
+        items: objectItems(result.payload.items).map(normalizeCommunityHighlight),
       },
     }
   },
@@ -846,7 +841,7 @@ export const homeService = {
     const buildUnavailableResult = async (reason: string | null): Promise<HomeBootstrapResult> => {
       if (cachedSnapshot) {
         return {
-          payload: normalizeHomeCards(cachedSnapshot),
+          payload: normalizeAggregate(cachedSnapshot),
           visibility: DEFAULT_PUBLIC_VISIBILITY_SCOPE,
           etag: null,
           source: 'cached',
