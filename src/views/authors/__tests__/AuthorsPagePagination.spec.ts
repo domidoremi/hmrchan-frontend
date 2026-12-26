@@ -3,6 +3,7 @@ import { defineComponent, h, KeepAlive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type AuthorListItem, type CursorCollectionResponse } from '@/api'
 import { getPublicSnapshot } from '@/utils/cache'
+import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import AuthorsPage from '@/views/AuthorsPage.vue'
 
@@ -53,9 +54,9 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/stores', () => ({ useToastStore: () => ({ error: vi.fn() }) }))
 vi.mock('@/fallbacks/authorsFallback', () => ({ getFallbackAuthors: vi.fn() }))
-vi.mock('@/components/appearance', () => ({
+vi.mock('@/components/appearance', async () => ({
   PageHeroShell: { template: '<header><slot name="heading" /><slot name="actions" /></header>' },
-  ControlButton: { template: '<button><slot /></button>' },
+  ControlButton: (await import('@/components/appearance/ControlButton.vue')).default,
 }))
 vi.mock('@/components/business/PublicAuthorAvatar.vue', () => ({
   default: { template: '<span />' },
@@ -487,6 +488,77 @@ describe('Author directory pagination', () => {
     expect(visibleAuthors(wrapper)).toEqual(['fresh'])
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
   })
+
+  it.each(['snapshot', 'fallback'])(
+    'refreshes a settled %s on return and retains its cards for manual retry',
+    async (source) => {
+      const preview = page([author(source)], source === 'snapshot' ? 'preview-cursor' : undefined)
+      if (source === 'snapshot') getSnapshot.mockResolvedValueOnce(preview)
+      else vi.mocked(getFallbackAuthors).mockReturnValueOnce(preview)
+      isUnavailable.mockReturnValueOnce(true).mockReturnValueOnce(true)
+      const retry = Promise.withResolvers<Page>()
+      listAuthors
+        .mockRejectedValueOnce(new Error('service unavailable'))
+        .mockRejectedValueOnce(new Error('still unavailable'))
+        .mockReturnValueOnce(retry.promise)
+        .mockResolvedValueOnce(page([author('next')]))
+
+      const active = ref(true)
+      const wrapper = mount(
+        defineComponent({
+          setup: () => () =>
+            h(KeepAlive, null, { default: () => (active.value ? h(AuthorsPage) : null) }),
+        }),
+        { global: { mocks: { $t: translate } } }
+      )
+      async function revisit() {
+        active.value = false
+        await flushPromises()
+        active.value = true
+        await flushPromises()
+      }
+
+      await flushPromises()
+      expect(listAuthors).toHaveBeenCalledOnce()
+      expect(visibleAuthors(wrapper)).toEqual([source])
+      const status = wrapper.get('header [aria-live="polite"]')
+      expect(status.text()).toBe('error.serviceUnavailable')
+      const card = wrapper.get('.author-card').element
+      await revisit()
+      expect(listAuthors).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.author-card').element).toBe(card)
+      expect(getSnapshot).toHaveBeenCalledOnce()
+      expect(setAuthorsCache).not.toHaveBeenCalled()
+      if (source === 'snapshot') intersect(wrapper.get('.scroll-sentinel').element)
+      await flushPromises()
+      expect(listAuthors).toHaveBeenCalledTimes(2)
+      const button = wrapper.get<HTMLButtonElement>('.authors-retry')
+      expect(button.text()).toContain('common.retry')
+      button.element.click()
+      button.element.click()
+      await flushPromises()
+      expect(listAuthors).toHaveBeenCalledTimes(3)
+      expect(button.element.disabled).toBe(true)
+      expect(status.text()).toBe('common.loading')
+      expect(visibleAuthors(wrapper)).toEqual([source])
+      retry.resolve(page([author('fresh')], 'fresh-cursor'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['fresh'])
+      expect(wrapper.find('.authors-retry').exists()).toBe(false)
+      expect(status.text()).toBe('authors.subtitle')
+      await revisit()
+      expect(listAuthors).toHaveBeenCalledTimes(3)
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        null,
+        null,
+        'fresh-cursor',
+      ])
+      expect(visibleAuthors(wrapper)).toEqual(['fresh', 'next'])
+    }
+  )
 
   it('ignores a stale snapshot when the kept-alive page reloads after reactivation', async () => {
     const staleSnapshot = Promise.withResolvers<Page>()

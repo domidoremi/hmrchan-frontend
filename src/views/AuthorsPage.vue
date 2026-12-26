@@ -7,12 +7,26 @@
             <h1 class="page-hero-shell__title">{{ $t('nav.authors') }}</h1>
             <span v-if="heroBadgeLabel" class="page-hero-shell__badge">{{ heroBadgeLabel }}</span>
           </div>
-          <p class="page-hero-shell__subtitle">{{ $t('authors.subtitle') }}</p>
+          <p class="page-hero-shell__subtitle" aria-live="polite">
+            {{
+              isUsingFallback
+                ? $t(isLoading ? 'common.loading' : 'error.serviceUnavailable')
+                : $t('authors.subtitle')
+            }}
+          </p>
         </template>
 
         <template #actions>
           <div class="page-hero-shell__actions">
             <ControlButton @click="goToExplore">{{ $t('nav.explore') }}</ControlButton>
+            <ControlButton
+              v-if="isUsingFallback"
+              class="authors-retry"
+              :disabled="isLoading"
+              @click="fetchAuthors()"
+            >
+              {{ $t('common.retry') }}
+            </ControlButton>
             <span v-if="isLoading && authors.length > 0" class="spinner spinner-sm" />
           </div>
         </template>
@@ -27,7 +41,7 @@
         @action="fetchAuthors"
       />
 
-      <template v-if="!error || isUsingFallback || authors.length > 0">
+      <template v-if="!error || authors.length > 0">
         <div v-if="isLoading && authors.length === 0" class="authors-grid">
           <div v-for="i in 8" :key="i" class="author-skeleton-card page-list-card">
             <Skeleton variant="avatar" width="64px" height="64px" />
@@ -100,10 +114,7 @@ import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
-import {
-  isServiceUnavailableError,
-  type PublicPageDataSource,
-} from '@/fallbacks/publicPageFallback'
+import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import { ControlButton, PageHeroShell } from '@/components/appearance'
 import AuthorCard from '@/components/business/AuthorCard.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -128,8 +139,7 @@ const paginationFailed = ref(false)
 const paginationFinished = ref(false)
 const authorsGrid = useTemplateRef<HTMLDivElement>('authorsGrid')
 const paginationStatus = useTemplateRef<HTMLDivElement>('paginationStatus')
-const dataSource = ref<PublicPageDataSource>('live')
-const isUsingFallback = computed(() => dataSource.value === 'fallback')
+const isUsingFallback = ref(false)
 
 const nextCursor = ref<string | null>(null)
 const seenCursors = new Set<string>()
@@ -181,6 +191,7 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
   const hadData = previousCount > 0
 
   if (reset) {
+    if (isLoading.value) return false
     abortFetchAuthors()
     needsFirstPageRefresh = true
     error.value = null
@@ -244,7 +255,6 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       return false
     }
     const items = applyAuthorsPage(res.items, cursorState.nextCursor, reset)
-    dataSource.value = 'live'
 
     if (trigger) {
       await nextTick()
@@ -255,6 +265,7 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
 
     const meta = { next_cursor: cursorState.nextCursor, has_more: cursorState.hasMore }
     if (reset) {
+      isUsingFallback.value = false
       needsFirstPageRefresh = false
       await authorCache.setList(params, items, items.length, undefined, meta)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
@@ -289,10 +300,8 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
         has_more: Boolean(fallbackResult.has_more),
       })
       applyAuthorsPage(fallbackResult.items, cursorState.nextCursor, true)
-      dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
-      needsFirstPageRefresh = false
-      error.value = null
-      return true
+      // Preview cards do not replace a successful first page. Retry when the view returns.
+      isUsingFallback.value = authors.value.length > 0
     }
 
     if (needsFirstPageRefresh) {
