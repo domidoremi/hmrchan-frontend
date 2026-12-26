@@ -8,7 +8,7 @@
 
       <StateIndicator
         v-if="error"
-        :variant="discStore.discussionError === 'common.notFound' ? 'not-found' : 'error'"
+        :variant="'key' in error && error.key === 'common.notFound' ? 'not-found' : 'error'"
         :description="'key' in error ? t(error.key) : error.message"
         @action="fetchDiscussion"
       />
@@ -145,7 +145,13 @@ const { user } = storeToRefs(authStore)
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)
 const isLoading = ref(false)
-const error = ref<{ key: string } | { message: string } | null>(null)
+const requestError = ref<{ key: string } | { message: string } | null>(null)
+const error = computed(() => {
+  if (isLoading.value) return null
+  return (
+    requestError.value ?? (discStore.discussionError ? { key: discStore.discussionError } : null)
+  )
+})
 const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 let fetchDiscussionToken = 0
@@ -201,22 +207,18 @@ async function fetchDiscussion(targetDiscussionId = discussionId.value) {
   const requestToken = ++fetchDiscussionToken
 
   isLoading.value = true
-  error.value = null
+  requestError.value = null
 
   try {
     await authStore.ensureAuthInitialized()
     if (signal.aborted || requestToken !== fetchDiscussionToken) return
     await discStore.fetchDiscussion(targetDiscussionId, { signal })
-    if (signal.aborted || requestToken !== fetchDiscussionToken) return
-    if (discStore.discussionError) {
-      error.value = { key: discStore.discussionError }
-    }
   } catch (err) {
     if (signal.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
     if (err instanceof ApiError) {
-      error.value = { message: err.message }
+      requestError.value = { message: err.message }
     } else {
-      error.value = { key: 'common.error' }
+      requestError.value = { key: 'common.error' }
     }
   } finally {
     if (fetchDiscussionController === controller) {
@@ -233,14 +235,17 @@ function openDeleteDialog() {
 
 async function handleDeleteDiscussion() {
   if (!discussion.value || isDeleting.value) return
+  const id = discussion.value.id
   const controller = new AbortController()
   deleteDiscussionController = controller
   isDeleting.value = true
   try {
-    await discussionService.delete(discussion.value.id, {
+    await discussionService.delete(id, {
       signal: controller.signal,
       skipErrorToast: true,
     })
+    // A confirmed delete still applies if the user has since opened another route.
+    void discStore.invalidateDiscussionDetail(id)
     if (controller.signal.aborted) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')

@@ -11,11 +11,13 @@ const mocks = vi.hoisted(() => ({
   getSummary: vi.fn(),
   snapshot: vi.fn(),
   setSnapshot: vi.fn().mockResolvedValue(undefined),
+  deleteSnapshot: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/api/discussionService', () => ({ discussionService: mocks }))
 vi.mock('@/utils/cache', () => ({
   getPublicSnapshot: mocks.snapshot,
   setPublicSnapshot: mocks.setSnapshot,
+  deletePublicSnapshot: mocks.deleteSnapshot,
 }))
 
 const discussion = (id: string): Discussion => ({
@@ -48,6 +50,8 @@ describe('public discussion counts', () => {
     mocks.get.mockReset()
     mocks.getComments.mockReset()
     mocks.snapshot.mockReset()
+    mocks.setSnapshot.mockReset().mockResolvedValue(undefined)
+    mocks.deleteSnapshot.mockReset().mockResolvedValue(undefined)
   })
 
   it('counts the completed public cursor feed without requesting private account totals', async () => {
@@ -375,6 +379,58 @@ describe('public discussion counts', () => {
     expect(store.source).toBe('cached')
   })
 
+  it.each(['deleted', 'not found'] as const)(
+    'does not restore a %s discussion during a subsequent outage',
+    async (reason) => {
+      const snapshots = new Map<string, Discussion>()
+      mocks.setSnapshot.mockImplementation((scope, { id }, data) => snapshots.set(scope + id, data))
+      mocks.snapshot.mockImplementation((scope, { id }) => snapshots.get(scope + id))
+      mocks.deleteSnapshot.mockImplementation((scope, { id }) => snapshots.delete(scope + id))
+      const target = '019ab001-0000-7000-8000-000000000001'
+      mocks.get.mockResolvedValueOnce(discussion('other')).mockResolvedValueOnce(discussion(target))
+      const store = useDiscussionsStore()
+      await store.fetchDiscussion('other')
+      await store.fetchDiscussion(target.toUpperCase())
+      expect(store.currentDiscussion?.id).toBe(target)
+      if (reason === 'deleted') {
+        await store.invalidateDiscussionDetail(target)
+      } else {
+        mocks.get.mockRejectedValueOnce(new ApiError('Discussion not found', 404))
+        await store.fetchDiscussion(target)
+      }
+      expect(store.currentDiscussion).toBeNull()
+      expect(store.discussionError).toBe('common.notFound')
+
+      mocks.get.mockRejectedValue(new ApiError('Unavailable', 503))
+      await expect(store.fetchDiscussion(target.toUpperCase())).resolves.toBeNull()
+      expect(store.discussionError).toBe('community.error.fetchFailed')
+      await expect(store.fetchDiscussion('other')).resolves.toMatchObject({ id: 'other' })
+      expect(store.source).toBe('cached')
+    }
+  )
+
+  it.each([
+    { id: 'deleted', expected: null, error: 'common.notFound', writes: 0 },
+    { id: 'other', expected: 'other', error: null, writes: 1 },
+  ])(
+    'only invalidates pending detail reads for the deleted discussion (reading $id)',
+    async ({ id, expected, error, writes }) => {
+      const response = Promise.withResolvers<Discussion>()
+      mocks.get.mockReturnValueOnce(response.promise)
+      const store = useDiscussionsStore()
+      const controller = new AbortController()
+      const pending = store.fetchDiscussion(id, { signal: controller.signal })
+      await store.invalidateDiscussionDetail('deleted')
+      response.resolve(discussion(id))
+      await pending
+
+      expect(controller.signal.aborted).toBe(false)
+      expect(store.currentDiscussion?.id ?? null).toBe(expected)
+      expect(store.discussionError).toBe(error)
+      expect(mocks.setSnapshot).toHaveBeenCalledTimes(writes)
+    }
+  )
+
   it('clears the previous detail and identifies a missing discussion', async () => {
     mocks.get
       .mockResolvedValueOnce(discussion('one'))
@@ -480,6 +536,7 @@ describe('public discussion counts', () => {
     expect(store.discussionError).toBeNull()
     expect(store.error).toBeNull()
     expect(mocks.snapshot).not.toHaveBeenCalled()
+    expect(mocks.deleteSnapshot).not.toHaveBeenCalled()
   })
 
   it('does not apply a stale detail snapshot after a newer request completes', async () => {

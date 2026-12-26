@@ -18,12 +18,18 @@ import {
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 
 const DISCUSSIONS_LIST_SNAPSHOT_SCOPE = 'community/discussions'
 const DISCUSSION_DETAIL_SNAPSHOT_SCOPE = 'community/discussion'
 const DISCUSSION_COMMENTS_SNAPSHOT_SCOPE = 'community/discussion-comments'
+
+// The route accepts either case of the same UUID.
+function detailKey(id: string) {
+  return id.trim().toLowerCase()
+}
+
 type DiscussionFeedPage = {
   items: Discussion[]
   next_cursor?: string | null
@@ -46,8 +52,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const commentsNextCursor = ref<string | null>(null)
   const commentsLoading = ref(false)
   const hasMoreCommentsState = ref(false)
-  let fetchDiscussionController: AbortController | null = null
-  let fetchDiscussionToken = 0
+  let detailRead: { id: string; controller: AbortController | null } | null = null
   let fetchDiscussionsController: AbortController | null = null
   let fetchDiscussionsToken = 0
   const seenCursors = new Set<string>()
@@ -70,8 +75,19 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function abortFetchDiscussion() {
-    fetchDiscussionController?.abort()
-    fetchDiscussionController = null
+    detailRead?.controller?.abort()
+    detailRead = null
+  }
+
+  function invalidateDiscussionDetail(id: string) {
+    const key = detailKey(id)
+    const displayed = currentDiscussion.value && detailKey(currentDiscussion.value.id) === key
+    if (detailRead?.id === key || (!detailRead && displayed)) {
+      abortFetchDiscussion()
+      discussionError.value = 'common.notFound'
+    }
+    if (displayed) currentDiscussion.value = null
+    return deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id: key })
   }
 
   function isAbortError(err: unknown): boolean {
@@ -150,16 +166,12 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function fetchDiscussion(id: string, config?: RequestConfig) {
-    const externalSignal = config?.signal
-    if (!externalSignal) {
-      abortFetchDiscussion()
-    }
-    const controller = externalSignal ? null : new AbortController()
-    if (controller) {
-      fetchDiscussionController = controller
-    }
-    const signal = externalSignal ?? controller?.signal
-    const requestToken = ++fetchDiscussionToken
+    abortFetchDiscussion()
+    const params = { id: detailKey(id) }
+    const read = { id: params.id, controller: config?.signal ? null : new AbortController() }
+    detailRead = read
+    const signal = config?.signal ?? read.controller?.signal
+    const isStale = () => signal?.aborted || detailRead !== read
 
     try {
       const discussion = await discussionService.get(id, {
@@ -167,24 +179,22 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         ...(signal ? { signal } : {}),
         skipErrorToast: true,
       })
-      if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
+      if (isStale()) return null
       currentDiscussion.value = discussion
       error.value = null
       discussionError.value = null
       source.value = 'live'
-      await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id }, discussion)
-      return currentDiscussion.value
+      await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, params, discussion)
+      return isStale() ? null : currentDiscussion.value
     } catch (err) {
-      if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return null
+      if (isStale() || isAbortError(err)) return null
 
       if (isServiceUnavailableError(err)) {
         const cachedDiscussion = await getPublicSnapshot<Discussion>(
           DISCUSSION_DETAIL_SNAPSHOT_SCOPE,
-          {
-            id,
-          }
+          params
         )
-        if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
+        if (isStale()) return null
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion
@@ -197,20 +207,13 @@ export const useDiscussionsStore = defineStore('discussions', () => {
 
       currentDiscussion.value = null
       source.value = 'live'
-      error.value =
-        err instanceof ApiError && err.status === 404
-          ? 'common.notFound'
-          : 'community.error.fetchFailed'
+      const notFound = err instanceof ApiError && err.status === 404
+      error.value = notFound ? 'common.notFound' : 'community.error.fetchFailed'
       discussionError.value = error.value
+      if (notFound) await deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, params)
       return null
     } finally {
-      if (
-        controller &&
-        fetchDiscussionController === controller &&
-        requestToken === fetchDiscussionToken
-      ) {
-        fetchDiscussionController = null
-      }
+      if (detailRead === read) detailRead = null
     }
   }
 
@@ -370,7 +373,6 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function $reset() {
-    fetchDiscussionToken += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()
@@ -411,6 +413,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     fetchDiscussions,
     loadMore,
     fetchDiscussion,
+    invalidateDiscussionDetail,
     fetchComments,
     loadMoreComments,
     likeDiscussion,
