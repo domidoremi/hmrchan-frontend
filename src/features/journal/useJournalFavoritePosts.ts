@@ -3,13 +3,14 @@ import { postService, type PostDetailResponse } from '@/api/postService'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useAuthStore, useFavoritesStore } from '@/stores'
+import { publicIdKey } from '@/types/publicId'
 import { favoriteModel, type JournalPost } from './models'
 
 function postSummaryKey(post: FavoriteResponse['post']) {
   return JSON.stringify(
     post
       ? [
-          post.id,
+          publicIdKey(post.id),
           post.title,
           post.platform,
           post.post_url,
@@ -23,15 +24,45 @@ function postSummaryKey(post: FavoriteResponse['post']) {
   )
 }
 
+type ActivePost = {
+  id: FavoriteResponse['post_id']
+  summary: string
+  rows: { item: FavoriteResponse; index: number }[]
+}
+
+function indexFavoritePosts(items: FavoriteResponse[]) {
+  const posts = new Map<string, ActivePost>()
+  for (const [index, item] of items.entries()) {
+    const key = publicIdKey(item.post_id)
+    const post = posts.get(key)
+    if (post) post.rows.push({ item, index })
+    else {
+      posts.set(key, {
+        id: item.post_id,
+        summary: postSummaryKey(item.post),
+        rows: [{ item, index }],
+      })
+    }
+  }
+  return posts
+}
+
+function savedPost(item: FavoriteResponse, detail?: PostDetailResponse) {
+  // A cached detail keeps its original request ID; each favorite uses its current spelling.
+  return favoriteModel(
+    item,
+    detail && detail.id !== item.post_id ? { ...detail, id: item.post_id } : detail
+  )
+}
+
 export function useJournalFavoritePosts(enabled: Ref<boolean>) {
   const auth = useAuthStore(),
     favorites = useFavoritesStore()
   const posts = ref<JournalPost[]>([])
-  type PostId = FavoriteResponse['post_id']
-  const details = new Map<PostId, { detail: PostDetailResponse; summary: string }>()
-  const pending = new Map<PostId, { controller: AbortController; summary: string }>()
-  let activePosts = new Map<PostId, string>()
-  let queue: [PostId, string][] = []
+  const details = new Map<string, { detail: PostDetailResponse; summary: string }>()
+  const pending = new Map<string, { controller: AbortController; summary: string }>()
+  let activePosts = new Map<string, ActivePost>()
+  let queue: [string, ActivePost][] = []
   let owner: string | undefined
 
   function cancelPending() {
@@ -58,7 +89,7 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
   }
 
   const current = () => enabled.value && auth.isAuthenticated && auth.user?.id === owner
-  async function loadDetail(id: PostId, summary: string, signal: AbortSignal) {
+  async function loadDetail(key: string, { id, summary }: ActivePost, signal: AbortSignal) {
     let detail: PostDetailResponse
     try {
       detail = await postService.getPost(id, { signal, skipErrorToast: true })
@@ -66,25 +97,25 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
       // Keep the saved summary when its public detail cannot be loaded.
       return
     }
-    if (signal.aborted || !current()) return
-    details.set(id, { detail, summary })
+    const active = activePosts.get(key)
+    if (!active || signal.aborted || !current()) return
+    details.set(key, { detail, summary })
     trimDetails()
-    const item = favorites.items.find((favorite) => favorite.post_id === id)
-    if (item) {
-      posts.value = posts.value.map((post) => (post.id === id ? favoriteModel(item, detail) : post))
-    }
+    const updated = posts.value.slice()
+    for (const { item, index } of active.rows) updated[index] = savedPost(item, detail)
+    posts.value = updated
   }
 
   function scheduleDetails() {
     while (current() && pending.size < 2) {
       const next = queue.pop()
       if (!next) return
-      const [id, summary] = next
+      const [key, post] = next
       const controller = new AbortController()
-      pending.set(id, { controller, summary })
-      void loadDetail(id, summary, controller.signal).finally(() => {
+      pending.set(key, { controller, summary: post.summary })
+      void loadDetail(key, post, controller.signal).finally(() => {
         if (controller.signal.aborted) return
-        pending.delete(id)
+        pending.delete(key)
         scheduleDetails()
       })
     }
@@ -98,12 +129,10 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
         owner = userId
       }
       if (!authenticated) return
-      activePosts = new Map(
-        favorites.items.map((item) => [item.post_id, postSummaryKey(item.post)])
-      )
-      for (const [id, summary] of activePosts) {
-        const cached = details.get(id)
-        if (cached && cached.summary !== summary) details.delete(id)
+      activePosts = indexFavoritePosts(favorites.items)
+      for (const [key, { summary }] of activePosts) {
+        const cached = details.get(key)
+        if (cached && cached.summary !== summary) details.delete(key)
       }
       trimDetails()
       if (!active) {
@@ -111,16 +140,16 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
         posts.value = []
         return
       }
-      for (const [id, request] of pending) {
-        if (activePosts.get(id) !== request.summary) {
+      for (const [key, request] of pending) {
+        if (activePosts.get(key)?.summary !== request.summary) {
           request.controller.abort()
-          pending.delete(id)
+          pending.delete(key)
         }
       }
       posts.value = favorites.items.map((item) =>
-        favoriteModel(item, details.get(item.post_id)?.detail)
+        savedPost(item, details.get(publicIdKey(item.post_id))?.detail)
       )
-      queue = [...activePosts].filter(([id]) => !details.has(id) && !pending.has(id)).reverse()
+      queue = [...activePosts].filter(([key]) => !details.has(key) && !pending.has(key)).reverse()
       scheduleDetails()
     },
     { immediate: true, deep: true }

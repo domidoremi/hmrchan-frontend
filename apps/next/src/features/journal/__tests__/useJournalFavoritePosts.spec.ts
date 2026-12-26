@@ -19,10 +19,14 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api/postService', () => ({ postService: { getPost: mocks.getPost } }))
 vi.mock('../models', () => ({
-  favoriteModel: (item: FavoriteResponse, detail?: { title: string; thumbnail_url?: string }) => {
+  favoriteModel: (
+    item: FavoriteResponse,
+    detail?: { id?: string; title: string; thumbnail_url?: string }
+  ) => {
     mocks.modelsBuilt()
     return {
-      id: item.post_id,
+      id: detail?.id ?? item.post_id,
+      favoriteId: item.id,
       title: detail?.title ?? item.post?.title ?? 'summary',
       image: detail?.thumbnail_url ?? item.post?.thumbnail_url ?? null,
     }
@@ -281,6 +285,51 @@ describe('journal favorite detail loading', () => {
 
     expect(mocks.getPost).toHaveBeenCalledTimes(1)
     expect(posts.value[0]).toMatchObject({ title: 'Detailed title', image: '/detail.webp' })
+  })
+
+  it('keeps cached details when only the saved post UUID spelling changes', async () => {
+    const upper = assertUuidV7String(photoId.toUpperCase())
+    const saved = { ...item(photoId), post: { id: photoId, title: 'Summary' } }
+    mocks.favorites.items = [saved]
+    mocks.getPost
+      .mockResolvedValueOnce({ id: photoId, title: 'Detail', thumbnail_url: '/detail.webp' })
+      .mockRejectedValue(new Error('Unavailable'))
+    const posts = start()
+    await flushPromises()
+
+    mocks.favorites.items = [{ ...saved, post: { ...saved.post, id: upper } }]
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ id: photoId, title: 'Detail', image: '/detail.webp' })
+    mocks.favorites.items = []
+    await flushPromises()
+    mocks.favorites.items = [{ ...saved, post_id: upper }]
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ id: upper, title: 'Detail', image: '/detail.webp' })
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it('shares an in-flight detail across equivalent post UUIDs without mixing favorite rows', async () => {
+    const upper = assertUuidV7String(photoId.toUpperCase())
+    const other = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a004')
+    const pending = Promise.withResolvers<{ id: string; title: string }>()
+    mocks.favorites.items = [{ ...item(photoId), post_id: upper }]
+    mocks.getPost.mockReturnValue(pending.promise)
+    const posts = start()
+    const [requested, options] = mocks.getPost.mock.calls[0]!
+    expect(requested).toBe(upper)
+
+    mocks.favorites.items = [item(photoId)]
+    await flushPromises()
+    expect(options.signal.aborted).toBe(false)
+    mocks.favorites.items = [item(photoId), { ...item(other), post_id: upper }]
+    await flushPromises()
+    pending.resolve({ id: upper, title: 'Detail' })
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+    expect(posts.value).toMatchObject([
+      { id: photoId, favoriteId: photoId, title: 'Detail' },
+      { id: upper, favoriteId: other, title: 'Detail' },
+    ])
   })
 
   it('ignores an older pending detail after the same saved post receives a new summary', async () => {
