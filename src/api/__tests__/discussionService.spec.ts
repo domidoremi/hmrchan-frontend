@@ -221,13 +221,14 @@ describe('discussionService', () => {
     expect(result.thread).toMatchObject([{ id: 'root' }])
   })
 
+  const topic = { title: 'New topic', content: 'Discussion body', category: 'general' } as const
+
   it('forwards cancellation and toast preferences when publishing a discussion', async () => {
-    const data = { title: 'New topic', content: 'Discussion body', category: 'general' } as const
-    clientMocks.post.mockResolvedValueOnce({ ...data, uuid: 'discussion-1' })
+    clientMocks.post.mockResolvedValueOnce({ ...topic, uuid: 'discussion-1' })
     const config = { signal: new AbortController().signal, skipErrorToast: true }
-    const result = await discussionService.create(data, config)
-    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', data, config)
-    expect(result).toMatchObject({ ...data, id: 'discussion-1' })
+    const result = await discussionService.create(topic, config)
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', topic, config)
+    expect(result).toMatchObject({ ...topic, id: 'discussion-1' })
   })
 
   it('forwards request config when adding a discussion comment', async () => {
@@ -244,6 +245,38 @@ describe('discussionService', () => {
       { content: 'reply' },
       config
     )
+  })
+
+  it.each([
+    undefined,
+    null,
+    { success: true },
+    { success: false },
+    { id: '  ' },
+    { uuid: {} },
+    { id: true },
+    { id: ['unexpected'] },
+    { uuid: 1.5 },
+  ])('rejects creation without a usable resource ID (%j)', async (response) => {
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.create(topic)).rejects.toThrow()
+
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.addComment('thread', { content: 'reply' })).rejects.toThrow()
+    expect(clientMocks.post).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [{ id: 'comment-id', uuid: 'discussion-id' }, 'discussion-id', 'comment-id'],
+    [{ uuid: '  uuid-only  ' }, 'uuid-only', 'uuid-only'],
+    [{ id: 42 }, '42', '42'],
+  ] as const)('keeps creation ID aliases and precedence (%j)', async (response, id, replyId) => {
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.create(topic)).resolves.toMatchObject({ id })
+
+    clientMocks.post.mockResolvedValueOnce(response)
+    const reply = await discussionService.addComment('thread', { content: 'reply' })
+    expect(reply.id).toBe(replyId)
   })
 
   it('forwards deletion cancellation while retaining content verification', async () => {

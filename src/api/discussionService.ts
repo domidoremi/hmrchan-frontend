@@ -119,6 +119,12 @@ const toString = (value: unknown) => {
   return String(value)
 }
 
+function createdId(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
+  throw new Error('Expected an ID for the created discussion or comment')
+}
+
 function normalizeDiscussionAuthor(raw: unknown): DiscussionAuthor {
   const data = (raw || {}) as Record<string, unknown>
   return {
@@ -140,14 +146,14 @@ function normalizePostReference(raw: unknown): PostReference {
   }
 }
 
-function normalizeDiscussion(raw: unknown): Discussion {
+function normalizeDiscussion(raw: unknown, readId = toString): Discussion {
   const data = (raw || {}) as Record<string, unknown>
   const author = normalizeDiscussionAuthor(data['author'] ?? data['user'] ?? {})
   const likeCount = toNumber(data['likes_count'] ?? data['like_count'])
   const commentCount = toNumber(data['comments_count'] ?? data['comment_count'])
 
   return {
-    id: toString(data['uuid'] ?? data['id'] ?? ''),
+    id: readId(data['uuid'] ?? data['id']),
     title: toString(data['title'] ?? ''),
     content: toString(data['content'] ?? ''),
     category: (data['category'] as DiscussionCategory) ?? 'general',
@@ -170,7 +176,7 @@ function normalizeDiscussion(raw: unknown): Discussion {
   }
 }
 
-function normalizeDiscussionComment(raw: unknown): DiscussionComment {
+function normalizeDiscussionComment(raw: unknown, readId = toString): DiscussionComment {
   const data = (raw || {}) as Record<string, unknown>
   const likeCount = toNumber(data['like_count'] ?? data['likes_count'])
   const replyCount = toNumber(data['reply_count'] ?? data['replies_count'])
@@ -179,7 +185,7 @@ function normalizeDiscussionComment(raw: unknown): DiscussionComment {
     : undefined
 
   return {
-    id: toString(data['id'] ?? data['uuid'] ?? ''),
+    id: readId(data['id'] ?? data['uuid']),
     discussion_id: toString(data['discussion_id'] ?? ''),
     content: toString(data['content'] ?? ''),
     user: normalizeDiscussionAuthor(data['user'] ?? data['author'] ?? {}),
@@ -238,8 +244,8 @@ export const discussionService = {
   },
 
   async create(data: CreateDiscussionRequest, config?: RequestConfig): Promise<Discussion> {
-    const response = await apiClient.post<Discussion>('/discussions', data, config)
-    return normalizeDiscussion(response)
+    const response = await apiClient.post<unknown>('/discussions', data, config)
+    return normalizeDiscussion(response, createdId)
   },
 
   async update(discussionId: string, data: UpdateDiscussionRequest): Promise<Discussion> {
@@ -281,12 +287,12 @@ export const discussionService = {
     data: CreateCommentRequest,
     config?: RequestConfig
   ): Promise<DiscussionComment> {
-    const response = await apiClient.post<DiscussionComment>(
+    const response = await apiClient.post<unknown>(
       `/discussions/${discussionId}/comments`,
       data,
       config
     )
-    return normalizeDiscussionComment(response)
+    return normalizeDiscussionComment(response, createdId)
   },
 
   async getCommentReplies(
