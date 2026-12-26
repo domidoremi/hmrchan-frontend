@@ -7,10 +7,8 @@ import {
   updatePostNavigationIndex,
 } from '../postNavigation'
 
-const posts = [
-  { id: 'post-1', platform: 'twitter', title: 'First post' },
-  { id: 'post-2', platform: 'twitter', title: 'Second post' },
-]
+const firstPost = { id: 'post-1', platform: 'twitter', title: 'First post' }
+const posts = [firstPost, { id: 'post-2', platform: 'twitter', title: 'Second post' }]
 const contextStorageKey = 'post-navigation-context'
 const summaryStorageKey = 'post-navigation-summaries'
 
@@ -141,7 +139,7 @@ describe('post navigation hints', () => {
     sessionStorage.setItem(contextStorageKey, JSON.stringify({ ...context, timestamp: Date.now() }))
     expect(getPostNavigationContext()).toBeNull()
     expect(sessionStorage.getItem(contextStorageKey)).toBeNull()
-    expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
+    expect(getPostNavigationSummary('post-1')).toMatchObject(firstPost)
   })
 
   it.each([undefined, 'unknown', Number.MAX_SAFE_INTEGER])(
@@ -153,7 +151,7 @@ describe('post navigation hints', () => {
       )
       sessionStorage.setItem(
         summaryStorageKey,
-        JSON.stringify({ items: { 'post-1': posts[0] }, timestamp })
+        JSON.stringify({ items: { 'post-1': firstPost }, timestamp })
       )
       expect(getPostNavigationSummary('post-1')).toBeNull()
       expect(getPostNavigationContext()).toBeNull()
@@ -167,7 +165,7 @@ describe('post navigation hints', () => {
       sessionStorage.setItem(contextStorageKey, raw)
       expect(getPostNavigationContext()).toBeNull()
       expect(sessionStorage.getItem(contextStorageKey)).toBeNull()
-      expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
+      expect(getPostNavigationSummary('post-1')).toMatchObject(firstPost)
     }
   )
 
