@@ -277,8 +277,12 @@ async function loadMorePosts() {
   }
 }
 
+function resolveFirstPageCursor(cursor: unknown, hasMore: unknown) {
+  return hasMore === true && typeof cursor === 'string' && cursor.trim() ? cursor : null
+}
+
 function applyFirstPageCursor(cursor: unknown, hasMore: unknown) {
-  const next = hasMore === true && typeof cursor === 'string' && cursor.trim() ? cursor : null
+  const next = resolveFirstPageCursor(cursor, hasMore)
   postsCursor.value = next
   needsPostsRefresh.value = hasMore !== false && !next
   if (next) seenPostCursors.add(next)
@@ -293,6 +297,29 @@ async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal)
     }
   } catch (readError) {
     reportClientError('author.cache_read_failed', readError)
+  }
+}
+
+async function readAuthorSnapshot(targetAuthorId: string) {
+  try {
+    const saved = await getPublicSnapshot<{
+      author: AuthorResponse
+      posts: PostListItem[]
+      next_cursor?: string | null
+      has_more?: boolean
+    }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
+    if (
+      saved &&
+      matchesPublicId(saved.author?.id, targetAuthorId) &&
+      isAuthorMeta(saved.author) &&
+      isCachedPostList(saved.posts)
+    )
+      return saved
+    return undefined
+  } catch (readError) {
+    reportClientError('author.cache_read_failed', readError, { source: 'snapshot' })
+    // A failed read, unlike a cache miss, cannot rule out a usable offline page.
+    return null
   }
 }
 
@@ -341,6 +368,13 @@ async function fetchAuthor(retryPosts = false) {
       reportClientError('author.cache_write_failed', writeError)
     }
     if (signal.aborted) return
+    if (needsPostsRefresh.value) {
+      if (!firstPagePosts.length) return
+      const saved = await readAuthorSnapshot(targetAuthorId)
+      if (signal.aborted || saved === null) return
+      if (saved && resolveFirstPageCursor(saved.next_cursor, saved.has_more)) return
+      if (saved?.has_more === false && saved.posts.length) return
+    }
     try {
       await setPublicSnapshot(
         AUTHOR_DETAIL_SNAPSHOT_SCOPE,
@@ -362,23 +396,10 @@ async function fetchAuthor(retryPosts = false) {
     const serviceUnavailable = isServiceUnavailableError(err)
     if (serviceUnavailable || isNetworkTransportError(err)) {
       controller.abort()
-      const cachedSnapshot = await getPublicSnapshot<{
-        author: AuthorResponse
-        posts: PostListItem[]
-        next_cursor?: string | null
-        has_more?: boolean
-      }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId }).catch((readError: unknown) => {
-        reportClientError('author.cache_read_failed', readError, { source: 'snapshot' })
-        return undefined
-      })
+      const cachedSnapshot = await readAuthorSnapshot(targetAuthorId)
       if (authorController !== controller) return
 
-      if (
-        cachedSnapshot &&
-        matchesPublicId(cachedSnapshot.author?.id, targetAuthorId) &&
-        isAuthorMeta(cachedSnapshot.author) &&
-        isCachedPostList(cachedSnapshot.posts)
-      ) {
+      if (cachedSnapshot) {
         author.value = cachedSnapshot.author
         posts.value = mergeById([], cachedSnapshot.posts, publicIdKey)
         applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)

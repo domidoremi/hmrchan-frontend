@@ -474,6 +474,7 @@ describe('author detail pagination', () => {
     try {
       await flushPromises()
       expect.soft(wrapper.find('[variant="empty"]').exists()).toBe(false)
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
       const button = wrapper.get('.author-load-more button')
       expect(button.text()).toBe('common.retry')
       await button.trigger('click')
@@ -578,6 +579,93 @@ describe('author detail pagination', () => {
       )
       expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Recovered item'])
       expect(wrapper.get('.author-load-more button').text()).toBe('common.loadMore')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { posts: [], next_cursor: 'saved-cursor', has_more: true },
+    { posts: [{ id: 'saved' }], next_cursor: 'saved-cursor', has_more: true },
+    { posts: [{ id: 'saved' }], next_cursor: null, has_more: false },
+  ])('does not save a stalled first page over a usable snapshot: %j', async (page) => {
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      author: { id: 'author-one', username: 'saved' },
+      ...page,
+    })
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({
+        items: [{ id: 'live', title: 'Live item' }],
+        next_cursor: '  ',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ items: [], next_cursor: 'recovered', has_more: true })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('Live item')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      expect(authorCache.setAuthor).toHaveBeenCalledOnce()
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(getPublicSnapshot).toHaveBeenCalledExactlyOnceWith('author/detail', {
+        id: 'author-one',
+      })
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+        'author/detail',
+        { id: 'author-one' },
+        expect.objectContaining({ next_cursor: 'recovered', has_more: true })
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a completed retry when an older snapshot check finishes late', async () => {
+    const read = Promise.withResolvers<undefined>()
+    vi.mocked(getPublicSnapshot).mockReturnValueOnce(read.promise)
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({ items: [{ id: 'old' }], has_more: true })
+      .mockResolvedValueOnce({ items: [{ id: 'new', title: 'New item' }], has_more: false })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      read.resolve(undefined)
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('New item')
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+        'author/detail',
+        { id: 'author-one' },
+        expect.objectContaining({ posts: [{ id: 'new', title: 'New item' }], has_more: false })
+      )
+    } finally {
+      read.resolve(undefined)
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps live posts without writing a stalled page if the snapshot cannot be checked', async () => {
+    const failure = new Error('Snapshot read failed')
+    vi.mocked(getPublicSnapshot).mockRejectedValueOnce(failure)
+    mocks.posts.mockReset().mockResolvedValueOnce({
+      items: [{ id: 'current', title: 'Current item' }],
+      next_cursor: null,
+      has_more: true,
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('Current item')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(reportClientError).toHaveBeenCalledWith('author.cache_read_failed', failure, {
+        source: 'snapshot',
+      })
     } finally {
       wrapper.unmount()
     }
