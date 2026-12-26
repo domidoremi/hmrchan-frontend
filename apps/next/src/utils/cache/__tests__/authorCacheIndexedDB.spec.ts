@@ -54,6 +54,48 @@ describe('author cache with IndexedDB persistence', () => {
     })
   })
 
+  describe.each(['memory', 'IndexedDB'])('%s author records', (tier) => {
+    async function seed(key: string, record: object) {
+      await idb.idbSet(STORES.META, { key, ...record })
+      if (tier === 'memory') memory.set(key, record)
+    }
+
+    it.each([now + 1, String(now), Infinity])(
+      'rejects an invalid author timestamp: %s',
+      async (cached_at) => {
+        const key = 'author:one'
+        await seed(key, { id: 'one', data: { display_name: 'Old' }, cached_at })
+
+        expect(await authors.getAuthor('one')).toBeUndefined()
+        expect(memory.get(key)).toBeUndefined()
+        expect(await idb.idbGet(STORES.META, key)).toBeUndefined()
+      }
+    )
+
+    it.each([
+      { cached_at: now + 1 },
+      { cached_at: String(now) },
+      { cache_key: generateCacheKey('author_list', { cursor: 'other' }) },
+      { data: null },
+      { total: -1 },
+      { total: '1' },
+    ])('rejects an invalid author list: %j', async (invalid) => {
+      const params = { limit: 20 }
+      const key = generateCacheKey('author_list', params)
+      await seed(key, {
+        cache_key: key,
+        data: [{ id: 'one' }],
+        total: 1,
+        cached_at: now,
+        ...invalid,
+      })
+
+      expect(await authors.getList(params)).toBeUndefined()
+      expect(memory.get(key)).toBeUndefined()
+      expect(await idb.idbGet(STORES.META, key)).toBeUndefined()
+    })
+  })
+
   it.each([
     { kind: 'detail', ttl: CACHE_TTL.AUTHOR_DETAIL },
     { kind: 'list', ttl: CACHE_TTL.AUTHOR_LIST },

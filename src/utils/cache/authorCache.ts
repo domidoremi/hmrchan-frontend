@@ -1,7 +1,7 @@
 import { matchesPublicId } from '@/types/publicId'
 import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
-import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
+import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
 
 export interface CachedAuthor {
@@ -47,7 +47,7 @@ export const authorCache = {
     let cached = currentMemCached ?? stored
     if (cached) {
       if (
-        Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_DETAIL &&
+        !isCacheExpired(cached.cached_at, CACHE_TTL.AUTHOR_DETAIL) &&
         matchesPublicId(cached.id, id) &&
         matchesAuthorData(cached.data, id)
       ) {
@@ -95,7 +95,13 @@ export const authorCache = {
     const currentMemCached = memoryCache.get<CachedAuthorList>(cacheKey)
     const cached = currentMemCached ?? stored
     if (cached) {
-      if (Date.now() - cached.cached_at < CACHE_TTL.AUTHOR_LIST) {
+      if (
+        !isCacheExpired(cached.cached_at, CACHE_TTL.AUTHOR_LIST) &&
+        cached.cache_key === cacheKey &&
+        Array.isArray(cached.data) &&
+        Number.isSafeInteger(cached.total) &&
+        cached.total >= 0
+      ) {
         if (!currentMemCached) memoryCache.set(cacheKey, cached, CACHE_TTL.MEMORY_EXTENDED)
         cacheStats.recordHit('AUTHOR_LIST')
         cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)

@@ -1,5 +1,11 @@
 import { idbDelete, idbGet, idbPruneByIndex, idbSet, STORES } from './idb'
-import { CACHE_LIMITS, CACHE_TTL, UUIDV7_CUTOVER_EPOCH, generateCacheKey } from './config'
+import {
+  CACHE_LIMITS,
+  CACHE_TTL,
+  UUIDV7_CUTOVER_EPOCH,
+  generateCacheKey,
+  isCacheExpired,
+} from './config'
 import { memoryCache } from './memoryCache'
 import { deepClone } from '@/utils/modernAPIs'
 
@@ -49,12 +55,6 @@ function cloneSnapshotData<T>(value: T): T {
   return deepClone(value)
 }
 
-function isFreshSnapshot(cachedAt: number, ttl: number): boolean {
-  if (!Number.isFinite(cachedAt)) return false
-  const age = Date.now() - cachedAt
-  return age >= 0 && age < ttl
-}
-
 export async function getPublicSnapshot<T>(
   scope: string,
   params: object = {},
@@ -63,7 +63,7 @@ export async function getPublicSnapshot<T>(
   const key = buildSnapshotKey(scope, params)
   const memCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
   if (memCached) {
-    return isFreshSnapshot(memCached.cached_at, ttl) ? cloneSnapshotData(memCached.data) : undefined
+    return isCacheExpired(memCached.cached_at, ttl) ? undefined : cloneSnapshotData(memCached.data)
   }
 
   const state = getActivity(key)
@@ -76,7 +76,7 @@ export async function getPublicSnapshot<T>(
     const currentMemCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
     // A newer write can already have been evicted, or the key explicitly deleted.
     const cached = currentMemCached ?? (state.revision === readRevision ? idbCached : undefined)
-    if (!cached || !isFreshSnapshot(cached.cached_at, ttl)) return undefined
+    if (!cached || isCacheExpired(cached.cached_at, ttl)) return undefined
 
     if (!currentMemCached) {
       memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)
