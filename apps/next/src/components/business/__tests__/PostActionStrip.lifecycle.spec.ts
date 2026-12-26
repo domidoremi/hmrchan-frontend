@@ -36,6 +36,7 @@ async function setup(initiallySaved = false) {
           messages: {
             en: {
               common: { error: 'Could not save' },
+              favorite: { error: { fetchFailed: 'Check failed, try again' } },
               post: { favorite: 'Favorite', unfavorite: 'Unfavorite' },
             },
           },
@@ -69,6 +70,73 @@ afterEach(() => {
 })
 
 describe('PostActionStrip favorite operation lifecycle', () => {
+  it('skips writes when status stays unknown and retries on the next click', async () => {
+    const unavailable = new Error('Status unavailable')
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+    const { wrapper, success, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(favoriteService.removeByPostId).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith('Check failed, try again')
+    expect(success).not.toHaveBeenCalled()
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.check).toHaveBeenCalledTimes(3)
+    expect(favoriteService.create).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('never reverses an Add click when the post is already saved on recheck', async () => {
+    const initial = Promise.withResolvers<{ is_favorited: boolean }>()
+    const recheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check)
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(recheck.promise)
+    const { wrapper, success, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(favoriteService.check).toHaveBeenCalledTimes(2)
+    expect(button.attributes('disabled')).toBeDefined()
+    recheck.resolve({ is_favorited: true })
+    await flushPromises()
+    initial.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-label')).toBe('Unfavorite')
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(favoriteService.removeByPostId).not.toHaveBeenCalled()
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.removeByPostId).toHaveBeenCalledExactlyOnceWith(POST_ID)
+  })
+
+  it('does not write if the owner changes before a recheck completes', async () => {
+    const recheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(recheck.promise)
+    const { wrapper, auth, success, error } = await setup(true)
+    await wrapper.get('button').trigger('click')
+    auth.user = owner('owner-b')
+    await flushPromises()
+    recheck.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+  })
+
   it('refreshes status when an authenticated account is replaced and ignores its older check', async () => {
     const olderCheck = Promise.withResolvers<{ is_favorited: boolean }>()
     vi.mocked(favoriteService.check).mockReturnValueOnce(olderCheck.promise)

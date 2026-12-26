@@ -26,6 +26,7 @@ async function setup() {
     messages: {
       en: {
         common: { error: 'Could not save' },
+        favorite: { error: { fetchFailed: 'Check failed, try again' } },
         post: { favorite: 'Favorite', unfavorite: 'Unfavorite', offlineQueued: 'Queued for sync' },
       },
     },
@@ -51,6 +52,17 @@ describe('PostActionStrip durable queue confirmation', () => {
     vi.spyOn(favoriteService, 'create').mockRejectedValue(new TypeError('Offline'))
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it('does not enqueue an unknown favorite offline', async () => {
+    vi.mocked(favoriteService.check).mockRejectedValue(new TypeError('Offline'))
+    const { wrapper, info, error } = await setup()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith('Check failed, try again')
+  })
 
   it('shows queued success only after durable enqueue resolves', async () => {
     let commit: (id: string) => void = () => {}

@@ -43,7 +43,12 @@
       :aria-pressed="isFavorited"
       @click="toggleFavorite"
     >
-      <AnimatedIcon name="heart" :fallback-icon="Bookmark" size="md" :active="isFavorited" />
+      <AnimatedIcon
+        name="heart"
+        :fallback-icon="Bookmark"
+        size="md"
+        :active="isFavorited === true"
+      />
       <span v-if="showLabels">{{ isFavorited ? t('post.unfavorite') : t('post.favorite') }}</span>
       <span v-else class="sr-only">{{
         isFavorited ? t('post.unfavorite') : t('post.favorite')
@@ -146,7 +151,7 @@ function navigateToLinkedPost(
   return navigate(event)
 }
 
-const isFavorited = ref(false)
+const isFavorited = ref<boolean>()
 const isFavoriteLoading = ref(false)
 let favoriteStatusController: AbortController | null = null
 let favoriteRequestToken = 0
@@ -172,11 +177,6 @@ function captureFavoriteRequest() {
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  if (error instanceof DOMException) return error.name === 'AbortError'
-  return error instanceof Error && /abort/i.test(error.message)
-}
-
 function abortFavoriteStatusRequest() {
   if (favoriteStatusController) {
     favoriteStatusController.abort()
@@ -185,28 +185,21 @@ function abortFavoriteStatusRequest() {
   favoriteRequestToken += 1
 }
 
-async function fetchFavoriteStatus() {
+async function fetchFavoriteStatus(): Promise<boolean | undefined> {
   const postId = props.postId
-  if (!postId || !isUuidV7String(postId)) return
-
-  if (!isAuthenticated.value) {
-    abortFavoriteStatusRequest()
-    isFavorited.value = false
-    return
-  }
+  if (!isAuthenticated.value || !isUuidV7String(postId)) return
 
   const controller = new AbortController()
   favoriteStatusController = controller
-  favoriteRequestToken += 1
   const request = captureFavoriteRequest()
 
   try {
     const res = await favoriteService.check(postId, { signal: controller.signal })
     if (!request.isCurrent()) return
     isFavorited.value = res.is_favorited
-  } catch (error) {
-    if (!request.isCurrent() || isAbortError(error)) return
-    isFavorited.value = false
+    return res.is_favorited
+  } catch {
+    return undefined
   } finally {
     if (favoriteStatusController === controller) {
       favoriteStatusController = null
@@ -218,7 +211,7 @@ watch(
   [() => props.postId, () => authStore.user?.id, isAuthenticated, authSessionEpoch],
   () => {
     abortFavoriteStatusRequest()
-    isFavorited.value = false
+    isFavorited.value = undefined
     isFavoriteLoading.value = false
     void fetchFavoriteStatus()
   },
@@ -238,6 +231,13 @@ async function toggleFavorite() {
   isFavoriteLoading.value = true
 
   try {
+    if (isFavorited.value === undefined) {
+      const saved = await fetchFavoriteStatus()
+      if (!request.isCurrent()) return
+      if (saved === undefined) toastStore.error(t('favorite.error.fetchFailed'))
+      // The button offered Add. A recheck must never turn it into a removal.
+      if (saved !== false) return
+    }
     if (isFavorited.value) {
       await favoriteService.removeByPostId(postId)
       if (!request.isCurrent()) return
