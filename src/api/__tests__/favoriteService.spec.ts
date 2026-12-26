@@ -98,6 +98,28 @@ describe('favoriteService', () => {
       expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, config)
     })
 
+    it('does not undo a different favorite created later for the same post', async () => {
+      const replacement = { id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a13', post_id: postId }
+      clientMocks.get
+        .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2' })
+        .mockResolvedValueOnce({ items: [replacement], has_more: false })
+
+      await expect(favoriteService.removeByPostId(postId, {}, favoriteId)).rejects.toThrow()
+      expect(clientMocks.get).toHaveBeenCalledTimes(2)
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
+
+    it('allows undo when the original favorite is still present', async () => {
+      const favorite = { id: favoriteId, post_id: postId }
+      const config = { skipErrorToast: true }
+      clientMocks.get.mockResolvedValueOnce({ items: [favorite], has_more: false })
+
+      await expect(favoriteService.removeByPostId(postId, config, favoriteId)).resolves.toEqual(
+        favorite
+      )
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, config)
+    })
+
     it.each([null, '', ' '])(
       'rejects an unusable continuation cursor (%j)',
       async (next_cursor) => {

@@ -457,6 +457,42 @@ describe('favorites store', () => {
       }
     )
 
+    it('keeps a replacement and its count when undo of an earlier addition is rejected', async () => {
+      const store = useFavoritesStore()
+      const replacement = { ...favorite, id: assertUuidV7String(postId(20)), notes: 'Keep' }
+      store.items = [replacement]
+      store.total = 7
+      store.setKnownFavoriteStatus(id, true)
+      const feedback = { skipErrorToast: true }
+      favoriteServiceMocks.removeByPostId.mockRejectedValueOnce(new Error('Favorite changed'))
+
+      const result = await store.removeFavoriteByPostId(id, feedback, favorite.id)
+      expect(result.success).toBe(false)
+      expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledExactlyOnceWith(
+        id,
+        feedback,
+        favorite.id
+      )
+      expect(store.items).toEqual([replacement])
+      expect(store.total).toBe(7)
+      expect(await store.getFavoriteStatus(id)).toBe(true)
+    })
+
+    it('does not share an undo with an unguarded removal or another undo', async () => {
+      const store = useFavoritesStore()
+      const pending = Promise.withResolvers<typeof favorite>()
+      favoriteServiceMocks.removeByPostId.mockReturnValueOnce(pending.promise)
+      const undo = store.removeFavoriteByPostId(id, undefined, favorite.id)
+      const removal = store.removeFavoriteByPostId(id)
+      const otherId = assertUuidV7String(postId(20))
+      const otherUndo = store.removeFavoriteByPostId(id, undefined, otherId)
+      pending.resolve(favorite)
+      expect(await removal).toEqual({ success: false })
+      expect(await otherUndo).toEqual({ success: false })
+      expect(await undo).toEqual({ success: true, data: favorite })
+      expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledOnce()
+    })
+
     it('keeps conflicting changes from sharing a restore with metadata', async () => {
       const store = useFavoritesStore()
       const original = { ...favorite, folder_name: 'Trip', tags: ['park'] }

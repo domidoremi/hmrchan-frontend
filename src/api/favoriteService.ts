@@ -139,7 +139,8 @@ export const favoriteService = {
 
   async removeByPostId(
     postId: PublicResourceId,
-    config: RequestConfig = {}
+    config: RequestConfig = {},
+    expectedFavoriteId?: PublicResourceId
   ): Promise<FavoriteResponse | undefined> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
     let cursor: string | null = null
@@ -151,6 +152,10 @@ export const favoriteService = {
       const favorite = list.items.find((item) => item.post_id === publicPostId)
 
       if (favorite) {
+        // Undo belongs to the original addition, not a later save of the same post.
+        if (expectedFavoriteId !== undefined && favorite.id !== expectedFavoriteId) {
+          throw new Error('Favorite changed before undo')
+        }
         await this.remove(favorite.id, config)
         return favorite
       }

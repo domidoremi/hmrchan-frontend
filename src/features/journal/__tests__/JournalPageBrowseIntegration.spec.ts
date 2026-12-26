@@ -240,7 +240,7 @@ async function renderPage(
       provide: {
         [journalSavesKey as symbol]: saves,
         [journalKey as symbol]: shallowRef(
-          path === '/community' || path === '/profile/favorites'
+          path === '/community' || path === '/profile/favorites' || path === '/explore'
             ? {
                 UI: mocks.ui,
                 mount: vi.fn(),
@@ -2118,31 +2118,77 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('adds and removes a favorite from the same card', async () => {
-    const id = '019ab001-0000-7000-8000-000000000001'
+  const newPostId = '019ab001-0000-7000-8000-000000000001'
+  async function addFromCard() {
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
     mocks.route.query = { view: 'grid' }
     const data = controlledData()
     const { wrapper } = await renderPage(edition, '/explore', data)
-    data.posts.value = [post(id)]
+    data.posts.value = [post(newPostId)]
     finishRequest(data, 'ready')
     await flushPromises()
     const button = wrapper.get('.post-save')
     await button.trigger('click')
     await flushPromises()
-    expect(mocks.favorites.addFavorite).toHaveBeenCalledExactlyOnceWith(id, undefined, {
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledExactlyOnceWith(newPostId, undefined, {
       skipErrorToast: true,
     })
     expect(button.attributes('aria-pressed')).toBe('true')
+    return button
+  }
 
+  it('adds and removes a favorite from the same card', async () => {
+    const button = await addFromCard()
     mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
     await button.trigger('click')
     await flushPromises()
-    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(id, {
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(newPostId, {
       skipErrorToast: true,
     })
     expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it.each([undefined, { post_id: newPostId }, { id: newPostId, post_id: 'other' }])(
+    'does not offer undo without a matching favorite receipt (%j)',
+    async (data) => {
+      mocks.favorites.addFavorite.mockResolvedValueOnce({ success: true, data })
+      await addFromCard()
+      expect(mocks.ui.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+        type: 'success',
+      })
+    }
+  )
+
+  async function addWithUndo() {
+    const added = { id: '019ab001-0000-7000-8000-000000000002', post_id: newPostId }
+    mocks.favorites.addFavorite.mockResolvedValueOnce({ success: true, data: added })
+    const button = await addFromCard()
+    const action = mocks.ui.toast.mock.lastCall?.[1]
+    if (!action) throw new Error('Expected an undo action')
+    return { button, action, added }
+  }
+
+  it('binds undo to the added favorite and updates the card on success', async () => {
+    const { button, action, added } = await addWithUndo()
+    await action.run()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+      newPostId,
+      { skipErrorToast: true },
+      added.id
+    )
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps the card saved if the favorite has changed before undo', async () => {
+    const { button, action } = await addWithUndo()
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: false })
+    await expect(action.run()).rejects.toThrow('journal-action-failed')
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-busy')).toBeUndefined()
   })
 
   it('keeps an existing favorite when the user clicked an unchecked card', async () => {
