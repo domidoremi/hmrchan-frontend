@@ -286,6 +286,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
+import { useSessionConfirmation } from '@/composables/useSessionConfirmation'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { formatRelativeTime } from '@/utils/date'
@@ -351,7 +352,6 @@ const replyStatusId = `${replyListId}-status`
 const replyList = useTemplateRef<HTMLDivElement>('replyList')
 const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
 const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
-const showDeleteDialog = ref(false)
 const isDeleting = ref(false)
 const liking = useAuthEntryAttempt()
 const isLiking = liking.busy
@@ -371,6 +371,7 @@ let openedFromReplyForm = false
 let isUnmounted = false
 
 function cancelCardActions() {
+  showDeleteDialog.value = false
   liking.cancel()
   favoriting.cancel()
   reporting.cancel()
@@ -482,9 +483,10 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
+  if (!isAuthenticated.value || !user.value) return false
   return isAdmin.value || user.value.id === props.comment.user.id
 })
+const showDeleteDialog = useSessionConfirmation(canDelete)
 
 const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const actualRepliesCount = computed(() => Math.max(loadedRepliesCount.value, replyCount.value))
@@ -613,7 +615,7 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
-  if (isDeleting.value || !canDelete.value) return
+  if (!showDeleteDialog.value || isDeleting.value || !canDelete.value) return
   const session = captureAuthSessionSnapshot()
   const commentId = String(props.comment.id)
   isDeleting.value = true

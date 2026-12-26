@@ -484,6 +484,32 @@ describe('DiscussionCommentCard', () => {
     expect(state.discussionService.deleteComment).not.toHaveBeenCalled()
   })
 
+  it.each(['new session', 'owner', 'lost role', 'signed out'])(
+    'rejects a stale delete confirmation after %s even before the dialog rerenders',
+    async (change) => {
+      const { wrapper } = await openDeleteDialog()
+      const confirm = wrapper.get('.confirm-delete-btn')
+      if (change === 'new session') transitionAuthSessionScope('viewer-1')
+      else if (change === 'owner') state.authStore.user.id = 'viewer-2'
+      else if (change === 'lost role') {
+        state.authStore.user.is_admin = false
+        state.authStore.user.is_admin = true
+      } else {
+        state.authStore.isAuthenticated = false
+        state.authStore.isAuthenticated = true
+      }
+      await confirm.trigger('click')
+      expect(state.discussionService.deleteComment).not.toHaveBeenCalled()
+      expect(wrapper.find('.confirm-delete-btn').exists()).toBe(false)
+
+      await wrapper.get('.menu-btn').trigger('click')
+      await wrapper.get('.menu-item.danger').trigger('click')
+      await wrapper.get('.confirm-delete-btn').trigger('click')
+      expect(state.discussionService.deleteComment).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    }
+  )
+
   it('prevents repeated deletion until a failed request can be retried', async () => {
     const pending = Promise.withResolvers<void>()
     state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)

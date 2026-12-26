@@ -246,6 +246,7 @@ import { discussionService, type DiscussionComment, ApiError } from '@/api'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
+import { useSessionConfirmation } from '@/composables/useSessionConfirmation'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { formatRelativeTime } from '@/utils/date'
@@ -303,7 +304,6 @@ const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const replyStatus = useTemplateRef<HTMLDivElement>('replyStatus')
 const repliesStatusId = `discussion-reply-status-${useId()}`
 const seenReplyCursors = new Set<string>()
-const showDeleteDialog = ref(false)
 const deleting = useAuthEntryAttempt()
 const isDeleting = deleting.busy
 const reportFormId = `discussion-comment-report-${useId()}`
@@ -391,9 +391,10 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
+  if (!isAuthenticated.value || !user.value) return false
   return isAdmin.value || String(user.value.id) === String(props.comment.user.id)
 })
+const showDeleteDialog = useSessionConfirmation(canDelete)
 
 function formatTime(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
@@ -569,7 +570,7 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
-  if (isDeleting.value || !canDelete.value) return
+  if (!showDeleteDialog.value || isDeleting.value || !canDelete.value) return
   const attempt = deleting.begin()
   if (!attempt) return
   const commentId = String(props.comment.id)

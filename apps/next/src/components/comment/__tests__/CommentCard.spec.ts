@@ -576,6 +576,45 @@ describe('CommentCard', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
   })
 
+  it.each(['comment', 'post'])(
+    'closes the delete confirmation after a %s change',
+    async (change) => {
+      const { wrapper } = await openDeleteDialog()
+      if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'comment-2' }) })
+      else await wrapper.setProps({ postId: 'post-2' })
+      expect(wrapper.find('.confirm-delete-btn').exists()).toBe(false)
+      expect(state.deleteComment).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
+
+  it.each(['new session', 'owner', 'lost role', 'signed out'])(
+    'rejects a stale delete confirmation after %s even before the dialog rerenders',
+    async (change) => {
+      const { wrapper } = await openDeleteDialog()
+      const confirm = wrapper.get('.confirm-delete-btn')
+      if (change === 'new session') transitionAuthSessionScope('viewer-1')
+      else if (change === 'owner') state.authStore.user.id = 'viewer-2'
+      else if (change === 'lost role') {
+        state.authStore.user.is_admin = false
+        state.authStore.user.is_admin = true
+      } else {
+        state.authStore.isAuthenticated = false
+        state.authStore.isAuthenticated = true
+      }
+      await confirm.trigger('click')
+      expect(state.deleteComment).not.toHaveBeenCalled()
+      expect(wrapper.find('.confirm-delete-btn').exists()).toBe(false)
+
+      await wrapper.get('.menu-btn').trigger('click')
+      await wrapper.get('.menu-item.danger').trigger('click')
+      await wrapper.get('.confirm-delete-btn').trigger('click')
+      expect(state.deleteComment).toHaveBeenCalledOnce()
+      wrapper.unmount()
+    }
+  )
+
   it('blocks repeated delete confirmations while pending and allows retry after failure', async () => {
     const pending = Promise.withResolvers<{ success: boolean }>()
     state.deleteComment.mockReturnValueOnce(pending.promise)
