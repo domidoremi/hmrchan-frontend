@@ -66,6 +66,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, onWatcherCleanup } from 'vue'
+import { defaultDocument, useEventListener } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -153,10 +154,21 @@ function navigateToLinkedPost(
   return navigate(event)
 }
 
-const favoriteStatus = ref<boolean>()
+const favoriteStatus = ref<boolean | 'checking'>()
 const isFavorited = computed(() => favoriteStatus.value === true)
-const isFavoriteLoading = ref(false)
+const isSavingFavorite = ref(false)
+const isFavoriteLoading = computed(
+  () => favoriteStatus.value === 'checking' || isSavingFavorite.value
+)
 let favoriteScope: AbortSignal | undefined
+
+useEventListener(defaultDocument, 'journalfavoritechange', (event) => {
+  const detail = (event as CustomEvent<{ id: string; saved: boolean }>).detail
+  if (!isAuthenticated.value || detail?.id !== props.postId || typeof detail.saved !== 'boolean')
+    return
+  // A confirmed change supersedes an outstanding read, never an in-flight write lock.
+  favoriteStatus.value = detail.saved
+})
 
 async function readFavoriteStatus(postId: PublicResourceId, signal: AbortSignal) {
   try {
@@ -172,17 +184,16 @@ watch(
   [() => props.postId, isAuthenticated, () => authStore.user?.id],
   async ([postId, authenticated]) => {
     favoriteStatus.value = undefined
-    isFavoriteLoading.value = false
+    isSavingFavorite.value = false
     if (!authenticated || !isUuidV7String(postId)) return
 
     const controller = new AbortController()
     favoriteScope = controller.signal
     onWatcherCleanup(() => controller.abort())
-    isFavoriteLoading.value = true
+    favoriteStatus.value = 'checking'
     const status = await readFavoriteStatus(postId, controller.signal)
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || favoriteStatus.value !== 'checking') return
     favoriteStatus.value = status
-    isFavoriteLoading.value = false
   },
   { immediate: true }
 )
@@ -197,21 +208,21 @@ async function toggleFavorite() {
     !signal.aborted && props.postId === postId && authStore.user?.id === ownerId
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
 
-  isFavoriteLoading.value = true
-
-  try {
-    if (favoriteStatus.value === undefined) {
-      const status = await readFavoriteStatus(postId, signal)
-      if (!isCurrentAction()) return
-      if (status === undefined) {
-        toastStore.error(t('favorite.error.fetchFailed'))
-        return
-      }
-      favoriteStatus.value = status
-      // The user chose Favorite, not Unfavorite, while the status was unknown.
-      if (status) return
+  if (favoriteStatus.value === undefined) {
+    favoriteStatus.value = 'checking'
+    const status = await readFavoriteStatus(postId, signal)
+    if (!isCurrentAction() || favoriteStatus.value !== 'checking') return
+    favoriteStatus.value = status
+    if (status === undefined) {
+      toastStore.error(t('favorite.error.fetchFailed'))
+      return
     }
+    // The user chose Favorite, not Unfavorite, while the status was unknown.
+    if (status) return
+  }
 
+  isSavingFavorite.value = true
+  try {
     if (actionType === 'unfavorite') {
       const removed = await favoriteService.removeByPostId(postId)
       syncConfirmedFavoriteStatus(postId, ownerId, false)
@@ -252,7 +263,7 @@ async function toggleFavorite() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    if (isCurrentAction()) isFavoriteLoading.value = false
+    if (isCurrentAction()) isSavingFavorite.value = false
   }
 }
 
