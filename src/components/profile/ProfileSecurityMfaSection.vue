@@ -297,7 +297,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Shield } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
@@ -747,9 +747,7 @@ async function handleDisableMfa() {
   }
 }
 
-onMounted(() => {
-  void fetchStatus()
-})
+watch(() => props.profile, fetchStatus, { immediate: true })
 
 onBeforeUnmount(() => {
   disposed = true

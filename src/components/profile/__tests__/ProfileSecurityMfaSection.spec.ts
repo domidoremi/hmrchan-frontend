@@ -310,6 +310,40 @@ describe('ProfileSecurityMfaSection', () => {
     })
   })
 
+  it('reloads status but keeps one-time results and drafts when the profile refreshes', async () => {
+    const wrapper = mountSection()
+    try {
+      await flushPromises()
+      const input = wrapper.get<HTMLInputElement>('.passkey-rename-input')
+      await input.setValue('Work laptop draft')
+      testState.twoFactorService.regenerateBackupCodes.mockResolvedValueOnce({
+        backup_codes: ['synthetic result'],
+      })
+      await wrapper.get('#regenerate-code').setValue('test input')
+      await wrapper.get('.two-factor-management-grid form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('.two-factor-backup-code').text()).toBe('synthetic result')
+      testState.twoFactorService.getStatus.mockClear()
+      await wrapper.setProps({
+        profile: {
+          id: 'reader',
+          username: 'reader',
+          email: 'reader@example.com',
+          created_at: '2026-04-01T00:00:00Z',
+          updated_at: '2026-04-02T00:00:00Z',
+        },
+      })
+      await flushPromises()
+      expect(testState.twoFactorService.getStatus).toHaveBeenCalledOnce()
+      expect(wrapper.get('.two-factor-backup-code').text()).toBe('synthetic result')
+      expect(wrapper.get<HTMLInputElement>('.passkey-rename-input').element.value).toBe(
+        'Work laptop draft'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('aborts a pending status request when the section unmounts', async () => {
     const pendingStatus = Promise.withResolvers<ReturnType<typeof statusResponse>>()
     testState.twoFactorService.getStatus.mockReturnValueOnce(pendingStatus.promise)

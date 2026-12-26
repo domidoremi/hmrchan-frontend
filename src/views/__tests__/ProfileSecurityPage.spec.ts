@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { ApiError } from '@/api'
 
 enableAutoUnmount(afterEach)
 
@@ -11,10 +12,12 @@ const securityPageState = vi.hoisted(() => ({
     { id: 'other', is_trusted: false },
   ],
   isLoading: false,
+  finishVerification: vi.fn<() => Promise<string>>(),
   otherSessionsCount: 1,
   fetchSessions: vi.fn().mockResolvedValue(undefined),
   revokeAllOthers: vi.fn().mockResolvedValue(undefined),
   getProfile: vi.fn().mockResolvedValue({
+    id: 'reader',
     username: 'domi',
     full_name: 'Domi',
     email: 'domi@example.com',
@@ -77,7 +80,15 @@ vi.mock('@/components/profile/ProfileSecurityCredentialsSection.vue', () => ({
 
 vi.mock('@/components/profile/ProfileSecurityMfaSection.vue', () => ({
   default: {
-    template: '<section data-testid="profile-security-mfa" />',
+    setup() {
+      const result = ref('')
+      async function submit() {
+        result.value = await securityPageState.finishVerification()
+      }
+      return { result, submit }
+    },
+    template:
+      '<section data-testid="profile-security-mfa"><button @click="submit">Verify</button><output>{{ result }}</output></section>',
   },
 }))
 
@@ -110,7 +121,7 @@ vi.mock('@/api', () => {
   class MockApiError extends Error {
     status: number
 
-    constructor(status: number, message: string) {
+    constructor(message: string, status: number) {
       super(message)
       this.status = status
     }
@@ -311,6 +322,91 @@ describe('ProfileSecurityPage', () => {
     await flushPromises()
     expect(revokeButton.element.disabled).toBe(false)
     expect(revokeButton.attributes('aria-busy')).toBeUndefined()
+  })
+
+  async function mountMfa() {
+    const router = await createTestRouter('/profile/security#mfa')
+    const wrapper = mount(ProfileSecurityPage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { Shield: true, ShieldAlert: true, Monitor: true, History: true },
+      },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shows only the error until the first successful profile load', async () => {
+    securityPageState.getProfile.mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = await mountMfa()
+    expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-variant')).toBe('error')
+    expect(wrapper.find('[data-testid="profile-security-workspace"]').exists()).toBe(false)
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="profile-security-mfa"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+  })
+
+  it.each([401, 403])('clears the workspace if refresh returns %i', async (status) => {
+    const wrapper = await mountMfa()
+    expect(wrapper.find('[data-testid="profile-security-workspace"]').exists()).toBe(true)
+    securityPageState.getProfile.mockRejectedValueOnce(new ApiError('Access denied', status))
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="profile-security-workspace"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-description')).toBe(
+      'Access denied'
+    )
+  })
+
+  it('drops one-time results when the refreshed profile belongs to someone else', async () => {
+    const wrapper = await mountMfa()
+    securityPageState.finishVerification.mockResolvedValueOnce('One-time result')
+    await wrapper.get('[data-testid="profile-security-mfa"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('output').text()).toBe('One-time result')
+    securityPageState.getProfile.mockResolvedValueOnce({
+      id: 'another-reader',
+      full_name: 'New profile',
+    })
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.security-command__headline h2').text()).toBe('New profile')
+    expect(wrapper.get('output').text()).toBe('')
+  })
+
+  it('keeps a pending one-time result through a failed profile refresh and retry', async () => {
+    const result = Promise.withResolvers<string>()
+    securityPageState.finishVerification.mockReturnValueOnce(result.promise)
+    const wrapper = await mountMfa()
+    const mfa = '[data-testid="profile-security-mfa"]'
+    const refresh = Promise.withResolvers<never>()
+    securityPageState.getProfile.mockReturnValueOnce(refresh.promise)
+    await wrapper.get(mfa + ' button').trigger('click')
+    await wrapper.get('header button').trigger('click')
+    result.resolve('One-time result')
+    await flushPromises()
+    expect(wrapper.find(mfa).exists()).toBe(true)
+    expect(wrapper.get(mfa).isVisible()).toBe(true)
+    expect(wrapper.get('header button').attributes('aria-busy')).toBe('true')
+    expect(wrapper.get(mfa + ' output').text()).toBe('One-time result')
+
+    refresh.reject(new Error('Offline'))
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('header button').element.disabled).toBe(false)
+    expect(wrapper.get('[data-testid="state-indicator"]').attributes('data-variant')).toBe('error')
+    expect(wrapper.get(mfa + ' output').text()).toBe('One-time result')
+
+    securityPageState.getProfile.mockResolvedValueOnce({
+      id: 'reader',
+      full_name: 'Updated profile',
+    })
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    expect(wrapper.get('.security-command__headline h2').text()).toBe('Updated profile')
+    expect(wrapper.get(mfa + ' output').text()).toBe('One-time result')
   })
 
   it('aborts stale profile and security summary reads when refreshing', async () => {
