@@ -81,9 +81,10 @@ describe('Journal discussion response contract', () => {
     ['missing items', { has_more: false }],
     ['missing has_more', { items: [] }],
   ])('shows a retry for %s and recovers through the real service', async (_label, invalidPage) => {
+    const id = '019AB001-0000-7000-8000-000000000001'
     mocks.get
       .mockResolvedValueOnce(invalidPage)
-      .mockResolvedValueOnce(page(['recovered']))
+      .mockResolvedValueOnce(page([id.toLowerCase(), 'recovered']))
       .mockResolvedValueOnce(page([]))
     const { wrapper, data } = await mountCommunity()
 
@@ -98,18 +99,20 @@ describe('Journal discussion response contract', () => {
     expect(wrapper.get('.journal-state').text()).toContain('common.loadingFailed')
     expect(wrapper.get('.journal-state button').text()).toBe('common.retry')
 
-    data.addDiscussion({
-      id: 'published-before-retry',
+    const created = {
+      id,
       title: 'Discussion published before retry',
       content: 'Content published before retry',
-      category: 'sharing',
+      category: 'sharing' as const,
       author: { id: 'author-1', username: 'Fixture author' },
       tags: [],
       view_count: 0,
       likes_count: 0,
       comments_count: 0,
       created_at: '2026-12-02T00:00:00Z',
-    })
+    }
+    const published = data.addDiscussion(created)
+    expect(data.addDiscussion({ ...created, id: id.toLowerCase() })).toBe(published)
     await flushPromises()
     expect(wrapper.get('article').text()).toBe('Discussion published before retry')
 
@@ -119,9 +122,10 @@ describe('Journal discussion response contract', () => {
     expect(mocks.get).toHaveBeenCalledTimes(2)
     expect(data.resourceStates.value.discussions).toBe('ready')
     expect(data.error.value).toBe('')
+    expect(data.discussions.value[0]).toBe(published)
     expect(data.discussions.value).toMatchObject([
       {
-        id: 'published-before-retry',
+        id,
         title: 'Discussion published before retry',
         text: 'Content published before retry',
         author: 'Fixture author',

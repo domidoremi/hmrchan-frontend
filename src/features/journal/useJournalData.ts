@@ -97,14 +97,11 @@ export function useJournalData(page: Ref<string>) {
     hasMore.value = next !== null
   }
   function addDiscussion(item: Discussion) {
-    const existing = discussions.value.find(({ id }) => id === item.id)
-    if (existing) {
-      locallyPublishedDiscussions.set(item.id, existing)
-      return existing
-    }
-    const published = reactive(discussionModel(item))
-    locallyPublishedDiscussions.set(item.id, published)
-    discussions.value = [published, ...discussions.value].sort(pinnedFirst)
+    const key = publicIdKey(item.id)
+    const existing = discussions.value.find(({ id }) => publicIdKey(id) === key)
+    const published = existing ?? reactive(discussionModel(item))
+    locallyPublishedDiscussions.set(key, published)
+    if (!existing) discussions.value = [published, ...discussions.value].sort(pinnedFirst)
     return published
   }
   function syncError() {
@@ -198,7 +195,11 @@ export function useJournalData(page: Ref<string>) {
               : await postService.listPosts({ limit: 24, cursor }, config)
             if (!valid()) return
             const next = readFeedCursor(response, feedCursors)
-            posts.value = mergeById(more ? posts.value : [], response.items.map(postModel))
+            posts.value = mergeById(
+              more ? posts.value : [],
+              response.items.map(postModel),
+              publicIdKey
+            )
             applyFeedCursor(next)
           })
         )
@@ -296,7 +297,11 @@ export function useJournalData(page: Ref<string>) {
             const paginated = page.value === 'community'
             const next = paginated ? readFeedCursor(response, feedCursors) : null
             // A fresh load cleared the list before the request. Any rows now present were just published.
-            const merged = mergeById(discussions.value, response.items.map(discussionModel))
+            const merged = mergeById(
+              discussions.value,
+              response.items.map(discussionModel),
+              publicIdKey
+            )
             discussions.value =
               !more && discussions.value.length ? merged.sort(pinnedFirst) : merged
             if (paginated) applyFeedCursor(next)

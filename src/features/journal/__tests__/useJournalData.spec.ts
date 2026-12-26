@@ -689,19 +689,21 @@ describe('journal live data', () => {
     async ({ label, page, resource, service }) => {
       if (label === 'search') mocks.route.query['q'] = 'current'
       const cursor = 'cursor-2+/='
+      const uuid = { id: '019AB001-0000-7000-8000-000000000001', title: 'original' }
+      const alias = { id: uuid.id.toLowerCase(), title: 'duplicate' }
       service
         .mockResolvedValueOnce({
-          items: [{ id: 'first' }, { id: 'first' }],
+          items: [{ id: 'first' }, { id: 'first' }, uuid, alias],
           has_more: true,
           next_cursor: cursor,
         })
         .mockResolvedValueOnce({
-          items: [{ id: 'first' }, { id: 'second' }, { id: 'second' }],
+          items: [{ id: 'FIRST' }, alias, { id: 'second' }, { id: 'second' }],
           has_more: true,
           next_cursor: 'cursor-3',
         })
         .mockResolvedValueOnce({
-          items: [{ id: 'first' }, { id: 'second' }],
+          items: [{ id: 'first' }, alias, { id: 'second' }],
           has_more: true,
           next_cursor: 'cursor-4',
         })
@@ -710,10 +712,10 @@ describe('journal live data', () => {
 
       const data = start(page)
       await flushPromises()
-      expect(data[resource].value.map(({ id }) => id)).toEqual(['first'])
+      expect(data[resource].value).toEqual([{ id: 'first' }, uuid])
       await data.load(true)
       const rows = data[resource].value
-      expect(rows.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(rows).toEqual([{ id: 'first' }, uuid, { id: 'FIRST' }, { id: 'second' }])
       await data.load(true)
       expect(data[resource].value).toBe(rows)
       expect(data.resourceStates.value[resource]).toBe('ready')
@@ -734,7 +736,13 @@ describe('journal live data', () => {
         'cursor-4',
         'cursor-4',
       ])
-      expect(data[resource].value.map(({ id }) => id)).toEqual(['first', 'second', 'third'])
+      expect(data[resource].value.map(({ id }) => id)).toEqual([
+        'first',
+        uuid.id,
+        'FIRST',
+        'second',
+        'third',
+      ])
       expect(data.resourceStates.value[resource]).toBe('ready')
       expect(data.error.value).toBe('')
       expect(data.hasMore.value).toBe(false)
