@@ -8,6 +8,7 @@ import {
 import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
+import { isScheduleCalendar } from './schedulePageModel'
 
 interface ScheduleCalendarLoaderOptions {
   events: Ref<ScheduleCalendarItem[]>
@@ -57,6 +58,7 @@ export function useScheduleCalendarLoader({
     try {
       const result = await scheduleService.calendar({ start, end }, { signal })
       if (signal.aborted) return
+      if (!isScheduleCalendar(result)) throw new Error('Invalid schedule calendar')
       events.value = result
       eventsSource.value = 'live'
       isLoading.value = false
@@ -72,15 +74,15 @@ export function useScheduleCalendarLoader({
         eventsSource.value = 'live'
         selectDefaultDay()
       } else if (isServiceUnavailableError(err)) {
-        const cachedEvents = await getPublicSnapshot<ScheduleCalendarItem[]>(
-          SCHEDULE_CALENDAR_SNAPSHOT_SCOPE,
-          { start, end }
-        ).catch((readError: unknown) => {
+        const cachedEvents = await getPublicSnapshot<unknown>(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, {
+          start,
+          end,
+        }).catch((readError: unknown) => {
           reportClientError('schedule.cache_read_failed', readError, { source: 'calendar' })
           return undefined
         })
         if (signal.aborted) return
-        if (cachedEvents) {
+        if (isScheduleCalendar(cachedEvents)) {
           events.value = cachedEvents
           eventsSource.value = 'cached'
         } else {

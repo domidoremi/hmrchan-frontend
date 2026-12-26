@@ -1,5 +1,6 @@
 import { normalizeHttpUrl } from '@/utils/security'
 import { parseLocalDate } from '@/utils/browseState'
+import { parseScheduleInstant } from '@/utils/scheduleSourceTime'
 import type {
   ScheduleCalendarItem,
   ScheduleCategory,
@@ -74,11 +75,37 @@ export function formatCalendarDateKey(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
+const CIVIL_DAY = /^\d{4}-\d{2}-\d{2}$/
+
+function isCalendarDate(value: unknown, allDay: boolean): boolean {
+  const civil = allDay && typeof value === 'string' && CIVIL_DAY.test(value)
+  return parseScheduleInstant(civil ? `${value}T00:00:00Z` : value) !== null
+}
+
+export function isScheduleCalendar(events: unknown): events is ScheduleCalendarItem[] {
+  if (!Array.isArray(events)) return false
+  for (const event of events) {
+    if (
+      !event ||
+      ![event.id, event.title, event.category].every((v) => typeof v === 'string' && v.trim()) ||
+      typeof event.allDay !== 'boolean' ||
+      !isCalendarDate(event.start, event.allDay) ||
+      (event.end != null && !isCalendarDate(event.end, event.allDay)) ||
+      [event.venue, event.description, event.color, event.url].some(
+        (v) => v != null && typeof v !== 'string'
+      )
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function parseScheduleEventStart({
   start,
   allDay,
 }: Pick<ScheduleCalendarItem, 'start' | 'allDay'>) {
-  return new Date(allDay && /^\d{4}-\d{2}-\d{2}$/.test(start) ? `${start}T00:00:00` : start)
+  return new Date(allDay && CIVIL_DAY.test(start) ? `${start}T00:00:00` : start)
 }
 
 export function buildEventsByDate(

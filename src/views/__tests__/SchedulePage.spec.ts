@@ -413,6 +413,71 @@ describe('SchedulePage', () => {
     }
   })
 
+  it.each([
+    { id: ' ' },
+    { title: null },
+    { title: '  ' },
+    { start: '2027-02-29' },
+    { end: '2027-02-14T30:00:00Z' },
+    { allDay: 'false' },
+    { category: null },
+    { venue: {} },
+  ])('retries without displaying or caching a malformed calendar row %j', async (invalid) => {
+    const show = {
+      id: 'show',
+      title: 'Live show',
+      start: '2027-02-14',
+      allDay: true,
+      category: 'live',
+    }
+    scheduleApi.calendar
+      .mockResolvedValueOnce([show, { ...show, id: 'broken', ...invalid }])
+      .mockResolvedValueOnce([show])
+    const { wrapper } = await mountSchedule('/schedule?month=2027-02&date=2027-02-14&view=day')
+    try {
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(wrapper.find('.event-card, [variant="empty"]').exists()).toBe(false)
+      await wrapper.get('[variant="error"] button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.day-events .event-title').text()).toBe(show.title)
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+        'schedule/calendar',
+        scheduleApi.calendar.mock.calls[1]?.[0],
+        [show]
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([
+    { snapshot: { items: [] }, fallback: true },
+    { snapshot: [null], fallback: true },
+    { snapshot: [], fallback: false },
+  ])(
+    'uses local events only for an invalid calendar snapshot ($snapshot)',
+    async ({ snapshot, fallback }) => {
+      scheduleApi.calendar.mockRejectedValueOnce(new ApiError('unavailable', 503))
+      vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)
+      if (fallback) {
+        vi.mocked(getFallbackScheduleCalendar).mockReturnValueOnce([
+          { id: 'show', title: 'Local show', start: '2027-02-14', allDay: true, category: 'live' },
+        ])
+      }
+      const { wrapper } = await mountSchedule('/schedule?month=2027-02&date=2027-02-14&view=day')
+      try {
+        expect(getFallbackScheduleCalendar).toHaveBeenCalledTimes(fallback ? 1 : 0)
+        expect(wrapper.findAll('.day-events .event-title').map((event) => event.text())).toEqual(
+          fallback ? ['Local show'] : []
+        )
+        expect(setPublicSnapshot).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('does not report an empty day on calendar failure or during retry', async () => {
     const retry = Promise.withResolvers<ScheduleCalendarItem[]>()
     scheduleApi.calendar
