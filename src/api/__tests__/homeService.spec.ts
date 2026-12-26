@@ -38,6 +38,15 @@ const buildAuthor = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
+function mockHomeResponse(source: 'aggregate' | 'cached', payload: unknown) {
+  if (source === 'cached') {
+    mockGetPublicSnapshot.mockResolvedValueOnce(payload)
+    mockApiClient.get.mockRejectedValueOnce(new Error('Service Unavailable'))
+  } else {
+    mockApiClient.get.mockResolvedValueOnce(payload)
+  }
+}
+
 function mockSuccessfulSupportRequests() {
   mockApiClient.get.mockRejectedValueOnce(new Error('aggregate unavailable'))
   for (const payload of [
@@ -82,12 +91,7 @@ describe('homeService', () => {
           total: 21,
         },
       }
-      if (source === 'cached') {
-        mockGetPublicSnapshot.mockResolvedValueOnce(payload)
-        mockApiClient.get.mockRejectedValueOnce(new Error('Service Unavailable'))
-      } else {
-        mockApiClient.get.mockResolvedValueOnce(payload)
-      }
+      mockHomeResponse(source, payload)
 
       const result = await homeService.loadHomepageBootstrap()
 
@@ -132,6 +136,85 @@ describe('homeService', () => {
     await expect(homeService.loadHomepageBootstrap()).resolves.toMatchObject({
       source: 'aggregate',
       payload: { version: 'home.v1.live', story_deck: { items: [], total: 0 } },
+    })
+  })
+
+  it.each(['aggregate', 'cached'] as const)(
+    'keeps home text and homepage hero cards usable with invalid dates and IDs (%s)',
+    async (source) => {
+      const payload = {
+        ...buildHomepageBootstrapFallback(),
+        hero: {
+          editorial_card: {
+            post_id: 'text',
+            title: 'Editorial',
+            published_at: 1700000000,
+            tags: {},
+          },
+          spotlight: { post_id: 42, title: 'Spotlight' },
+          trending_tags: [null, { name: 'tag', deep_link: ' /explore ' }],
+        },
+        latest_text_posts: [
+          { post_id: 42 },
+          { post_id: '   ' },
+          { post_id: 'text', published_at: 1700000000, time_hint: 'yesterday', tags: [null] },
+        ],
+      }
+      mockHomeResponse(source, payload)
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result).toMatchObject({
+        source,
+        payload: {
+          hero: {
+            editorial_card: { post_id: 'text', title: 'Editorial', published_at: null, tags: [] },
+            spotlight: { post_id: null, title: 'Spotlight' },
+            trending_tags: [{ name: 'tag', deep_link: '/explore' }],
+          },
+          latest_text_posts: [
+            { post_id: 'text', published_at: null, time_hint: 'yesterday', tags: [] },
+          ],
+        },
+      })
+    }
+  )
+
+  it('keeps valid homepage hero IDs and dates after trimming', async () => {
+    mockApiClient.get.mockResolvedValueOnce({
+      hero: {
+        editorial_card: { post_id: ' ', published_at: ' 2026-03-13T10:00:00Z ' },
+        spotlight: { post_id: ' story ' },
+      },
+    })
+
+    const result = await homeService.getHome()
+
+    expect(result.payload.hero).toMatchObject({
+      editorial_card: { post_id: null, published_at: '2026-03-13T10:00:00Z' },
+      spotlight: { post_id: 'story' },
+    })
+  })
+
+  it('filters invalid latest text posts before composing support data', async () => {
+    mockApiClient.get.mockResolvedValueOnce({
+      items: [
+        null,
+        { post_id: 42 },
+        { post_id: ' one ', published_at: 1700000000 },
+        { post_id: 'two', published_at: '2026-03-13T10:00:00Z', tags: [{ name: 'tag' }] },
+      ],
+      total: 12,
+    })
+
+    await expect(homeService.getLatestTextPosts()).resolves.toMatchObject({
+      payload: {
+        items: [
+          { post_id: 'one', published_at: null },
+          { post_id: 'two', published_at: '2026-03-13T10:00:00Z', tags: [{ name: 'tag' }] },
+        ],
+        total: 12,
+      },
     })
   })
 
