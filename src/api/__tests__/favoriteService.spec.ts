@@ -144,6 +144,24 @@ describe('favoriteService', () => {
     const favoriteId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11')
     const other = { post_id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12' }
 
+    it('returns the matched snapshot for undo without searching for it again', async () => {
+      const row = {
+        id: favoriteId,
+        post_id: postId.toUpperCase(),
+        folder_name: 'Reading',
+        notes: 'Read later',
+        tags: ['live'],
+        created_at: '2026-12-11',
+      }
+      clientMocks.get.mockResolvedValueOnce({ items: [other, row], has_more: false })
+      await expect(favoriteService.removeByPostIdWithSnapshot(postId)).resolves.toEqual(row)
+      expect(clientMocks.get).toHaveBeenCalledOnce()
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+        `/favorites/${favoriteId}`,
+        expect.objectContaining({ skipErrorToast: true })
+      )
+    })
+
     it('follows an empty page and removes only the matching favorite', async () => {
       const controller = new AbortController()
       const config = { signal: controller.signal, skipErrorToast: false }

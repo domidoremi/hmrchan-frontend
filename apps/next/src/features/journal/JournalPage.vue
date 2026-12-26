@@ -443,7 +443,7 @@ async function save({ id }: JournalPost, event: MouseEvent) {
       return
     }
     const originalPosition = favorites.items.findIndex((item) => matchesPublicId(item.post_id, id))
-    const original = favorites.items[originalPosition]
+    const cached = favorites.items[originalPosition]
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
       : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
@@ -453,6 +453,13 @@ async function save({ id }: JournalPost, event: MouseEvent) {
       return
     }
     const change = announceFavorite(id, !wasSaved)
+    // A stale card can already be absent on the server. There is nothing to undo then.
+    const removed = 'removed' in result ? result.removed : null
+    if (wasSaved && !removed) return
+    const original =
+      removed && cached && matchesPublicId(cached.id, removed.id)
+        ? { ...cached, ...removed }
+        : removed
     if (button) runtime.value?.Experience.savedFeedback(button, id, !wasSaved)
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
@@ -463,14 +470,12 @@ async function save({ id }: JournalPost, event: MouseEvent) {
           if (pendingSaves.has(key)) throw new Error('journal-action-busy')
           pendingSaves.add(key)
           try {
-            const restored = wasSaved
-              ? original
-                ? await favorites.restoreFavorite(
-                    original,
-                    Math.max(0, originalPosition),
-                    journalFavoriteFeedback
-                  )
-                : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
+            const restored = original
+              ? await favorites.restoreFavorite(
+                  original,
+                  Math.max(0, originalPosition),
+                  journalFavoriteFeedback
+                )
               : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
             if (!currentSession() || latestChanges.get(key) !== change) return
             if (!restored.success) throw new Error('journal-action-failed')

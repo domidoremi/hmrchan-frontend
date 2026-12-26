@@ -117,7 +117,10 @@ beforeEach(async () => {
   mocks.favorites = reactive([])
   mocks.readFavoriteStatus.mockResolvedValue(false)
   mocks.addFavorite.mockResolvedValue({ success: true })
-  mocks.removeFavoriteByPostId.mockResolvedValue({ success: true })
+  mocks.removeFavoriteByPostId.mockImplementation(async (post_id: string) => ({
+    success: true,
+    removed: { post_id },
+  }))
   mocks.restoreFavorite.mockResolvedValue({ success: true })
   const runtime = {
     UI: { toast: mocks.toast, openDialog: mocks.openDialog },
@@ -275,8 +278,8 @@ describe('favorite undo', () => {
   it('does not restore obsolete metadata over a reappearing favorite', async () => {
     mocks.favorites.push({ post_id: id, notes: 'Old notes' })
     mocks.removeFavoriteByPostId.mockImplementationOnce(async () => {
-      mocks.favorites.splice(0, 1)
-      return { success: true }
+      const [removed] = mocks.favorites.splice(0, 1)
+      return { success: true, removed }
     })
     const undo = await toggle(true)
     mocks.favorites.push({ post_id: id.toUpperCase(), notes: 'New notes' })
@@ -291,7 +294,7 @@ describe('favorite undo', () => {
     mocks.favorites.push(original)
     mocks.removeFavoriteByPostId.mockImplementationOnce(async () => {
       mocks.favorites.splice(0, 1)
-      return { success: true }
+      return { success: true, removed: original }
     })
     const undo = await toggle(true)
     mocks.restoreFavorite.mockImplementationOnce(async () => {
@@ -310,8 +313,68 @@ describe('favorite undo', () => {
     }
   })
 
+  it('restores the deleted folder, tags and notes when the favorite was not loaded locally', async () => {
+    const removed = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id,
+      folder_name: 'Reading',
+      tags: ['live', 'archive'],
+      notes: 'Keep my notes',
+    }
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    mocks.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, removed })
+    expect(mocks.favorites).toEqual([])
+    const undo = await toggle(true)
+    await undo.run()
+
+    expect(mocks.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+    expect(mocks.addFavorite).not.toHaveBeenCalled()
+  })
+
+  it('does not copy stale notes onto a different favorite for the same post', async () => {
+    const cached = { id: '019ab001-0000-7000-8000-000000000002', post_id: id, notes: 'Stale' }
+    const removed = { id: '019ab001-0000-7000-8000-000000000003', post_id: id, tags: ['new'] }
+    mocks.favorites.push(cached)
+    mocks.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, removed })
+
+    const undo = await toggle(true)
+    await undo.run()
+    expect(mocks.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+  })
+
+  it('does not offer to recreate a favorite already missing from the server', async () => {
+    mocks.favorites.push({ post_id: id, notes: 'Stale' })
+    mocks.readFavoriteStatus.mockResolvedValueOnce(true)
+    mocks.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, removed: null })
+    await wrapper!.get('[data-save]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(mocks.toast).not.toHaveBeenCalled()
+    await toggle(false)
+    expect(mocks.addFavorite).toHaveBeenCalledOnce()
+  })
+
   it('restores the original metadata and position for an equivalent UUID', async () => {
-    const original = { post_id: id.toUpperCase(), notes: 'Keep these notes' }
+    const original = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id.toUpperCase(),
+      notes: 'Keep these notes',
+    }
+    mocks.removeFavoriteByPostId.mockResolvedValueOnce({
+      success: true,
+      removed: { id: original.id, post_id: original.post_id },
+    })
     mocks.favorites.push({ post_id: 'another-post' }, original)
     const undo = await toggle(true)
     await undo.run()

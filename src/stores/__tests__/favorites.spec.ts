@@ -2,13 +2,13 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFavoritesStore } from '../favorites'
 import type { FavoriteResponse } from '@/api/favoriteService'
-import { assertUuidV7String } from '@/types/publicId'
+import { assertUuidV7String, matchesPublicId } from '@/types/publicId'
 
 const favoriteServiceMocks = vi.hoisted(() => ({
   check: vi.fn(),
   create: vi.fn(),
   remove: vi.fn(),
-  removeByPostId: vi.fn(),
+  removeByPostIdWithSnapshot: vi.fn(),
   list: vi.fn(),
   getFolders: vi.fn(),
   getTags: vi.fn(),
@@ -55,7 +55,9 @@ async function seedFavorites(items: FavoriteResponse[]) {
   })
   favoriteServiceMocks.getSummary.mockResolvedValue({ total: items.length })
   favoriteServiceMocks.remove.mockResolvedValue(undefined)
-  favoriteServiceMocks.removeByPostId.mockResolvedValue(true)
+  favoriteServiceMocks.removeByPostIdWithSnapshot.mockImplementation(
+    async (id: string) => store.items.find((row) => matchesPublicId(row.post_id, id)) ?? null
+  )
   expect(await store.fetchFavorites(true)).toBe(true)
   return store
 }
@@ -325,7 +327,13 @@ describe('favorites store', () => {
       success: false,
       error: 'favorite.error.updateFailed',
     })
-    for (const method of ['check', 'create', 'remove', 'removeByPostId', 'update'] as const) {
+    for (const method of [
+      'check',
+      'create',
+      'remove',
+      'removeByPostIdWithSnapshot',
+      'update',
+    ] as const) {
       expect(favoriteServiceMocks[method]).not.toHaveBeenCalled()
     }
   })
@@ -334,28 +342,35 @@ describe('favorites store', () => {
     const original = favoriteFixture(10, 1)
     const store = await seedFavorites([original])
     store.total = 4
-    favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(false)
+    favoriteServiceMocks.removeByPostIdWithSnapshot.mockResolvedValueOnce(null)
 
-    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({
+      success: true,
+      removed: null,
+    })
     expect(store.items).toEqual([])
     expect(store.total).toBe(4)
     expect(await store.checkFavorited(original.post_id)).toBe(false)
-    expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledOnce()
+    expect(favoriteServiceMocks.removeByPostIdWithSnapshot).toHaveBeenCalledOnce()
   })
 
   it('shares a concurrent removal request and decrements the total only once', async () => {
     const original = favoriteFixture(10, 1)
     const store = await seedFavorites([original])
     store.total = 4
-    const removal = Promise.withResolvers<boolean>()
-    favoriteServiceMocks.removeByPostId.mockReturnValueOnce(removal.promise)
+    const removal = Promise.withResolvers<FavoriteResponse>()
+    favoriteServiceMocks.removeByPostIdWithSnapshot.mockReturnValueOnce(removal.promise)
 
     const first = store.removeFavoriteByPostId(original.post_id)
     const second = store.removeFavoriteByPostId(original.post_id)
-    expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledOnce()
+    expect(favoriteServiceMocks.removeByPostIdWithSnapshot).toHaveBeenCalledOnce()
 
-    removal.resolve(true)
-    expect(await Promise.all([first, second])).toEqual([{ success: true }, { success: true }])
+    const removed = { ...original, notes: 'Latest notes' }
+    removal.resolve(removed)
+    expect(await Promise.all([first, second])).toEqual([
+      { success: true, removed },
+      { success: true, removed },
+    ])
     expect(store.items).toEqual([])
     expect(store.total).toBe(3)
   })
@@ -429,8 +444,11 @@ describe('favorites store', () => {
         store.removeFavoriteByPostId(uppercase),
       ])
 
-      expect(results).toEqual([{ success: true }, { success: true }])
-      expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledExactlyOnceWith(id)
+      expect(results).toEqual([
+        { success: true, removed: row },
+        { success: true, removed: row },
+      ])
+      expect(favoriteServiceMocks.removeByPostIdWithSnapshot).toHaveBeenCalledExactlyOnceWith(id)
       expect(store.items).toEqual([])
       expect(store.total).toBe(0)
     })
@@ -444,7 +462,7 @@ describe('favorites store', () => {
       const loading = store.loadMore()
       const checking = store.checkFavorited(uppercase)
 
-      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true, removed: row })
       page.resolve({ items: [row], has_more: false, next_cursor: null })
       status.resolve({ is_favorited: true })
       expect(await loading).toBe(true)
@@ -620,7 +638,10 @@ describe('favorites store', () => {
     const read = store.checkFavorited(original.post_id)
     favoriteServiceMocks.create.mockResolvedValueOnce(original)
     expect(await store.addFavorite(original.post_id)).toMatchObject({ success: true })
-    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({
+      success: true,
+      removed: original,
+    })
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: false })
     for (let index = 100; index < 400; index++) await store.checkFavorited(postId(index))
 
@@ -782,7 +803,7 @@ describe('favorites store', () => {
       const failure = new Error('Expected mutation failure')
       favoriteServiceMocks.create.mockRejectedValueOnce(failure)
       favoriteServiceMocks.remove.mockRejectedValueOnce(failure)
-      favoriteServiceMocks.removeByPostId.mockRejectedValueOnce(failure)
+      favoriteServiceMocks.removeByPostIdWithSnapshot.mockRejectedValueOnce(failure)
       const mutation =
         action === 'add'
           ? store.addFavorite(original.post_id)
@@ -1009,7 +1030,7 @@ describe('favorites store', () => {
         await (method === 'favoriteId'
           ? store.removeFavorite(original.id)
           : store.removeFavoriteByPostId(original.post_id))
-      ).toEqual({ success: true })
+      ).toEqual(method === 'favoriteId' ? { success: true } : { success: true, removed: original })
       expect(store.items).toEqual([cachedOnly])
 
       page.resolve({
@@ -1110,7 +1131,11 @@ describe('favorites store', () => {
     favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
     const read = store.loadMore()
 
-    expect(await store.removeFavoriteByPostId(unloaded.post_id)).toEqual({ success: true })
+    favoriteServiceMocks.removeByPostIdWithSnapshot.mockResolvedValueOnce(unloaded)
+    expect(await store.removeFavoriteByPostId(unloaded.post_id)).toEqual({
+      success: true,
+      removed: unloaded,
+    })
     page.resolve({
       items: [unloaded],
       next_cursor: 'opaque:past-unloaded-target==',
@@ -1158,7 +1183,9 @@ describe('favorites store', () => {
       favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
       const read = mode === 'reset' ? store.fetchFavorites(true) : store.loadMore()
       const removeMock =
-        method === 'favoriteId' ? favoriteServiceMocks.remove : favoriteServiceMocks.removeByPostId
+        method === 'favoriteId'
+          ? favoriteServiceMocks.remove
+          : favoriteServiceMocks.removeByPostIdWithSnapshot
       removeMock.mockRejectedValueOnce(new Error('Expected removal failure'))
 
       expect(
@@ -1352,7 +1379,10 @@ describe('favorites store', () => {
     expect(store.isLoading).toBe(true)
     expect(favoriteServiceMocks.list.mock.calls[1]?.[1]?.signal.aborted).toBe(true)
     expect(favoriteServiceMocks.list.mock.calls[2]?.[1]?.signal.aborted).toBe(false)
-    expect(await store.removeFavoriteByPostId(secondRemoved.post_id)).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(secondRemoved.post_id)).toEqual({
+      success: true,
+      removed: secondRemoved,
+    })
     currentPage.resolve({
       items: [firstRemoved, serverRow, secondRemoved, retained],
       next_cursor: 'opaque:current-read',
@@ -1374,7 +1404,10 @@ describe('favorites store', () => {
     const page = Promise.withResolvers<FavoritePage>()
     favoriteServiceMocks.list.mockReturnValueOnce(page.promise)
     const read = store.fetchFavorites(true)
-    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(original.post_id)).toEqual({
+      success: true,
+      removed: original,
+    })
     page.resolve({ items: [original, retained], next_cursor: null, has_more: false })
     expect(await read).toBe(true)
     const afterOldRead = [...store.items]

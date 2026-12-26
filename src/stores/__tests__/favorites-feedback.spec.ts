@@ -8,7 +8,7 @@ const serviceMocks = vi.hoisted(() => ({
   check: vi.fn(),
   create: vi.fn(),
   remove: vi.fn(),
-  removeByPostId: vi.fn(),
+  removeByPostIdWithSnapshot: vi.fn(),
   list: vi.fn(),
   getFolders: vi.fn(),
   getTags: vi.fn(),
@@ -55,7 +55,7 @@ function invoke(action: Action, feedback?: FavoriteFeedbackConfig) {
   return {
     store,
     promise: store.removeFavoriteByPostId(id(1), feedback),
-    service: serviceMocks.removeByPostId,
+    service: serviceMocks.removeByPostIdWithSnapshot,
     legacyArgs: [id(1)],
   }
 }
@@ -69,7 +69,7 @@ describe('favorites feedback request boundary', () => {
       id: id(11),
       post: undefined,
     })
-    serviceMocks.removeByPostId.mockResolvedValue(true)
+    serviceMocks.removeByPostIdWithSnapshot.mockResolvedValue(original)
     serviceMocks.getSummary.mockResolvedValue({ total: 1 })
   })
 
@@ -148,8 +148,8 @@ describe('favorites feedback request boundary', () => {
       id(1),
       { folder_name: 'Tour', notes: 'Encore', tags: ['live'] },
     ])
-    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
-    expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([id(1)])
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, removed: original })
+    expect(serviceMocks.removeByPostIdWithSnapshot.mock.calls[0]).toEqual([id(1)])
   })
 
   it('ignores unrelated feedback fields when the allowed flag is absent', async () => {
@@ -165,7 +165,7 @@ describe('favorites feedback request boundary', () => {
       skipAuth: true,
     }
     const run = invoke('remove', feedback as UndefinedFeedbackInput as FavoriteFeedbackConfig)
-    expect(await run.promise).toEqual({ success: true })
+    expect(await run.promise).toEqual({ success: true, removed: original })
     expect(run.service.mock.calls).toEqual([run.legacyArgs])
     expect(extraAccess).not.toHaveBeenCalled()
   })
@@ -178,7 +178,7 @@ describe('favorites feedback request boundary', () => {
       store.items = [existing]
       store.total = 1
       serviceMocks.create.mockRejectedValue(new Error('Expected store-boundary fixture rejection'))
-      serviceMocks.removeByPostId.mockRejectedValue(
+      serviceMocks.removeByPostIdWithSnapshot.mockRejectedValue(
         new Error('Expected store-boundary fixture rejection')
       )
       let result

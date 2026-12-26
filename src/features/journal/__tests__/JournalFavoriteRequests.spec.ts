@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   favoriteApi: {
     check: vi.fn<() => Promise<FavoriteCheckResponse>>(),
     create: vi.fn<() => Promise<FavoriteResponse>>(),
-    removeByPostId: vi.fn<() => Promise<void>>(),
+    removeByPostIdWithSnapshot: vi.fn<() => Promise<FavoriteResponse | null>>(),
   },
   getPost: vi.fn(),
 }))
@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.getPost.mockReset().mockResolvedValue(post)
   mocks.favoriteApi.create.mockResolvedValue(favorite)
-  mocks.favoriteApi.removeByPostId.mockResolvedValue(undefined)
+  mocks.favoriteApi.removeByPostIdWithSnapshot.mockResolvedValue(favorite)
   pinia = createPinia()
   setActivePinia(pinia)
   favorites = useFavoritesStore()
@@ -169,7 +169,7 @@ describe('journal dialog favorite request ordering', () => {
 
     expect(mocks.favoriteApi.check).toHaveBeenCalledTimes(2)
     expect(mocks.favoriteApi.create).not.toHaveBeenCalled()
-    expect(mocks.favoriteApi.removeByPostId).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.favoriteApi.removeByPostIdWithSnapshot).toHaveBeenCalledExactlyOnceWith(
       postId,
       journalFavoriteFeedback
     )
@@ -199,10 +199,12 @@ describe('journal dialog favorite request ordering', () => {
       await flushPromises()
 
       expect(mocks.favoriteApi.check).toHaveBeenCalledTimes(2)
-      const mutation = initiallySaved ? mocks.favoriteApi.removeByPostId : mocks.favoriteApi.create
+      const mutation = initiallySaved
+        ? mocks.favoriteApi.removeByPostIdWithSnapshot
+        : mocks.favoriteApi.create
       const otherMutation = initiallySaved
         ? mocks.favoriteApi.create
-        : mocks.favoriteApi.removeByPostId
+        : mocks.favoriteApi.removeByPostIdWithSnapshot
       const expectedArgs = initiallySaved
         ? [postId, journalFavoriteFeedback]
         : [postId, undefined, journalFavoriteFeedback]

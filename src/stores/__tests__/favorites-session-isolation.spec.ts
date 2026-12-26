@@ -9,7 +9,7 @@ const serviceMocks = vi.hoisted(() => ({
   check: vi.fn(),
   create: vi.fn(),
   remove: vi.fn(),
-  removeByPostId: vi.fn(),
+  removeByPostIdWithSnapshot: vi.fn(),
   list: vi.fn(),
   getFolders: vi.fn(),
   getTags: vi.fn(),
@@ -92,12 +92,10 @@ describe('favorites deferred settlement across native private session resets', (
       store.total = 1
       serviceMocks.check.mockResolvedValue({ is_favorited: true })
       expect(await store.checkFavorited(id(1))).toBe(true)
-      let settle!: (value: FavoriteResponse | undefined) => void
-      const pending = new Promise<FavoriteResponse | undefined>((resolve) => {
-        settle = resolve
-      })
-      if (action === 'remove') serviceMocks.removeByPostId.mockReturnValueOnce(pending)
-      else serviceMocks.create.mockReturnValueOnce(pending)
+      const pending = Promise.withResolvers<FavoriteResponse>()
+      if (action === 'remove')
+        serviceMocks.removeByPostIdWithSnapshot.mockReturnValueOnce(pending.promise)
+      else serviceMocks.create.mockReturnValueOnce(pending.promise)
       const request =
         action === 'add'
           ? store.addFavorite(id(1), { notes: 'Session A' }, { skipErrorToast: true })
@@ -129,8 +127,9 @@ describe('favorites deferred settlement across native private session resets', (
       const nextCachedValue = action === 'remove'
       serviceMocks.check.mockResolvedValue({ is_favorited: nextCachedValue })
       expect(await store.checkFavorited(id(1))).toBe(nextCachedValue)
-      settle(action === 'remove' ? undefined : { ...original, id: id(11) })
+      pending.resolve(action === 'remove' ? original : { ...original, id: id(11) })
       const result = await request
+      expect(result).not.toHaveProperty('removed')
       const observed = {
         success: result.success,
         items: store.items.map((item) => ({
