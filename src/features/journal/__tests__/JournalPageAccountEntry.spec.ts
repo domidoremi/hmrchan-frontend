@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
     isAuthenticated: true,
   },
   ensureAccount: vi.fn<() => Promise<void>>(),
-  checkFavorited: vi.fn<() => Promise<boolean>>(),
+  readFavoriteStatus: vi.fn<() => Promise<boolean | undefined>>(),
   favorites: [] as { post_id: string; notes?: string }[],
   addFavorite: vi.fn<() => Promise<{ success: boolean }>>(),
   removeFavoriteByPostId: vi.fn(),
@@ -41,7 +41,7 @@ vi.mock('@/stores', () => ({
   useToastStore: () => ({ success: mocks.toast, error: mocks.toast }),
   useFavoritesStore: () => ({
     items: mocks.favorites,
-    checkFavorited: mocks.checkFavorited,
+    readFavoriteStatus: mocks.readFavoriteStatus,
     addFavorite: mocks.addFavorite,
     removeFavoriteByPostId: mocks.removeFavoriteByPostId,
     restoreFavorite: mocks.restoreFavorite,
@@ -115,7 +115,7 @@ beforeEach(async () => {
   mocks.auth = reactive({ user: { id: 'account-a' }, isAuthenticated: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
   mocks.favorites = reactive([])
-  mocks.checkFavorited.mockResolvedValue(false)
+  mocks.readFavoriteStatus.mockResolvedValue(false)
   mocks.addFavorite.mockResolvedValue({ success: true })
   mocks.removeFavoriteByPostId.mockResolvedValue({ success: true })
   mocks.restoreFavorite.mockResolvedValue({ success: true })
@@ -145,11 +145,31 @@ afterEach(() => {
   localStorage.removeItem('momichan:discussion-draft:v1:account-a')
 })
 
+it('does not write on unknown favorite status and allows a retry', async () => {
+  const button = wrapper!.get('[data-save]')
+  mocks.readFavoriteStatus.mockResolvedValueOnce(undefined)
+  await button.trigger('click')
+  await flushPromises()
+
+  expect(mocks.addFavorite).not.toHaveBeenCalled()
+  expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+  expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+    createJournalTestI18n('en').global.t('journal.toast.saveFailed'),
+    undefined,
+    { type: 'error' }
+  )
+
+  mocks.readFavoriteStatus.mockResolvedValueOnce(true)
+  await button.trigger('click')
+  await flushPromises()
+  expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+})
+
 describe('favorite undo', () => {
   const id = '019ab001-0000-7000-8000-000000000001'
 
   async function toggle(saved: boolean): Promise<JournalToastAction> {
-    mocks.checkFavorited.mockResolvedValueOnce(saved)
+    mocks.readFavoriteStatus.mockResolvedValueOnce(saved)
     if (!wrapper) throw new Error('Expected a mounted journal page')
     await wrapper.get('[data-save]').trigger('click')
     await flushPromises()
@@ -294,7 +314,7 @@ describe.each(['save', 'compose'] as const)('Journal page %s account entry', (ac
       account.resolve()
       await flushPromises()
 
-      expect(mocks.checkFavorited).not.toHaveBeenCalled()
+      expect(mocks.readFavoriteStatus).not.toHaveBeenCalled()
       expect(performed()).not.toHaveBeenCalled()
       expect(mocks.toast).not.toHaveBeenCalled()
       expect(mocks.push).not.toHaveBeenCalled()

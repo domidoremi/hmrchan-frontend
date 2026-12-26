@@ -286,7 +286,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function checkFavorited(postId: string): Promise<boolean> {
+  async function readFavoriteStatus(postId: string): Promise<boolean | undefined> {
     const key = publicIdKey(postId)
     const cached = checkedPosts.value.get(key)
     if (cached !== undefined) return cached
@@ -301,7 +301,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     checks.add(read)
     try {
       const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
-      if (sessionVersion !== restoreSessionVersion) return false
+      if (sessionVersion !== restoreSessionVersion) return undefined
       const supersedingValue = read.confirmedValue ?? read.newerValue
       if (supersedingValue !== undefined) return supersedingValue
       // Set iteration follows request order; later checks can still supply a fresher result.
@@ -313,17 +313,22 @@ export const useFavoritesStore = defineStore('favorites', () => {
       rememberCheckedPost(key, res.is_favorited)
       return res.is_favorited
     } catch {
-      if (sessionVersion !== restoreSessionVersion) return false
+      if (sessionVersion !== restoreSessionVersion) return undefined
+      // A partial or filtered list can confirm a favorite, never its absence.
       return (
         read.confirmedValue ??
         read.newerValue ??
         checkedPosts.value.get(key) ??
-        items.value.some((item) => matchesPublicId(item.post_id, postId))
+        (items.value.some((item) => matchesPublicId(item.post_id, postId)) ? true : undefined)
       )
     } finally {
       checks.delete(read)
       if (!checks.size && pendingChecks.get(key) === checks) pendingChecks.delete(key)
     }
+  }
+
+  async function checkFavorited(postId: string): Promise<boolean> {
+    return (await readFavoriteStatus(postId)) ?? false
   }
 
   async function addFavorite(
@@ -546,6 +551,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     loadMore,
     fetchFolders,
     fetchTags,
+    readFavoriteStatus,
     checkFavorited,
     addFavorite,
     restoreFavorite,

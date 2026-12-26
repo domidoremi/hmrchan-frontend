@@ -425,6 +425,19 @@ describe('favorites store', () => {
     }
   )
 
+  it('keeps unknown favorite status distinct from a confirmed negative on a partial list', async () => {
+    const original = favoriteFixture(10, 1)
+    const store = await seedFavorites([original])
+    favoriteServiceMocks.check.mockRejectedValue(new Error('Offline'))
+
+    expect(await store.readFavoriteStatus(original.post_id)).toBe(true)
+    expect(await store.readFavoriteStatus(postId(2))).toBeUndefined()
+    favoriteServiceMocks.check.mockResolvedValueOnce({ is_favorited: false })
+    expect(await store.readFavoriteStatus(postId(2))).toBe(false)
+    expect(await store.readFavoriteStatus(postId(2))).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(3)
+  })
+
   it('accepts a pending check when the later request fails without a result', async () => {
     const store = useFavoritesStore()
     const id = postId(1)

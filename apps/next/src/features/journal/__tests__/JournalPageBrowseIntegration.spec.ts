@@ -52,7 +52,7 @@ const mocks = vi.hoisted(() => ({
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
   favorites: {
     items: [] as { post_id: string }[],
-    checkFavorited: vi.fn<(id: string) => Promise<boolean>>(),
+    readFavoriteStatus: vi.fn<(id: string) => Promise<boolean | undefined>>(),
   },
   intersections: new Map<Element, () => void>(),
 }))
@@ -296,8 +296,8 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
-  mocks.favorites = reactive({ items: [], checkFavorited: mocks.favorites.checkFavorited })
-  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(true)
+  mocks.favorites = reactive({ items: [], readFavoriteStatus: mocks.favorites.readFavoriteStatus })
+  mocks.favorites.readFavoriteStatus.mockReset().mockResolvedValue(true)
   mocks.intersections.clear()
 })
 
@@ -1233,7 +1233,7 @@ describe('JournalPage → visible favorites', () => {
     await reportSaved(first, false)
     expect(saved()).toBe('false')
     await reveal(card.element)
-    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    expect(mocks.favorites.readFavoriteStatus).not.toHaveBeenCalled()
     await reportSaved(first, true)
     expect(saved()).toBe('true')
   })
@@ -1272,6 +1272,25 @@ describe('JournalPage → visible favorites', () => {
     }
   )
 
+  it('retries an unknown visible check when the card reappears', async () => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.readFavoriteStatus.mockResolvedValueOnce(undefined)
+    const data = controlledData()
+    data.posts.value = [post(first)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    await reveal(wrapper.get('.post-card').element)
+
+    data.posts.value = [post(second)]
+    await nextTick()
+    data.posts.value = [post(first)]
+    await nextTick()
+    await reveal(wrapper.get('.post-card').element)
+    expect(mocks.favorites.readFavoriteStatus.mock.calls).toEqual([[first], [first]])
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+  })
+
   it('shares a visible check across UUID spellings and keeps the request ID', async () => {
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
@@ -1280,14 +1299,14 @@ describe('JournalPage → visible favorites', () => {
     finishRequest(data, 'ready')
     const { wrapper } = await renderPage('editorial', '/explore', data)
     const pending = Promise.withResolvers<boolean>()
-    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    mocks.favorites.readFavoriteStatus.mockReturnValueOnce(pending.promise)
     await reveal(wrapper.get('.post-card').element)
     data.posts.value = [post(first)]
     await nextTick()
     await reveal(wrapper.get('.post-card').element)
     pending.resolve(true)
     await flushPromises()
-    expect(mocks.favorites.checkFavorited).toHaveBeenCalledExactlyOnceWith(first.toUpperCase())
+    expect(mocks.favorites.readFavoriteStatus).toHaveBeenCalledExactlyOnceWith(first.toUpperCase())
     expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
   })
 
@@ -1299,7 +1318,7 @@ describe('JournalPage → visible favorites', () => {
     finishRequest(data, 'ready')
     const { wrapper } = await renderPage('archive', '/explore', data)
     const pending = Promise.withResolvers<boolean>()
-    mocks.favorites.checkFavorited.mockReturnValueOnce(pending.promise)
+    mocks.favorites.readFavoriteStatus.mockReturnValueOnce(pending.promise)
     await reveal(wrapper.get('.preview-face').element)
     const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
     await reportSaved(first, true)
@@ -1320,7 +1339,7 @@ describe('JournalPage → visible favorites', () => {
     const { wrapper } = await renderPage('archive', '/explore', data)
     const rows = wrapper.findAll('.archive-result-row')
     expect(rows.some((row) => mocks.intersections.has(row.element))).toBe(false)
-    expect(mocks.favorites.checkFavorited).not.toHaveBeenCalled()
+    expect(mocks.favorites.readFavoriteStatus).not.toHaveBeenCalled()
     const saved = () => wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')
     await reveal(wrapper.get('.preview-face').element)
     expect(saved()).toBe('true')
@@ -1329,7 +1348,7 @@ describe('JournalPage → visible favorites', () => {
     expect(saved()).toBe('false')
     await reveal(wrapper.get('.preview-face').element)
     expect(saved()).toBe('true')
-    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second]])
+    expect(mocks.favorites.readFavoriteStatus.mock.calls).toEqual([[first], [second]])
 
     await wrapper.get('.next-view-toggle button').trigger('click')
     await flushPromises()
@@ -1340,7 +1359,7 @@ describe('JournalPage → visible favorites', () => {
       mocks.intersections.get(card.element)?.()
       expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
     }
-    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [second], [third]])
+    expect(mocks.favorites.readFavoriteStatus.mock.calls).toEqual([[first], [second], [third]])
   })
 
   it('rechecks a mounted card after account restoration and same-user session reset', async () => {
@@ -1351,7 +1370,7 @@ describe('JournalPage → visible favorites', () => {
     const card = wrapper.get('.post-card')
     expect(mocks.intersections.has(card.element)).toBe(false)
     const previous = Promise.withResolvers<boolean>()
-    mocks.favorites.checkFavorited.mockReturnValueOnce(previous.promise)
+    mocks.favorites.readFavoriteStatus.mockReturnValueOnce(previous.promise)
     mocks.auth.user = { id: 'reader' }
     mocks.auth.isAuthenticated = true
     await flushPromises()
@@ -1359,7 +1378,7 @@ describe('JournalPage → visible favorites', () => {
     resetPrivateSessionState()
     await nextTick()
     await reveal(card.element)
-    expect(mocks.favorites.checkFavorited.mock.calls).toEqual([[first], [first]])
+    expect(mocks.favorites.readFavoriteStatus.mock.calls).toEqual([[first], [first]])
     expect(card.get('.post-save').attributes('aria-pressed')).toBe('true')
     previous.resolve(false)
     await flushPromises()

@@ -422,8 +422,12 @@ async function save({ id }: JournalPost, event: MouseEvent) {
         : null
   pendingSaves.add(key)
   try {
-    const wasSaved = await favorites.checkFavorited(id)
+    const wasSaved = await favorites.readFavoriteStatus(id)
     if (!currentSession()) return
+    if (wasSaved === undefined) {
+      runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+      return
+    }
     const originalPosition = favorites.items.findIndex((item) => matchesPublicId(item.post_id, id))
     const original = favorites.items[originalPosition]
     const result = wasSaved
@@ -561,9 +565,14 @@ watch(
           if (confirmedSaves.value.has(key) || checkingSaves.has(key)) continue
           checkingSaves.add(key)
           void favorites
-            .checkFavorited(id)
+            .readFavoriteStatus(id)
             .then((saved) => {
-              if (!currentSession() || saveObserver !== observer || confirmedSaves.value.has(key))
+              if (
+                saved === undefined ||
+                !currentSession() ||
+                saveObserver !== observer ||
+                confirmedSaves.value.has(key)
+              )
                 return
               confirmedSaves.value.set(key, saved)
             })
