@@ -20,7 +20,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const protectedReplies = reactive(new Set<symbol>())
   useUpdateBlocker('journal-discussion', () => protectedReplies.size > 0)
   let dialogController: AbortController | null = null
-  function open(item: JournalDiscussion) {
+  function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
@@ -149,7 +149,11 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (!active()) return
             const start = comments.length
             comments = mergeById(comments, [response])
-            appendRows(start)
+            if (comments.length > start) {
+              appendRows(start)
+              discussion.replies++
+              onReplies?.(discussion.replies)
+            }
             if (input.value.trim() === content) input.value = ''
             if (
               form.contains(document.activeElement) ||
@@ -228,6 +232,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (signal.aborted) return
         discussion = discussionModel(full)
         applyPage(page)
+        onReplies?.(discussion.replies)
         state = full.is_closed ? 'closed' : 'ready'
       } catch {
         if (signal.aborted) return
