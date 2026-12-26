@@ -41,11 +41,12 @@
           </div>
         </div>
 
-        <template v-else>
+        <section v-else ref="directory" tabindex="-1" :aria-label="t('nav.authors')">
           <div class="authors-grid">
             <AuthorCard
               v-for="author in authors"
               :key="author.id"
+              :data-pagination-id="author.id"
               :author="author"
               :disabled="!isContractResourceId(author.id)"
               :prefetch-on-hover="true"
@@ -55,7 +56,7 @@
             />
           </div>
 
-          <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" />
+          <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" tabindex="-1" />
 
           <LoadMoreSection
             v-if="hasMore && !isLoading"
@@ -68,7 +69,7 @@
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
-        </template>
+        </section>
       </template>
     </div>
   </div>
@@ -77,7 +78,16 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorsPage' })
 
-import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  useTemplateRef,
+  onMounted,
+  onUnmounted,
+  onActivated,
+  onDeactivated,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, type CursorCollectionResponse, ApiError } from '@/api'
@@ -86,6 +96,7 @@ import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache
 import { reportClientError } from '@/utils/clientReporter'
 import { isContractResourceId } from '@/utils/contractResourceId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import { usePaginationFocus } from '@/composables/usePaginationFocus'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { getFallbackAuthors } from '@/fallbacks/authorsFallback'
 import {
@@ -136,6 +147,8 @@ const heroBadgeLabel = computed(() =>
 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
+const directory = useTemplateRef<HTMLElement>('directory')
+const paginationFocus = usePaginationFocus(directory, '.authors-grid > button:not(:disabled)')
 
 let hasPrefetchedAuthorDetailPage = false
 let fetchAuthorsController: AbortController | null = null
@@ -265,11 +278,14 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
     const validCursor = applyPageCursor(res.next_cursor, res.has_more, firstPage)
     if (!validCursor && !reset) return false
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    const revision = directoryRevision
     const pageItems = mergeUniqueAuthorsById([], res.items)
     authors.value = firstPage ? pageItems : mergeUniqueAuthorsById(authors.value, pageItems)
     dataSource.value = 'live'
     if (!validCursor) return false
     void persistAuthorsPage(params, { ...res, items: pageItems })
+    void restoreFocus?.(() => isPageActive.value && revision === directoryRevision)
     return true
   } catch (err) {
     if (controller !== fetchAuthorsController) return false

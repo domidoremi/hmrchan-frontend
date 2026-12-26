@@ -21,7 +21,7 @@ vi.mock('@/components/appearance', () => ({
   ControlButton: { template: '<button><slot /></button>' },
 }))
 vi.mock('@/components/business/AuthorCard.vue', () => ({
-  default: { props: ['author'], template: '<article>{{ author.username }}</article>' },
+  default: { props: ['author'], template: '<button>{{ author.username }}</button>' },
 }))
 
 type Page = CursorCollectionResponse<AuthorListItem>
@@ -69,10 +69,11 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const render = () => mount(AuthorsPage, { global: { mocks: { $t: (key: string) => key } } })
+const render = () =>
+  mount(AuthorsPage, { attachTo: document.body, global: { mocks: { $t: (key: string) => key } } })
 
 const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
-  wrapper.findAll('.authors-grid article').map((card) => card.text())
+  wrapper.findAll('.authors-grid button').map((card) => card.text())
 
 describe('Author directory pagination', () => {
   it('deduplicates the first nonempty page after an empty initial page', async () => {
@@ -82,43 +83,54 @@ describe('Author directory pagination', () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
-    await wrapper.get('.load-more-btn').trigger('click')
+    const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
     await flushPromises()
 
     expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('section[aria-label="nav.authors"]').element)
   })
 
   it('shows the empty state only when there are no more pages', async () => {
     listAuthors.mockResolvedValueOnce(page([], 'A')).mockResolvedValueOnce(page([]))
     const wrapper = render()
     await flushPromises()
-    await wrapper.get('.load-more-btn').trigger('click')
+    const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.state-indicator--empty').element)
   })
 
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()
+    const first = author('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10', 'first')
+    const second = author('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11', 'second')
     listAuthors
-      .mockResolvedValueOnce(page([author('first')], cursor))
+      .mockResolvedValueOnce(page([first], cursor))
       .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(page([author('first', 'repeated'), author('second')]))
+      .mockResolvedValueOnce(page([{ ...first, username: 'repeated' }, author('disabled'), second]))
     const wrapper = render()
     await flushPromises()
 
-    const button = wrapper.get('.load-more-btn')
-    const visibleCard = wrapper.get('.authors-grid article').element
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    const visibleCard = wrapper.get('.authors-grid button').element
+    button.element.focus()
     await button.trigger('click')
+    expect(document.activeElement).toBe(button.element)
     pending.reject(new Error('Next page unavailable'))
     await flushPromises()
 
     expect(visibleAuthors(wrapper)).toEqual(['first'])
     expect(wrapper.get('[role="status"]').text()).toContain('journal.browse.moreRetryHint')
     expect(wrapper.get('.load-more-btn').element).toBe(button.element)
+    expect(document.activeElement).toBe(button.element)
     expect(button.text()).toBe('common.retry')
     expect(wrapper.text()).not.toContain('common.scrollToLoad')
 
@@ -129,10 +141,35 @@ describe('Author directory pagination', () => {
       { cursor, limit: 24 },
       { cursor, limit: 24 },
     ])
-    expect(visibleAuthors(wrapper)).toEqual(['first', 'second'])
-    expect(wrapper.get('.authors-grid article').element).toBe(visibleCard)
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'disabled', 'second'])
+    expect(wrapper.get('.authors-grid button').element).toBe(visibleCard)
+    expect(document.activeElement).toBe(wrapper.findAll('.authors-grid button')[2]?.element)
     expect(wrapper.text()).not.toContain('journal.browse.moreRetryHint')
   })
+
+  it.each(['manual', 'automatic'])(
+    'does not take focus from another control on %s completion',
+    async (mode) => {
+      const pending = Promise.withResolvers<Page>()
+      listAuthors.mockResolvedValueOnce(page([], 'A')).mockReturnValueOnce(pending.promise)
+      const wrapper = render()
+      await flushPromises()
+      const other = wrapper.get<HTMLButtonElement>('header button')
+      if (mode === 'manual') {
+        const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        more.element.focus()
+        await more.trigger('click')
+      } else {
+        intersections.get(wrapper.get('.scroll-sentinel').element)?.()
+      }
+      other.element.focus()
+      pending.resolve(page([author('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12', 'last')]))
+      await flushPromises()
+
+      expect(visibleAuthors(wrapper)).toEqual(['last'])
+      expect(document.activeElement).toBe(other.element)
+    }
+  )
 
   it('does not retry an unsuccessful automatic request just because the sentinel is still visible', async () => {
     listAuthors
