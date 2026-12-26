@@ -4,7 +4,11 @@ import { defineComponent, h, onBeforeUnmount, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useToastStore } from '@/stores/toast'
-import { createJournalFeedbackAdapter, useJournalFeedbackScope } from '../feedback'
+import {
+  createJournalFeedbackAdapter,
+  notifyFavoriteChange,
+  useJournalFeedbackScope,
+} from '../feedback'
 
 let pinia: Pinia
 let wrapper: VueWrapper | undefined
@@ -40,6 +44,53 @@ function mountFeedback(principal?: string) {
 }
 
 describe('期刊消息的会话边界', () => {
+  it('同一帖子连续反向操作只保留最后一次撤销，不影响其他帖子和来源', async () => {
+    const { store, feedback } = mountFeedback('account-a')
+    function saved(id: string, value: boolean) {
+      const run = vi.fn()
+      notifyFavoriteChange(id, value)
+      feedback.show(value ? '已收藏' : '已取消收藏', { label: '撤销', run }, { type: 'success' })
+      return { toast: store.toasts.at(-1)!, run }
+    }
+    const first = saved('post-a', true)
+    const other = saved('post-b', true)
+    const unrelated = store.success('已收藏')
+    const second = saved('post-a', false)
+    expect(store.toasts.map((toast) => toast.id)).toEqual([
+      other.toast.id,
+      unrelated,
+      second.toast.id,
+    ])
+    const latest = saved('post-a', true)
+    expect(feedback.ownedIds).toEqual([other.toast.id, latest.toast.id])
+    expect(store.timings.has(first.toast.id)).toBe(false)
+    expect(store.timings.has(second.toast.id)).toBe(false)
+    for (const entry of [first, second, other, latest]) await entry.toast.action!.onClick()
+    expect(first.run).not.toHaveBeenCalled()
+    expect(second.run).not.toHaveBeenCalled()
+    expect(other.run).toHaveBeenCalledOnce()
+    expect(latest.run).toHaveBeenCalledOnce()
+  })
+
+  it('重新读取状态、写入失败和稍后出现的其他操作都不撤回上次收藏提示', async () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const undo = vi.fn()
+    notifyFavoriteChange('post-a', false)
+    feedback.show('已取消收藏', { label: '撤销', run: undo }, { type: 'success' })
+    const previous = store.toasts[0]!
+    notifyFavoriteChange('post-a', false)
+    feedback.show('保存失败', { label: '重试', run: vi.fn() }, { type: 'error' })
+    notifyFavoriteChange('post-a', false)
+    await Promise.resolve()
+    feedback.show('已完成', { label: '查看', run: vi.fn() }, { type: 'success' })
+    expect(store.toasts.map((toast) => toast.message)).toEqual(['已取消收藏', '保存失败', '已完成'])
+    await previous.action!.onClick()
+    expect(undo).toHaveBeenCalledOnce()
+    store.removeToast(previous.id)
+    await previous.action!.onClick()
+    expect(undo).toHaveBeenCalledOnce()
+  })
+
   it('卡片和详情的同一次失败只需关闭一次，关闭后再次失败仍会提示', () => {
     const { store, feedback } = mountFeedback('account-a')
     const fail = () => feedback.show('保存失败', undefined, { type: 'error' })
