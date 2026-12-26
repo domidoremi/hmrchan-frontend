@@ -77,8 +77,9 @@ import {
   type PostExternalLink,
   type PostExternalLinkPlatform,
 } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import { notifyFavoriteChange } from '@/features/journal/feedback'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import { isUuidV7String, type PublicResourceId } from '@/types/publicId'
 
@@ -106,6 +107,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const authStore = useAuthStore()
+const favoritesStore = useFavoritesStore()
 const toastStore = useToastStore()
 const { isAuthenticated } = storeToRefs(authStore)
 const { t } = useI18n()
@@ -128,6 +130,16 @@ function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
     !event.ctrlKey &&
     !event.shiftKey
   )
+}
+
+function syncConfirmedFavoriteStatus(
+  postId: PublicResourceId,
+  ownerId: string | undefined,
+  saved: boolean
+) {
+  if (!ownerId || authStore.user?.id !== ownerId) return
+  favoritesStore.setKnownFavoriteStatus(postId, saved)
+  notifyFavoriteChange(postId, saved)
 }
 
 function navigateToLinkedPost(
@@ -202,6 +214,7 @@ async function toggleFavorite() {
 
     if (actionType === 'unfavorite') {
       await favoriteService.removeByPostId(postId)
+      syncConfirmedFavoriteStatus(postId, ownerId, false)
       if (!isCurrentAction()) return
       favoriteStatus.value = false
       toastStore.success(t('post.unfavorite'))
@@ -209,6 +222,7 @@ async function toggleFavorite() {
     }
 
     await favoriteService.create(postId)
+    syncConfirmedFavoriteStatus(postId, ownerId, true)
     if (!isCurrentAction()) return
     favoriteStatus.value = true
     toastStore.success(t('post.favorite'))
