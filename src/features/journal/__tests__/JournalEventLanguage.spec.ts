@@ -352,6 +352,115 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it('refreshes a rescheduled row in place, including all-day and timed transitions', async () => {
+    values = JSON.stringify([id])
+    events.remember([item()])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const row = document.querySelector<HTMLButtonElement>('.search-result')!
+    row.focus()
+    const moved = {
+      ...item(),
+      title: 'Autumn <Day> & Show',
+      day: 12,
+      date: '2026-11-12',
+      allDay: true,
+    }
+    events.remember([moved])
+    expect(row.textContent).toContain(moved.title)
+    expect(row.querySelector('.notification-date')?.getAttribute('data-date')).toBe(moved.date)
+    expect(row.querySelector('.notification-timezone')).toBeNull()
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(row.querySelector('.notification-date')?.textContent).toBe(
+      journalDateLabel(moved.date, 'ja', true)
+    )
+    expect(row.querySelector('.notification-time')?.textContent).toBe(
+      i18n.global.t('schedule.allDay')
+    )
+
+    events.remember([item()])
+    expect(row.querySelector('.notification-time')?.textContent).toBe(item().time)
+    expect(row.querySelector('.notification-timezone')?.textContent).toBe(
+      i18n.global.t('journal.calendar.taipeiTime')
+    )
+    expect(document.activeElement).toBe(row)
+    expect(runtime.UI.openDialog).toHaveBeenCalledOnce()
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('updates the open event and returns to its revised saved row without extra history', () => {
+    values = JSON.stringify([id])
+    const original = { ...item(), allDay: true, time: '全天' }
+    events.remember([original])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const row = document.querySelector<HTMLButtonElement>('.search-result')!
+    row.focus()
+    row.click()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    button.focus()
+    events.remember([])
+    events.remember([{ ...original }])
+    expect(document.activeElement).toBe(button)
+    expect(runtime.UI.openDialog).toHaveBeenCalledTimes(2)
+
+    const moved = {
+      ...item(),
+      title: 'New <time>',
+      day: 12,
+      date: '2026-11-12',
+      venue: 'Hall B',
+      url: null,
+    }
+    events.remember([moved])
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(moved.title)
+    expect(document.querySelector('.event-date')?.getAttribute('data-date')).toBe(moved.date)
+    expect(document.querySelector('.event-time')?.textContent).toBe(moved.time)
+    expect(document.querySelector('.event-timezone')?.textContent).toBe(
+      i18n.global.t('journal.calendar.taipeiTime')
+    )
+    expect(document.querySelector('#dialog-content')?.textContent).toContain(moved.venue)
+    expect(document.querySelector('.event-details-label')).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('.event-dialog-remind'))
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.removeReminderNamed', { title: moved.title })
+    )
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(document.activeElement).toBe(document.querySelector('.search-result'))
+    expect(document.activeElement?.textContent).toContain(moved.title)
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each(['.dialog-actions [data-close]', '.dialog-actions a'])(
+    'keeps focus on %s when an event link changes',
+    (selector) => {
+      openEvent()
+      document.querySelector<HTMLElement>(selector)!.focus()
+      const url = 'https://example.com/revised'
+      events.remember([{ ...item(), url }])
+      expect(document.querySelector('.dialog-actions a')?.getAttribute('href')).toBe(url)
+      expect(document.activeElement).toBe(document.querySelector(selector))
+    }
+  )
+
+  it('updates visible saved rows while other missing details are still loading', async () => {
+    const second = { ...item(), id: 'second' }
+    const third = { ...item(), id: 'third' }
+    const pending = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify([id, second.id, third.id])
+    events.remember([item()])
+    mocks.getById.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(detailItem(third))
+    document.dispatchEvent(new Event('journalnotifications'))
+    const row = document.querySelector<HTMLButtonElement>('.search-result')!
+    events.remember([{ ...item(), time: '21:30' }, third])
+    expect(row.querySelector('.notification-time')?.textContent).toBe('21:30')
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(false)
+    pending.resolve(detailItem(second))
+    await flushPromises()
+    expect(document.querySelectorAll('.search-result')).toHaveLength(3)
+    expect(document.querySelector('.notification-time')?.textContent).toBe('21:30')
+    expect(mocks.getById).toHaveBeenCalledTimes(2)
+  })
+
   it('shows a saved event immediately when the calendar covers its pending detail', async () => {
     const detail = Promise.withResolvers<ScheduleResponse>()
     values = JSON.stringify([id])
