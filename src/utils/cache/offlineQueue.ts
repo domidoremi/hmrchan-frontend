@@ -31,6 +31,20 @@ const MAX_RETRY = 3
 export const OFFLINE_ACTION_LEASE_MS = 2 * 60 * 1000
 let fallbackIdSequence = 0
 
+type SyncFallback = (ownerId: string) => Promise<void>
+let syncFallback: SyncFallback | null = null
+
+export function setOfflineSyncFallback(handler: SyncFallback | null): void {
+  syncFallback = handler
+}
+
+async function scheduleReplay(ownerId: string): Promise<void> {
+  // An online scan can finish before a delayed enqueue starts its transaction.
+  const fallback = syncFallback && navigator.onLine ? syncFallback : null
+  const scheduled = await requestOfflineSync()
+  if (!scheduled && fallback && fallback === syncFallback) await fallback(ownerId)
+}
+
 function createOfflineActionId(type: OfflineAction['type'], resourceId: string): string {
   const timestamp = Date.now()
   const suffix =
@@ -66,7 +80,9 @@ export async function addOfflineAction(
 
   // Equal timestamps would otherwise replay by action ID, putting favorite before unfavorite.
   await idbAddDurable(QUEUE_STORE, action, 'timestamp')
-  void requestOfflineSync()
+  void scheduleReplay(ownerId).catch((error: unknown) => {
+    console.error('[Sync] Post-enqueue sync failed:', error)
+  })
 
   return id
 }

@@ -32,6 +32,7 @@ vi.mock('../offlineQueue', () => ({
   failClaimedAction: failClaim,
   releaseClaimedAction: releaseClaim,
   cleanupFailedActions: cleanupFailed,
+  setOfflineSyncFallback: vi.fn(),
 }))
 
 vi.mock('@/api/favoriteService', () => ({

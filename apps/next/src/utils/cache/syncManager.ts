@@ -5,6 +5,7 @@ import {
   failClaimedAction,
   releaseClaimedAction,
   cleanupFailedActions,
+  setOfflineSyncFallback,
 } from './offlineQueue'
 import { requestOfflineSync } from './swRegister'
 import { favoriteService } from '@/api/favoriteService'
@@ -166,6 +167,7 @@ export function disposeAutoSync(): void {
   }
   authSessionUnsubscribe?.()
   authSessionUnsubscribe = null
+  setOfflineSyncFallback(null)
 
   autoSyncAttached = false
 }
@@ -192,6 +194,9 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
   }
 
   window.addEventListener('online', autoSyncHandler)
+  setOfflineSyncFallback(async (ownerId) => {
+    if (navigator.onLine && ownerId === getOwnerId()) await triggerDirectSync(ownerId)
+  })
   authSessionUnsubscribe = subscribeAuthSessionScope((snapshot) => {
     if (!snapshot.principalId || navigator.onLine === false) return
     void triggerSync(snapshot.principalId).catch((error: unknown) => {

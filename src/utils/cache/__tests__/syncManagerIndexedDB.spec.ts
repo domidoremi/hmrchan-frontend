@@ -53,10 +53,73 @@ describe('offline sync with IndexedDB claims', () => {
   })
 
   afterEach(() => {
+    sync.disposeAutoSync()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     database.close()
   })
+
+  it('replays an enqueue that commits after the online scan found an empty queue', async () => {
+    const network = { onLine: false }
+    vi.stubGlobal('navigator', network)
+    const cleanup = vi.spyOn(queue, 'cleanupFailedActions')
+    mocks.favoriteRemove.mockResolvedValue(true)
+    sync.setupAutoSync(() => 'user-a')
+    network.onLine = true
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+
+    // The offline click can still be waiting for a lazy import during the online event.
+    await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2))
+    expect(mocks.favoriteRemove).toHaveBeenCalledExactlyOnceWith(postId, expect.any(Object))
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
+  it('confirms enqueue before the worker answers and replays once if it declines', async () => {
+    const network = { onLine: false }
+    vi.stubGlobal('navigator', network)
+    sync.setupAutoSync(() => 'user-a')
+    network.onLine = true
+    const scheduled = Promise.withResolvers<boolean>()
+    const schedule = vi
+      .spyOn(await import('../swRegister'), 'requestOfflineSync')
+      .mockReturnValue(scheduled.promise)
+    mocks.favoriteRemove.mockResolvedValue(true)
+
+    const id = await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    expect(await queue.getPendingActions('user-a')).toMatchObject([{ id }])
+    expect(mocks.favoriteRemove).not.toHaveBeenCalled()
+    scheduled.resolve(false)
+    await vi.waitFor(async () => expect((await queue.getQueueStats()).total).toBe(0))
+    expect(mocks.favoriteRemove).toHaveBeenCalledOnce()
+    expect(schedule).toHaveBeenCalledOnce()
+  })
+
+  it.each(['offline', 'switched owner', 'disposed', 'scheduled'])(
+    'leaves the committed action pending without direct replay when %s',
+    async (state) => {
+      const network = { onLine: false }
+      vi.stubGlobal('navigator', network)
+      let owner = 'user-a'
+      sync.setupAutoSync(() => owner)
+      network.onLine = true
+      const scheduled = Promise.withResolvers<boolean>()
+      vi.spyOn(await import('../swRegister'), 'requestOfflineSync').mockReturnValue(
+        scheduled.promise
+      )
+      const claim = vi.spyOn(queue, 'claimNextOfflineAction')
+      const id = await queue.addOfflineAction('unfavorite', postId, owner)
+      if (state === 'offline') network.onLine = false
+      if (state === 'switched owner') owner = 'user-b'
+      if (state === 'disposed') sync.disposeAutoSync()
+      scheduled.resolve(state === 'scheduled')
+
+      expect(await queue.getPendingActions('user-a')).toMatchObject([{ id, retryCount: 0 }])
+      expect(claim).not.toHaveBeenCalled()
+      expect(mocks.favoriteRemove).not.toHaveBeenCalled()
+    }
+  )
 
   it('reports a storage failure to the worker instead of acknowledging an empty queue', async () => {
     const worker = new EventTarget()
