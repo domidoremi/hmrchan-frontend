@@ -167,6 +167,92 @@ describe('sw-update-checker', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['container', 'ready'])(
+    'allows a fresh initialization after blocked worker %s access',
+    async (source) => {
+      const denied = new DOMException('Worker storage unavailable', 'SecurityError')
+      vi.stubGlobal('navigator', {
+        get serviceWorker() {
+          if (source === 'container') throw denied
+          return {
+            get ready() {
+              throw denied
+            },
+          }
+        },
+      })
+      expect(() => swUpdateChecker.initSwUpdateChecker()).not.toThrow()
+      await flushMicrotasks()
+      expect(mocks.reportClientError).toHaveBeenCalledWith(
+        'sw.update.ready_failed',
+        denied,
+        undefined,
+        { severity: 'warn' }
+      )
+      expect(localStorage.getItem('__hmrchan_app_update_leader__')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+
+      const { serviceWorker } = await prepareNativeActivation(null)
+      expect(serviceWorker.getRegistration).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('does not claim leadership while waiting for the worker and retries after rejection', async () => {
+    const pending = Promise.withResolvers<ServiceWorkerRegistration>()
+    vi.stubGlobal('navigator', {
+      serviceWorker: { ready: pending.promise, getRegistration: vi.fn() },
+    })
+    swUpdateChecker.initSwUpdateChecker()
+    vi.advanceTimersByTime(16_000)
+    expect.soft(localStorage.getItem('__hmrchan_app_update_leader__')).toBeNull()
+    expect.soft(vi.getTimerCount()).toBe(0)
+    pending.reject(new Error('Registration unavailable'))
+    await flushMicrotasks()
+    expect(mocks.reportClientError).toHaveBeenCalledOnce()
+
+    const { serviceWorker } = await prepareNativeActivation(null)
+    expect(serviceWorker.getRegistration).toHaveBeenCalledOnce()
+  })
+
+  it('ignores readiness failures from a disposed checker after restart', async () => {
+    const pending = Promise.withResolvers<ServiceWorkerRegistration>()
+    vi.stubGlobal('navigator', {
+      serviceWorker: { ready: pending.promise, getRegistration: vi.fn() },
+    })
+    swUpdateChecker.initSwUpdateChecker()
+    swUpdateChecker.disposeSwUpdateChecker()
+    const { serviceWorker } = await prepareNativeActivation(null)
+    pending.reject(new Error('Stale worker'))
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    expect(mocks.reportClientError).not.toHaveBeenCalled()
+  })
+
+  it('detaches the original worker and cancels pending reload if container access is lost', async () => {
+    const scriptURL = 'https://momichan.com/sw.js'
+    const { serviceWorker, reloadSpy } = await prepareNativeActivation(scriptURL)
+    const remove = vi.spyOn(serviceWorker, 'removeEventListener')
+    serviceWorker.controller = { scriptURL }
+    serviceWorker.dispatchEvent(new Event('controllerchange'))
+    vi.stubGlobal('navigator', {
+      get serviceWorker() {
+        throw new DOMException('Worker storage unavailable', 'SecurityError')
+      },
+    })
+    try {
+      expect(() => swUpdateChecker.disposeSwUpdateChecker()).not.toThrow()
+    } finally {
+      vi.stubGlobal('navigator', { serviceWorker })
+    }
+    expect(remove).toHaveBeenCalledWith('controllerchange', expect.any(Function))
+    expect(localStorage.getItem('__hmrchan_app_update_leader__')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(20_000)
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
   it('shows a prompt toast on protected routes instead of auto activating', async () => {
     setRoute('/login', 'prompt')
 

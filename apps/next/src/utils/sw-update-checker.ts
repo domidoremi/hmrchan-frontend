@@ -35,7 +35,7 @@ let isInitialized = false
 let isChecking = false
 let checkIntervalId: ReturnType<typeof setInterval> | null = null
 let visibilityHandler: (() => void) | null = null
-let controllerChangeHandler: (() => void) | null = null
+let removeControllerChangeListener: (() => void) | null = null
 let interactionCleanup: (() => void) | null = null
 let blockerCleanup: (() => void) | null = null
 let routeWatchStop: WatchStopHandle | null = null
@@ -596,10 +596,8 @@ export function disposeSwUpdateChecker(): void {
     visibilityHandler = null
   }
 
-  if (controllerChangeHandler && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.removeEventListener('controllerchange', controllerChangeHandler)
-    controllerChangeHandler = null
-  }
+  removeControllerChangeListener?.()
+  removeControllerChangeListener = null
 
   interactionCleanup?.()
   interactionCleanup = null
@@ -627,37 +625,51 @@ export function disposeSwUpdateChecker(): void {
 
 export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
   if (isInitialized) return
-  isInitialized = true
-  const token = ++initToken
-  const { checkInterval = 30 * 60 * 1000, showToast = true, router, pinia } = options
-
   if (!('serviceWorker' in navigator)) {
     reportClientEvent('sw.update.unsupported')
     return
   }
 
-  routerRef = router ?? appRouter
-  settingsStore = useSettingsStore(pinia)
-  toastStore = useToastStore(pinia)
-  showToastEnabled = showToast
-  lastInteractionAt = Date.now()
+  isInitialized = true
+  const token = ++initToken
+  const onReadyFailure = (error: unknown) => {
+    if (token !== initToken) return
+    disposeSwUpdateChecker()
+    reportClientError('sw.update.ready_failed', error, undefined, { severity: 'warn' })
+  }
 
-  coordinator = new AppUpdateCoordinator({
-    onLeadershipChange: handleLeaderStateChange,
-    onMessage: handleCoordinatorMessage,
-  })
-  coordinator.start()
+  let worker: ServiceWorkerContainer
+  let ready: Promise<ServiceWorkerRegistration>
+  try {
+    worker = navigator.serviceWorker
+    ready = worker.ready
+  } catch (error) {
+    onReadyFailure(error)
+    return
+  }
 
-  attachInteractionTracking()
-  attachReactiveReevaluation(showToast)
-
-  navigator.serviceWorker.ready
+  ready
     .then(() => {
       if (!isInitialized || token !== initToken) return
+      const { checkInterval = 30 * 60 * 1000, showToast = true, router, pinia } = options
+      routerRef = router ?? appRouter
+      settingsStore = useSettingsStore(pinia)
+      toastStore = useToastStore(pinia)
+      showToastEnabled = showToast
+      lastInteractionAt = Date.now()
 
-      let observedController = navigator.serviceWorker.controller
-      controllerChangeHandler = () => {
-        const nextController = navigator.serviceWorker.controller
+      // A page without a ready worker must not hold the cross-tab update lease.
+      coordinator = new AppUpdateCoordinator({
+        onLeadershipChange: handleLeaderStateChange,
+        onMessage: handleCoordinatorMessage,
+      })
+      coordinator.start()
+      attachInteractionTracking()
+      attachReactiveReevaluation(showToast)
+
+      let observedController = worker.controller
+      const controllerChangeHandler = () => {
+        const nextController = worker.controller
         const previousController = observedController
         observedController = nextController
         const nextControllerScriptUrl = nextController?.scriptURL ?? null
@@ -699,7 +711,9 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
         handleActivatedWorker(scriptUrl, mode)
       }
 
-      navigator.serviceWorker.addEventListener('controllerchange', controllerChangeHandler)
+      worker.addEventListener('controllerchange', controllerChangeHandler)
+      removeControllerChangeListener = () =>
+        worker.removeEventListener('controllerchange', controllerChangeHandler)
 
       checkIntervalId = setInterval(() => {
         void checkForUpdates(showToast)
@@ -717,9 +731,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
 
       void checkForUpdates(showToast)
     })
-    .catch((error) => {
-      reportClientError('sw.update.ready_failed', error, undefined, { severity: 'warn' })
-    })
+    .catch(onReadyFailure)
 }
 
 export async function clearAllCaches(): Promise<boolean> {
