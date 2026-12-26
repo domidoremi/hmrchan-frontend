@@ -1,14 +1,14 @@
 <template>
   <div class="history-tab" data-testid="profile-history-tab">
     <ProfileTabHeader
-      v-if="showHeader || history.length > 0"
+      v-if="showHeader || !isEmpty"
       :title="$t('profile.tabs.history')"
       :count="displayTotal"
       :actions-only="!showHeader"
     >
       <template #actions>
         <Button
-          v-if="history.length > 0"
+          v-if="!isEmpty"
           variant="ghost"
           size="sm"
           :loading="isClearing"
@@ -323,7 +323,7 @@ async function refreshHistorySummary() {
 }
 
 async function confirmClearHistory() {
-  if (isClearing.value || history.value.length === 0) return
+  if (isClearing.value || isEmpty.value) return
   const session = captureAuthSessionSnapshot()
   isClearing.value = true
   try {
