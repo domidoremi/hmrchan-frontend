@@ -47,9 +47,14 @@ function enqueueApiCacheMutation(mutate: () => Promise<void>): Promise<void> {
   return mutation
 }
 
-function enqueueApiCacheWrite(cache: Cache, request: Request, response: Response): Promise<void> {
+function enqueueApiCacheWrite(
+  cache: Cache,
+  request: Request,
+  response: Response,
+  signal: AbortSignal
+): Promise<void> {
   return enqueueApiCacheMutation(async () => {
-    if (!isRuntimeCacheTrusted(CACHE_NAMES.api)) return
+    if (signal.aborted || !isRuntimeCacheTrusted(CACHE_NAMES.api)) return
 
     // Keep the complete write and FIFO trim together while network requests run concurrently.
     await cache.put(request, withCacheTimestamp(response))
@@ -124,17 +129,21 @@ function invalidatesCachedResponse(response: Response): boolean {
   )
 }
 
-function getAbortSignalWithTimeout(ms: number): AbortSignal {
-  const abortSignal = AbortSignal as typeof AbortSignal & {
-    timeout?: (timeoutMs: number) => AbortSignal
+function getAbortSignalWithTimeout(signal: AbortSignal, ms: number): AbortSignal {
+  if (signal.aborted) return signal
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.any([signal, AbortSignal.timeout(ms)])
   }
 
-  if (typeof abortSignal.timeout === 'function') {
-    return abortSignal.timeout(ms)
-  }
-
+  // Keep cancellation active for the response body, not just until fetch returns headers.
   const controller = new AbortController()
-  setTimeout(() => controller.abort(), ms)
+  const abort = () => {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+    controller.abort()
+  }
+  const timeout = setTimeout(abort, ms)
+  signal.addEventListener('abort', abort, { once: true })
   return controller.signal
 }
 
@@ -439,12 +448,16 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
 
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
-      const response = await fetch(request, {
-        signal: getAbortSignalWithTimeout(10000),
-      })
+      const signal = getAbortSignalWithTimeout(request.signal, 10000)
+      const response = await fetch(request, { signal })
 
       try {
-        if (cache && isRuntimeCacheTrusted(CACHE_NAMES.posts) && isCacheableResponse(response)) {
+        if (
+          !signal.aborted &&
+          cache &&
+          isRuntimeCacheTrusted(CACHE_NAMES.posts) &&
+          isCacheableResponse(response)
+        ) {
           await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
           await managePostCache(cache)
         } else if (invalidatesCachedResponse(response)) {
@@ -457,6 +470,7 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
 
       return response
     } catch (error) {
+      if (request.signal.aborted) throw error
       swLog('[SW] Post fetch failed:', error instanceof Error ? error.message : String(error))
       return null
     }
@@ -497,13 +511,17 @@ export async function networkFirstApi(request: Request): Promise<Response> {
   const cache = await openRuntimeCache(CACHE_NAMES.api)
 
   try {
-    const response = await fetch(request, {
-      signal: getAbortSignalWithTimeout(5000),
-    })
+    const signal = getAbortSignalWithTimeout(request.signal, 5000)
+    const response = await fetch(request, { signal })
 
     try {
-      if (cache && isRuntimeCacheTrusted(CACHE_NAMES.api) && isCacheableResponse(response)) {
-        await enqueueApiCacheWrite(cache, request, response.clone())
+      if (
+        !signal.aborted &&
+        cache &&
+        isRuntimeCacheTrusted(CACHE_NAMES.api) &&
+        isCacheableResponse(response)
+      ) {
+        await enqueueApiCacheWrite(cache, request, response.clone(), signal)
       } else if (invalidatesCachedResponse(response)) {
         await enqueueApiCacheMutation(() => deleteRuntimeCache(cache, request, CACHE_NAMES.api))
       }
@@ -512,7 +530,8 @@ export async function networkFirstApi(request: Request): Promise<Response> {
     }
 
     return response
-  } catch {
+  } catch (error) {
+    if (request.signal.aborted) throw error
     let pending: Promise<void>
     let cached: Response | undefined
     // Reads wait for preceding mutations without blocking a later invalidation.

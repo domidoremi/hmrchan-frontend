@@ -247,6 +247,142 @@ describe('service worker cache strategies', () => {
     expect(cache.delete).toHaveBeenCalledOnce()
   })
 
+  describe.each(contentStrategyNames)('%s request cancellation', (name) => {
+    it('aborts the fetch and keeps a newer cache entry if the old response arrives late', async () => {
+      const memory = createMemoryCache()
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const controller = new AbortController()
+      const current = contentRequest(name)
+      const old = new Request(current, { signal: controller.signal })
+      const started = Promise.withResolvers<void>()
+      const delayed = Promise.withResolvers<Response>()
+      const fetchResource = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return delayed.promise
+        })
+        .mockResolvedValueOnce(new Response('newer'))
+      vi.stubGlobal('fetch', fetchResource)
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      const previous = run(old)
+      await started.promise
+      controller.abort()
+      await run(current)
+      delayed.resolve(new Response('older'))
+      await previous
+
+      expect.soft(fetchResource.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      expect(await (await memory.cache.match(current))?.text()).toBe('newer')
+      expect(memory.cache.put).toHaveBeenCalledOnce()
+    })
+
+    it('propagates a cancelled fetch instead of falling back to stale content', async () => {
+      const controller = new AbortController()
+      const request = new Request(contentRequest(name), { signal: controller.signal })
+      cache.match.mockResolvedValue(cachedContent())
+      const cancellation = new DOMException('Cancelled', 'AbortError')
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          controller.abort()
+          throw cancellation
+        })
+      )
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      await expect(run(request)).rejects.toBe(cancellation)
+      expect(cache.put).not.toHaveBeenCalled()
+    })
+
+    it('still invalidates a previously public entry on a late no-store response', async () => {
+      const controller = new AbortController()
+      const request = new Request(contentRequest(name), { signal: controller.signal })
+      cache.match.mockResolvedValue(cachedContent())
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          controller.abort()
+          return new Response('restricted', { headers: { 'Cache-Control': 'no-store' } })
+        })
+      )
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      await run(request)
+      expect(cache.delete).toHaveBeenCalledOnce()
+      expect(cache.put).not.toHaveBeenCalled()
+    })
+
+    it('keeps the body deadline after receiving headers without native signal helpers', async () => {
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+      const request = contentRequest(name)
+      const originalSignal = AbortSignal
+      const fetchResource = vi.fn<typeof fetch>().mockResolvedValue(new Response('body'))
+      vi.stubGlobal('fetch', fetchResource)
+      vi.useFakeTimers()
+      try {
+        vi.stubGlobal('AbortSignal', {})
+        await run(request)
+        const signal = fetchResource.mock.calls[0]?.[1]?.signal
+        await vi.advanceTimersByTimeAsync((name === 'post' ? 10000 : 5000) - 1)
+        expect(signal?.aborted).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(signal?.aborted).toBe(true)
+      } finally {
+        vi.stubGlobal('AbortSignal', originalSignal)
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('cancels an API write while it is queued behind another response', async () => {
+    const controller = new AbortController()
+    const request = new Request(apiPageRequest(2), { signal: controller.signal })
+    const blocked = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    cache.put.mockImplementationOnce(() => {
+      blocked.resolve()
+      return release.promise
+    })
+    const queued = Promise.withResolvers<void>()
+    const source = new Response('second')
+    const clone = source.clone.bind(source)
+    vi.spyOn(source, 'clone').mockImplementation(() => {
+      queued.resolve()
+      return clone()
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(source)
+    )
+    const { networkFirstApi } = await loadStrategies()
+
+    const blocker = networkFirstApi(apiPageRequest(1))
+    await blocked.promise
+    const pending = networkFirstApi(request)
+    await queued.promise
+    controller.abort()
+    release.resolve()
+    await Promise.all([pending, blocker])
+
+    expect(cache.put).toHaveBeenCalledOnce()
+  })
+
+  it('does not start a network request for a fresh post cache hit', async () => {
+    cache.match.mockResolvedValue(
+      new Response('fresh', { headers: { 'X-Cached-At': new Date().toISOString() } })
+    )
+    vi.stubGlobal('fetch', vi.fn())
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    expect(await (await staleWhileRevalidatePost(contentRequest('post'))).text()).toBe('fresh')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   describe('API cache capacity', () => {
     it.each(['serial', 'concurrent'] as const)(
       'retains the newest 100 query variants after 150 %s requests',
