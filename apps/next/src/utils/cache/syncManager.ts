@@ -228,7 +228,8 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
       const result = await syncOfflineActions(ownerId)
       replyPort?.postMessage({ ok: Boolean(ownerId) && result.failed === 0, result })
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
+      const message =
+        error instanceof Error || error instanceof DOMException ? error.message : 'Unknown error'
       replyPort?.postMessage({ ok: false, error: message })
     }
   }

@@ -58,6 +58,35 @@ describe('offline sync with IndexedDB claims', () => {
     database.close()
   })
 
+  it('reports a storage failure to the worker instead of acknowledging an empty queue', async () => {
+    const worker = new EventTarget()
+    vi.stubGlobal('navigator', { serviceWorker: worker })
+    const reply = vi.fn()
+    const request = () =>
+      worker.dispatchEvent(
+        Object.assign(new Event('message'), {
+          data: { type: 'SYNC_OFFLINE_ACTIONS' },
+          ports: [{ postMessage: reply }],
+        })
+      )
+    mocks.openDatabase.mockRejectedValueOnce(new DOMException('Queue unavailable', 'TimeoutError'))
+    sync.setupSwSyncListener(() => 'user-a')
+    try {
+      request()
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce())
+      expect(reply).toHaveBeenCalledWith({ ok: false, error: 'Queue unavailable' })
+      expect(mocks.favoriteCreate).not.toHaveBeenCalled()
+      request()
+      await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(2))
+      expect(reply).toHaveBeenLastCalledWith({
+        ok: true,
+        result: { success: 0, failed: 0, errors: [] },
+      })
+    } finally {
+      sync.disposeSwSyncListener()
+    }
+  })
+
   it('retries an earlier favorite before removal even when UUID casing differs', async () => {
     const original = assertUuidV7String('01900000-0000-7000-8000-00000000ABCD')
     const later = original.toLowerCase()

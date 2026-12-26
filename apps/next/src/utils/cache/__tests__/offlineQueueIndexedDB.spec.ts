@@ -111,6 +111,31 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: original })
   })
 
+  it('reopens a missing queue once and rejects if it is still missing', async () => {
+    const failure = new DOMException('Queue still missing', 'NotFoundError')
+    mocks.openDatabase
+      .mockRejectedValueOnce(new DOMException('Queue missing', 'NotFoundError'))
+      .mockRejectedValueOnce(failure)
+
+    await expect(queue.claimNextOfflineAction('user-a', { now })).rejects.toBe(failure)
+    expect(mocks.openDatabase).toHaveBeenCalledTimes(2)
+  })
+
+  it('distinguishes an aborted claim from an empty queue and permits retry', async () => {
+    await seed([action('pending', 1)])
+    const transaction = database.transaction.bind(database)
+    vi.spyOn(database, 'transaction').mockImplementationOnce((...args) => {
+      const tx = transaction(...args)
+      queueMicrotask(() => tx.abort())
+      return tx
+    })
+
+    await expect(queue.claimNextOfflineAction('user-a', { now })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: 'pending' })
+  })
+
   it('keeps chronological order while skipping ineligible and excluded actions', async () => {
     const skipped = [
       action('a-other-owner', 1, { ownerId: 'user-b' }),

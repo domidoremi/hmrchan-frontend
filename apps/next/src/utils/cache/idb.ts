@@ -7,10 +7,10 @@ type StoreName = (typeof STORES)[keyof typeof STORES]
 let dbPromise: Promise<IDBDatabase> | null = null
 let activeDb: IDBDatabase | null = null
 const warnedMessages = new Set<string>()
-type StoreFallback<T> = T | (() => T)
+type StoreFallback<T> = T | ((error: unknown) => T)
 
-function resolveFallback<T>(fallback: StoreFallback<T>): T {
-  return typeof fallback === 'function' ? (fallback as () => T)() : fallback
+function resolveFallback<T>(fallback: StoreFallback<T>, error: unknown): T {
+  return typeof fallback === 'function' ? (fallback as (error: unknown) => T)(error) : fallback
 }
 
 function warnIdbOnce(key: string, message: string, error?: unknown): void {
@@ -40,7 +40,7 @@ async function withStoreRecovery<T>(
       return withStoreRecovery(store, action, fallback, operation, false)
     }
     warnIdbOnce(`action:${action}`, `[IDB] ${action}:`, error)
-    return resolveFallback(fallback)
+    return resolveFallback(fallback, error)
   }
 }
 
@@ -292,7 +292,10 @@ export async function idbUpdateFirst<T>(
   return withStoreRecovery<T | undefined>(
     store,
     `Failed to update first record in ${store}`,
-    undefined,
+    // Only a completed scan can establish that there is no matching record.
+    (error: unknown) => {
+      throw error
+    },
     async (db) => {
       return new Promise<T | undefined>((resolve, reject) => {
         const tx = db.transaction(store, 'readwrite')
@@ -314,10 +317,10 @@ export async function idbUpdateFirst<T>(
           updatedValue = update(value)
           cursor.update(updatedValue)
         }
-        request.onerror = () => reject(request.error)
+        request.onerror = () => reject(request.error ?? new Error('IndexedDB cursor failed'))
         tx.oncomplete = () => resolve(updatedValue)
-        tx.onerror = () => reject(tx.error)
-        tx.onabort = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB update transaction aborted', 'AbortError'))
       })
     }
   )
