@@ -50,12 +50,17 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
   if (!ownerId) return results
 
   const operation = createAuthSessionOperation(ownerId)
+  const canReplay = () => operation.isCurrent() && navigator.onLine !== false
   try {
     const attemptedIds = new Set<string>()
-    while (operation.isCurrent()) {
+    let scanFinished = false
+    while (canReplay()) {
       const action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
-      if (!action) break
-      if (!operation.isCurrent()) {
+      if (!action) {
+        scanFinished = true
+        break
+      }
+      if (!canReplay()) {
         if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
         break
       }
@@ -118,6 +123,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
         }
 
         if (!handledAsFailure) {
+          // A confirmed write must be committed even if the network has since dropped.
           if (!operation.isCurrent()) {
             await releaseClaimedAction(action.id, leaseId)
             break
@@ -128,7 +134,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
           if (favoriteChange && operation.isCurrent()) publishOfflineFavoriteChange(favoriteChange)
         }
       } catch (error) {
-        if (!operation.isCurrent()) {
+        if (!canReplay()) {
           if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
           break
         }
@@ -144,11 +150,14 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
       }
     }
 
-    if (operation.isCurrent()) {
-      await cleanupFailedActions(ownerId)
-    } else {
+    if (!operation.isCurrent()) {
       results.failed++
       results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
+    } else if (!scanFinished) {
+      results.failed++
+      results.errors.push({ id: 'network', error: 'Network unavailable during sync' })
+    } else {
+      await cleanupFailedActions(ownerId)
     }
 
     return results

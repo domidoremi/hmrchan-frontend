@@ -30,6 +30,7 @@ const favorite = { id: POST_ID, post_id: POST_ID, created_at: '2026-12-17' }
 let pinia: Pinia
 
 function claimFavorite(type: 'favorite' | 'unfavorite') {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
   claim.mockResolvedValueOnce({
     id: 'action-1',
     ownerId: 'owner-a',
@@ -108,7 +109,6 @@ describe('PostActionStrip durable queue confirmation', () => {
       await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Queued for sync'))
       expect(button.attributes('aria-pressed')).toBe(String(saved))
 
-      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
       vi.mocked(favoriteService.create).mockResolvedValueOnce(favorite)
       vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(removed)
       claimFavorite(saved ? 'unfavorite' : 'favorite')

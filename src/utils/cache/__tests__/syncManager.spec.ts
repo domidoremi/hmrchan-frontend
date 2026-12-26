@@ -384,6 +384,44 @@ describe('syncManager', () => {
     expect(result.errors[0]?.error).toContain('Authentication session changed')
   })
 
+  it('does not claim while offline even if a worker requests replay', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const result = await syncOfflineActions('user-a')
+    expect(claimNext).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'network' }] })
+  })
+
+  it.each(['claim', 'response'])(
+    'stops replay without discarding a confirmed write when going offline during %s',
+    async (stage) => {
+      const network = { onLine: true }
+      vi.stubGlobal('navigator', network)
+      claimNext.mockImplementationOnce(async () => {
+        network.onLine = stage !== 'claim'
+        return { id: 'first', type: 'like', resourceId: 'post-1', leaseId: 'lease-1' }
+      })
+      if (stage === 'response') {
+        likePost.mockImplementationOnce(async () => {
+          network.onLine = false
+        })
+      }
+
+      const result = await syncOfflineActions('user-a')
+      const confirmed = stage === 'response'
+      expect(claimNext).toHaveBeenCalledOnce()
+      expect(likePost).toHaveBeenCalledTimes(confirmed ? 1 : 0)
+      expect(completeClaim.mock.calls).toEqual(confirmed ? [['first', 'lease-1']] : [])
+      expect(releaseClaim.mock.calls).toEqual(confirmed ? [] : [['first', 'lease-1']])
+      expect(failClaim).not.toHaveBeenCalled()
+      expect(result).toMatchObject({
+        success: confirmed ? 1 : 0,
+        failed: 1,
+        errors: [{ id: 'network' }],
+      })
+    }
+  )
+
   it('replays directly when the registration constructor is missing', async () => {
     vi.stubGlobal('ServiceWorkerRegistration', undefined)
     claimNext.mockResolvedValue(undefined)
@@ -445,15 +483,17 @@ describe('syncManager', () => {
   )
 
   it('keeps the online listener usable when worker access throws', async () => {
-    vi.stubGlobal('navigator', {
+    const network = {
       onLine: false,
       get serviceWorker() {
         throw new DOMException('Worker storage unavailable', 'SecurityError')
       },
-    })
+    }
+    vi.stubGlobal('navigator', network)
     claimNext.mockResolvedValue(undefined)
     setupAutoSync(() => 'user-a')
     setupSwSyncListener(() => 'user-a')
+    network.onLine = true
     window.dispatchEvent(new Event('online'))
     await vi.waitFor(() => expect(claimNext).toHaveBeenCalledOnce())
     expect(syncRegister).not.toHaveBeenCalled()

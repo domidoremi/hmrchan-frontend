@@ -121,6 +121,35 @@ describe('offline sync with IndexedDB claims', () => {
     }
   )
 
+  it('preserves the last retry and untouched actions when the network drops during replay', async () => {
+    const network = { onLine: true }
+    vi.stubGlobal('navigator', network)
+    const first = await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    await queue.updateActionStatus(first, 'failed', true)
+    await queue.updateActionStatus(first, 'failed', true)
+    const second = await queue.addOfflineAction('unfavorite', independentPostId, 'user-a')
+    mocks.favoriteRemove.mockImplementation(async () => {
+      network.onLine = false
+      throw new TypeError('Offline')
+    })
+
+    const result = await sync.syncOfflineActions('user-a')
+    expect(await queue.getPendingActions('user-a')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: first, retryCount: 2, status: 'pending' }),
+        expect.objectContaining({ id: second, retryCount: 0, status: 'pending' }),
+      ])
+    )
+    expect(result).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'network' }] })
+    expect(await sync.syncOfflineActions('user-a')).toMatchObject({ success: 0, failed: 1 })
+    expect(mocks.favoriteRemove).toHaveBeenCalledOnce()
+
+    network.onLine = true
+    mocks.favoriteRemove.mockResolvedValue(true)
+    expect(await sync.syncOfflineActions('user-a')).toEqual({ success: 2, failed: 0, errors: [] })
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
   it('reports a storage failure to the worker instead of acknowledging an empty queue', async () => {
     const worker = new EventTarget()
     vi.stubGlobal('navigator', { serviceWorker: worker })
