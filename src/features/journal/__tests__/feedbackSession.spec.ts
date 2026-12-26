@@ -40,6 +40,36 @@ function mountFeedback(principal?: string) {
 }
 
 describe('期刊消息的会话边界', () => {
+  it('卡片和详情的同一次失败只需关闭一次，关闭后再次失败仍会提示', () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const fail = () => feedback.show('保存失败', undefined, { type: 'error' })
+    fail()
+    fail()
+    expect(store.toasts).toHaveLength(1)
+    expect(store.timings.size).toBe(1)
+    const previous = store.toasts[0]!.id
+    store.removeToast(previous)
+    fail()
+    expect(feedback.ownedIds).toHaveLength(1)
+    expect(feedback.ownedIds).not.toContain(previous)
+  })
+
+  it('不合并其他来源、标题、定时或带操作的提示', () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const error = { type: 'error' } as const
+    store.error('保存失败')
+    feedback.show('保存失败', undefined, error)
+    feedback.show('保存失败', undefined, { ...error, title: '收藏' })
+    feedback.show('保存失败', undefined, { ...error, title: '收藏', duration: 3000 })
+    feedback.show('保存失败', undefined, { ...error, title: '收藏' })
+    feedback.show('刷新失败', undefined, { ...error, title: '收藏' })
+    feedback.show('保存失败', undefined, error)
+    feedback.show('保存失败', { label: '重试', run: vi.fn() }, error)
+    feedback.show('保存失败', undefined, error)
+    expect(store.toasts).toHaveLength(9)
+    expect(feedback.ownedIds).toHaveLength(8)
+  })
+
   it('访客初始化保留失焦期间的提醒队列，同时使旧异步操作失效', () => {
     const { store, feedback, capture } = mountFeedback()
     const action = vi.fn()
