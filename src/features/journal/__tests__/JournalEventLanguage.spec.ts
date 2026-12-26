@@ -246,6 +246,31 @@ describe('event dialog language', () => {
     )
   })
 
+  it('changes the reminder only once while Enter is held in the event dialog', () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    button.focus()
+    function enter(repeat: boolean) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
+      if (button.dispatchEvent(event)) button.click()
+    }
+
+    enter(false)
+    enter(true)
+    expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(reminderKey, JSON.stringify([id]))
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(button)
+
+    enter(false)
+    expect(JSON.parse(values)).toEqual([])
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('keeps author data, reminder values and focus while translating actions', async () => {
     openEvent()
     const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!

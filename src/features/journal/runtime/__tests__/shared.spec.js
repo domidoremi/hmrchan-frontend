@@ -461,9 +461,9 @@ describe('dialog keyboard boundaries', () => {
     for (const element of dialog.querySelectorAll('button,a'))
       element.getClientRects = () => (element.hidden ? [] : [{ width: 20, height: 20 }])
   }
-  function tab(target, options = {}) {
+  function keydown(target, key, options = {}) {
     const event = new KeyboardEvent('keydown', {
-      key: 'Tab',
+      key,
       bubbles: true,
       cancelable: true,
       ...options,
@@ -471,6 +471,23 @@ describe('dialog keyboard boundaries', () => {
     target.dispatchEvent(event)
     return event
   }
+  const tab = (target, options) => keydown(target, 'Tab', options)
+  it.each(['data-dialog-save', 'data-dialog-like'])('requires a fresh Enter for %s', (action) => {
+    runtime.UI.openDialog(content('Post', action), 'detail-dialog')
+    const button = body.querySelector('button')
+    expect(keydown(button, 'Enter').defaultPrevented).toBe(false)
+    expect(keydown(button, 'Enter', { repeat: true }).defaultPrevented).toBe(true)
+    runtime.UI.closeDialog(true)
+    expect(keydown(button, 'Enter', { repeat: true }).defaultPrevented).toBe(false)
+  })
+  it('keeps repeated Enter available for gallery controls and comment text', () => {
+    runtime.UI.openDialog(
+      content('Gallery', 'data-real-gallery-step="1"') + '<textarea></textarea>'
+    )
+    for (const target of body.querySelectorAll('button,textarea')) {
+      expect(keydown(target, 'Enter', { repeat: true }).defaultPrevented).toBe(false)
+    }
+  })
   it('cycles from the final detail link while preserving skipped controls', () => {
     showActions()
     const detail = body.querySelector('#detail')
