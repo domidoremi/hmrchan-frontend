@@ -86,24 +86,19 @@ export const searchService = {
       }
     )
 
-    let suggestions: SearchSuggestion[]
+    const suggestions = Array.isArray(result) ? result : result?.results
+    if (!Array.isArray(suggestions)) return []
 
-    // Handle array response (direct suggestions)
-    if (Array.isArray(result)) {
-      suggestions = result
-    } else if (
-      result &&
-      typeof result === 'object' &&
-      'results' in result &&
-      Array.isArray(result.results)
-    ) {
-      // Handle object response (wrapped suggestions)
-      suggestions = result.results
-    } else {
-      return []
+    const valid: SearchSuggestion[] = []
+    for (const item of suggestions) {
+      if (typeof item?.label !== 'string' || !item.label.trim()) continue
+      const { text } = item
+      valid.push(
+        text === undefined || (typeof text === 'string' && text.trim())
+          ? item
+          : { ...item, text: item.label }
+      )
     }
-
-    // Filter out suggestions with empty label
-    return suggestions.filter((s) => s.label && s.label.trim().length > 0)
+    return valid
   },
 }

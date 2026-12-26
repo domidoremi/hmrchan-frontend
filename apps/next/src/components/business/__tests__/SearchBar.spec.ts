@@ -26,6 +26,7 @@ vi.mock('vue-router', async (importOriginal) => ({
   useRoute: () => route,
 }))
 
+vi.mock('@/api/client', () => ({ apiClient: { get: vi.fn() } }))
 vi.mock('@/api/searchService', () => ({
   searchService: {
     getSuggestions: (...args: unknown[]) => getSuggestions(...args),
@@ -463,6 +464,35 @@ describe('SearchBar keyboard options', () => {
       wrapper.findAll('[role="option"]').map((option) => option.attributes('tabindex'))
     ).toEqual(['-1', '-1'])
   })
+
+  it.each(['click', 'Enter'])(
+    'submits the visible fallback label by %s for a mixed response',
+    async (action) => {
+      const { apiClient } = await import('@/api/client')
+      const { searchService } =
+        await vi.importActual<typeof import('@/api/searchService')>('@/api/searchService')
+      vi.mocked(apiClient.get).mockResolvedValueOnce({
+        results: [null, { ...options[0], text: ' ' }, { ...options[1], text: 'Other result' }],
+      })
+      getSuggestions.mockImplementationOnce(searchService.getSuggestions)
+      const wrapper = mountBar()
+      const input = await showSuggestions(wrapper)
+      expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual([
+        options[0]!.label,
+        'Other result',
+      ])
+      if (action === 'click') await wrapper.get('.dropdown-item').trigger('click')
+      else {
+        await input.trigger('keydown', { key: 'ArrowDown' })
+        await input.trigger('keydown', { key: 'Enter' })
+      }
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: options[0]!.label },
+      })
+      expect(JSON.parse(localStorage.getItem('search_history')!)[0].term).toBe(options[0]!.label)
+    }
+  )
 
   it('confirms the highlighted suggestion with Enter and saves its actual text', async () => {
     const wrapper = mountBar()

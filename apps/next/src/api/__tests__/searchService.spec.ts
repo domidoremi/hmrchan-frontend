@@ -86,6 +86,30 @@ describe('searchService', () => {
     )
   })
 
+  it.each(['direct', 'wrapped'])(
+    'skips broken labels without losing valid %s suggestions',
+    async (format) => {
+      const first = { id: 'post-id', type: 'post', label: 'Northern lights', text: 'Aurora' }
+      const last = { id: 'author-id', type: 'author', label: 'Northern' }
+      const results = [first, null, { label: 42 }, {}, { label: '  ' }, last]
+      clientMocks.get.mockResolvedValueOnce(
+        format === 'direct' ? results : { query: 'nor', results }
+      )
+      await expect(searchService.getSuggestions('nor')).resolves.toEqual([first, last])
+    }
+  )
+
+  it.each([false, 42, {}, '   '])(
+    'falls back to the label for invalid suggestion text %j',
+    async (text) => {
+      const item = Object.freeze({ id: 'p', type: 'post', label: 'Northern lights', text })
+      clientMocks.get.mockResolvedValueOnce([item])
+      await expect(searchService.getSuggestions('nor')).resolves.toEqual([
+        { ...item, text: item.label },
+      ])
+    }
+  )
+
   it('requests suggestions with query, optional limit, and request config', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce([])
 
