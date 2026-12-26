@@ -29,6 +29,13 @@ let mediaAccessUpdatePending = false
 const untrustedContentCaches = new Set<string>()
 let apiCacheMutationQueue: Promise<void> = Promise.resolve()
 
+interface PostCacheOperations {
+  readers: number
+  revision: number
+  pending: Promise<void> | null
+}
+const activePostCaches = new Map<string, PostCacheOperations>()
+
 function distrustContentCache(name: string): void {
   if (name === CACHE_NAMES.posts || name === CACHE_NAMES.api) {
     // Invalidation or maintenance failures disable content reuse for this worker's lifetime.
@@ -429,14 +436,36 @@ async function cacheFirstMediaResponse(
   }
 }
 
+function enqueuePostCacheMutation(operations: PostCacheOperations, mutate: () => Promise<void>) {
+  operations.revision++
+  const mutation = (operations.pending ?? Promise.resolve()).then(mutate)
+  const settled = mutation.catch(() => undefined)
+  operations.pending = settled
+  return mutation.finally(() => {
+    if (operations.pending === settled) operations.pending = null
+  })
+}
+
 async function readCachedPost(
   cache: Cache | null,
-  request: Request
+  request: Request,
+  operations: PostCacheOperations,
+  offline = false
 ): Promise<Response | undefined> {
-  const cached = await matchRuntimeCache(cache, request, CACHE_NAMES.posts)
+  let cached: Response | undefined
+  let revision: number
+  do {
+    // Let a new fetch run alongside a write. Offline reads need its final result.
+    if (operations.pending && !offline) return undefined
+    revision = operations.revision
+    if (operations.pending) await operations.pending
+    cached = await matchRuntimeCache(cache, request, CACHE_NAMES.posts)
+  } while (revision !== operations.revision)
   if (!cached) return undefined
   if (isCacheableResponse(cached) && cacheAge(cached) < POST_CACHE_CONFIG.maxAge) return cached
-  await deleteRuntimeCache(cache, request, CACHE_NAMES.posts)
+  await enqueuePostCacheMutation(operations, () =>
+    deleteRuntimeCache(cache, request, CACHE_NAMES.posts)
+  )
   return undefined
 }
 
@@ -445,13 +474,30 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     return fetch(request)
   }
 
-  const cache = await openRuntimeCache(CACHE_NAMES.posts)
   const url = new URL(request.url)
   const normalizedRequest = new Request(`${url.origin}${url.pathname}${url.search}`, {
     method: request.method,
     headers: request.headers,
   })
-  const cached = await readCachedPost(cache, normalizedRequest)
+  const key = normalizedRequest.url
+  const operations = activePostCaches.get(key) ?? { readers: 0, revision: 0, pending: null }
+  operations.readers++
+  activePostCaches.set(key, operations)
+  try {
+    return await resolvePost(request, normalizedRequest, operations)
+  } finally {
+    operations.readers--
+    if (!operations.readers) activePostCaches.delete(key)
+  }
+}
+
+async function resolvePost(
+  request: Request,
+  normalizedRequest: Request,
+  operations: PostCacheOperations
+): Promise<Response> {
+  const cache = await openRuntimeCache(CACHE_NAMES.posts)
+  const cached = await readCachedPost(cache, normalizedRequest, operations)
 
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
@@ -465,10 +511,15 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
           isRuntimeCacheTrusted(CACHE_NAMES.posts) &&
           isCacheableResponse(response)
         ) {
-          await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
-          await managePostCache(cache)
+          await enqueuePostCacheMutation(operations, async () => {
+            if (signal.aborted || !isRuntimeCacheTrusted(CACHE_NAMES.posts)) return
+            await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
+            await managePostCache(cache)
+          })
         } else if (invalidatesCachedResponse(response)) {
-          await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
+          await enqueuePostCacheMutation(operations, () =>
+            deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
+          )
         }
       } catch (error) {
         swWarn('[SW] Post cache update failed:', request.url, error)
@@ -495,7 +546,7 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     return networkResponse
   }
   // Revalidation may have raced with another request that replaced or removed this entry.
-  const fallback = await readCachedPost(cache, normalizedRequest)
+  const fallback = await readCachedPost(cache, normalizedRequest, operations, true)
   if (fallback && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
     return addCacheHeader(fallback, cacheAge(fallback) >= POST_CACHE_CONFIG.staleWhileRevalidate)
   }

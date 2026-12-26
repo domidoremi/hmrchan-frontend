@@ -1133,6 +1133,157 @@ describe('service worker cache strategies', () => {
     }
   )
 
+  describe('post cache mutation order', () => {
+    it.each([410, 200])('keeps a later %i response after an earlier put stalls', async (status) => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const put = memory.cache.put.getMockImplementation()!
+      memory.cache.put.mockImplementationOnce(async (key, response) => {
+        writing.resolve()
+        await release.promise
+        await put(key, response)
+      })
+      const previous = new Response('old post')
+      const replacement = new Response('latest post', { status })
+      const classified = Promise.withResolvers<void>()
+      const getHeader = replacement.headers.get.bind(replacement.headers)
+      vi.spyOn(replacement.headers, 'get').mockImplementation((name) => {
+        if (name.toLowerCase() === 'cache-control') classified.resolve()
+        return getHeader(name)
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(previous)
+          .mockResolvedValueOnce(replacement)
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const first = staleWhileRevalidatePost(request)
+      await writing.promise
+      const next = staleWhileRevalidatePost(request)
+      await classified.promise
+      release.resolve()
+      const responses = await Promise.all([first, next])
+      expect(responses[0]).toBe(previous)
+      expect(responses[1]).toBe(replacement)
+
+      const offline = await staleWhileRevalidatePost(request)
+      expect(offline.status).toBe(status === 410 ? 503 : 200)
+      expect(await offline.text()).not.toContain('old post')
+      expect(await (await memory.cache.match(request))?.text()).toBe(
+        status === 410 ? undefined : 'latest post'
+      )
+    })
+
+    it('skips a cancelled queued refresh even when the previous write fails', async () => {
+      const request = contentRequest('post')
+      const controller = new AbortController()
+      const interrupted = new Request(request, { signal: controller.signal })
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      cache.put.mockImplementationOnce(() => {
+        writing.resolve()
+        return release.promise
+      })
+      const queued = Promise.withResolvers<void>()
+      const source = new Response('cancelled')
+      const getHeader = source.headers.get.bind(source.headers)
+      vi.spyOn(source.headers, 'get').mockImplementation((name) => {
+        if (name.toLowerCase() === 'cache-control') queued.resolve()
+        return getHeader(name)
+      })
+      const final = new Response('latest')
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('initial'))
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce(final)
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const first = staleWhileRevalidatePost(request)
+      await writing.promise
+      const second = staleWhileRevalidatePost(interrupted)
+      await queued.promise
+      controller.abort()
+      release.reject(new Error('quota exceeded'))
+      await Promise.all([first, second])
+      expect(cache.put).toHaveBeenCalledOnce()
+      expect(await staleWhileRevalidatePost(request)).toBe(final)
+      expect(cache.put).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not let a held offline lookup return a removed post', async () => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      memory.seed(request)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const reading = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const match = memory.cache.match.getMockImplementation()!
+      memory.cache.match.mockImplementationOnce(match).mockImplementationOnce(async (key) => {
+        const snapshot = await match(key)
+        reading.resolve()
+        await release.promise
+        return snapshot
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(new Response('gone', { status: 410 }))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+      const pending = staleWhileRevalidatePost(request)
+      await reading.promise
+      expect((await staleWhileRevalidatePost(request)).status).toBe(410)
+      release.resolve()
+      expect((await pending).status).toBe(503)
+    })
+
+    it('lets other post URLs proceed while a deletion is pending and waits before offline reuse', async () => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      const other = contentRequest('post', true)
+      memory.seed(request)
+      memory.seed(other)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const deleting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const remove = memory.cache.delete.getMockImplementation()!
+      memory.cache.delete.mockImplementationOnce(async (key) => {
+        deleting.resolve()
+        await release.promise
+        return remove(key)
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('gone', { status: 410 }))
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+      const pending = staleWhileRevalidatePost(request)
+      await deleting.promise
+      const offline = staleWhileRevalidatePost(request)
+      const sibling = await staleWhileRevalidatePost(other)
+      release.resolve()
+      expect((await pending).status).toBe(410)
+      expect((await offline).status).toBe(503)
+      expect(await sibling.text()).toBe('previously-public-content')
+    })
+  })
+
   it('rejects a post that crosses the age limit while revalidating', async () => {
     const { staleWhileRevalidatePost } = await loadStrategies()
     vi.useFakeTimers()
