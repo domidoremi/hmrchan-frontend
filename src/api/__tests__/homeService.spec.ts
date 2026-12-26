@@ -47,10 +47,10 @@ function mockHomeResponse(source: 'aggregate' | 'cached', payload: unknown) {
   }
 }
 
-function mockSuccessfulSupportRequests() {
+function mockSuccessfulSupportRequests(featuredItems: unknown[] = []) {
   mockApiClient.get.mockRejectedValueOnce(new Error('aggregate unavailable'))
   for (const payload of [
-    { items: [] },
+    { items: featuredItems },
     { items: [], total: 0 },
     { items: [], total: 0 },
     {
@@ -217,6 +217,79 @@ describe('homeService', () => {
       },
     })
   })
+
+  it.each(['aggregate', 'cached'] as const)(
+    'normalizes related post IDs and times on the %s homepage',
+    async (source) => {
+      const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a301'
+      const payload = {
+        ...buildHomepageBootstrapFallback(),
+        featured: {
+          items: [
+            {
+              id: 'card',
+              related_posts: [
+                { post_id: 42, id: ' ' + postId + ' ', published_at: 1700000000 },
+                { post_id: ' legacy ', id: 7, published_at: ' 2026-03-13T10:00:00Z ' },
+              ],
+            },
+          ],
+        },
+      }
+      mockHomeResponse(source, payload)
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe(source)
+      expect(result.payload.featured.items).toMatchObject([
+        {
+          id: 'card',
+          related_posts: [
+            { post_id: null, id: postId, published_at: null },
+            { post_id: 'legacy', id: null, published_at: '2026-03-13T10:00:00Z' },
+          ],
+        },
+      ])
+    }
+  )
+
+  it('keeps usable featured cards when a related post or a card key is malformed', async () => {
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a302'
+    mockApiClient.get.mockResolvedValueOnce({
+      items: [
+        null,
+        { id: 42 },
+        { id: '  ', related_posts: [null, { post_id: ' text ', published_at: '   ' }] },
+        { id: 42, primary_cta: { target: '/post/' + postId }, related_posts: {} },
+        { id: 'card', related_authors: [null, buildAuthor()] },
+      ],
+    })
+
+    const result = await homeService.getFeatured()
+
+    expect(result.payload.items).toMatchObject([
+      { id: 'text', related_posts: [{ post_id: 'text', published_at: null }] },
+      { id: postId, primary_cta: { target: '/post/' + postId }, related_posts: [] },
+      { id: 'card', related_authors: [{ id: 'author-1' }] },
+    ])
+  })
+
+  it.each(['related', 'link'] as const)(
+    'builds the spotlight from a valid %s target',
+    async (source) => {
+      const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a303'
+      mockSuccessfulSupportRequests([
+        source === 'related'
+          ? { id: 'card', related_posts: [{ post_id: 42, id }] }
+          : { id: 'card', primary_cta: { target: '/post/' + id + '?from=home#read' } },
+      ])
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe('support')
+      expect(result.payload.hero.spotlight?.post_id).toBe(id)
+    }
+  )
 
   it('keeps a successful aggregate result when its snapshot write fails', async () => {
     const payload = { ...buildHomepageBootstrapFallback(), version: 'home.v1.live' }

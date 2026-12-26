@@ -338,11 +338,13 @@ function normalizeTagBrief(tag: HomeTagBrief): HomeTagBrief {
   }
 }
 
+function objectItems<T extends object>(items: T[] | undefined): T[] {
+  if (!Array.isArray(items)) return []
+  return items.filter((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
+}
+
 function normalizeTagList(tags: HomeTagBrief[] | undefined): HomeTagBrief[] {
-  if (!Array.isArray(tags)) return []
-  return tags
-    .filter((tag) => tag !== null && typeof tag === 'object' && !Array.isArray(tag))
-    .map(normalizeTagBrief)
+  return objectItems(tags).map(normalizeTagBrief)
 }
 
 function normalizeImageAsset(image: HomeImageAsset | null | undefined): HomeImageAsset | null {
@@ -373,32 +375,57 @@ function normalizePortalPreview(
   }
 }
 
-function normalizeFeaturedItem(item: HomeFeaturedItem): HomeFeaturedItem {
+function normalizeFeaturedAction(action: HomeFeaturedAction | null | undefined) {
+  return action ? { ...action, target: normalizeHomeLink(action.target) } : null
+}
+
+function featuredPostId(
+  post: HomeFeaturedRelatedPost | undefined,
+  action: HomeFeaturedAction | null | undefined
+): string | null {
+  return (
+    post?.post_id ??
+    post?.id ??
+    getContractResourceId(action?.target.replace(/^\/post\//, '').split(/[?#]/, 1)[0])
+  )
+}
+
+function normalizeFeaturedPost(post: HomeFeaturedRelatedPost): HomeFeaturedRelatedPost {
+  return {
+    ...post,
+    post_id: nonEmptyString(post.post_id),
+    id: nonEmptyString(post.id),
+    published_at: nonEmptyString(post.published_at),
+    author: normalizeAuthorBrief(post.author),
+    deep_link: normalizeHomeLink(post.deep_link),
+    image: normalizeImageAsset(post.image ?? post.thumbnail),
+    cover: normalizeImageAsset(post.cover ?? post.thumbnail),
+    thumbnail: normalizeImageAsset(post.thumbnail ?? post.image ?? post.cover),
+  }
+}
+
+function normalizeFeaturedItem(item: HomeFeaturedItem): HomeFeaturedItem | null {
+  const primary = normalizeFeaturedAction(item.primary_cta)
+  const posts = objectItems(item.related_posts).map(normalizeFeaturedPost)
+  const id = nonEmptyString(item.id) ?? featuredPostId(posts[0], primary)
+  if (!id) return null
   return {
     ...item,
+    id,
     cover: normalizeImageAsset(item.cover),
-    primary_cta: item.primary_cta
-      ? {
-          ...item.primary_cta,
-          target: normalizeHomeLink(item.primary_cta.target),
-        }
-      : null,
-    secondary_cta: item.secondary_cta
-      ? {
-          ...item.secondary_cta,
-          target: normalizeHomeLink(item.secondary_cta.target),
-        }
-      : null,
-    related_posts: (item.related_posts ?? []).map((post) => ({
-      ...post,
-      image: normalizeImageAsset(post.image ?? post.thumbnail),
-      cover: normalizeImageAsset(post.cover ?? post.thumbnail),
-      thumbnail: normalizeImageAsset(post.thumbnail ?? post.image ?? post.cover),
-      author: normalizeAuthorBrief(post.author),
-      deep_link: normalizeHomeLink(post.deep_link),
-    })),
-    related_authors: (item.related_authors ?? []).map((author) => normalizeAuthorBrief(author)!),
+    primary_cta: primary,
+    secondary_cta: normalizeFeaturedAction(item.secondary_cta),
+    related_posts: posts,
+    related_authors: objectItems(item.related_authors)
+      .map(normalizeAuthorBrief)
+      .filter((author) => author !== null),
   }
+}
+
+function normalizeFeaturedItems(items: HomeFeaturedItem[] | undefined): HomeFeaturedItem[] {
+  return objectItems(items)
+    .map(normalizeFeaturedItem)
+    .filter((item) => item !== null)
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -493,6 +520,7 @@ function normalizeHomeCards(payload: HomeAggregateResponse): HomeAggregateRespon
   return {
     ...payload,
     hero: normalizeHomeHero(payload.hero),
+    featured: { items: normalizeFeaturedItems(payload.featured?.items) },
     latest_text_posts: normalizeLatestTextPosts(payload.latest_text_posts),
     story_deck: normalizeStoryDeck(payload.story_deck),
   }
@@ -507,9 +535,6 @@ function normalizeAggregate(payload: HomeAggregateResponse): HomeAggregateRespon
         deep_link: normalizeHomeLink(item.deep_link),
         preview: normalizePortalPreview(item.preview),
       })),
-    },
-    featured: {
-      items: (payload.featured?.items ?? []).map(normalizeFeaturedItem),
     },
     trends: {
       authors: (payload.trends?.authors ?? []).map((author) => ({
@@ -620,13 +645,9 @@ function buildAggregateFromSupport(data: {
         : null,
       spotlight: spotlight
         ? {
-            post_id:
-              getContractResourceId(
-                spotlight.related_posts?.[0]?.post_id ??
-                  spotlight.related_posts?.[0]?.id ??
-                  spotlight.primary_cta?.target.replace(/^\/post\//, '') ??
-                  null
-              ) ?? null,
+            post_id: getContractResourceId(
+              featuredPostId(spotlight.related_posts?.[0], spotlight.primary_cta)
+            ),
             title: spotlight.title,
             summary: spotlight.summary || spotlight.subtitle,
             author: spotlightAuthor,
@@ -720,7 +741,7 @@ export const homeService = {
     return {
       ...result,
       payload: {
-        items: (result.payload.items ?? []).map(normalizeFeaturedItem),
+        items: normalizeFeaturedItems(result.payload.items),
       },
     }
   },
