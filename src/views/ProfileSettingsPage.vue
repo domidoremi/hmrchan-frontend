@@ -1,5 +1,9 @@
 <template>
   <div class="settings-page profile-sub-page">
+    <ProfileDraftLeaveGuard
+      :dirty="!!profileChanges && !!authStore.user"
+      :signal="pageController.signal"
+    />
     <div class="container">
       <ProfileSubPageHeader
         :title="$t('profile.settings')"
@@ -556,6 +560,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import { defineAsyncComponent } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
+import ProfileDraftLeaveGuard from './profile-settings/ProfileDraftLeaveGuard.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
