@@ -118,6 +118,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
 import { useHistoryPagination } from './useHistoryPagination'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -173,7 +174,7 @@ let commentFavoritesController: AbortController | null = null
 let commentFavoritesRequestToken = 0
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
-let isUnmounted = false
+const removal = useCommentHistoryRemoval('comment-favorites')
 
 const displayTotal = computed(() => total.value ?? (items.value.length || undefined))
 
@@ -205,6 +206,8 @@ async function fetchFavorites(reset = true): Promise<boolean> {
   const requestToken = ++commentFavoritesRequestToken
 
   try {
+    if (removal.ready) await removal.ready
+    if (controller.signal.aborted || !removal.isCurrent()) return false
     const res = await historyService.getMyCommentFavorites(
       {
         limit: pageSize.value,
@@ -297,14 +300,14 @@ function handleUnfavorite(item: CommentFavorite) {
 }
 
 async function confirmUnfavorite() {
-  if (isUnfavoriting.value || !pendingUnfavoriteItem.value) return
+  if (isUnfavoriting.value || !pendingUnfavoriteItem.value || !removal.isCurrent()) return
   const item = pendingUnfavoriteItem.value
   const previousTotal = total.value
   isUnfavoriting.value = true
 
   try {
-    await commentService.unfavoriteComment(item.id, { skipErrorToast: true })
-    if (isUnmounted) return
+    await removal.track(commentService.unfavoriteComment(item.id, { skipErrorToast: true }))
+    if (!removal.isCurrent()) return
     abortCommentFavoritesRequest()
     abortCommentFavoritesSummary()
     items.value = items.value.filter((c) => c.id !== item.id)
@@ -315,7 +318,7 @@ async function confirmUnfavorite() {
     }
     toastStore.success(t('profile.unfavoriteSuccess'))
   } catch (err) {
-    if (isUnmounted) return
+    if (!removal.isCurrent()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isUnfavoriting.value = false
@@ -328,7 +331,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  isUnmounted = true
   abortCommentFavoritesRequest()
   abortCommentFavoritesSummary()
 })

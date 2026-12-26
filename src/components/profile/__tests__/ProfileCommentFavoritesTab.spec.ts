@@ -1,6 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -321,16 +322,8 @@ describe('ProfileCommentFavoritesTab', () => {
   it.each(['resolve', 'reject'] as const)(
     'ignores unfavorite feedback when the request %ss after unmount',
     async (completion) => {
-      const pending = Promise.withResolvers<void>()
-      state.getMyCommentFavorites.mockResolvedValue(page('leaving'))
-      state.getSummary.mockResolvedValue({ commentFavorites: 1 })
-      state.apiDelete.mockReturnValueOnce(pending.promise)
-      const wrapper = mountFavorites()
-      await flushPromises()
-      await wrapper.get('.unfav-btn').trigger('click')
-      await wrapper.get('.confirm-dialog-confirm').trigger('click')
+      const pending = await startRemovalAndLeave()
       expect(state.apiDelete).toHaveBeenCalledOnce()
-      wrapper.unmount()
 
       if (completion === 'resolve') pending.resolve()
       else pending.reject(new Error('Late failure'))
@@ -339,6 +332,85 @@ describe('ProfileCommentFavoritesTab', () => {
       expect(state.toastStore.error).not.toHaveBeenCalled()
     }
   )
+
+  async function startRemovalAndLeave() {
+    const pending = Promise.withResolvers<void>()
+    state.getMyCommentFavorites.mockResolvedValue(page('leaving'))
+    state.getSummary.mockResolvedValue({ commentFavorites: 1 })
+    state.apiDelete.mockReturnValueOnce(pending.promise)
+    const first = mountFavorites()
+    await flushPromises()
+    await first.get('.unfav-btn').trigger('click')
+    await first.get('.confirm-dialog-confirm').trigger('click')
+    first.unmount()
+    return pending
+  }
+
+  it.each(['resolve', 'reject'] as const)(
+    'loads reopened favorites once after the pending removal %ss',
+    async (completion) => {
+      const pending = await startRemovalAndLeave()
+      const current = mountFavorites()
+      await flushPromises()
+      pageSize.value = 30
+      await flushPromises()
+      expect(current.find('.loading-skeleton').exists()).toBe(true)
+      expect(current.find('.unfav-btn').exists()).toBe(false)
+      expect(state.getMyCommentFavorites).toHaveBeenCalledOnce()
+      expect(state.getSummary).toHaveBeenCalledOnce()
+
+      if (completion === 'resolve') {
+        state.getMyCommentFavorites.mockResolvedValueOnce(page('remaining'))
+        pending.resolve()
+      } else pending.reject(new Error('Late failure'))
+      await flushPromises()
+      expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
+      expect(state.getMyCommentFavorites.mock.lastCall?.[0]).toEqual({ limit: 30, cursor: null })
+      expect(state.getSummary).toHaveBeenCalledTimes(2)
+      expect(current.get('.card-text').text()).toBe(
+        completion === 'resolve' ? 'remaining' : 'leaving'
+      )
+      expect(state.apiDelete).toHaveBeenCalledOnce()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not fetch for an abandoned favorites view after the previous removal', async () => {
+    const pending = await startRemovalAndLeave()
+    const current = mountFavorites()
+    await flushPromises()
+    current.unmount()
+    pending.resolve()
+    await flushPromises()
+    expect(state.getMyCommentFavorites).toHaveBeenCalledOnce()
+    expect(state.getSummary).toHaveBeenCalledOnce()
+  })
+
+  it('isolates a previous removal across new sessions for the same account', async () => {
+    transitionAuthSessionScope('alice')
+    try {
+      const old = await startRemovalAndLeave()
+      const abandoned = mountFavorites()
+      await flushPromises()
+      transitionAuthSessionScope('alice')
+      const recent = await startRemovalAndLeave()
+      old.resolve()
+      await flushPromises()
+      const current = mountFavorites()
+      await flushPromises()
+      expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
+      expect(abandoned.find('.unfav-btn').exists()).toBe(false)
+      expect(current.find('.loading-skeleton').exists()).toBe(true)
+      state.getMyCommentFavorites.mockResolvedValueOnce(page('new-session'))
+      recent.resolve()
+      await flushPromises()
+      expect(current.get('.card-text').text()).toBe('new-session')
+      expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(3)
+    } finally {
+      transitionAuthSessionScope(null)
+    }
+  })
 
   it('links a favorited reply by its fallback id and updates local state after unfavorite', async () => {
     const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'

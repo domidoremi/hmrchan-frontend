@@ -309,6 +309,45 @@ describe('ProfileLikesTab', () => {
     }
   )
 
+  it.each(['resolve', 'reject'] as const)(
+    'refreshes reopened likes after the pending unlike %ss and allows retry on failure',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyLikes.mockResolvedValue(page('leaving'))
+      state.getSummary.mockResolvedValue({ likes: 1 })
+      state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
+      const first = mountLikes()
+      await flushPromises()
+      await first.get('.unlike-btn').trigger('click')
+      await first.get('.confirm-dialog-confirm').trigger('click')
+      first.unmount()
+
+      const current = mountLikes()
+      await flushPromises()
+      expect(current.find('.loading-skeleton').exists()).toBe(true)
+      expect(current.find('.unlike-btn').exists()).toBe(false)
+      expect(state.getMyLikes).toHaveBeenCalledOnce()
+      if (completion === 'resolve') {
+        state.getMyLikes.mockResolvedValueOnce(page('remaining'))
+        pending.resolve()
+      } else pending.reject(new Error('Late failure'))
+      await flushPromises()
+      expect(state.getMyLikes).toHaveBeenCalledTimes(2)
+      expect(state.apiDelete).toHaveBeenCalledOnce()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      const visible = completion === 'resolve' ? 'remaining' : 'leaving'
+      expect(current.get('.comment-text').text()).toBe(visible)
+      await current.get('.unlike-btn').trigger('click')
+      await current.get('.confirm-dialog-confirm').trigger('click')
+      await flushPromises()
+      expect(state.apiDelete).toHaveBeenCalledTimes(2)
+      expect(state.apiDelete).toHaveBeenLastCalledWith(visible, { skipErrorToast: true })
+      expect(current.find('.unlike-btn').exists()).toBe(false)
+      expect(state.toastStore.success).toHaveBeenCalledOnce()
+    }
+  )
+
   it('links a like to the comment instead of the history record even without a post title', async () => {
     const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
     const commentId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
