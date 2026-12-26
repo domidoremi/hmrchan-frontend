@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   getDevices: vi.fn<() => Promise<DeviceListResponse>>(),
   getCurrentDevice: vi.fn<() => Promise<Device>>(),
   updateDeviceName: vi.fn<(id: Device['id'], name: string) => Promise<{ success: boolean }>>(),
+  trustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
+  untrustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }))
@@ -33,8 +35,8 @@ vi.mock('@/api', () => ({
     updateDeviceName: mocks.updateDeviceName,
     revokeDevice: vi.fn(),
     revokeAllDevices: vi.fn(),
-    trustDevice: vi.fn(),
-    untrustDevice: vi.fn(),
+    trustDevice: mocks.trustDevice,
+    untrustDevice: mocks.untrustDevice,
   },
 }))
 
@@ -101,7 +103,7 @@ const currentDevice: Device = {
   is_trusted: false,
 }
 
-describe('ProfileSecurityPage device rename lifecycle', () => {
+describe('ProfileSecurityPage device management lifecycle', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mocks.getProfile.mockResolvedValue(profile)
@@ -122,6 +124,31 @@ describe('ProfileSecurityPage device rename lifecycle', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('offers the reverse action after each confirmed trust change even if refresh fails', async () => {
+    const wrapper = await mountDevicesPage()
+    const devices = wrapper.getComponent(DeviceManagement)
+    mocks.getDevices.mockRejectedValue(new Error('Devices unavailable'))
+    mocks.trustDevice.mockResolvedValueOnce({ success: true })
+    mocks.untrustDevice.mockResolvedValueOnce({ success: true })
+
+    await devices.get('.btn-trust').trigger('click')
+    await flushPromises()
+    expect(mocks.trustDevice).toHaveBeenCalledExactlyOnceWith(currentDevice.id)
+    expect(devices.find('.badge-trusted').exists()).toBe(true)
+    expect(devices.get('.btn-trust').text()).toBe('devices.untrust')
+
+    await devices.get('.btn-trust').trigger('click')
+    await flushPromises()
+    expect(mocks.untrustDevice).toHaveBeenCalledExactlyOnceWith(currentDevice.id)
+    expect(mocks.trustDevice).toHaveBeenCalledOnce()
+    expect(devices.find('.badge-trusted').exists()).toBe(false)
+    expect(devices.get('.btn-trust').text()).toBe('devices.trust')
+    expect(mocks.toastError.mock.calls).toEqual([
+      ['devices.error.fetchFailed'],
+      ['devices.error.fetchFailed'],
+    ])
+  })
 
   it('shows only the confirmed rename when the subsequent device refresh fails', async () => {
     const otherDevice = {
