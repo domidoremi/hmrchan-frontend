@@ -1,3 +1,4 @@
+import { publicIdKey } from '@/types/publicId'
 import {
   idbClear,
   idbAddDurable,
@@ -116,9 +117,10 @@ export async function claimNextOfflineAction(
       if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
 
       if (action.type === 'favorite' || action.type === 'unfavorite') {
-        if (blockedFavoritePosts.has(action.resourceId)) return false
+        const postKey = publicIdKey(action.resourceId)
+        if (blockedFavoritePosts.has(postKey)) return false
         // Keep later intent behind an earlier action, even when it is leased or excluded.
-        blockedFavoritePosts.add(action.resourceId)
+        blockedFavoritePosts.add(postKey)
       }
 
       return (

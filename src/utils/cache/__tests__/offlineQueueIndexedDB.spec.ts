@@ -168,6 +168,26 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: 'later' })
   })
 
+  it('keeps UUID casing variants behind the same lease but preserves case-sensitive legacy IDs', async () => {
+    const postId = '01900000-0000-7000-8000-00000000abcf'
+    await seed([
+      action('earlier', 1, { type: 'unfavorite', resourceId: postId }),
+      action('later', 2, { resourceId: postId.toUpperCase() }),
+      action('legacy-first', 3, { resourceId: 'Post-A' }),
+      action('legacy-second', 4, { resourceId: 'post-a' }),
+    ])
+
+    const claim = () => queue.claimNextOfflineAction('user-a', { now })
+    const earlier = await claim()
+    expect(earlier?.id).toBe('earlier')
+    if (!earlier?.leaseId) throw new Error('Expected a lease for the earlier action')
+    expect((await claim())?.id).toBe('legacy-first')
+    expect((await claim())?.id).toBe('legacy-second')
+    expect(await claim()).toBeUndefined()
+    expect(await queue.completeClaimedAction(earlier.id, earlier.leaseId)).toBe(true)
+    expect(await claim()).toMatchObject({ id: 'later', resourceId: postId.toUpperCase() })
+  })
+
   it('does not pass a failed same-post action excluded from the current sync', async () => {
     await seed([
       action('earlier', 1, { type: 'unfavorite', resourceId: 'same-post' }),

@@ -58,6 +58,38 @@ describe('offline sync with IndexedDB claims', () => {
     database.close()
   })
 
+  it('retries an earlier favorite before removal even when UUID casing differs', async () => {
+    const original = assertUuidV7String('01900000-0000-7000-8000-00000000ABCD')
+    const later = original.toLowerCase()
+    mocks.favoriteCreate.mockRejectedValueOnce(new Error('Offline')).mockResolvedValue({
+      id: original,
+      post_id: original,
+      created_at: '2026-12-17T00:00:00Z',
+    })
+    mocks.favoriteRemove.mockResolvedValue(true)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const favoriteId = await queue.addOfflineAction('favorite', original, 'user-a')
+    clock.mockReturnValue(2_000)
+    await queue.addOfflineAction('unfavorite', later, 'user-a')
+
+    expect(await sync.syncOfflineActions('user-a')).toEqual({
+      success: 0,
+      failed: 1,
+      errors: [{ id: favoriteId, error: 'Offline' }],
+    })
+    expect(mocks.favoriteRemove).not.toHaveBeenCalled()
+
+    expect(await sync.syncOfflineActions('user-a')).toEqual({ success: 2, failed: 0, errors: [] })
+    expect(mocks.favoriteCreate).toHaveBeenCalledTimes(2)
+    expect(mocks.favoriteCreate).toHaveBeenLastCalledWith(
+      original,
+      {},
+      expect.objectContaining({ idempotencyKey: favoriteId })
+    )
+    expect(mocks.favoriteRemove).toHaveBeenCalledExactlyOnceWith(later, expect.any(Object))
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
   it('preserves the last favorite intent across retries without blocking other posts', async () => {
     const serverFavorites = new Set([postId])
     mocks.favoriteCreate.mockImplementation(async (resourceId) => {
