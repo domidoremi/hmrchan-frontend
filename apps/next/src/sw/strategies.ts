@@ -36,6 +36,12 @@ interface PostCacheOperations {
 }
 const activePostCaches = new Map<string, PostCacheOperations>()
 
+interface PendingContentFetch {
+  headers: Headers
+  superseded: boolean
+}
+const pendingContentFetches = new Map<string, Set<PendingContentFetch>>()
+
 function distrustContentCache(name: string): void {
   if (name === CACHE_NAMES.posts || name === CACHE_NAMES.api) {
     // Invalidation or maintenance failures disable content reuse for this worker's lifetime.
@@ -134,6 +140,44 @@ function invalidatesCachedResponse(response: Response): boolean {
     /(?:^|,)\s*(?:private|no-store)(?:\s*(?:=|,)|$)/.test(cacheControl) ||
     response.headers.has('Set-Cookie')
   )
+}
+
+function matchesContentVariant(earlier: Headers, current: Headers, vary: string[]): boolean {
+  try {
+    return vary.every((field) => earlier.get(field) === current.get(field))
+  } catch {
+    // A malformed Vary field cannot establish that the older response is independent.
+    return true
+  }
+}
+
+async function fetchContent(request: Request, signal: AbortSignal, cacheName: string) {
+  const key = cacheName + ':' + request.url.split('#', 1)[0]
+  const pending = pendingContentFetches.get(key) ?? new Set<PendingContentFetch>()
+  const current = { headers: request.headers, superseded: false }
+  pending.add(current)
+  pendingContentFetches.set(key, pending)
+  try {
+    const response = await fetch(request, { signal })
+    const invalidate = invalidatesCachedResponse(response)
+    const write = !current.superseded && !signal.aborted && isCacheableResponse(response)
+    if (write || invalidate) {
+      // The mutation queues preserve arrival order. Also fence off earlier fetches still in flight.
+      const vary =
+        response.headers
+          .get('Vary')
+          ?.split(',')
+          .map((field) => field.trim()) ?? []
+      for (const earlier of pending) {
+        if (earlier === current) break
+        if (matchesContentVariant(earlier.headers, current.headers, vary)) earlier.superseded = true
+      }
+    }
+    return { response, write, invalidate }
+  } finally {
+    pending.delete(current)
+    if (!pending.size) pendingContentFetches.delete(key)
+  }
 }
 
 function getAbortSignalWithTimeout(signal: AbortSignal, ms: number): AbortSignal {
@@ -502,21 +546,16 @@ async function resolvePost(
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
       const signal = getAbortSignalWithTimeout(request.signal, 10000)
-      const response = await fetch(request, { signal })
+      const { response, write, invalidate } = await fetchContent(request, signal, CACHE_NAMES.posts)
 
       try {
-        if (
-          !signal.aborted &&
-          cache &&
-          isRuntimeCacheTrusted(CACHE_NAMES.posts) &&
-          isCacheableResponse(response)
-        ) {
+        if (write && cache && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
           await enqueuePostCacheMutation(operations, async () => {
             if (signal.aborted || !isRuntimeCacheTrusted(CACHE_NAMES.posts)) return
             await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
             await managePostCache(cache)
           })
-        } else if (invalidatesCachedResponse(response)) {
+        } else if (invalidate) {
           await enqueuePostCacheMutation(operations, () =>
             deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
           )
@@ -571,17 +610,12 @@ export async function networkFirstApi(request: Request): Promise<Response> {
 
   try {
     const signal = getAbortSignalWithTimeout(request.signal, 5000)
-    const response = await fetch(request, { signal })
+    const { response, write, invalidate } = await fetchContent(request, signal, CACHE_NAMES.api)
 
     try {
-      if (
-        !signal.aborted &&
-        cache &&
-        isRuntimeCacheTrusted(CACHE_NAMES.api) &&
-        isCacheableResponse(response)
-      ) {
+      if (write && cache && isRuntimeCacheTrusted(CACHE_NAMES.api)) {
         await enqueueApiCacheWrite(cache, request, response.clone(), signal)
-      } else if (invalidatesCachedResponse(response)) {
+      } else if (invalidate) {
         await enqueueApiCacheMutation(() => deleteRuntimeCache(cache, request, CACHE_NAMES.api))
       }
     } catch (error) {

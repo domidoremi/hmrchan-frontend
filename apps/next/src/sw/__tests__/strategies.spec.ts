@@ -247,6 +247,66 @@ describe('service worker cache strategies', () => {
     expect(cache.delete).toHaveBeenCalledOnce()
   })
 
+  describe.each(contentStrategyNames)('%s network response order', (name) => {
+    it.each([
+      { change: 'refresh', status: 200, expected: 'newer' },
+      { change: 'deletion', status: 410, expected: undefined },
+      { change: 'no-store', status: 200, expected: undefined },
+      { change: 'server error', status: 503, expected: 'older' },
+      { change: 'different language', status: 200, expected: 'older' },
+      { change: 'different query', status: 200, expected: 'older' },
+    ])(
+      'keeps the right offline entry after a faster $change',
+      async ({ change, status, expected }) => {
+        const memory = createMemoryCache()
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        const url = contentRequest(name).url
+        const request = new Request(url, { headers: { 'Accept-Language': 'zh' } })
+        const next = new Request(change === 'different query' ? url + '?page=2' : url, {
+          headers: { 'Accept-Language': change === 'different language' ? 'en' : 'zh' },
+        })
+        const started = Promise.withResolvers<void>()
+        const delayed = Promise.withResolvers<Response>()
+        const earlier = new Response('older', { headers: { Vary: 'Accept-Language' } })
+        const later = new Response('newer', {
+          status,
+          headers: {
+            Vary: 'Accept-Encoding, Accept-Language',
+            'Cache-Control': change === 'no-store' ? 'no-store' : 'public',
+          },
+        })
+        vi.stubGlobal(
+          'fetch',
+          vi
+            .fn()
+            .mockImplementationOnce(() => {
+              started.resolve()
+              return delayed.promise
+            })
+            .mockResolvedValueOnce(later)
+            .mockRejectedValue(new Error('offline'))
+        )
+        const strategies = await loadStrategies()
+        const run =
+          name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+        const pending = run(request)
+        await started.promise
+        expect(await run(next)).toBe(later)
+        delayed.resolve(earlier)
+        expect(await pending).toBe(earlier)
+
+        const offline = await run(request)
+        expect(offline.status).toBe(expected ? 200 : 503)
+        expect(offline.ok ? await offline.text() : undefined).toBe(expected)
+        const independent = change === 'different language' || change === 'different query'
+        expect(await (await memory.cache.match(next))?.text()).toBe(
+          independent ? 'newer' : expected
+        )
+      }
+    )
+  })
+
   describe.each(contentStrategyNames)('%s request cancellation', (name) => {
     it('aborts the fetch and keeps a newer cache entry if the old response arrives late', async () => {
       const memory = createMemoryCache()
