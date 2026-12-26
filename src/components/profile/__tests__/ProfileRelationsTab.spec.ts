@@ -899,21 +899,63 @@ describe('ProfileRelationsTab', () => {
     expect(remove).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps a confirmed removal hidden when refreshing on return fails and allows retry', async () => {
+  it.each([
+    ['following', null],
+    ['following', 'page-2'],
+    ['blocked', 'page-2'],
+  ] as const)(
+    'retries %s from the first page after a late removal leaves no cards (cursor: %s)',
+    async (mode, cursor) => {
+      const { pending, remove } = await startRemovalAndLeave(mode)
+      const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+      getList
+        .mockResolvedValueOnce({
+          ...list('target-user'),
+          has_more: cursor !== null,
+          next_cursor: cursor,
+        })
+        .mockRejectedValueOnce(new Error('List unavailable'))
+        .mockResolvedValueOnce(list('remaining-user'))
+      const current = mountRelations(mode)
+      await flushPromises()
+      pending.resolve()
+      await flushPromises()
+      expect(current.text()).not.toContain('target-user')
+      expect(current.find('.load-more-btn').exists()).toBe(false)
+      const retry = current.get('.state-indicator-stub')
+      expect(retry.attributes('data-variant')).toBe('error')
+      await retry.trigger('click')
+      await flushPromises()
+      expect(getList.mock.calls[3]?.[0]?.cursor).toBeNull()
+      expect(current.get('.relation-name').text()).toBe('remaining-user')
+      expect(remove).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('preserves other cards and their cursor if the refresh after a late removal fails', async () => {
     const { pending, remove } = await startRemovalAndLeave()
+    state.getFollowing
+      .mockResolvedValueOnce({
+        items: [...list('target-user').items, ...list('other-user').items],
+        has_more: true,
+        next_cursor: 'page-2',
+      })
+      .mockRejectedValueOnce(new Error('List unavailable'))
+      .mockResolvedValueOnce(list('next-user'))
     const current = mountRelations()
     await flushPromises()
-    state.getFollowing
-      .mockRejectedValueOnce(new Error('List unavailable'))
-      .mockResolvedValueOnce(list('remaining-user'))
     pending.resolve()
     await flushPromises()
+
     expect(current.text()).not.toContain('target-user')
-    const retry = current.get('.state-indicator-stub')
-    expect(retry.attributes('data-variant')).toBe('error')
-    await retry.trigger('click')
+    expect(current.get('.relation-name').text()).toBe('other-user')
+    await current.get('.load-more-btn').trigger('click')
     await flushPromises()
-    expect(current.get('.relation-name').text()).toBe('remaining-user')
+    expect(state.getFollowing.mock.calls[3]?.[0]?.cursor).toBe('page-2')
+    expect(current.findAll('.relation-name').map((name) => name.text())).toEqual([
+      'other-user',
+      'next-user',
+    ])
     expect(remove).toHaveBeenCalledOnce()
   })
 

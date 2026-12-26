@@ -841,30 +841,40 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.findAll('.history-card')).toHaveLength(0)
   })
 
-  it('clears a pagination error after clearing browsing history', async () => {
-    state.getBrowsingHistory
-      .mockResolvedValueOnce(page(1, 'cursor-2'))
-      .mockRejectedValueOnce(new Error('Unavailable'))
-    state.clearBrowsingHistory.mockResolvedValueOnce(undefined)
-    const wrapper = mountHistory(false)
-    await flushPromises()
-    await wrapper.get('.load-more-btn').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+  it.each([
+    ['empty', { items: [], has_more: true, next_cursor: 'cursor-2' }],
+    ['populated', page(1, 'cursor-2')],
+  ] as const)(
+    'allows a confirmed clear after failed pagination (first page: %s)',
+    async (_, firstPage) => {
+      state.getBrowsingHistory
+        .mockResolvedValueOnce(firstPage)
+        .mockRejectedValueOnce(new Error('Unavailable'))
+      state.clearBrowsingHistory.mockResolvedValueOnce(undefined)
+      const wrapper = mountHistory(false)
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[role="status"]').text()).toBe('common.error')
+      expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
 
-    await wrapper.get('.profile-tab-header__actions button').trigger('click')
-    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
-    await flushPromises()
-    language.value = 'changed'
-    await flushPromises()
+      await wrapper.get('.profile-tab-header__actions button').trigger('click')
+      expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+      await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+      await flushPromises()
+      language.value = 'changed'
+      await flushPromises()
 
-    expect(wrapper.findAll('.history-card')).toHaveLength(0)
-    expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
-    expect(wrapper.find('.load-more-section').exists()).toBe(false)
-    expect(wrapper.get('.state-indicator--empty').text()).toContain('profile.noHistory')
-    expect(state.clearBrowsingHistory).toHaveBeenCalledOnce()
-    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
-  })
+      expect(wrapper.findAll('.history-card')).toHaveLength(0)
+      expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.find('.load-more-section').exists()).toBe(false)
+      expect(wrapper.get('.state-indicator--empty').text()).toContain('profile.noHistory')
+      expect(state.clearBrowsingHistory).toHaveBeenCalledOnce()
+      expect(state.clearViewRecords).toHaveBeenCalledExactlyOnceWith('account-a')
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('does not restore the old total when a pending summary finishes after history was cleared', async () => {
     const pendingStats = Promise.withResolvers<{ history: number }>()

@@ -294,6 +294,13 @@ function openUserProfile(userId: string) {
   )
 }
 
+function removeVisibleRelation(targetId: string) {
+  users.value = users.value.filter((item) => item.id !== targetId)
+  const needsNextPage = users.value.length === 0 && hasMore.value
+  if (needsNextPage) clear()
+  return needsNextPage
+}
+
 async function handleRelationAction(target: UserListItem) {
   const mode = props.mode
   if (actionUserId.value || target.id === currentUserId.value || mode === 'followers') return
@@ -308,12 +315,10 @@ async function handleRelationAction(target: UserListItem) {
     if (!isCurrentView()) return
     abortRelationsRequest()
     abortRelationsSummary()
-    users.value = users.value.filter((item) => item.id !== target.id)
+    const needsNextPage = removeVisibleRelation(target.id)
     const overlappingRemoval = removalVersion !== externalRemovalVersion
     total.value =
       !overlappingRemoval && previousTotal !== null ? Math.max(0, previousTotal - 1) : null
-    const needsNextPage = users.value.length === 0 && hasMore.value
-    if (needsNextPage) clear()
     if (needsNextPage || overlappingRemoval) {
       void fetchRelations(true)
     }
@@ -332,7 +337,7 @@ onProfileRelationRemoved((mode, targetId) => {
   // A view that joined this request already handles the result in handleRelationAction.
   if (mode !== props.mode || actionUserId.value === targetId) return
   externalRemovalVersion += 1
-  users.value = users.value.filter((item) => item.id !== targetId)
+  removeVisibleRelation(targetId)
   total.value = null
   void fetchRelations(true)
 })
