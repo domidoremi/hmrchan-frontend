@@ -20,9 +20,21 @@ const SUMMARY_STORAGE_KEY = 'post-navigation-summaries'
 const MAX_IDS = 200
 const EXPIRY_MS = 30 * 60 * 1000
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPostId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isNavigationIndex(index: unknown, length: number): index is number {
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < length
+}
+
 function extractPostId(item: PostIdSource): string | null {
   const id = item.id ?? item.uuid ?? item.post_id
-  return typeof id === 'string' ? id : null
+  return isPostId(id) ? id : null
 }
 
 function normalizeNavigationItems(items: PostIdSource[]) {
@@ -116,35 +128,43 @@ function normalizePostSummary(item: PostIdSource): PostListItem | null {
   return summary
 }
 
-function clearExpiredNavigationState(): void {
-  optionalSessionStorage.removeItem(STORAGE_KEY)
-  optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
+function readStoredHint(key: string) {
+  const raw = optionalSessionStorage.getItem(key)
+  if (raw === null) return null
+
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    value = null
+  }
+  if (isRecord(value)) {
+    const timestamp = value['timestamp']
+    const now = Date.now()
+    if (typeof timestamp === 'number' && timestamp <= now && now - timestamp <= EXPIRY_MS) {
+      return { value, timestamp }
+    }
+  }
+  optionalSessionStorage.removeItem(key)
+  return null
 }
 
-function readStoredPostNavigationSummaries(): Map<string, PostListItem> | null {
-  const raw = optionalSessionStorage.getItem(SUMMARY_STORAGE_KEY)
-  if (!raw) return null
-
-  let parsed: {
-    timestamp?: number
-    items?: Record<string, PostListItem>
-  }
-  try {
-    parsed = JSON.parse(raw) as typeof parsed
-  } catch {
-    optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
-    return null
-  }
-  const timestamp = parsed.timestamp ?? Date.now()
-  if (Date.now() - timestamp > EXPIRY_MS) {
+function readStoredPostNavigationSummaries(requestedId?: string): Map<string, PostListItem> | null {
+  const hint = readStoredHint(SUMMARY_STORAGE_KEY)
+  if (!hint) return null
+  const items = hint.value['items']
+  if (!isRecord(items)) {
     optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
     return null
   }
 
   // Older sessions used the original spelling of each UUID as the storage key.
   const summaries = new Map<string, PostListItem>()
-  for (const [id, summary] of Object.entries(parsed.items ?? {})) {
-    if (matchesPublicId(summary?.id, id)) summaries.set(publicIdKey(id), summary)
+  for (const [id, value] of Object.entries(items)) {
+    if (requestedId !== undefined && !matchesPublicId(id, requestedId)) continue
+    if (!isRecord(value) || !matchesPublicId(value['id'], id)) continue
+    const summary = normalizePostSummary(value)
+    if (summary) summaries.set(publicIdKey(id), summary)
   }
   return summaries
 }
@@ -213,32 +233,23 @@ export function storePostNavigationContext(
 }
 
 export function getPostNavigationContext(): PostNavigationContext | null {
-  try {
-    const raw = optionalSessionStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-
-    const parsed = JSON.parse(raw) as Partial<PostNavigationContext>
-    if (!Array.isArray(parsed.ids) || typeof parsed.index !== 'number') return null
-
-    if (parsed.ids.length === 0 || parsed.index < 0 || parsed.index >= parsed.ids.length) {
-      return null
-    }
-
-    const timestamp = parsed.timestamp ?? Date.now()
-    if (Date.now() - timestamp > EXPIRY_MS) {
-      clearExpiredNavigationState()
-      return null
-    }
-
-    return {
-      ids: parsed.ids as string[],
-      index: parsed.index,
-      ...(parsed.source ? { source: parsed.source } : {}),
-      timestamp,
-    }
-  } catch (error) {
-    console.warn('[postNavigation] Failed to load context:', error)
+  const hint = readStoredHint(STORAGE_KEY)
+  if (!hint) return null
+  const { ids, index, source } = hint.value
+  if (
+    !Array.isArray(ids) ||
+    ids.length > MAX_IDS ||
+    !ids.every(isPostId) ||
+    !isNavigationIndex(index, ids.length)
+  ) {
+    optionalSessionStorage.removeItem(STORAGE_KEY)
     return null
+  }
+  return {
+    ids,
+    index,
+    ...(typeof source === 'string' && source ? { source } : {}),
+    timestamp: hint.timestamp,
   }
 }
 
@@ -246,7 +257,7 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
   if (!postId) return null
 
   try {
-    const summary = readStoredPostNavigationSummaries()?.get(publicIdKey(postId))
+    const summary = readStoredPostNavigationSummaries(postId)?.get(publicIdKey(postId))
     return summary ? { ...summary, id: postId } : null
   } catch (error) {
     console.warn('[postNavigation] Failed to load summary:', error)
@@ -256,9 +267,7 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
 
 export function updatePostNavigationIndex(nextIndex: number): void {
   const context = getPostNavigationContext()
-  if (!context) return
-
-  if (nextIndex < 0 || nextIndex >= context.ids.length) return
+  if (!context || !isNavigationIndex(nextIndex, context.ids.length)) return
 
   try {
     const updated: PostNavigationContext = {
@@ -273,9 +282,6 @@ export function updatePostNavigationIndex(nextIndex: number): void {
 }
 
 export function clearPostNavigationContext(): void {
-  try {
-    clearExpiredNavigationState()
-  } catch (error) {
-    console.warn('[postNavigation] Failed to clear context:', error)
-  }
+  optionalSessionStorage.removeItem(STORAGE_KEY)
+  optionalSessionStorage.removeItem(SUMMARY_STORAGE_KEY)
 }

@@ -11,6 +11,7 @@ const posts = [
   { id: 'post-1', platform: 'twitter', title: 'First post' },
   { id: 'post-2', platform: 'twitter', title: 'Second post' },
 ]
+const contextStorageKey = 'post-navigation-context'
 const summaryStorageKey = 'post-navigation-summaries'
 
 describe('post navigation hints', () => {
@@ -83,30 +84,109 @@ describe('post navigation hints', () => {
     expect(getPostNavigationSummary('POST-1')).toBeNull()
   })
 
-  it('replaces malformed cached summaries and keeps merging later lists', () => {
-    sessionStorage.setItem(summaryStorageKey, '{')
+  it.each(['{', 'null'])(
+    'replaces malformed cached summaries (%s) and keeps merging later lists',
+    (raw) => {
+      sessionStorage.setItem(summaryStorageKey, raw)
 
-    storePostNavigationContext(posts, 'post-2', 'search')
+      storePostNavigationContext(posts, 'post-2', 'search')
 
-    expect(getPostNavigationContext()).toMatchObject({
-      ids: ['post-1', 'post-2'],
-      index: 1,
-      source: 'search',
-    })
-    for (const post of posts) {
-      expect(getPostNavigationSummary(post.id)).toMatchObject(post)
+      expect(getPostNavigationContext()).toMatchObject({
+        ids: ['post-1', 'post-2'],
+        index: 1,
+        source: 'search',
+      })
+      for (const post of posts) {
+        expect(getPostNavigationSummary(post.id)).toMatchObject(post)
+      }
+
+      const nextPosts = [{ id: 'post-3', title: 'Third post' }]
+      storePostNavigationContext(nextPosts, 'post-3', 'author')
+
+      expect(getPostNavigationContext()).toMatchObject({
+        ids: ['post-3'],
+        index: 0,
+        source: 'author',
+      })
+      expect(getPostNavigationSummary('post-1')?.title).toBe('First post')
+      expect(getPostNavigationSummary('post-3')?.title).toBe('Third post')
     }
+  )
 
-    const nextPosts = [{ id: 'post-3', title: 'Third post' }]
-    storePostNavigationContext(nextPosts, 'post-3', 'author')
+  it('normalizes stored summary fields before rendering a fallback detail', () => {
+    sessionStorage.setItem(
+      summaryStorageKey,
+      JSON.stringify({
+        timestamp: Date.now(),
+        items: {
+          'post-1': { id: 'post-1', title: 42, content: 'Still readable' },
+          'post-2': { id: 'post-2', title: 42 },
+          'post-3': { id: 'post-4', title: 'Other post' },
+        },
+      })
+    )
+    const summary = getPostNavigationSummary('post-1')
+    expect(summary?.content).toBe('Still readable')
+    expect(summary?.title).toBeUndefined()
+    expect(getPostNavigationSummary('post-2')).toBeNull()
+    expect(getPostNavigationSummary('post-3')).toBeNull()
+  })
 
-    expect(getPostNavigationContext()).toMatchObject({
-      ids: ['post-3'],
-      index: 0,
-      source: 'author',
-    })
-    expect(getPostNavigationSummary('post-1')?.title).toBe('First post')
-    expect(getPostNavigationSummary('post-3')?.title).toBe('Third post')
+  it.each([
+    { ids: ['post-1', 42], index: 0 },
+    { ids: ['post-1', '  '], index: 0 },
+    { ids: ['post-1', 'post-2'], index: 0.5 },
+  ])('discards corrupt navigation ($ids at $index) without losing valid summaries', (context) => {
+    storePostNavigationContext(posts, 'post-1', 'search')
+    sessionStorage.setItem(contextStorageKey, JSON.stringify({ ...context, timestamp: Date.now() }))
+    expect(getPostNavigationContext()).toBeNull()
+    expect(sessionStorage.getItem(contextStorageKey)).toBeNull()
+    expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
+  })
+
+  it.each([undefined, 'unknown', Number.MAX_SAFE_INTEGER])(
+    'does not revive untimed or future hints (%s)',
+    (timestamp) => {
+      sessionStorage.setItem(
+        contextStorageKey,
+        JSON.stringify({ ids: ['post-1'], index: 0, timestamp })
+      )
+      sessionStorage.setItem(
+        summaryStorageKey,
+        JSON.stringify({ items: { 'post-1': posts[0] }, timestamp })
+      )
+      expect(getPostNavigationSummary('post-1')).toBeNull()
+      expect(getPostNavigationContext()).toBeNull()
+    }
+  )
+
+  it.each(['{', 'null', '[]'])(
+    'removes an unreadable navigation context (%s) independently',
+    (raw) => {
+      storePostNavigationContext(posts, 'post-1')
+      sessionStorage.setItem(contextStorageKey, raw)
+      expect(getPostNavigationContext()).toBeNull()
+      expect(sessionStorage.getItem(contextStorageKey)).toBeNull()
+      expect(getPostNavigationSummary('post-1')).toMatchObject(posts[0])
+    }
+  )
+
+  it('rejects an array of summaries even when the array index matches a post ID', () => {
+    sessionStorage.setItem(
+      summaryStorageKey,
+      JSON.stringify({
+        timestamp: Date.now(),
+        items: [{ id: '0', title: 'Wrong shape' }],
+      })
+    )
+    expect(getPostNavigationSummary('0')).toBeNull()
+    expect(sessionStorage.getItem(summaryStorageKey)).toBeNull()
+  })
+
+  it('ignores fractional navigation index updates', () => {
+    storePostNavigationContext(posts, 'post-1', 'search')
+    updatePostNavigationIndex(0.5)
+    expect(getPostNavigationContext()?.index).toBe(0)
   })
 
   it('discards a malformed summary cache without clearing the navigation context', () => {
@@ -175,6 +255,7 @@ describe('post navigation hints', () => {
         { title: 'Missing ID' },
         ...validPosts.slice(0, 1),
         { id: '', title: 'Empty ID' },
+        { id: '  ', title: 'Blank ID' },
         ...validPosts.slice(1),
       ]
       storePostNavigationContext(mixedPosts, `post-${currentIndex}`, 'search')
