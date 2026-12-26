@@ -333,6 +333,14 @@ it.each([
   { author: { display_name: 'Missing identity' }, posts: [] },
   { author: { id: 'author-one', display_name: 'Incomplete' }, posts: null },
   { author: { id: 'author-one', display_name: 'Incomplete' }, posts: [null] },
+  {
+    author: { id: 'author-one', display_name: 'Incomplete' },
+    posts: [{ id: 'saved', platform: 42 }],
+  },
+  {
+    author: { id: 'author-one', display_name: 'Incomplete' },
+    posts: [{ id: 'saved', tags: 'one' }],
+  },
 ])('does not publish an unrelated or incomplete offline author page: %j', async (snapshot) => {
   mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
   vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)

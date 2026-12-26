@@ -112,6 +112,7 @@ import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache
 import { reportClientError } from '@/utils/clientReporter'
 import { readFeedCursor } from '@/utils/feedCursor'
 import { mergeById } from '@/utils/mergeById'
+import { isCachedPostList } from '@/utils/postList'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -376,8 +377,7 @@ async function fetchAuthor(retryPosts = false) {
         cachedSnapshot &&
         matchesPublicId(cachedSnapshot.author?.id, targetAuthorId) &&
         isAuthorMeta(cachedSnapshot.author) &&
-        Array.isArray(cachedSnapshot.posts) &&
-        cachedSnapshot.posts.every((post) => typeof post?.id === 'string' && post.id.trim())
+        isCachedPostList(cachedSnapshot.posts)
       ) {
         author.value = cachedSnapshot.author
         posts.value = mergeById([], cachedSnapshot.posts, publicIdKey)

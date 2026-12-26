@@ -178,6 +178,71 @@ describe('publicContentCache', () => {
     expect(result.data).toEqual([firstPost])
   })
 
+  it.each([
+    { id: 'one', platform: 42 },
+    { id: 'one', tags: 'one' },
+    { id: 'one', thumbnail_url: {} },
+    { id: '   ' },
+    null,
+  ])('skips a damaged post list in favor of the saved page: %j', async (invalid) => {
+    vi.mocked(postCache.getList).mockResolvedValueOnce({
+      data: [firstPost, invalid],
+      total: 2,
+      fromCache: true,
+    })
+    const items = [{ id: 'saved' }]
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      items,
+      next_cursor: 'next',
+      has_more: true,
+    })
+    const offline = vi.fn().mockRejectedValue(new Error('offline'))
+
+    await expect(getPublicPostList({}, offline)).resolves.toMatchObject({
+      data: items,
+      total: 1,
+      next_cursor: 'next',
+      has_more: true,
+      source: 'snapshot',
+      stale: true,
+    })
+    expect(cacheStats.recordLayerHit).toHaveBeenCalledExactlyOnceWith(
+      'PUBLIC_POST_LIST',
+      'snapshot'
+    )
+    expect(cacheStats.recordStale).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { items: null },
+    { items: {} },
+    { items: Array<PostListItem>(1) },
+    { items: [{ id: 'one', tags: 'one' }] },
+    { items: [{ id: 'one', platform: 42 }] },
+    { items: [{ id: 'one', author_avatar_url: 7 }] },
+  ])('keeps the fetch error when the post snapshot is invalid: %j', async (snapshot) => {
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(snapshot)
+    const failure = new Error('offline')
+    const offline = vi.fn().mockRejectedValue(failure)
+
+    await expect(getPublicPostList({}, offline)).rejects.toBe(failure)
+    expect(cacheStats.recordLayerHit).not.toHaveBeenCalled()
+    expect(cacheStats.recordFallback).not.toHaveBeenCalled()
+  })
+
+  it('accepts a valid empty post snapshot without pagination metadata', async () => {
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({ items: [] })
+    const offline = vi.fn().mockRejectedValue(new Error('offline'))
+
+    await expect(getPublicPostList({}, offline)).resolves.toMatchObject({
+      data: [],
+      total: 0,
+      next_cursor: null,
+      has_more: false,
+      source: 'snapshot',
+    })
+  })
+
   it('falls back to public snapshots when list cache is unavailable', async () => {
     vi.mocked(postCache.getList).mockResolvedValue(undefined)
     vi.mocked(getPublicSnapshot).mockResolvedValue({

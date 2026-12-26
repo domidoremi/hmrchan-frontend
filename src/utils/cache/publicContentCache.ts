@@ -2,6 +2,7 @@ import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
 import type { AuthorListItem, AuthorResponse, ListAuthorsParams } from '@/api/authorService'
 import type { ListPostsParams, PostDetailResponse, PostListItem } from '@/api/postService'
 import { isCachedAuthorList } from '@/utils/authorList'
+import { isCachedPostList } from '@/utils/postList'
 import { authorCache } from './authorCache'
 import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
@@ -181,13 +182,13 @@ export async function getPublicPostList(
     } catch (error) {
       config?.signal?.throwIfAborted()
       if (!canUseStale(error)) throw error
-      if (cached) {
+      if (cached && isCachedPostList(cached.data)) {
         cacheStats.recordStale('PUBLIC_POST_LIST')
         cacheStats.recordFallback('PUBLIC_POST_LIST')
         cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'idb')
         const meta = cursorMeta(cached.meta)
         return {
-          data: cached.data as PostListItem[],
+          data: cached.data,
           total: cached.total,
           meta: cached.meta,
           next_cursor: meta.next_cursor,
@@ -203,12 +204,12 @@ export async function getPublicPostList(
         normalizedParams
       )
       config?.signal?.throwIfAborted()
-      if (snapshot) {
+      if (snapshot && isCachedPostList(snapshot.items)) {
         cacheStats.recordFallback('PUBLIC_POST_LIST')
         cacheStats.recordLayerHit('PUBLIC_POST_LIST', 'snapshot')
         return {
-          data: snapshot.items ?? [],
-          total: snapshot.items?.length ?? 0,
+          data: snapshot.items,
+          total: snapshot.items.length,
           meta: {
             next_cursor: snapshot.next_cursor ?? null,
             has_more: Boolean(snapshot.has_more),

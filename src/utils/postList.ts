@@ -1,5 +1,5 @@
 import type { CursorCollectionResponse } from '@/api/client'
-import type { RawPostListItem } from '@/api/postService'
+import type { PostListItem, RawPostListItem } from '@/api/postService'
 import { normalizeFeedPage } from './feedCursor'
 
 function hasPostCardFields(post: RawPostListItem): boolean {
@@ -32,4 +32,12 @@ export function normalizePostPage<T extends RawPostListItem>(
   const page = normalizeFeedPage(response, cursor)
   if (!page.items.every(hasPostCardFields)) throw new Error('Invalid post item')
   return page
+}
+
+export function isCachedPostList(items: unknown): items is PostListItem[] {
+  if (!Array.isArray(items)) return false
+  for (const item of items) {
+    if (typeof item?.id !== 'string' || !item.id.trim() || !hasPostCardFields(item)) return false
+  }
+  return true
 }
