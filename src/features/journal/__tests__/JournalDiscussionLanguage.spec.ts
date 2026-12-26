@@ -341,6 +341,99 @@ describe('discussion dialog language', () => {
     expect(mocks.addComment).not.toHaveBeenCalled()
   })
 
+  it.each(['ready', 'closed', 'failed'])(
+    'waits for reply composition before replacing the loading view (%s)',
+    async (result) => {
+      const page = Promise.withResolvers<unknown>()
+      mocks.get.mockResolvedValueOnce({ ...item(), is_closed: result === 'closed' })
+      mocks.getComments.mockReturnValueOnce(page.promise)
+      discussion.open(item())
+      const input = await setReplyDraft('Evening ')
+      input.focus()
+      input.dispatchEvent(new Event('compositionstart'))
+      await setReplyDraft('Evening jihua', input)
+      if (result === 'failed') page.reject(new Error('Unavailable'))
+      else page.resolve({ items: [reply('First reply')], has_more: false })
+      await flushPromises()
+      expect(document.activeElement).toBe(input)
+      expect(input.form!.querySelector('button')!.disabled).toBe(true)
+      input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+      expect(mocks.ensureAccount).not.toHaveBeenCalled()
+
+      input.value = 'Evening 计划'
+      input.dispatchEvent(new Event('compositionend'))
+      await flushPromises()
+      const field = host.content.querySelector<HTMLInputElement>('input[name=comment]')!
+      expect(field.value).toBe('Evening 计划')
+      expect(document.activeElement).toBe(field)
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+      expect(field.readOnly).toBe(result === 'closed')
+      expect(host.content.querySelector('[data-discussion-retry]') !== null).toBe(
+        result === 'failed'
+      )
+      expect(replyTexts()).toEqual(result === 'failed' ? [] : ['First reply'])
+      expect(field.form?.querySelector('button')?.disabled).toBe(
+        result === 'closed' ? undefined : result !== 'ready'
+      )
+      expect(mocks.addComment).not.toHaveBeenCalled()
+    }
+  )
+
+  it('cancels the paired request even if composition delays the error view until blur', async () => {
+    const page = Promise.withResolvers<unknown>()
+    mocks.getComments.mockReturnValueOnce(page.promise)
+    mocks.get.mockRejectedValueOnce(new Error('Unavailable'))
+    discussion.open(item())
+    const input = host.content.querySelector<HTMLInputElement>('#comment-form input')!
+    input.focus()
+    input.dispatchEvent(new Event('compositionstart'))
+    await flushPromises()
+    expect(mocks.getComments.mock.calls[0]?.[2].signal.aborted).toBe(true)
+    expect(document.activeElement).toBe(input)
+    input.blur()
+    page.resolve({ items: [reply('Late')], has_more: false })
+    await flushPromises()
+    expect(host.content.querySelector('[data-discussion-retry]')).not.toBeNull()
+    expect(replyTexts()).toEqual([])
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('drops a delayed refresh on navigation but restores a closed draft on back', async () => {
+    mocks.get.mockResolvedValueOnce({ ...item(), is_closed: true })
+    discussion.open(item())
+    const input = host.content.querySelector<HTMLInputElement>('#comment-form input')!
+    input.dispatchEvent(new Event('compositionstart'))
+    await setReplyDraft('Editing', input)
+    await flushPromises()
+    runtime.UI.openDialog('<h2 id="dialog-title">Other</h2>', 'other-dialog', {
+      key: 'other',
+      render: vi.fn(),
+    })
+    input.dispatchEvent(new Event('compositionend'))
+    expect(host.content.textContent).toBe('Other')
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(host.content.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe('Editing')
+    expect(mocks.get).toHaveBeenCalledOnce()
+  })
+
+  it('does not submit composing text in a ready discussion', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const input = await setReplyDraft('Evening ')
+    input.dispatchEvent(new Event('compositionstart'))
+    await setReplyDraft('Evening jihua', input)
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    input.value = 'Evening 计划'
+    input.dispatchEvent(new Event('compositionend'))
+    mocks.addComment.mockResolvedValueOnce(reply(input.value))
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(mocks.addComment.mock.calls[0]?.[1]).toEqual({ content: 'Evening 计划' })
+    expect(input.value).toBe('')
+  })
+
   it('keeps a reply selectable when the first page reveals a closed discussion', async () => {
     const page = Promise.withResolvers<unknown>()
     mocks.get.mockResolvedValueOnce({ ...item(), is_closed: true })

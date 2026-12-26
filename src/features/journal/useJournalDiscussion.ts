@@ -83,21 +83,23 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       let pending = false
       let replyPending = false
       let draftRevision = 0
+      let composing = false
+      let refreshPending = false
       const input = document.querySelector<HTMLInputElement>('#app-dialog .comment-form input')
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
       const status = document.querySelector<HTMLElement>('[data-comment-status]')
-      function syncUpdateBlocker() {
-        if (!discarded && (replyPending || Boolean(input?.value.trim()))) {
+      function syncReplyState() {
+        if (submit) submit.disabled = pending || composing || state !== 'ready'
+        if (!discarded && (replyPending || composing || Boolean(input?.value.trim()))) {
           protectedReplies.add(protection)
         } else protectedReplies.delete(protection)
       }
       function setPending(action: 'reply' | 'more' | null) {
         pending = action !== null
         replyPending = action === 'reply'
-        syncUpdateBlocker()
+        syncReplyState()
         if (submit) {
-          submit.disabled = pending || state !== 'ready'
           if (action === 'reply') submit.setAttribute('aria-busy', 'true')
           else submit.removeAttribute('aria-busy')
           submit.textContent = t(action === 'reply' ? 'common.loading' : 'comment.reply')
@@ -112,24 +114,47 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const controller = new AbortController()
       dialogController = controller
       viewController = controller
+      const options = { signal: controller.signal }
+      function edited() {
+        draftRevision++
+        syncReplyState()
+      }
+      function finishComposition() {
+        if (!composing) return
+        composing = false
+        if (refreshPending) refresh()
+        else syncReplyState()
+      }
+      input?.addEventListener('input', edited, options)
       input?.addEventListener(
-        'input',
+        'compositionstart',
         () => {
-          draftRevision++
-          syncUpdateBlocker()
+          composing = true
+          edited()
         },
-        { signal: controller.signal }
+        options
       )
+      input?.addEventListener('compositionend', finishComposition, options)
+      input?.addEventListener('blur', finishComposition, options)
       controller.signal.addEventListener(
         'abort',
         () => {
           replyPending = false
-          syncUpdateBlocker()
+          composing = false
+          // Back can restore this view before a deferred refresh has rendered its read-only field.
+          if (refreshPending && state === 'closed') hasClosedDraft = Boolean(input?.value.trim())
+          syncReplyState()
         },
         { once: true }
       )
-      if (!input) syncUpdateBlocker()
-      if (state === 'loading') void load(controller.signal)
+      if (!input) syncReplyState()
+      if (state === 'loading') {
+        void load(controller.signal, () => {
+          // Replacing the input mid-composition would turn the candidate into plain text.
+          if (composing) refreshPending = true
+          else refresh()
+        })
+      }
       document.querySelector('[data-discussion-retry]')?.addEventListener('click', () => {
         if (controller.signal.aborted || state !== 'failed') return
         state = 'loading'
@@ -141,7 +166,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const input = form.elements.namedItem('comment') as HTMLInputElement
         const submitted = input.value
         const content = submitted.trim()
-        if (!content || pending || controller.signal.aborted || state !== 'ready') return
+        if (!content || pending || composing || controller.signal.aborted || state !== 'ready')
+          return
         const submittedRevision = draftRevision
         const hadReplyFocus = form.contains(document.activeElement)
         setPending('reply')
@@ -232,8 +258,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         if (focused) restored.focus({ preventScroll: true })
       }
     }
-    async function load(signal: AbortSignal) {
-      const config = { signal, skipErrorToast: true }
+    async function load(signal: AbortSignal, onSettled: () => void) {
+      const requests = new AbortController()
+      signal.addEventListener('abort', () => requests.abort(), { once: true })
+      const config = { signal: requests.signal, skipErrorToast: true }
       try {
         const [full, page] = await Promise.all([
           discussionService.get(item.id, config),
@@ -246,9 +274,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         state = full.is_closed ? 'closed' : 'ready'
       } catch {
         if (signal.aborted) return
+        requests.abort()
         state = 'failed'
       }
-      refresh()
+      onSettled()
     }
     render()
   }
