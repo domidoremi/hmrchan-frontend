@@ -683,7 +683,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
         skipErrorToast: true,
       })
 
-      if (!isCurrentConnection()) return
+      if (!isCurrentConnection()) {
+        // The request stops forwarding aborts after handing off the response headers.
+        void response.body?.cancel().catch(() => undefined)
+        return
+      }
 
       streamState.value = 'live'
       streamError.value = null

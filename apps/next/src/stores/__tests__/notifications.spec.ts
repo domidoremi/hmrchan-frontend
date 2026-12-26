@@ -2140,6 +2140,39 @@ describe('useNotificationsStore', () => {
     }
   })
 
+  it.each(['stop', 'retry'] as const)(
+    'cancels a delivered but unread inbox response on %s',
+    async (action) => {
+      const delivery = Promise.withResolvers<Response>()
+      vi.mocked(inboxService.openInboxStreamResponse).mockReturnValueOnce(delivery.promise)
+      const cancel = vi.fn()
+      const response = new Response(new ReadableStream<Uint8Array>({ cancel }))
+      const store = useNotificationsStore()
+
+      try {
+        await store.initialize()
+        expect(store.streamState).toBe('connecting')
+        // Headers have arrived, but the store has not resumed to attach the reader yet.
+        delivery.resolve(response)
+        if (action === 'retry') {
+          const ready = mockLiveInbox()
+          await store.retryStream()
+          await ready
+        } else {
+          store.stopStream()
+        }
+        await flushPromises()
+
+        expect(cancel).toHaveBeenCalledOnce()
+        expect(apiMocks.consumeInboxStream).toHaveBeenCalledTimes(action === 'retry' ? 1 : 0)
+        expect(store.streamState).toBe(action === 'retry' ? 'live' : 'idle')
+        expect(store.streamError).toBeNull()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it('times out while waiting for stream headers without retrying after stop', async () => {
     vi.useFakeTimers()
     let signal: AbortSignal | null | undefined
