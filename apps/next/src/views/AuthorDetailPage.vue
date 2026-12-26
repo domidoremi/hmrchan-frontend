@@ -94,7 +94,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
-import { matchesPublicId } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
 import { readFeedCursor } from '@/utils/feedCursor'
@@ -215,7 +215,7 @@ async function loadMorePosts() {
     )
     if (controller.signal.aborted) return
     const nextCursor = readFeedCursor(response, seenPostCursors)
-    posts.value = mergeById(posts.value, response.items)
+    posts.value = mergeById(posts.value, response.items, publicIdKey)
     postsCursor.value = nextCursor
     if (nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
@@ -279,7 +279,7 @@ async function fetchAuthor() {
     if (signal.aborted) return
 
     author.value = authorRes
-    const firstPagePosts = mergeById([], postsRes.items)
+    const firstPagePosts = mergeById([], postsRes.items, publicIdKey)
     posts.value = firstPagePosts
     const firstPageCursor = applyFirstPageCursor(postsRes.next_cursor, postsRes.has_more)
     liveAuthorId = targetAuthorId
@@ -326,7 +326,7 @@ async function fetchAuthor() {
         cachedSnapshot.posts.every((post) => typeof post?.id === 'string' && post.id.trim())
       ) {
         author.value = cachedSnapshot.author
-        posts.value = mergeById([], cachedSnapshot.posts)
+        posts.value = mergeById([], cachedSnapshot.posts, publicIdKey)
         applyFirstPageCursor(cachedSnapshot.next_cursor, cachedSnapshot.has_more)
         dataSource.value = 'cached'
         requestError.value = null
@@ -343,7 +343,7 @@ async function fetchAuthor() {
           limit: 24,
         })
         author.value = fallbackAuthor
-        posts.value = mergeById([], fallbackPosts.items)
+        posts.value = mergeById([], fallbackPosts.items, publicIdKey)
         dataSource.value = 'fallback'
         requestError.value = null
         syncAuthorMeta(targetAuthorId, fallbackAuthor)

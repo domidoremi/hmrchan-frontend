@@ -553,10 +553,15 @@ describe('author detail pagination', () => {
   })
 
   it('renders and saves the first occurrence of each post on a completed live page', async () => {
-    const first = { id: 'post-one', title: 'First item' }
+    const first = { id: '019AB001-0000-7000-8000-000000000001', title: 'First item' }
     const second = { id: 'post-two', title: 'Second item' }
     mocks.posts.mockReset().mockResolvedValueOnce({
-      items: [first, second, { id: first.id, title: 'Duplicate' }],
+      items: [
+        first,
+        second,
+        { id: first.id, title: 'Duplicate' },
+        { id: first.id.toLowerCase(), title: 'Alias' },
+      ],
       next_cursor: null,
       has_more: false,
     })
@@ -579,12 +584,14 @@ describe('author detail pagination', () => {
   })
 
   it('restores a completed saved page without duplicate posts', async () => {
+    const uuid = '019AB001-0000-7000-8000-000000000001'
     mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
       author: { id: 'author-one', username: 'saved', display_name: 'Saved author' },
       posts: [
-        { id: 'saved-post', title: 'Saved item' },
-        { id: 'saved-post', title: 'Duplicate' },
+        { id: uuid, title: 'Saved item' },
+        { id: uuid, title: 'Duplicate' },
+        { id: uuid.toLowerCase(), title: 'Alias' },
       ],
       next_cursor: null,
       has_more: false,
@@ -723,11 +730,13 @@ describe('author detail pagination', () => {
   })
 
   it('shows backend copy and ignores duplicates within and across pages', async () => {
+    const uuid = '019AB001-0000-7000-8000-000000000001'
     mocks.posts.mockResolvedValueOnce({
       items: [
         { id: 'post-one', title: 'Repeated earlier item' },
-        { id: 'post-two', title: 'Second item' },
-        { id: 'post-two', title: 'Duplicate' },
+        { id: uuid, title: 'Second item' },
+        { id: uuid, title: 'Duplicate' },
+        { id: uuid.toLowerCase(), title: 'Alias' },
       ],
       next_cursor: null,
       has_more: false,

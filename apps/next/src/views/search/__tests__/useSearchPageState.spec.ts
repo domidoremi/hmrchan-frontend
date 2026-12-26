@@ -320,12 +320,19 @@ describe('useSearchPageState', () => {
 
   it('keeps the first occurrence of each discovered post and replaces the list on refresh', async () => {
     routeState.query = {}
-    const first = { id: 'a', title: 'First' }
+    const first = { id: '019AB001-0000-7000-8000-000000000001', title: 'First' }
     const second = { id: 'b', title: 'Second' }
     const updated = { ...second, title: 'Updated' }
     const third = { id: 'c', title: 'Third' }
     mocks.listPosts
-      .mockResolvedValueOnce({ items: [first, second, { ...first, title: 'Duplicate' }] })
+      .mockResolvedValueOnce({
+        items: [
+          first,
+          second,
+          { ...first, title: 'Duplicate' },
+          { id: first.id.toLowerCase(), title: 'Alias' },
+        ],
+      })
       .mockResolvedValueOnce({ items: [updated, second, third] })
     const { state, wrapper } = mountSearchState()
 
@@ -1071,6 +1078,36 @@ describe('useSearchPageState', () => {
         }
       }
     )
+  })
+
+  it('counts equivalent UUIDs once per tab while preserving distinct legacy IDs', async () => {
+    authState.value = true
+    const first = { id: '019AB001-0000-7000-8000-000000000001', title: 'First' }
+    const alias = { id: first.id.toLowerCase(), title: 'Duplicate' }
+    for (const request of [mocks.searchPosts, mocks.searchAuthors]) {
+      request
+        .mockResolvedValueOnce({
+          items: [first, alias, { id: 'A' }],
+          next_cursor: 'next',
+          has_more: true,
+        })
+        .mockResolvedValueOnce({ items: [alias, { id: 'a' }], next_cursor: null, has_more: false })
+    }
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.total.value).toBe(2)
+      expect(state.authorTotal.value).toBe(2)
+      expect(mocks.recordSearch.mock.calls[0]?.[2]).toBe(2)
+      await Promise.all([state.loadMore(), state.loadMoreAuthors()])
+      const distinct = [first, { id: 'A' }, { id: 'a' }]
+      expect(state.results.value).toEqual(distinct)
+      expect(state.authors.value).toEqual(distinct)
+      expect(state.total.value).toBe(3)
+      expect(state.authorTotal.value).toBe(3)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('tracks cursors independently per tab and query and counts distinct results', async () => {

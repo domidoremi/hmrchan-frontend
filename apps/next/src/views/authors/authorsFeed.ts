@@ -1,5 +1,6 @@
 import type { CursorCollectionResponse } from '@/api'
 import type { AuthorListItem, ListAuthorsParams } from '@/api/authorService'
+import { publicIdKey } from '@/types/publicId'
 import { mergeById } from '@/utils/mergeById'
 
 export interface AuthorsCursorState {
@@ -31,5 +32,5 @@ export function mergeUniqueAuthorsById(
   existing: AuthorListItem[],
   incoming: AuthorListItem[]
 ): AuthorListItem[] {
-  return mergeById(existing, incoming)
+  return mergeById(existing, incoming, publicIdKey)
 }

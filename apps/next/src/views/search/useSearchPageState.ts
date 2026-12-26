@@ -20,6 +20,7 @@ import {
   subscribeAuthSessionScope,
 } from '@/services/authSessionScope'
 import { useAuthStore, useToastStore } from '@/stores'
+import { publicIdKey } from '@/types/publicId'
 import { formatRelativeTime } from '@/utils/date'
 import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
@@ -232,7 +233,7 @@ export function useSearchPageState() {
         { signal: requestSignal, skipErrorToast: true }
       )
       if (requestSignal.aborted || requestToken !== discoverRequestToken) return
-      discoverPosts.value = mergeById([], res.items)
+      discoverPosts.value = mergeById([], res.items, publicIdKey)
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return
@@ -280,7 +281,7 @@ export function useSearchPageState() {
         }
       )
       if (requestSignal.aborted || requestToken !== postsRequestToken) return
-      results.value = mergeById([], res.items)
+      results.value = mergeById([], res.items, publicIdKey)
       total.value = results.value.length
       postPages.advance(res)
       recordSearchHistory(total.value, 'posts')
@@ -327,7 +328,7 @@ export function useSearchPageState() {
       )
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
       if (!postPages.advance(res)) return
-      results.value = mergeById(cursor === null ? [] : results.value, res.items)
+      results.value = mergeById(cursor === null ? [] : results.value, res.items, publicIdKey)
       total.value = results.value.length
     } catch (err) {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
@@ -373,7 +374,7 @@ export function useSearchPageState() {
         { signal: requestSignal, skipErrorToast: true }
       )
       if (requestSignal.aborted || requestToken !== authorRequestToken) return
-      authors.value = mergeById([], res.items)
+      authors.value = mergeById([], res.items, publicIdKey)
       authorTotal.value = authors.value.length
       authorPages.advance(res)
     } catch (err) {
@@ -419,7 +420,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || requestToken !== authorRequestToken) return
 
       if (!authorPages.advance(res)) return
-      authors.value = mergeById(cursor === null ? [] : authors.value, res.items)
+      authors.value = mergeById(cursor === null ? [] : authors.value, res.items, publicIdKey)
       authorTotal.value = authors.value.length
     } catch (err) {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== authorRequestToken) {
