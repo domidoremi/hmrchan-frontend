@@ -285,11 +285,13 @@ describe('useSessionManagement request lifecycle', () => {
 
           transitionAuthSessionScope('alice')
           resetPrivateSessionState()
+          state.sessions.value = [currentDevice, otherDevice]
           if (outcome === 'resolve') pending.resolve()
           else pending.reject(new Error('Previous session request failed'))
           const result = await response
 
           expect(result).not.toBe(true)
+          expect(state.sessions.value).toEqual([currentDevice, otherDevice])
           expect(mocks.getDevices).not.toHaveBeenCalled()
           expect(mocks.toastError).not.toHaveBeenCalled()
           expect(mocks.toastSuccess).not.toHaveBeenCalled()
@@ -589,10 +591,23 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.updateDeviceName).toHaveBeenCalledOnce()
     expect(state.savingSessionIds.value.has(currentDevice.id)).toBe(true)
 
-    refresh.resolve({ items: [{ ...currentDevice, device_name: 'New name' }] })
+    refresh.resolve({ items: [{ ...currentDevice, device_name: 'Server name' }] })
     expect(await response).toBe(true)
     expect(state.savingSessionIds.value.size).toBe(0)
-    expect(state.sessions.value[0]?.device_name).toBe('New name')
+    expect(state.sessions.value[0]?.device_name).toBe('Server name')
+  })
+
+  it('keeps the previous name and allows retry when the service declines a rename', async () => {
+    state.sessions.value = [currentDevice]
+    mocks.updateDeviceName.mockResolvedValueOnce({ success: false })
+
+    expect(await state.updateDeviceName(currentDevice.id, 'New name')).toBe(false)
+
+    expect(state.sessions.value).toEqual([currentDevice])
+    expect(state.savingSessionIds.value.size).toBe(0)
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.updateNameFailed')
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.getDevices).not.toHaveBeenCalled()
   })
 
   it('allows another name update after a request failure', async () => {

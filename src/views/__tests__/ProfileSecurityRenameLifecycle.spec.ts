@@ -109,11 +109,7 @@ describe('ProfileSecurityPage device rename lifecycle', () => {
     mocks.getDevices.mockResolvedValue({ items: [currentDevice] })
   })
 
-  it('keeps a rename busy across device view remounts and permits retry after failure', async () => {
-    const firstRename = Promise.withResolvers<{ success: boolean }>()
-    mocks.updateDeviceName
-      .mockReturnValueOnce(firstRename.promise)
-      .mockResolvedValueOnce({ success: true })
+  async function mountDevicesPage() {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/profile/security', component: ProfileSecurityPage }],
@@ -124,6 +120,45 @@ describe('ProfileSecurityPage device rename lifecycle', () => {
       global: { plugins: [router], mocks: { $t: (key: string) => key } },
     })
     await flushPromises()
+    return wrapper
+  }
+
+  it('shows only the confirmed rename when the subsequent device refresh fails', async () => {
+    const otherDevice = {
+      ...currentDevice,
+      id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a001'),
+      is_current: false,
+      device_name: 'Other device',
+    }
+    mocks.getDevices
+      .mockResolvedValueOnce({ items: [currentDevice, otherDevice] })
+      .mockRejectedValueOnce(new Error('Devices unavailable'))
+    mocks.updateDeviceName.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountDevicesPage()
+    const devices = wrapper.getComponent(DeviceManagement)
+
+    await devices.get('.btn-edit').trigger('click')
+    await devices.get('.device-name-input').setValue(' New name ')
+    await devices.get('[aria-label="common.save"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith(currentDevice.id, 'New name')
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.fetchFailed')
+    expect(devices.find('.device-name-input').exists()).toBe(false)
+    expect(devices.get('.device-name-display h3').text()).toContain('New name')
+    expect(devices.text()).toContain('Other device')
+    await devices.get('.btn-edit').trigger('click')
+    const input = devices.get<HTMLInputElement>('.device-name-input')
+    expect(input.element.value).toBe('New name')
+    expect(input.element.disabled).toBe(false)
+  })
+
+  it('keeps a rename busy across device view remounts and permits retry after failure', async () => {
+    const firstRename = Promise.withResolvers<{ success: boolean }>()
+    mocks.updateDeviceName
+      .mockReturnValueOnce(firstRename.promise)
+      .mockResolvedValueOnce({ success: true })
+    const wrapper = await mountDevicesPage()
 
     const initialDevices = wrapper.getComponent(DeviceManagement)
     const initialDeviceElement = initialDevices.element

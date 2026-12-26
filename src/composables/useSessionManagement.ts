@@ -230,7 +230,8 @@ export function useSessionManagement() {
   async function updateDeviceName(sessionId: Device['id'], deviceName: string) {
     if (isDisposed || savingSessionIds.value.has(sessionId)) return false
 
-    if (!deviceName.trim()) {
+    const name = deviceName.trim()
+    if (!name) {
       toastStore.error(t('devices.error.emptyName'))
       return false
     }
@@ -238,8 +239,15 @@ export function useSessionManagement() {
     const operationSessionVersion = sessionVersion
     savingSessionIds.value.add(sessionId)
     try {
-      await deviceService.updateDeviceName(sessionId, deviceName.trim())
+      const { success } = await deviceService.updateDeviceName(sessionId, name)
       if (!isSessionCurrent(operationSessionVersion)) return false
+      if (!success) {
+        toastStore.error(t('devices.error.updateNameFailed'))
+        return false
+      }
+      sessions.value = sessions.value.map((session) =>
+        session.id === sessionId ? { ...session, device_name: name } : session
+      )
       toastStore.success(t('devices.success.nameUpdated'))
       await fetchSessions()
       return isSessionCurrent(operationSessionVersion)
