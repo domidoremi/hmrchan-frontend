@@ -62,8 +62,8 @@ export async function getPublicSnapshot<T>(
 ): Promise<T | undefined> {
   const key = buildSnapshotKey(scope, params)
   const memCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
-  if (memCached) {
-    return isCacheExpired(memCached.cached_at, ttl) ? undefined : cloneSnapshotData(memCached.data)
+  if (memCached && !isCacheExpired(memCached.cached_at, ttl)) {
+    return cloneSnapshotData(memCached.data)
   }
 
   const state = getActivity(key)
@@ -74,14 +74,15 @@ export async function getPublicSnapshot<T>(
   try {
     const idbCached = await idbGet<PublicSnapshotRecord<T>>(STORES.META, key)
     const currentMemCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
-    // A newer write can already have been evicted, or the key explicitly deleted.
-    const cached = currentMemCached ?? (state.revision === readRevision ? idbCached : undefined)
-    if (!cached || isCacheExpired(cached.cached_at, ttl)) return undefined
-
-    if (!currentMemCached) {
-      memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)
+    if (currentMemCached && !isCacheExpired(currentMemCached.cached_at, ttl)) {
+      return cloneSnapshotData(currentMemCached.data)
     }
-    return cloneSnapshotData(cached.data)
+    // A newer write can already have been evicted, or the key explicitly deleted.
+    if (state.revision !== readRevision || !idbCached || isCacheExpired(idbCached.cached_at, ttl))
+      return undefined
+
+    memoryCache.set(key, idbCached, CACHE_TTL.MEMORY_EXTENDED)
+    return cloneSnapshotData(idbCached.data)
   } finally {
     state.reads -= 1
     releaseIfIdle(key, state)

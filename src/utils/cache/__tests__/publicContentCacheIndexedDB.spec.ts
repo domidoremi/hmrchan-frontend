@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorListItem } from '@/api/authorService'
 import type { CursorCollectionResponse } from '@/api/client'
 import type { PostListItem } from '@/api/postService'
-import { generateCacheKey } from '../config'
+import { CACHE_TTL, generateCacheKey } from '../config'
 import { CACHE_DB_VERSION, STORES, upgradeCacheDatabase } from '../idbSchema'
 
 const mocks = vi.hoisted(() => ({ openDatabase: vi.fn() }))
@@ -64,6 +64,45 @@ describe('public content cache with IndexedDB persistence', () => {
       request.onsuccess = () => resolve()
       request.onerror = () => reject(request.error)
     })
+  })
+
+  it.each([1000, CACHE_TTL.PUBLIC_SNAPSHOT])(
+    'reloads a newer public snapshot from another tab when memory reaches its %i ms TTL',
+    async (ttl) => {
+      const { getPublicSnapshot, setPublicSnapshot } = await import('../publicSnapshotCache')
+      const scope = 'home/bootstrap'
+      const now = Date.now()
+      await setPublicSnapshot(scope, {}, olderPost)
+      memory.clear()
+      vi.mocked(Date.now).mockReturnValue(now + ttl - 1)
+      expect(await getPublicSnapshot(scope, {}, ttl)).toEqual(olderPost)
+
+      const [key] = await idb.idbGetAllKeys(STORES.META)
+      vi.mocked(Date.now).mockReturnValue(now + ttl)
+      await idb.idbSet(STORES.META, {
+        key,
+        scope,
+        params: {},
+        data: newerPost,
+        cached_at: Date.now(),
+      })
+
+      expect(await getPublicSnapshot(scope, {}, ttl)).toEqual(newerPost)
+      expect(await getPublicSnapshot(scope)).toEqual(newerPost)
+      memory.clear()
+      expect(await getPublicSnapshot(scope)).toEqual(newerPost)
+    }
+  )
+
+  it('preserves the longer-lived memory snapshot if the shorter TTL misses on disk', async () => {
+    const { getPublicSnapshot, setPublicSnapshot } = await import('../publicSnapshotCache')
+    const scope = 'home/bootstrap'
+    await setPublicSnapshot(scope, {}, olderPost)
+    await idb.idbClear(STORES.META)
+    vi.mocked(Date.now).mockReturnValue(Date.now() + 1000)
+
+    expect(await getPublicSnapshot(scope, {}, 1000)).toBeUndefined()
+    expect(await getPublicSnapshot(scope)).toEqual(olderPost)
   })
 
   it.each(['list', 'entity'])(
