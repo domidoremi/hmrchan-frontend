@@ -83,6 +83,7 @@ import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorListItem, type CursorCollectionResponse, ApiError } from '@/api'
 import type { ListAuthorsParams } from '@/api/authorService'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { reportClientError } from '@/utils/clientReporter'
 import { isContractResourceId } from '@/utils/contractResourceId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
@@ -99,6 +100,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import {
   buildAuthorsListParams,
   extractAuthorsCursorState,
+  isCachedAuthorList,
   mergeUniqueAuthorsById,
 } from '@/views/authors/authorsFeed'
 
@@ -170,6 +172,29 @@ function applyPageCursor(cursor: unknown, more: unknown, firstPage: boolean) {
   return true
 }
 
+async function readCachedAuthorsPage(params: ListAuthorsParams, source: 'list' | 'snapshot') {
+  try {
+    if (source === 'list') {
+      const cached = await authorCache.getList(params)
+      if (!cached || !isCachedAuthorList(cached.data)) return undefined
+      return {
+        items: cached.data,
+        next_cursor: cached.meta?.['next_cursor'],
+        has_more: cached.meta?.['has_more'],
+      }
+    }
+    const snapshot = await getPublicSnapshot<CursorCollectionResponse<unknown>>(
+      AUTHORS_LIST_SNAPSHOT_SCOPE,
+      params
+    )
+    if (snapshot && isCachedAuthorList(snapshot.items))
+      return { ...snapshot, items: snapshot.items }
+  } catch (readError) {
+    reportClientError('authors.cache_read_failed', readError, { source })
+  }
+  return undefined
+}
+
 async function persistAuthorsPage(
   params: ListAuthorsParams,
   page: CursorCollectionResponse<AuthorListItem>
@@ -222,11 +247,11 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
   try {
     if (reset && !hadData) {
-      const cached = await authorCache.getList(params)
+      const cached = await readCachedAuthorsPage(params, 'list')
       if (controller !== fetchAuthorsController) return false
       if (cached) {
-        authors.value = mergeUniqueAuthorsById([], cached.data as AuthorListItem[])
-        applyPageCursor(cached.meta?.['next_cursor'], cached.meta?.['has_more'], true)
+        authors.value = mergeUniqueAuthorsById([], cached.items)
+        applyPageCursor(cached.next_cursor, cached.has_more, true)
         dataSource.value = 'cached'
       }
     }
@@ -254,12 +279,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     }
 
     if (isServiceUnavailableError(err) && authors.value.length === 0) {
-      const cachedSnapshot = await getPublicSnapshot<{
-        items: AuthorListItem[]
-        total?: number
-        next_cursor?: string | null
-        has_more?: boolean
-      }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
+      const cachedSnapshot = await readCachedAuthorsPage(params, 'snapshot')
       if (controller !== fetchAuthorsController) return false
       const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
       applyPageCursor(fallbackResult.next_cursor, fallbackResult.has_more, true)

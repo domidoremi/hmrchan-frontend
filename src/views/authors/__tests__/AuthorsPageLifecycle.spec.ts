@@ -109,6 +109,57 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
   wrapper.findAll('.test-author-card').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  it.each([
+    { issue: 'read error', data: undefined },
+    { issue: 'null row', data: [author('stale'), null] },
+    { issue: 'blank id', data: [author('  ')] },
+    { issue: 'incomplete card', data: [{ id: 'partial' }] },
+  ])('ignores a list cache $issue and uses the live cursor', async ({ data }) => {
+    if (data) {
+      mocks.getList.mockResolvedValueOnce({
+        cache_key: 'authors',
+        cached_at: Date.now(),
+        data,
+        total: data.length,
+        meta: { next_cursor: 'old', has_more: true },
+      })
+    } else mocks.getList.mockRejectedValueOnce(new Error('Cache unavailable'))
+    const live = Promise.withResolvers<Page>()
+    mocks.listAuthors
+      .mockReturnValueOnce(live.promise)
+      .mockResolvedValueOnce(page([author('last')]))
+    const { wrapper, readSource } = render()
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(1)
+    expect(visibleAuthors(wrapper)).toEqual([])
+
+    live.resolve(page([author('first')], 'live-cursor'))
+    await flushPromises()
+    expect(readSource()).toBe('live')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: 'live-cursor', limit: 24 },
+      expect.anything()
+    )
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+  })
+
+  it.each(['read error', 'invalid row'])(
+    'uses bundled authors on a snapshot %s during service unavailability',
+    async (issue) => {
+      mocks.listAuthors.mockRejectedValueOnce(new Error('Service Unavailable'))
+      if (issue === 'read error') {
+        mocks.getPublicSnapshot.mockRejectedValueOnce(new Error('Snapshot unavailable'))
+      } else mocks.getPublicSnapshot.mockResolvedValueOnce(page([author('  ')], 'old'))
+      const { wrapper, readSource } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['bundled'])
+      expect(readSource()).toBe('fallback')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    }
+  )
+
   it('reads the list cache only once when KeepAlive first activates the directory', async () => {
     const pending = Promise.withResolvers<CachedAuthorList | undefined>()
     mocks.getList.mockReturnValue(pending.promise)
