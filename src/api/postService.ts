@@ -1,5 +1,5 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
-import { normalizeFeedPage } from '@/utils/feedCursor'
+import { normalizePostPage } from '@/utils/postList'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
@@ -433,7 +433,7 @@ export const postService = {
     })
 
     const response = await apiClient.get<RawPostListResponse>(`/posts${query}`, config)
-    const page = normalizeFeedPage(response, params.cursor)
+    const page = normalizePostPage(response, params.cursor)
     return {
       ...page,
       items: page.items.map((item) => ({

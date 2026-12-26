@@ -1,7 +1,7 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { matchesPublicId } from '@/types/publicId'
 import { normalizeAuthorPage } from '@/utils/authorList'
-import { normalizeFeedPage } from '@/utils/feedCursor'
+import { normalizePostPage } from '@/utils/postList'
 import { buildQuery } from '@/utils/queryBuilder'
 import type { PostListItem } from './postService'
 
@@ -103,6 +103,6 @@ export const authorService = {
       `/authors/${authorId}/posts${query}`,
       config
     )
-    return normalizeFeedPage(response, params.cursor)
+    return normalizePostPage(response, params.cursor)
   },
 }

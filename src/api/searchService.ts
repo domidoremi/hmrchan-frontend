@@ -1,6 +1,6 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { normalizeAuthorPage } from '@/utils/authorList'
-import { normalizeFeedPage } from '@/utils/feedCursor'
+import { normalizePostPage } from '@/utils/postList'
 import { buildQuery } from '@/utils/queryBuilder'
 import type { PostListItem } from './postService'
 import type { AuthorListItem } from './authorService'
@@ -53,7 +53,7 @@ export const searchService = {
       `/search/posts${query}`,
       config
     )
-    return normalizeFeedPage(response, params.cursor)
+    return normalizePostPage(response, params.cursor)
   },
 
   async searchAuthors(

@@ -87,6 +87,37 @@ describe('postService', () => {
     }
   )
 
+  it.each([
+    { platform: 42 },
+    { tags: 'one' },
+    { tags: ['one', 2] },
+    { post_type: true },
+    { media_type: [] },
+    { thumbnail_url: 1 },
+    { stream_url: {} },
+    { author_avatar_url: false },
+    { title: ['title'] },
+    { like_count: '1' },
+    { view_count: Infinity },
+  ])('rejects malformed post card fields before advancing a page: %j', async (fields) => {
+    clientMocks.get.mockResolvedValueOnce({
+      items: [{ id: 'first' }, { id: 'second', ...fields }],
+      next_cursor: 'third',
+      has_more: true,
+    })
+    await expect(postService.listPosts({ cursor: 'second' })).rejects.toThrow('Invalid post item')
+  })
+
+  it('keeps sparse, nullable and custom post card fields on legacy pages', async () => {
+    const items = [
+      { id: 'first' },
+      { id: 'second', platform: null, tags: null, thumbnail_url: null },
+      { id: 'third', platform: 'custom-source', tags: ['#tag', ''] },
+    ]
+    clientMocks.get.mockResolvedValueOnce({ items })
+    await expect(postService.listPosts()).resolves.toMatchObject({ items, has_more: false })
+  })
+
   it('preserves cursor pagination fields from the normalized post list response', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [

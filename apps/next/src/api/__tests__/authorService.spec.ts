@@ -99,6 +99,11 @@ describe('authorService', () => {
     })
   })
 
+  it('rejects malformed post card fields on an author page', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [{ id: 'one', platform: 42 }] })
+    await expect(authorService.listAuthorPosts('author-1')).rejects.toThrow('Invalid post item')
+  })
+
   it('builds cursor-based author post queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

@@ -392,21 +392,24 @@ const editorialFilters = computed<Array<{ id: ExploreEditorialFilter; label: str
   { id: 'instagram', label: 'Instagram' },
   { id: 'x', label: 'X' },
 ])
+function popularity(post: PostListItem) {
+  return (post.like_count ?? 0) + (post.view_count ?? 0) * 0.02
+}
+
 const filteredLoadedPosts = computed(() => {
   const query = feedSearch.value.trim().toLocaleLowerCase()
-  const items = posts.value.filter(
-    (post) =>
-      (activeEditorialFilter.value === 'latest' ||
-        (post.platform.toLowerCase() === 'twitter' ? 'x' : post.platform.toLowerCase()) ===
-          activeEditorialFilter.value) &&
-      (!query ||
-        `${post.title ?? ''} ${post.author_name ?? ''}`.toLocaleLowerCase().includes(query))
-  )
-  if (feedSort.value === 'popular')
-    items.sort(
-      (left, right) =>
-        right.like_count + right.view_count * 0.02 - (left.like_count + left.view_count * 0.02)
+  const filter = activeEditorialFilter.value
+  const items = posts.value.filter((post) => {
+    if (filter !== 'latest') {
+      const platform = post.platform?.toLowerCase()
+      if ((platform === 'twitter' ? 'x' : platform) !== filter) return false
+    }
+    return (
+      !query || `${post.title ?? ''} ${post.author_name ?? ''}`.toLocaleLowerCase().includes(query)
     )
+  })
+  if (feedSort.value === 'popular')
+    items.sort((left, right) => popularity(right) - popularity(left))
   return items
 })
 const {

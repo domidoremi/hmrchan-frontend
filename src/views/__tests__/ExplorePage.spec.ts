@@ -1195,6 +1195,36 @@ describe('ExplorePage', () => {
     }
   })
 
+  it('sorts sparse posts and excludes missing platforms from the X filter', async () => {
+    exploreMocks.getPublicPostList.mockResolvedValueOnce({
+      data: [
+        { id: 'first', title: 'First', platform: 'Twitter', like_count: 1, view_count: 10 },
+        { id: 'sparse' },
+        { id: 'popular', title: 'Popular', platform: 'x', like_count: 20, view_count: 10 },
+      ],
+      meta: { next_cursor: null, has_more: false },
+      source: 'network',
+      stale: false,
+    })
+    const { router } = createWrapper()
+    await router.push('/explore?sort=popular&layout=list')
+    await router.isReady()
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    try {
+      const titles = () => wrapper.findAll('.post-card-stub').map((card) => card.text())
+      await flushPromises()
+      expect.soft(titles()).toEqual(['Popular', 'First', ''])
+      await router.replace('/explore?sort=popular&layout=list&source=x')
+      await flushPromises()
+      expect(titles()).toEqual(['Popular', 'First'])
+      expect(exploreMocks.getPublicPostList).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('combines address filters, sorting and search without refetching the feed', async () => {
     exploreMocks.getPublicPostList.mockResolvedValue({
       data: [

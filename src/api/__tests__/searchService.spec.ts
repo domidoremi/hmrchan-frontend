@@ -30,6 +30,11 @@ describe('searchService', () => {
     }
   )
 
+  it('rejects malformed post card fields in search results', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [{ id: 'one', tags: 'one' }] })
+    await expect(searchService.searchPosts({ q: 'idol' })).rejects.toThrow('Invalid post item')
+  })
+
   it('builds cursor-based post search queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
