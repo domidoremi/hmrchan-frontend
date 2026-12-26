@@ -179,6 +179,45 @@ beforeEach(() => {
   mocks.toastSuccess.mockReset()
 })
 
+describe('SearchPage history actions', () => {
+  it.each(['delete', 'clear'])('locks all history deletes during a pending %s', async (action) => {
+    authenticated.value = true
+    transitionAuthSessionScope('search-history-reader')
+    const pending = Promise.withResolvers<void>()
+    const deleting = action === 'delete'
+    const mutation = deleting ? mocks.deleteSearchHistory : mocks.clearSearchHistory
+    mutation.mockReturnValueOnce(pending.promise)
+    const second = { id: 'second', query: 'Dogs', created_at: '2026-12-19T00:00:00Z' }
+    mocks.getSearchHistory
+      .mockResolvedValueOnce({
+        ...emptyPage,
+        items: [{ ...second, id: 'first', query: 'Cats' }, second],
+      })
+      .mockResolvedValueOnce({ ...emptyPage, items: [second] })
+    const wrapper = render()
+    await flushPromises()
+    const section = wrapper.get('.search-history-section')
+    const remove = '.search-history-item__delete'
+    const trigger = section.get<HTMLButtonElement>(
+      deleting ? remove : '.search-history-action:last-child'
+    )
+    trigger.element.focus()
+    await trigger.trigger('click')
+    expect(mutation).toHaveBeenCalledTimes(1)
+    expect(section.findAll(remove + ':disabled')).toHaveLength(2)
+    expect(section.attributes('aria-busy')).toBe('true')
+    expect(document.activeElement).toBe(section.element)
+
+    if (deleting) pending.resolve()
+    else pending.reject(new Error('Clear failed'))
+    await flushPromises()
+    expect(section.attributes('aria-busy')).toBe('false')
+    expect(section.findAll(remove + ':enabled')).toHaveLength(deleting ? 1 : 2)
+    await section.get('.search-history-item:last-child ' + remove).trigger('click')
+    expect(mocks.deleteSearchHistory).toHaveBeenLastCalledWith('second', expect.any(Object))
+  })
+})
+
 describe('SearchPage error language', () => {
   it.each([
     {

@@ -181,7 +181,7 @@
           class="search-history-section empty-surface content-auto-xl"
           tabindex="-1"
           :aria-label="t('search.history')"
-          :aria-busy="isHistoryLoading"
+          :aria-busy="isHistoryLoading || isHistoryMutating"
         >
           <div class="search-history-header">
             <div>
@@ -262,6 +262,7 @@
                   <button
                     type="button"
                     class="search-history-item__delete"
+                    :disabled="isHistoryMutating"
                     :aria-label="$t('search.deleteHistoryItem')"
                     :title="$t('search.deleteHistoryItem')"
                     @click="deleteSearchHistoryItem(item.id)"
@@ -378,7 +379,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SearchPage' })
 
-import { computed, markRaw, useTemplateRef } from 'vue'
+import { computed, markRaw, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   FileText,
@@ -451,6 +452,16 @@ const {
 const resultsSection = useTemplateRef<HTMLElement>('resultsSection')
 const historySection = useTemplateRef<HTMLElement>('historySection')
 const discoverSection = useTemplateRef<HTMLElement>('discoverSection')
+
+watch(isHistoryMutating, (busy) => {
+  const section = historySection.value
+  if (
+    busy &&
+    section?.querySelector('.search-history-item__delete:focus, .search-history-action:focus')
+  ) {
+    section.focus({ preventScroll: true })
+  }
+})
 
 function retryInSection(section: HTMLElement | null, retry: () => Promise<void>) {
   if (section?.querySelector('.state-indicator--error button:focus')) {
