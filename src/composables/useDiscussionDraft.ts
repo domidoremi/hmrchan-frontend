@@ -167,11 +167,14 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   }
   function flushBeforeClose() {
     if (needsFlush) return save()
-    if (!owner || status.value !== 'saved') return
-    // Another tab may have replaced the autosave while publication was pending.
+    // Retry a failed read, but only a new edit may resolve a known conflict.
+    if (!owner || !hasDraft.value || conflictingRaw !== undefined) return
     try {
       const current = localStorage.getItem(draftKey(owner))
-      if (current === persistedRaw) return
+      if (current === persistedRaw) {
+        status.value = 'saved'
+        return
+      }
       conflictingRaw = current
     } catch {
       // Without a readable copy, the editor may be the only place left with these edits.

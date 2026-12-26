@@ -248,6 +248,7 @@ import {
   useTemplateRef,
   nextTick,
 } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -327,6 +328,19 @@ const compositionEvents = {
   compositionend: endComposition,
   focusout: endComposition,
 }
+
+function shouldKeepEditing() {
+  return isComposing.value || (draft.hasDraft.value && draft.status.value === 'failed')
+}
+useEventListener(
+  () => journalTitle.value?.closest('dialog'),
+  'journalbeforeclose',
+  (event) => {
+    if (!isComposing.value) draft.flushBeforeClose()
+    if (shouldKeepEditing()) event.preventDefault()
+  }
+)
+
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -606,8 +620,7 @@ async function handleSubmit() {
     else if (props.journal) draft.flushBeforeClose()
 
     toastStore.success(t('community.publishSuccess'))
-    const unsaved = draft.hasDraft.value && draft.status.value === 'failed'
-    if (props.journal && (isComposing.value || unsaved)) {
+    if (props.journal && shouldKeepEditing()) {
       // Opening the detail dialog would unmount the only copy of the new edits.
       emit('created', discussion, 'keep-editing')
     } else emit('created', discussion)
