@@ -764,6 +764,36 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('keeps cached switches after malformed inbox preferences and accepts a valid retry', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const cached = store.preferences
+    const { inboxService: service } =
+      await vi.importActual<typeof import('@/api/inboxService')>('@/api/inboxService')
+    const { apiClient } = await import('@/api/client')
+    const changed = { category: 'interaction', inbox_enabled: true, email_enabled: true }
+    const get = vi
+      .spyOn(apiClient, 'get')
+      .mockResolvedValueOnce({ items: [changed, null] })
+      .mockResolvedValueOnce({ items: [changed] })
+    try {
+      apiMocks.getInboxPreferences.mockImplementationOnce(service.getInboxPreferences)
+      expect(await store.savePreferences('interaction', { email_enabled: true })).toBe(false)
+      expect(store.preferences).toBe(cached)
+      expect(store.preferencesByCategory.interaction.email_enabled).toBe(false)
+      expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+      expect(store.savingPreferences.interaction).toBe(false)
+
+      apiMocks.getInboxPreferences.mockImplementationOnce(service.getInboxPreferences)
+      expect(await store.fetchPreferences(true)).toBe(true)
+      expect(store.preferencesByCategory.interaction).toEqual(changed)
+      expect(store.preferencesError).toBeNull()
+      expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+    } finally {
+      get.mockRestore()
+    }
+  })
+
   it('reports a refresh failure after a successful preference save without replacing the cached preferences', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences(true)

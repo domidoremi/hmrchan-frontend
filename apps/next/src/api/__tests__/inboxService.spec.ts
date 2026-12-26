@@ -48,6 +48,29 @@ describe('inboxService', () => {
     )
   })
 
+  it('accepts empty and partial inbox preferences with boolean switches', async () => {
+    const config = { skipErrorToast: true }
+    const row = { category: 'security', inbox_enabled: false, email_enabled: false }
+    for (const items of [[], [row]]) {
+      clientMocks.get.mockResolvedValueOnce({ items })
+      await expect(inboxService.getInboxPreferences(config)).resolves.toEqual({ items })
+      expect(clientMocks.get).toHaveBeenLastCalledWith('/inbox/preferences', config)
+    }
+  })
+
+  it.each([
+    null,
+    { items: { length: 0 } },
+    { items: [null] },
+    { items: [{ category: 'other', inbox_enabled: true, email_enabled: false }] },
+    { items: [{ category: 'security', inbox_enabled: 1, email_enabled: true }] },
+    { items: [{ category: 'system', inbox_enabled: true, email_enabled: 'false' }] },
+    { items: [{ category: 'interaction', inbox_enabled: true }] },
+  ])('rejects malformed inbox preferences (%#)', async (response) => {
+    clientMocks.get.mockResolvedValueOnce(response)
+    await expect(inboxService.getInboxPreferences()).rejects.toThrow('Invalid inbox preferences')
+  })
+
   it('sends the documented preferences patch payload', async () => {
     vi.mocked(clientMocks.patch).mockResolvedValueOnce({ items: [] })
 

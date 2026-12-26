@@ -380,7 +380,19 @@ export const inboxService = {
   },
 
   async getInboxPreferences(config?: RequestConfig): Promise<InboxPreferencesResponse> {
-    return apiClient.get<InboxPreferencesResponse>('/inbox/preferences', config)
+    const response = await apiClient.get<InboxPreferencesResponse>('/inbox/preferences', config)
+    if (
+      !Array.isArray(response?.items) ||
+      !response.items.every(
+        (item) =>
+          isInboxCategory(item?.category) &&
+          typeof item.inbox_enabled === 'boolean' &&
+          typeof item.email_enabled === 'boolean'
+      )
+    ) {
+      throw new Error('Invalid inbox preferences')
+    }
+    return response
   },
 
   async patchInboxPreferences(
