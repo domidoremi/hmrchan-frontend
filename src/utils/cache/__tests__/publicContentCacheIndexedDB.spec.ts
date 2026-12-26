@@ -24,6 +24,23 @@ const newerPost: PostListItem = {
   id: '01900000-0000-7000-8000-000000000002',
   title: 'Newer foreground result',
 }
+const olderAuthor: AuthorListItem = {
+  id: 'older-author',
+  platform: 'youtube',
+  username: 'older',
+  is_verified: false,
+}
+const newerAuthor: AuthorListItem = { ...olderAuthor, id: 'newer-author', username: 'newer' }
+const stalledCursors = [
+  { cursor: null, next: null },
+  { cursor: null, next: '   ' },
+  { cursor: 'page+1/=', next: 'page+1/=' },
+]
+const savedCursor = { next_cursor: 'page+2/=', has_more: true }
+
+async function failOffline(): Promise<never> {
+  throw new Error('Offline')
+}
 
 describe('public content cache with IndexedDB persistence', () => {
   let factory: IDBFactory
@@ -147,6 +164,58 @@ describe('public content cache with IndexedDB persistence', () => {
     ).toMatchObject({ data: [newerPost], source: 'cache' })
   })
 
+  it.each(stalledCursors)(
+    'returns a stalled post page without replacing the offline list or snapshot: %j',
+    async ({ cursor, next }) => {
+      const params = { cursor, limit: 20 }
+      await content.getPublicPostList(params, async () => ({ items: [olderPost], ...savedCursor }))
+      const stalled = { next_cursor: next, has_more: true }
+      const live = await content.getPublicPostList(params, async () => ({
+        items: [newerPost],
+        ...stalled,
+      }))
+      expect(live).toMatchObject({ source: 'network', data: [newerPost], meta: stalled })
+
+      const saved = { data: [olderPost], meta: savedCursor, stale: true }
+      memory.clear()
+      expect.soft(await content.getPublicPostList(params, failOffline)).toMatchObject({
+        ...saved,
+        source: 'cache',
+      })
+      await idb.idbDelete(STORES.POST_LISTS, generateCacheKey('post_list', params))
+      memory.clear()
+      expect(await content.getPublicPostList(params, failOffline)).toMatchObject({
+        ...saved,
+        source: 'snapshot',
+      })
+    }
+  )
+
+  it.each(stalledCursors)(
+    'returns a stalled author page without replacing the offline list: %j',
+    async ({ cursor, next }) => {
+      const params = { cursor, limit: 20 }
+      await content.getPublicAuthorList(params, async () => ({
+        items: [olderAuthor],
+        ...savedCursor,
+      }))
+      const stalled = { next_cursor: next, has_more: true }
+      const live = await content.getPublicAuthorList(params, async () => ({
+        items: [newerAuthor],
+        ...stalled,
+      }))
+      expect(live).toMatchObject({ source: 'network', data: [newerAuthor], meta: stalled })
+
+      memory.clear()
+      expect(await content.getPublicAuthorList(params, failOffline)).toMatchObject({
+        source: 'cache',
+        data: [olderAuthor],
+        meta: savedCursor,
+        stale: true,
+      })
+    }
+  )
+
   it('keeps the newer list and snapshot after an earlier prewarm response arrives last', async () => {
     const params = { limit: 20, cursor: null }
     const olderResponse = Promise.withResolvers<CursorCollectionResponse<PostListItem>>()
@@ -204,13 +273,6 @@ describe('public content cache with IndexedDB persistence', () => {
 
   it('keeps newer authors persisted after an earlier home prewarm response arrives last', async () => {
     const params = { limit: 20, cursor: null }
-    const olderAuthor: AuthorListItem = {
-      id: 'older-author',
-      platform: 'youtube',
-      username: 'older',
-      is_verified: false,
-    }
-    const newerAuthor: AuthorListItem = { ...olderAuthor, id: 'newer-author', username: 'newer' }
     const olderResponse = Promise.withResolvers<CursorCollectionResponse<AuthorListItem>>()
     const prewarmStarted = Promise.withResolvers<void>()
     const prewarming = content.prewarmPublicHomeContent({

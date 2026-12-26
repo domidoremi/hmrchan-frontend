@@ -65,18 +65,17 @@ function cursorMeta(meta: Record<string, unknown> | undefined): {
   }
 }
 
-function normalizePostListParams(params: ListPostsParams | Record<string, unknown>) {
+function normalizeListParams(params: ListPostsParams | ListAuthorsParams) {
   return {
     ...params,
     cursor: params.cursor ?? null,
   }
 }
 
-function normalizeAuthorListParams(params: ListAuthorsParams | Record<string, unknown>) {
-  return {
-    ...params,
-    cursor: params.cursor ?? null,
-  }
+function canPersistListPage(page: CursorCollectionResponse<unknown>, cursor: string | null) {
+  if (!page.has_more) return true
+  const next = page.next_cursor
+  return typeof next === 'string' && next.trim() !== '' && next !== cursor
 }
 
 function canUseStale(error: unknown): boolean {
@@ -142,7 +141,7 @@ export async function getPublicPostList(
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<PostListItem>> {
   config?.signal?.throwIfAborted()
-  const normalizedParams = normalizePostListParams(params)
+  const normalizedParams = normalizeListParams(params)
   const key = keyFor('post-list', normalizedParams)
   const refreshToken = Symbol(key)
   postListRefreshes.set(key, refreshToken)
@@ -159,7 +158,10 @@ export async function getPublicPostList(
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
       }
-      if (postListRefreshes.get(key) === refreshToken) {
+      if (
+        postListRefreshes.get(key) === refreshToken &&
+        canPersistListPage(response, normalizedParams.cursor)
+      ) {
         await tryListWrite(
           postCache.setList(normalizedParams, items, items.length, undefined, meta)
         )
@@ -302,7 +304,7 @@ export async function getPublicAuthorList(
   config?: CachedLoadConfig
 ): Promise<PublicCursorListCacheResult<AuthorListItem>> {
   config?.signal?.throwIfAborted()
-  const normalizedParams = normalizeAuthorListParams(params)
+  const normalizedParams = normalizeListParams(params)
   const key = keyFor('author-list', normalizedParams)
   const refreshToken = Symbol(key)
   authorListRefreshes.set(key, refreshToken)
@@ -319,7 +321,10 @@ export async function getPublicAuthorList(
         next_cursor: response.next_cursor ?? null,
         has_more: Boolean(response.has_more),
       }
-      if (authorListRefreshes.get(key) === refreshToken) {
+      if (
+        authorListRefreshes.get(key) === refreshToken &&
+        canPersistListPage(response, normalizedParams.cursor)
+      ) {
         await tryListWrite(
           authorCache.setList(normalizedParams, items, items.length, undefined, meta)
         )
