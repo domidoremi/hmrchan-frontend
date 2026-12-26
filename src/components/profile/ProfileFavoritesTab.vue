@@ -123,6 +123,10 @@ import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -250,32 +254,33 @@ async function removeFavorite(favoriteId: string) {
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
   const sessionToken = authSessionToken
+  // The global undo action can outlive this tab and its local auth watcher.
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    sessionToken === authSessionToken &&
+    isAuthenticated.value &&
+    owner === authStore.user?.id &&
+    isAuthSessionSnapshotCurrent(session)
   removingFavoriteIds.value.add(favoriteId)
   const result = await favStore.removeFavorite(favoriteId).finally(() => {
     if (sessionToken === authSessionToken) removingFavoriteIds.value.delete(favoriteId)
   })
-  if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
-  if (result.success && original && owner === authStore.user?.id) {
+  if (!isCurrent()) return
+  if (result.success && original) {
     let restoring = false
     let restored = false
     toastStore.info(t('favorites.removed'), 8000, {
       action: {
         label: t('spatial.undo'),
+        sessionScoped: true,
         onClick: async () => {
-          if (
-            restoring ||
-            restored ||
-            sessionToken !== authSessionToken ||
-            !isAuthenticated.value ||
-            owner !== authStore.user?.id
-          )
-            return
+          if (restoring || restored || !isCurrent()) return
           restoring = true
           try {
             const result = await favStore.restoreFavorite(original, position, {
               skipErrorToast: true,
             })
-            if (sessionToken !== authSessionToken || owner !== authStore.user?.id) return
+            if (!isCurrent()) return
             if (!result.success) throw new Error(t('common.error'))
             restored = true
             toastStore.success(t('spatial.favoriteRestored'))

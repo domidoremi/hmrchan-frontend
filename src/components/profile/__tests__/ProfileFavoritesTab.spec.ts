@@ -1,6 +1,7 @@
 import { computed, reactive, ref, toRefs } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -143,6 +144,7 @@ import ProfileFavoritesTab from '../ProfileFavoritesTab.vue'
 
 describe('ProfileFavoritesTab', () => {
   beforeEach(() => {
+    transitionAuthSessionScope('alice')
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.infiniteScroll.mockClear()
@@ -502,7 +504,7 @@ describe('ProfileFavoritesTab', () => {
     expect(state.toastStore.info).toHaveBeenCalledWith(
       'favorites.removed',
       8000,
-      expect.objectContaining({ action: expect.any(Object) })
+      expect.objectContaining({ action: expect.objectContaining({ sessionScoped: true }) })
     )
     const action = state.toastStore.info.mock.calls[0]![2].action
     await action.onClick()
@@ -604,6 +606,62 @@ describe('ProfileFavoritesTab', () => {
     expect(state.favoritesStore.restoreFavorite).not.toHaveBeenCalled()
     expect(state.toastStore.error).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it.each([false, true])(
+    'keeps undo after leaving the page only in the original session (signed in again: %s)',
+    async (signedInAgain) => {
+      const wrapper = mount(ProfileFavoritesTab, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('.remove-btn').trigger('click')
+      await flushPromises()
+      const undo = state.toastStore.info.mock.calls[0]![2].action
+      wrapper.unmount()
+
+      if (signedInAgain) {
+        transitionAuthSessionScope(null)
+        transitionAuthSessionScope('alice')
+      }
+      await undo.onClick()
+      await undo.onClick()
+      expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledTimes(signedInAgain ? 0 : 1)
+      expect(state.toastStore.success).toHaveBeenCalledTimes(signedInAgain ? 0 : 1)
+    }
+  )
+
+  it('ignores late removal feedback after unmount and sign-in by the same user', async () => {
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.removeFavorite.mockReturnValueOnce(removal.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('.remove-btn').trigger('click')
+    wrapper.unmount()
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope('alice')
+    removal.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+    expect(state.toastStore.info).not.toHaveBeenCalled()
+  })
+
+  it('ignores an undo failure after unmount when the session has changed', async () => {
+    const restore = Promise.withResolvers<{ success: boolean }>()
+    state.favoritesStore.restoreFavorite.mockReturnValueOnce(restore.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('.remove-btn').trigger('click')
+    await flushPromises()
+    const action = state.toastStore.info.mock.calls[0]![2].action
+    wrapper.unmount()
+    const undo = action.onClick()
+    expect(state.favoritesStore.restoreFavorite).toHaveBeenCalledOnce()
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope('alice')
+    restore.resolve({ success: false })
+    await expect(undo).resolves.toBeUndefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
   })
 
   it('reports removal failure without showing an undo action', async () => {
