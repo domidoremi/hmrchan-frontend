@@ -664,8 +664,8 @@ async function handleSubmit() {
   const config = { signal: attempt.signal, skipErrorToast: true }
   const readForm = () =>
     JSON.stringify([
-      title.value,
-      content.value,
+      title.value.trim(),
+      content.value.trim(),
       tagInput.value,
       tags.value,
       selectedPosts.value,

@@ -532,6 +532,55 @@ describe('discussion publishing with a saved draft', () => {
     expect(wrapper.emitted('created')).toHaveLength(1)
   })
 
+  it.each([
+    {
+      field: 'textarea',
+      value: 'Published body. #topic\n',
+      journal: true,
+      fallback: false,
+      keep: false,
+    },
+    { field: 'input', value: ' Original title', journal: false, fallback: true, keep: false },
+    {
+      field: 'textarea',
+      value: 'Published body.\n#topic',
+      journal: false,
+      fallback: false,
+      keep: true,
+    },
+  ])(
+    'compares a pending $field edit with the text actually published (%#)',
+    async ({ field, value, journal, fallback, keep }) => {
+      const request = Promise.withResolvers<{ id: string }>()
+      if (fallback) {
+        mocks.create.mockRejectedValueOnce(
+          Object.assign(new Error('unsupported tags'), { status: 422 })
+        )
+      }
+      mocks.create.mockReturnValueOnce(request.promise)
+      const publisher = makeWrapper(journal)
+      const title = 'Original title'
+      const content = 'Published body. #topic'
+      await publisher.get('input').setValue(title)
+      await publisher.get('textarea').setValue(content)
+      if (journal) await publisher.get('form').trigger('submit')
+      else await publisher.get('.submit-draft').trigger('click')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledTimes(fallback ? 2 : 1)
+
+      await publisher.get(field).setValue(value)
+      vi.advanceTimersByTime(350)
+      request.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(publisher.emitted('created')).toHaveLength(1)
+      publisher.unmount()
+
+      const restored = makeWrapper(journal)
+      expect(restored.get<HTMLInputElement>('input').element.value).toBe(keep ? title : '')
+      expect(restored.get<HTMLTextAreaElement>('textarea').element.value).toBe(keep ? value : '')
+    }
+  )
+
   it('keeps a newer journal draft saved before the publisher debounce fires', async () => {
     const request = Promise.withResolvers<{ id: string }>()
     mocks.create.mockReturnValueOnce(request.promise)
