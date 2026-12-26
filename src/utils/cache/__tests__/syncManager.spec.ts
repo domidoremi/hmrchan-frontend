@@ -85,7 +85,8 @@ describe('syncManager', () => {
       value: {
         serviceWorker: {
           controller: {},
-          ready: Promise.resolve({
+          getRegistration: vi.fn().mockResolvedValue({
+            active: {},
             sync: { register: syncRegister },
           }),
           addEventListener: vi.fn(),
@@ -318,6 +319,54 @@ describe('syncManager', () => {
     expect(result.errors[0]?.error).toContain('Authentication session changed')
   })
 
+  it('replays directly when the registration constructor is missing', async () => {
+    vi.stubGlobal('ServiceWorkerRegistration', undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.any(Object))
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it('replays directly without waiting for a future worker after unregistration', async () => {
+    const registration = await navigator.serviceWorker.getRegistration()
+    const future = Promise.withResolvers<ServiceWorkerRegistration | undefined>()
+    Object.defineProperty(navigator.serviceWorker, 'ready', { value: future.promise })
+    vi.mocked(navigator.serviceWorker.getRegistration).mockResolvedValue(undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    const sync = triggerSync('user-a')
+    try {
+      await vi.waitFor(() => expect(claimNext).toHaveBeenCalledOnce())
+    } finally {
+      future.resolve(registration)
+      await sync
+    }
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it('keeps the online listener usable when worker access throws', async () => {
+    vi.stubGlobal('navigator', {
+      onLine: false,
+      get serviceWorker() {
+        throw new DOMException('Worker storage unavailable', 'SecurityError')
+      },
+    })
+    claimNext.mockResolvedValue(undefined)
+    setupAutoSync(() => 'user-a')
+    setupSwSyncListener(() => 'user-a')
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(claimNext).toHaveBeenCalledOnce())
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it('does not replay directly after scheduling the active worker', async () => {
+    await triggerSync('user-a')
+    expect(syncRegister).toHaveBeenCalledExactlyOnceWith('sync-offline-actions')
+    expect(claimNext).not.toHaveBeenCalled()
+  })
+
   it('falls back to direct sync when background sync registration fails', async () => {
     syncRegister.mockRejectedValueOnce(new Error('sync unavailable'))
     claimNext.mockResolvedValue(undefined)
@@ -326,6 +375,14 @@ describe('syncManager', () => {
 
     expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions')
     expect(claimNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes the original listener when the worker container becomes unavailable', () => {
+    const remove = vi.spyOn(navigator.serviceWorker, 'removeEventListener')
+    setupSwSyncListener(() => 'user-a')
+    vi.stubGlobal('navigator', {})
+    disposeSwSyncListener()
+    expect(remove).toHaveBeenCalledExactlyOnceWith('message', expect.any(Function))
   })
 
   it('wires online and service worker message listeners', async () => {

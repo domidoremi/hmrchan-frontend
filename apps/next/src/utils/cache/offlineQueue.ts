@@ -1,4 +1,5 @@
 import { publicIdKey } from '@/types/publicId'
+import { requestOfflineSync } from './swRegister'
 import {
   idbClear,
   idbAddDurable,
@@ -64,22 +65,7 @@ export async function addOfflineAction(
   }
 
   await idbAddDurable(QUEUE_STORE, action)
-
-  if (
-    'serviceWorker' in navigator &&
-    typeof ServiceWorkerRegistration !== 'undefined' &&
-    'sync' in ServiceWorkerRegistration.prototype &&
-    navigator.serviceWorker.controller
-  ) {
-    void navigator.serviceWorker.ready
-      .then(async (registration) => {
-        // @ts-expect-error - Background Sync API not fully typed
-        await registration.sync.register('sync-offline-actions')
-      })
-      .catch((error: unknown) => {
-        console.warn('[OfflineQueue] Background sync registration failed:', error)
-      })
-  }
+  void requestOfflineSync()
 
   return id
 }

@@ -79,6 +79,31 @@ export async function registerServiceWorker(): Promise<SWRegistrationResult> {
   }
 }
 
+type SyncRegistration = ServiceWorkerRegistration & {
+  sync?: { register(tag: string): Promise<void> }
+}
+
+export async function requestOfflineSync(): Promise<boolean> {
+  try {
+    if (
+      typeof ServiceWorkerRegistration === 'undefined' ||
+      !('sync' in ServiceWorkerRegistration.prototype)
+    )
+      return false
+    const worker = navigator.serviceWorker
+    if (!worker?.controller) return false
+
+    // A controlled page can outlive its registration. `ready` could wait for a future worker.
+    const registration: SyncRegistration | undefined = await worker.getRegistration()
+    if (!registration?.active || !registration.sync) return false
+    await registration.sync.register('sync-offline-actions')
+    return true
+  } catch (error) {
+    console.warn('[Sync] Background sync registration failed:', error)
+    return false
+  }
+}
+
 export async function unregisterServiceWorker(): Promise<boolean> {
   if (!('serviceWorker' in navigator)) {
     return false

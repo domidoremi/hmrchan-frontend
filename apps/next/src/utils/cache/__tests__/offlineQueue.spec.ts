@@ -88,7 +88,8 @@ describe('offlineQueue', () => {
       value: {
         serviceWorker: {
           controller: {},
-          ready: Promise.resolve({
+          getRegistration: vi.fn().mockResolvedValue({
+            active: {},
             sync: { register: syncRegister },
           }),
         },
@@ -144,14 +145,24 @@ describe('offlineQueue', () => {
     expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions')
   })
 
-  it('confirms committed enqueue even if a service worker never becomes ready', async () => {
-    Object.defineProperty(navigator.serviceWorker, 'ready', {
-      value: new Promise<ServiceWorkerRegistration>(() => {}),
-      configurable: true,
-    })
+  it('confirms committed enqueue even if a worker lookup never resolves', async () => {
+    vi.mocked(navigator.serviceWorker.getRegistration).mockReturnValue(new Promise(() => {}))
     const id = await addOfflineAction('favorite', 'post-1', 'user-a')
 
     expect(queueStore.has(id)).toBe(true)
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it('returns the durable action ID when worker access throws', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    Object.defineProperty(navigator, 'serviceWorker', {
+      get() {
+        throw new DOMException('Worker storage unavailable', 'SecurityError')
+      },
+    })
+
+    const id = await addOfflineAction('favorite', 'post-1', 'user-a')
+    await expect(getPendingActions('user-a')).resolves.toMatchObject([{ id, status: 'pending' }])
     expect(syncRegister).not.toHaveBeenCalled()
   })
 

@@ -6,6 +6,7 @@ import {
   releaseClaimedAction,
   cleanupFailedActions,
 } from './offlineQueue'
+import { requestOfflineSync } from './swRegister'
 import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
 import { postService } from '@/api/postService'
@@ -18,8 +19,7 @@ import {
 let autoSyncAttached = false
 let autoSyncHandler: (() => void) | null = null
 let authSessionUnsubscribe: (() => void) | null = null
-let swSyncListenerAttached = false
-let swSyncHandler: ((event: MessageEvent) => void) | null = null
+let removeSwSyncListener: (() => void) | null = null
 const directSyncs = new Map<string, Promise<void>>()
 
 async function triggerDirectSync(ownerId: string): Promise<void> {
@@ -181,38 +181,13 @@ export function disposeAutoSync(): void {
 }
 
 export function disposeSwSyncListener(): void {
-  if (typeof window === 'undefined') return
-  if (!('serviceWorker' in navigator)) return
-  if (!swSyncListenerAttached) return
-
-  if (swSyncHandler) {
-    navigator.serviceWorker.removeEventListener('message', swSyncHandler)
-    swSyncHandler = null
-  }
-
-  swSyncListenerAttached = false
+  removeSwSyncListener?.()
+  removeSwSyncListener = null
 }
 
 export async function triggerSync(ownerId: string | null | undefined): Promise<void> {
   if (!ownerId) return
-
-  if (
-    'serviceWorker' in navigator &&
-    'sync' in ServiceWorkerRegistration.prototype &&
-    navigator.serviceWorker.controller
-  ) {
-    try {
-      const registration = await navigator.serviceWorker.ready
-      // @ts-expect-error - Background Sync API not fully typed
-      await registration.sync.register('sync-offline-actions')
-    } catch (error) {
-      console.warn('[SyncManager] Background sync registration failed:', error)
-      // Fallback to direct sync
-      await triggerDirectSync(ownerId)
-    }
-  } else {
-    await triggerDirectSync(ownerId)
-  }
+  if (!(await requestOfflineSync())) await triggerDirectSync(ownerId)
 }
 
 export function setupAutoSync(getOwnerId: () => string | null | undefined): void {
@@ -241,11 +216,8 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
 }
 
 export function setupSwSyncListener(getOwnerId: () => string | null | undefined): void {
-  if (typeof window === 'undefined') return
-  if (!('serviceWorker' in navigator)) return
-  if (swSyncListenerAttached) return
-  swSyncListenerAttached = true
-  swSyncHandler = async (event: MessageEvent) => {
+  if (typeof window === 'undefined' || removeSwSyncListener) return
+  const swSyncHandler = async (event: MessageEvent) => {
     const data = event.data as { type?: string } | undefined
     if (data?.type !== 'SYNC_OFFLINE_ACTIONS') return
 
@@ -261,5 +233,12 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
     }
   }
 
-  navigator.serviceWorker.addEventListener('message', swSyncHandler)
+  try {
+    const worker = navigator.serviceWorker
+    if (!worker) return
+    worker.addEventListener('message', swSyncHandler)
+    removeSwSyncListener = () => worker.removeEventListener('message', swSyncHandler)
+  } catch (error) {
+    console.warn('[Sync] Service worker listener unavailable:', error)
+  }
 }
