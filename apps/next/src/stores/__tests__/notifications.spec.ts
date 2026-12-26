@@ -567,6 +567,34 @@ describe('useNotificationsStore', () => {
     await expect(Promise.all([second, repeated])).resolves.toEqual([true, true])
   })
 
+  it('shares a pending archive only within the same inbox session and retries after failure', async () => {
+    const previous = Promise.withResolvers<InboxMessageActionResponse>()
+    const current = Promise.withResolvers<InboxMessageActionResponse>()
+    apiMocks.archiveInboxMessage
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const store = useNotificationsStore()
+    const first = store.archiveMessage('shared')
+    store.$reset()
+    const second = store.archiveMessage('shared')
+    expect(apiMocks.archiveInboxMessage).toHaveBeenCalledTimes(2)
+
+    previous.reject(new Error('Cancelled'))
+    await expect(first).resolves.toBe(false)
+    const repeated = store.archiveMessage('shared')
+    expect(apiMocks.archiveInboxMessage).toHaveBeenCalledTimes(2)
+    current.reject(new Error('Offline'))
+    await expect(Promise.all([second, repeated])).resolves.toEqual([false, false])
+
+    apiMocks.archiveInboxMessage.mockResolvedValueOnce({
+      message: createMessage('shared', { archived_at: '2026-03-31T00:00:00Z' }),
+      summary: createSummary({ total: 0 }),
+    })
+    await expect(store.archiveMessage('shared')).resolves.toBe(true)
+    expect(apiMocks.archiveInboxMessage).toHaveBeenCalledTimes(3)
+    expect(apiMocks.getInbox).toHaveBeenCalledOnce()
+  })
+
   it('ignores a read acknowledgement after the inbox session resets', async () => {
     const previous = createMessage('previous-session', { category: 'security' })
     const current = createMessage('current-session', { category: 'security' })

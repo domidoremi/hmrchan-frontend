@@ -63,9 +63,9 @@ async function renderTab(
     has_more: true,
     next_cursor: cursor,
   },
-  withStream = false
+  withStream = false,
+  pinia = createPinia()
 ) {
-  const pinia = createPinia()
   const store = useNotificationsStore(pinia)
   if (firstPage) getInbox.mockResolvedValueOnce(firstPage)
   else getInbox.mockRejectedValueOnce(apiUnavailable)
@@ -625,6 +625,32 @@ describe('ProfileNotificationsTab action feedback', () => {
 
   afterEach(() => {
     transitionAuthSessionScope(previousPrincipalId)
+  })
+
+  it('keeps the pending archive busy across a same-session remount and allows retry', async () => {
+    const pinia = createPinia()
+    const page = { items: [message('saved')], has_more: false }
+    const pending = Promise.withResolvers<InboxMessageActionResponse>()
+    const archive = vi.mocked(inboxService.archiveInboxMessage)
+    archive.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(apiUnavailable)
+    const first = await renderTab(page, false, pinia)
+    await first.wrapper.get('.notification-item__actions button').trigger('click')
+    first.wrapper.unmount()
+
+    const { wrapper } = await renderTab(page, false, pinia)
+    const button = wrapper.get('.notification-item__actions button')
+    expect(button.attributes('aria-busy')).toBe('true')
+    expect(button.attributes('aria-disabled')).toBe('true')
+    await button.trigger('click')
+    expect(archive).toHaveBeenCalledOnce()
+
+    pending.reject(apiUnavailable)
+    await flushPromises()
+    expect(button.attributes('aria-busy')).toBeUndefined()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    await button.trigger('click')
+    expect(archive).toHaveBeenCalledTimes(2)
+    await flushPromises()
   })
 
   it.each(['read', 'archive'] as const)(

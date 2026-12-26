@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, onScopeDispose } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import type { RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
@@ -153,6 +153,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let shouldKeepStreamAlive = false
   let writeSession = new AbortController()
   const pendingReads = new Map<string, { count: number | undefined; request: Promise<boolean> }>()
+  const pendingArchives = shallowReactive(new Map<string, Promise<boolean>>())
+  const pendingArchiveIds = computed(() => new Set(pendingArchives.keys()))
   let summaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
@@ -552,7 +554,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function archiveMessage(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.archiveInboxMessage(messageId, config))
+    const pending = pendingArchives.get(messageId)
+    if (pending) return pending
+
+    const request = applyInboxAction((config) =>
+      inboxService.archiveInboxMessage(messageId, config)
+    ).finally(() => {
+      if (pendingArchives.get(messageId) === request) pendingArchives.delete(messageId)
+    })
+    pendingArchives.set(messageId, request)
+    return request
   }
 
   function archiveRead(): Promise<boolean> {
@@ -757,6 +768,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     writeSession.abort()
     writeSession = new AbortController()
     pendingReads.clear()
+    pendingArchives.clear()
     confirmedMessages.clear()
     abortFetchNotifications()
     abortFetchSummary()
@@ -810,6 +822,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     unreadDisplayCount,
     hasUnread,
     hasArchivableReadItems,
+    pendingArchiveIds,
     preferencesByCategory,
     fetchNotifications,
     fetchSummary,

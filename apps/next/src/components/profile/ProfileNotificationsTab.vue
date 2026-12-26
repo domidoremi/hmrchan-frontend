@@ -142,12 +142,12 @@
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :aria-disabled="pendingArchiveIds.has(message.id) || undefined"
-              :aria-busy="pendingArchiveIds.has(message.id) || undefined"
+              :aria-disabled="notifStore.pendingArchiveIds.has(message.id) || undefined"
+              :aria-busy="notifStore.pendingArchiveIds.has(message.id) || undefined"
               @click.stop="handleArchive(message.id, $event)"
             >
               <Loader2
-                v-if="pendingArchiveIds.has(message.id)"
+                v-if="notifStore.pendingArchiveIds.has(message.id)"
                 :size="14"
                 class="animate-spin"
                 aria-hidden="true"
@@ -259,7 +259,6 @@ const emptyDescription = computed(() => {
 })
 
 const pendingReads = shallowReactive(new Map<string, { count: number }>())
-const pendingArchiveIds = shallowReactive(new Set<string>())
 const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
 type ActionFocus = {
   button: HTMLButtonElement
@@ -470,18 +469,16 @@ async function handleMarkAsRead(message: InboxMessage, event: MouseEvent) {
 }
 
 async function handleArchive(messageId: string, event: MouseEvent) {
-  if (pendingArchiveIds.has(messageId)) return
+  if (notifStore.pendingArchiveIds.has(messageId)) return
 
   const session = captureAuthSessionSnapshot()
   const source = captureActionFocus(messageId, event, session)
-  pendingArchiveIds.add(messageId)
   try {
     const ok = await notifStore.archiveMessage(messageId)
     if (!ok && !disposed && isAuthSessionSnapshotCurrent(session)) {
       toastStore.error(t('notification.error.fetchFailed'))
     }
   } finally {
-    pendingArchiveIds.delete(messageId)
     clearFinishedActionFocus(source)
   }
 }
