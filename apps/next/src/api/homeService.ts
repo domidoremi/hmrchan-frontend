@@ -379,15 +379,8 @@ function normalizeFeaturedAction(action: HomeFeaturedAction | null | undefined) 
   return action ? { ...action, target: normalizeHomeLink(action.target) } : null
 }
 
-function featuredPostId(
-  post: HomeFeaturedRelatedPost | undefined,
-  action: HomeFeaturedAction | null | undefined
-): string | null {
-  return (
-    post?.post_id ??
-    post?.id ??
-    getContractResourceId(action?.target.replace(/^\/post\//, '').split(/[?#]/, 1)[0])
-  )
+function featuredActionPostId(action: HomeFeaturedAction | null | undefined): string | null {
+  return getContractResourceId(action?.target.replace(/^\/post\//, '').split(/[?#]/, 1)[0])
 }
 
 function normalizeFeaturedPost(post: HomeFeaturedRelatedPost): HomeFeaturedRelatedPost {
@@ -407,7 +400,8 @@ function normalizeFeaturedPost(post: HomeFeaturedRelatedPost): HomeFeaturedRelat
 function normalizeFeaturedItem(item: HomeFeaturedItem): HomeFeaturedItem | null {
   const primary = normalizeFeaturedAction(item.primary_cta)
   const posts = objectItems(item.related_posts).map(normalizeFeaturedPost)
-  const id = nonEmptyString(item.id) ?? featuredPostId(posts[0], primary)
+  const id =
+    nonEmptyString(item.id) ?? posts[0]?.post_id ?? posts[0]?.id ?? featuredActionPostId(primary)
   if (!id) return null
   return {
     ...item,
@@ -608,6 +602,32 @@ function buildPortalItems(data: {
   ]
 }
 
+function buildSupportStats(stats: TrendsSummaryStats | undefined): HomeHeroStat[] {
+  if (!stats) return []
+  return [
+    {
+      key: 'updates',
+      label: 'Updates',
+      value: stats.fresh_post_count,
+      hint: 'fresh posts in this window',
+    },
+    {
+      key: 'authors',
+      label: 'Authors',
+      value: stats.active_author_count,
+      hint: 'active authors in this window',
+    },
+    {
+      key: 'tags',
+      label: 'Tags',
+      value: stats.rising_tag_count,
+      hint: 'rising tags in this window',
+    },
+  ]
+    .filter(({ value }) => Number.isSafeInteger(value) && value >= 0)
+    .map((stat) => ({ ...stat, display_value: String(stat.value) }))
+}
+
 function buildAggregateFromSupport(data: {
   featured: HomeFeaturedResponse
   storyDeck: HomeStoryDeckResponse
@@ -618,7 +638,7 @@ function buildAggregateFromSupport(data: {
 }): HomeAggregateResponse {
   const editorial = data.latestTextPosts.items[0] ?? null
   const spotlight = data.featured.items[0] ?? null
-  const spotlightAuthor = getPrimaryFeaturedAuthor(spotlight)
+  const relatedPost = spotlight?.related_posts?.[0]
 
   return normalizeAggregate({
     version: 'home.v1',
@@ -643,40 +663,19 @@ function buildAggregateFromSupport(data: {
         : null,
       spotlight: spotlight
         ? {
-            post_id: getContractResourceId(
-              featuredPostId(spotlight.related_posts?.[0], spotlight.primary_cta)
-            ),
+            post_id:
+              featuredActionPostId(spotlight.primary_cta) ??
+              getContractResourceId(relatedPost?.post_id) ??
+              getContractResourceId(relatedPost?.id),
             title: spotlight.title,
             summary: spotlight.summary || spotlight.subtitle,
-            author: spotlightAuthor,
+            author: getPrimaryFeaturedAuthor(spotlight),
             primary_tag: null,
             image: spotlight.cover ?? null,
             deep_link: spotlight.primary_cta?.target ?? '',
           }
         : null,
-      stats: [
-        {
-          key: 'updates',
-          label: 'Updates',
-          value: data.trends.stats.fresh_post_count,
-          display_value: String(data.trends.stats.fresh_post_count),
-          hint: 'fresh posts in this window',
-        },
-        {
-          key: 'authors',
-          label: 'Authors',
-          value: data.trends.stats.active_author_count,
-          display_value: String(data.trends.stats.active_author_count),
-          hint: 'active authors in this window',
-        },
-        {
-          key: 'tags',
-          label: 'Tags',
-          value: data.trends.stats.rising_tag_count,
-          display_value: String(data.trends.stats.rising_tag_count),
-          hint: 'rising tags in this window',
-        },
-      ],
+      stats: buildSupportStats(data.trends.stats),
       trending_tags: data.trends.tags ?? [],
     },
     portal: {

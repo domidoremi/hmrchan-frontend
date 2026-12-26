@@ -47,7 +47,10 @@ function mockHomeResponse(source: 'aggregate' | 'cached', payload: unknown) {
   }
 }
 
-function mockSuccessfulSupportRequests(featuredItems: unknown[] = []) {
+function mockSuccessfulSupportRequests(
+  featuredItems: unknown[] = [],
+  trendOverrides: Record<string, unknown> = {}
+) {
   mockApiClient.get.mockRejectedValueOnce(new Error('aggregate unavailable'))
   for (const payload of [
     { items: featuredItems },
@@ -59,6 +62,7 @@ function mockSuccessfulSupportRequests(featuredItems: unknown[] = []) {
       stats: { fresh_post_count: 3, active_author_count: 2, rising_tag_count: 1 },
       tags: [],
       authors: [],
+      ...trendOverrides,
     },
     { items: [], generated_at: '2026-03-13T12:00:00Z' },
     { items: [], generated_at: '2026-03-13T12:00:00Z' },
@@ -290,6 +294,64 @@ describe('homeService', () => {
       expect(result.payload.hero.spotlight?.post_id).toBe(id)
     }
   )
+
+  it.each([
+    { stats: undefined, expected: [] },
+    { stats: null, expected: [] },
+    {
+      stats: { fresh_post_count: 0, active_author_count: -1, rising_tag_count: '2' },
+      expected: [{ key: 'updates', value: 0, display_value: '0' }],
+    },
+  ])(
+    'keeps support content when trend counts are incomplete: $stats',
+    async ({ stats, expected }) => {
+      mockSuccessfulSupportRequests([{ id: 'card' }], { stats })
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe('support')
+      expect(result.payload.featured.items).toMatchObject([{ id: 'card' }])
+      expect(result.payload.hero.stats).toMatchObject(expected)
+    }
+  )
+
+  it.each(['related', 'link'] as const)(
+    'skips legacy keys before a valid %s ID in the support spotlight',
+    async (source) => {
+      const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a304'
+      const linkId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a305'
+      mockSuccessfulSupportRequests([
+        {
+          id: 'card',
+          related_posts: [{ post_id: 'legacy', id: source === 'related' ? id : null }],
+          primary_cta:
+            source === 'related' ? null : { target: '/post/' + linkId + '?from=home#read' },
+        },
+      ])
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe('support')
+      expect(result.payload.hero.spotlight?.post_id).toBe(source === 'related' ? id : linkId)
+      expect(result.payload.featured.items[0]?.related_posts?.[0]?.post_id).toBe('legacy')
+    }
+  )
+
+  it('keeps the spotlight on the primary post when the related post is different', async () => {
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a306'
+    const target = '/post/' + id + '?from=home#read'
+    mockSuccessfulSupportRequests([
+      {
+        id: 'card',
+        related_posts: [{ post_id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a307' }],
+        primary_cta: { target },
+      },
+    ])
+
+    const result = await homeService.loadHomepageBootstrap()
+
+    expect(result.payload.hero.spotlight).toMatchObject({ post_id: id, deep_link: target })
+  })
 
   it.each(['aggregate', 'cached'] as const)(
     'keeps usable entries in homepage sections from %s data',

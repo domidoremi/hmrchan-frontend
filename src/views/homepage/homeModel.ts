@@ -657,10 +657,13 @@ export function mapFeaturedItemToPost(
   translate: HomeTranslate
 ): PostListItem {
   const author = getPrimaryFeaturedAuthor(item)
+  const related = item.related_posts?.[0]
   const postId =
     resolvePostIdFromLink(item.primary_cta?.target) ||
-    item.related_posts?.[0]?.post_id ||
-    item.related_posts?.[0]?.id ||
+    getContractResourceId(related?.post_id) ||
+    getContractResourceId(related?.id) ||
+    related?.post_id ||
+    related?.id ||
     item.id
 
   return {
@@ -672,7 +675,7 @@ export function mapFeaturedItemToPost(
       ? { description: normalizeText(item.summary || item.subtitle) }
       : {}),
     ...mapHomeImageMedia(item.cover),
-    published_at: item.related_posts?.[0]?.published_at ?? null,
+    published_at: related?.published_at ?? null,
     view_count: 0,
     like_count: 0,
     comment_count: 0,

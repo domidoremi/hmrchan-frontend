@@ -347,6 +347,23 @@ describe('useHomeViewModel', () => {
     expect(viewModel.trendingAuthors.value.length).toBeGreaterThan(0)
   })
 
+  it('merges the spotlight with the related post when a legacy key precedes a valid ID', () => {
+    const aggregate = buildHomepageViewModelFixture()
+    const card = aggregate.featured.items[0]
+    const spotlight = aggregate.hero.spotlight
+    if (!card || !spotlight) throw new Error('Missing homepage fixture cards')
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a308'
+    card.primary_cta = null
+    card.related_posts = [{ post_id: 'legacy', id }]
+    spotlight.post_id = id
+    spotlight.deep_link = '/post/' + id
+
+    const ids = buildHomePostsFromAggregate(aggregate, t).map((post) => post.id)
+
+    expect(ids).toContain(id)
+    expect(ids).not.toContain('legacy')
+  })
+
   it('resolves secondary homepage view-model groups immediately', async () => {
     const aggregate = buildHomepageViewModelFixture()
     const allPosts = ref(buildHomePostsFromAggregate(aggregate, t))
