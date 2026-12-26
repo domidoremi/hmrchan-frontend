@@ -40,6 +40,7 @@ const securityPageState = vi.hoisted(() => ({
 }))
 
 const isRevoking = ref(false)
+const revokingSessionIds = ref(new Set<string>())
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -52,6 +53,7 @@ vi.mock('@/composables/useSessionManagement', () => ({
     sessions: computed(() => securityPageState.sessions),
     isLoading: computed(() => securityPageState.isLoading),
     isRevoking,
+    revokingSessionIds,
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
     fetchSessions: securityPageState.fetchSessions,
     revokeAllOthers: securityPageState.revokeAllOthers,
@@ -148,6 +150,7 @@ function createTestRouter(initialPath = '/profile/security') {
 describe('ProfileSecurityPage', () => {
   beforeEach(() => {
     isRevoking.value = false
+    revokingSessionIds.value.clear()
     securityPageState.fetchSessions.mockClear()
     securityPageState.revokeAllOthers.mockClear()
     securityPageState.getProfile.mockClear()
@@ -284,6 +287,15 @@ describe('ProfileSecurityPage', () => {
     ).toBe(securityPageState.fetchSessions)
 
     const revokeButton = wrapper.get<HTMLButtonElement>('.security-section-actions button')
+    revokingSessionIds.value.add('other')
+    await flushPromises()
+    expect(revokeButton.element.disabled).toBe(true)
+    revokeButton.element.click()
+    expect(securityPageState.revokeAllOthers).not.toHaveBeenCalled()
+
+    revokingSessionIds.value.clear()
+    await flushPromises()
+    expect(revokeButton.element.disabled).toBe(false)
     await revokeButton.trigger('click')
 
     expect(securityPageState.revokeAllOthers).toHaveBeenCalledTimes(1)

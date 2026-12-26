@@ -167,7 +167,7 @@
                     type="button"
                     variant="danger"
                     size="sm"
-                    :disabled="otherSessionsCount === 0"
+                    :disabled="otherSessionsCount === 0 || revokingSessionIds.size > 0"
                     :loading="isRevoking"
                     @click="revokeAllOthers"
                   >
@@ -272,8 +272,14 @@ const devicesPanelRef = ref<HTMLElement | null>(null)
 const activityPanelRef = ref<HTMLElement | null>(null)
 
 const sessionManagement = useSessionManagement()
-const { sessions, isRevoking, otherSessionsCount, fetchSessions, revokeAllOthers } =
-  sessionManagement
+const {
+  sessions,
+  isRevoking,
+  revokingSessionIds,
+  otherSessionsCount,
+  fetchSessions,
+  revokeAllOthers,
+} = sessionManagement
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({
