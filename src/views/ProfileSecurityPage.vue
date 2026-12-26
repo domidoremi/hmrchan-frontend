@@ -6,7 +6,13 @@
         :subtitle="$t('profile.securityHubSubtitle')"
       >
         <template #actions>
-          <Button variant="ghost" size="sm" type="button" @click="refreshSecurityCenter">
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            :loading="isProfileLoading && !!profile"
+            @click="refreshSecurityCenter"
+          >
             <RefreshCw :size="14" />
             {{ $t('common.refresh') }}
           </Button>
@@ -20,7 +26,7 @@
         @action="refreshSecurityCenter"
       />
 
-      <template v-else-if="isProfileLoading">
+      <template v-if="isProfileLoading && !profile">
         <section class="security-command security-command--loading glass-surface--editorial">
           <div class="security-command__copy">
             <div class="security-skeleton security-skeleton--line security-skeleton--eyebrow" />
@@ -72,7 +78,7 @@
           </div>
         </section>
 
-        <section class="security-console">
+        <section :key="profile.id" class="security-console">
           <section
             class="security-workspace glass-surface--editorial"
             data-testid="profile-security-workspace"
@@ -162,7 +168,8 @@
                   </div>
                 </div>
 
-                <div class="security-section-actions">
+                <div v-if="isProfileLoading" class="security-skeleton security-skeleton--metric" />
+                <div v-else class="security-section-actions">
                   <Button
                     type="button"
                     variant="danger"
@@ -175,7 +182,7 @@
                   </Button>
                 </div>
 
-                <DeviceManagement :management="sessionManagement" />
+                <DeviceManagement v-if="!isProfileLoading" :management="sessionManagement" />
               </section>
 
               <section
@@ -200,7 +207,8 @@
                   </div>
                 </div>
 
-                <ProfileSecurityTab :show-header="false" />
+                <div v-if="isProfileLoading" class="security-skeleton security-skeleton--metric" />
+                <ProfileSecurityTab v-else :show-header="false" />
               </section>
             </div>
           </section>
@@ -414,11 +422,12 @@ async function fetchProfile() {
     profile.value = result
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileRequestToken) return
-    profile.value = null
+    // A transient failure must not discard a one-time result held by the MFA panel.
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) profile.value = null
     profileError.value = resolveSecurityLoadErrorMessage({
       error: err,
       isApiError: (error): error is ApiError => error instanceof ApiError,
-      fallbackMessage: 'common.error',
+      fallbackMessage: t('common.error'),
     })
   } finally {
     if (requestToken === profileRequestToken) {
