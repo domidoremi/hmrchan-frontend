@@ -475,6 +475,8 @@ describe('event dialog language', () => {
     ['empty response', null],
     ['invalid instant', { start_date: 'not a date' }],
     ['impossible day', { start_date: '2026-02-30T12:00:00Z' }],
+    ['invalid end', { end_date: 'not a date' }],
+    ['blank title', { title: '  ' }],
     ['invalid description', { description: {} }],
   ] as const)(
     'keeps later reminders available when a saved detail is malformed (%s)',

@@ -12,8 +12,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client/error-mapping'
 import { scheduleService } from '@/api/scheduleService'
-import { matchesPublicId, publicIdKey } from '@/types/publicId'
-import { parseScheduleInstant, resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
+import { publicIdKey } from '@/types/publicId'
+import { matchScheduleDetail } from '@/utils/scheduleDetail'
+import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { readJournalReminders } from './journalReminders'
 import { journalDateLabel } from './localizedDate'
@@ -194,15 +195,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (!batch.length) continue
       const loaded = await Promise.allSettled(
         batch.map(async (id) => {
-          const event = await scheduleService.getById(id, { signal, skipErrorToast: true })
-          if (
-            signal.aborted ||
-            !matchesPublicId(event?.id, id) ||
-            !parseScheduleInstant(event.start_date)
-          )
-            return null
+          const response = await scheduleService.getById(id, { signal, skipErrorToast: true })
+          if (signal.aborted) return null
+          const event = matchScheduleDetail(response, id)
+          if (!event) return null
           const source = resolveScheduleSourceDays(event)
-          return eventModel({ ...event, id, ...(source ? { display_day: source.start } : {}) })
+          return eventModel(source ? { ...event, display_day: source.start } : event)
         })
       )
       if (

@@ -1082,13 +1082,21 @@ describe('SchedulePage', () => {
     }
   )
 
-  it.each(['empty', 'wrong ID', 'case-sensitive schedule slug'] as const)(
+  it.each([
+    ['empty', null],
+    ['wrong ID', { id: 'event-2' }],
+    ['case-sensitive schedule slug', { id: 'EVENT-1' }],
+    ['missing start', { start_date: undefined }],
+    ['impossible day', { start_date: '2026-02-30T12:00:00Z' }],
+    ['invalid end', { end_date: 'not a date' }],
+    ['blank title', { title: '  ' }],
+    ['invalid title', { title: 123 }],
+    ['invalid description', { description: {} }],
+  ] as const)(
     'rejects a live detail with %s and only stores the requested event on retry',
-    async (failure) => {
-      const otherId = failure === 'case-sensitive schedule slug' ? 'EVENT-1' : 'event-2'
-      const other = raceDetail(otherId, 'Other event', 19)
+    async (_, change) => {
       const current = raceDetail('event-1', 'Requested event', 20)
-      scheduleApi.getById.mockResolvedValueOnce(failure === 'empty' ? null : other)
+      scheduleApi.getById.mockResolvedValueOnce(change && { ...current, ...change })
       scheduleApi.getById.mockResolvedValueOnce(current)
       const { wrapper } = await mountSchedule()
       try {
@@ -1111,13 +1119,21 @@ describe('SchedulePage', () => {
     }
   )
 
-  it.each([true, false])(
-    'ignores a snapshot of a different event after a 503 (fallback: %s)',
-    async (hasFallback) => {
+  it.each([
+    ['wrong event', { id: 'event-2' }, true],
+    ['wrong event', { id: 'event-2' }, false],
+    ['invalid start', { start_date: 'invalid' }, true],
+    ['missing title', { title: null }, false],
+  ] as const)(
+    'ignores a %s snapshot after a 503 (%j, fallback: %s)',
+    async (_, change, hasFallback) => {
       const current = raceDetail('event-1', 'Local event', 20)
       scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
       vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
-      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(raceDetail('event-2', 'Other event', 19))
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+        ...raceDetail('event-1', 'Cached event', 19),
+        ...change,
+      })
       vi.mocked(getFallbackScheduleById).mockReturnValue(hasFallback ? current : null)
       const { wrapper } = await mountSchedule()
       try {
