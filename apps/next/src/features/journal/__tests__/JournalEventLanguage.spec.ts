@@ -533,6 +533,59 @@ describe('event dialog language', () => {
     expect(document.querySelector('#dialog-title')?.textContent).toBe(chosen.title)
   })
 
+  it('keeps an evicted event reminder usable for the restored account only while open', async () => {
+    const guestKey = 'momichan-journal:reminders:guest'
+    const accountKey = 'momichan-journal:reminders:restored-owner'
+    const storage = new Map([[guestKey, JSON.stringify([id])]])
+    vi.mocked(localStorage.getItem).mockImplementation((key) => storage.get(key) ?? null)
+    vi.mocked(localStorage.setItem).mockImplementation((key, value) => {
+      storage.set(key, value)
+    })
+    mocks.auth.user = undefined
+    mocks.auth.isAuthenticated = false
+    await nextTick()
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    events.remember(monthEvents('December', 301))
+
+    mocks.auth.user = { id: 'restored-owner' }
+    mocks.auth.isAuthenticated = true
+    await nextTick()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect
+      .soft(button.getAttribute('aria-label'))
+      .toBe(i18n.global.t('journal.actions.remindNamed', { title: item().title }))
+    button.click()
+    expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(accountKey, JSON.stringify([id]))
+    expect(storage.get(guestKey)).toBe(JSON.stringify([id]))
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(mocks.getById).toHaveBeenCalledOnce()
+
+    runtime.UI.closeDialog(true)
+    pressEventButton(id, 'remind')
+    expect(localStorage.setItem).toHaveBeenCalledOnce()
+  })
+
+  it('reopens evicted event details from dialog history and uses the current reminder state', () => {
+    openEvent()
+    const current = monthEvents('December', 301)
+    events.remember(current)
+    pressEventButton(current[0]!.id)
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(current[0]!.title)
+    values = JSON.stringify([id])
+
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(item().title)
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    expect(JSON.parse(values)).toEqual([])
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
   it('loads all 301 saved events without a page snapshot and opens the earliest reminder', async () => {
     const saved = Array.from({ length: 301 }, (_, index) => ({
       ...item(),

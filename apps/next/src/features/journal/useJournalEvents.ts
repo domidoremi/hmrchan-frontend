@@ -12,7 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client/error-mapping'
 import { scheduleService } from '@/api/scheduleService'
-import { publicIdKey } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { matchScheduleDetail } from '@/utils/scheduleDetail'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
@@ -30,6 +30,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const auth = useAuthStore(),
     recentEvents = new Map<string, JournalEvent>()
   let pageEvents: Map<string, JournalEvent> | undefined
+  let dialogEvent: JournalEvent | undefined
   let notificationEvents:
     { owner: string; items: Map<string, JournalEvent | undefined> } | undefined
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
@@ -38,6 +39,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function cancelNotificationLoad() {
     notificationLoad?.abort()
     notificationLoad = undefined
+  }
+  function leaveDialog() {
+    dialogEvent = undefined
+    cancelNotificationLoad()
   }
   const ui = () => runtime.value!.UI
   let notificationState = { loading: false, failed: false, count: 0, missingCount: 0 }
@@ -69,14 +74,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (pageEvents === snapshot) pageEvents = undefined
     })
   }
-  function findEvent(id: string) {
+  function findEvent(id: string, fallback?: JournalEvent) {
     const eventKey = publicIdKey(id)
     return (
       pageEvents?.get(eventKey) ??
       (notificationEvents?.owner === key.value
         ? notificationEvents.items.get(eventKey)
         : undefined) ??
-      recentEvents.get(eventKey)
+      recentEvents.get(eventKey) ??
+      (fallback && matchesPublicId(fallback.id, id) ? fallback : undefined)
     )
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
@@ -87,8 +93,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function detailLocation(id: string) {
     return { name: 'schedule-detail', params: { id }, query: route.query }
   }
-  function openEvent(id: string) {
-    const item = findEvent(id)
+  function openEvent(id: string, previous?: JournalEvent) {
+    const item = findEvent(id, previous)
     if (!item) return
     const esc = ui().escape,
       saved = reminders()?.has(publicIdKey(id)) ?? false
@@ -97,8 +103,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     ui().openDialog(
       `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button><a class="text-button" href="${esc(detailHref)}" data-event-detail="${esc(id)}"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow')}</a>${url ? `<a class="text-button event-page-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-page-label">${esc(t('schedule.detail.eventPage'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
       'event-dialog',
-      { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
+      { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id, item) }
     )
+    // openDialog emits dialogwillchange first. Keep the displayed event, never the owner's reminders.
+    dialogEvent = item
   }
   function syncReminders(selected: ReadonlyMap<string, string>, changed: boolean) {
     if (changed) {
@@ -113,7 +121,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     return true
   }
   function setReminder(id: string, enabled: boolean) {
-    if (!findEvent(id)) return
+    if (!findEvent(id, dialogEvent)) return
     const selected = reminders()
     if (!selected) {
       ui().toast(t('journal.toast.saveFailed'))
@@ -253,7 +261,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         const label = button.querySelector('.event-remind-label')
         if (label)
           label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
-        const item = findEvent(button.dataset['remind']!)
+        const item = findEvent(button.dataset['remind']!, dialogEvent)
         if (item) {
           const time = root.querySelector('.event-time')
           if (time) time.textContent = journalEventTimeLabel(item, t)
@@ -298,10 +306,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     else refreshLocalizedControls()
   })
   onMounted(() => {
-    document.addEventListener('dialogwillchange', cancelNotificationLoad, {
-      signal: lifetime.signal,
-    })
-    document.addEventListener('dialogclosed', cancelNotificationLoad, { signal: lifetime.signal })
+    document.addEventListener('dialogwillchange', leaveDialog, { signal: lifetime.signal })
+    document.addEventListener('dialogclosed', leaveDialog, { signal: lifetime.signal })
     window.addEventListener(
       'storage',
       (event) => {
@@ -348,7 +354,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     )
   })
   onBeforeUnmount(() => {
-    cancelNotificationLoad()
+    leaveDialog()
     lifetime.abort()
   })
   const controller = { remember }
