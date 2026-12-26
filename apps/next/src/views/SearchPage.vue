@@ -379,7 +379,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SearchPage' })
 
-import { computed, markRaw, useTemplateRef, watch } from 'vue'
+import { computed, markRaw, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   FileText,
@@ -452,6 +452,24 @@ const {
 const resultsSection = useTemplateRef<HTMLElement>('resultsSection')
 const historySection = useTemplateRef<HTMLElement>('historySection')
 const discoverSection = useTemplateRef<HTMLElement>('discoverSection')
+
+watch(
+  () => (activeTab.value === 'posts' ? hasMore.value : hasMoreAuthors.value),
+  async (more) => {
+    const section = resultsSection.value
+    if (more || !section?.querySelector('.load-more-btn:focus')) return
+
+    // Capture the previous page boundary before Vue removes the focused button.
+    const cards = '.posts-masonry__item > button, .authors-grid > button'
+    const previousCount = section.querySelectorAll(cards).length
+    await nextTick()
+    if (!section.isConnected || document.activeElement !== document.body) return
+
+    const firstAdded = section.querySelectorAll<HTMLButtonElement>(cards)[previousCount]
+    if (firstAdded) firstAdded.focus()
+    else section.focus({ preventScroll: true })
+  }
+)
 
 watch(isHistoryMutating, (busy) => {
   const section = historySection.value

@@ -17,7 +17,7 @@ vi.mock('@/api/client', async (importOriginal) => {
 vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: { template: '<span />' } }))
 
 vi.mock('@/components/business/PostCard.vue', () => ({
-  default: { props: ['post'], template: '<article>{{ post.title }}</article>' },
+  default: { props: ['post'], template: '<button>{{ post.title }}</button>' },
 }))
 
 vi.mock('@/components/business/AuthorCard.vue', () => ({
@@ -241,7 +241,7 @@ async function mountCachedSearch(path: string) {
       template:
         '<RouterView v-slot="{ Component }"><KeepAlive><component :is="Component" /></KeepAlive></RouterView>',
     },
-    { global: { plugins: [router, pinia, i18n] } }
+    { attachTo: document.body, global: { plugins: [router, pinia, i18n] } }
   )
   return { router, settings, wrapper }
 }
@@ -271,7 +271,7 @@ it.each(['posts', 'authors'])(
         const items = [row('partial'), tab === 'posts' ? null : row('  ')]
         return { items, has_more: true, next_cursor: 'B' }
       }
-      return { ...end, items: [row('recovered')] }
+      return { ...end, items: [row('recovered'), row('last')] }
     })
     const { wrapper } = await mountCachedSearch('/search?q=editorial')
     try {
@@ -279,20 +279,56 @@ it.each(['posts', 'authors'])(
       if (tab === 'authors') await wrapper.get('.filter-tab:last-child').trigger('click')
       const rows = () =>
         wrapper.findAll('.posts-masonry__item, .authors-grid > *').map((item) => item.text())
-      await wrapper.get('.load-more-btn').trigger('click')
+      const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      more.element.focus()
+      await more.trigger('click')
       await flushPromises()
       expect(rows()).toEqual(['first'])
       expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+      expect(document.activeElement).toBe(more.element)
       await wrapper.get('.load-more-btn').trigger('click')
       await flushPromises()
       expect(cursors).toEqual([null, 'A', 'A'])
-      expect(rows()).toEqual(['first', 'recovered'])
+      expect(rows()).toEqual(['first', 'recovered', 'last'])
       expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.findAll('.search-results button')[1]?.element)
     } finally {
       wrapper.unmount()
     }
   }
 )
+
+it.each([false, true])('handles focus at the end of empty results (moved: %s)', async (moved) => {
+  get.mockReset()
+  const empty = { items: [], has_more: false, next_cursor: null }
+  const lastPage = Promise.withResolvers<typeof empty>()
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname !== '/search/posts') return empty
+    if (searchParams.has('cursor')) return lastPage.promise
+    return { items: [], has_more: true, next_cursor: 'A' }
+  })
+  const { wrapper } = await mountCachedSearch('/search?q=editorial')
+  try {
+    await flushPromises()
+    const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
+    expect(document.activeElement).toBe(more.element)
+    const tab = wrapper.get<HTMLButtonElement>('.filter-tab')
+    if (moved) tab.element.focus()
+    lastPage.resolve(empty)
+    await flushPromises()
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(
+      moved ? tab.element : wrapper.get('.search-results').element
+    )
+  } finally {
+    lastPage.resolve(empty)
+    wrapper.unmount()
+  }
+})
 
 it.each(['posts', 'authors'])(
   'continues an empty first page of %s until results or the end',
