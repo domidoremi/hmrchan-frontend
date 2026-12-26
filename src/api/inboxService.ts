@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import { apiClient, type RequestConfig } from './client'
 
 export type InboxCategory = 'interaction' | 'security' | 'system'
@@ -295,6 +296,49 @@ export async function consumeInboxStream(
   }
 }
 
+async function patchInboxMessage(
+  messageId: string,
+  action: 'read' | 'archive',
+  config?: RequestConfig
+): Promise<InboxMessageActionResponse> {
+  const response = await apiClient.patch<InboxMessageActionResponse>(
+    `/inbox/${messageId}/${action}`,
+    undefined,
+    config
+  )
+  if (
+    !isInboxMessage(response?.message) ||
+    !matchesPublicId(response.message.id, messageId) ||
+    !isInboxSummary(response.summary)
+  ) {
+    throw new Error('Invalid inbox message response')
+  }
+  // The list and confirmed-message cache use the original row ID as their key.
+  return response.message.id === messageId
+    ? response
+    : { ...response, message: { ...response.message, id: messageId } }
+}
+
+async function postInboxBulkAction(
+  action: 'read-all' | 'archive-read',
+  config?: RequestConfig
+): Promise<InboxBulkActionResponse> {
+  const response = await apiClient.post<InboxBulkActionResponse>(
+    `/inbox/${action}`,
+    undefined,
+    config
+  )
+  if (
+    !Number.isSafeInteger(response?.count) ||
+    response.count < 0 ||
+    !isInboxSummary(response.summary)
+  ) {
+    throw new Error('Invalid inbox bulk response')
+  }
+  // Extra fields on a bulk receipt must never identify a single row for the store.
+  return { count: response.count, summary: response.summary }
+}
+
 export const inboxService = {
   async getInbox(
     options?: {
@@ -340,30 +384,22 @@ export const inboxService = {
     messageId: string,
     config?: RequestConfig
   ): Promise<InboxMessageActionResponse> {
-    return apiClient.patch<InboxMessageActionResponse>(
-      `/inbox/${messageId}/read`,
-      undefined,
-      config
-    )
+    return patchInboxMessage(messageId, 'read', config)
   },
 
   async markAllInboxRead(config?: RequestConfig): Promise<InboxBulkActionResponse> {
-    return apiClient.post<InboxBulkActionResponse>('/inbox/read-all', undefined, config)
+    return postInboxBulkAction('read-all', config)
   },
 
   async archiveInboxMessage(
     messageId: string,
     config?: RequestConfig
   ): Promise<InboxMessageActionResponse> {
-    return apiClient.patch<InboxMessageActionResponse>(
-      `/inbox/${messageId}/archive`,
-      undefined,
-      config
-    )
+    return patchInboxMessage(messageId, 'archive', config)
   },
 
   async archiveReadInboxMessages(config?: RequestConfig): Promise<InboxBulkActionResponse> {
-    return apiClient.post<InboxBulkActionResponse>('/inbox/archive-read', undefined, config)
+    return postInboxBulkAction('archive-read', config)
   },
 
   async openInboxStreamResponse(config?: RequestConfig): Promise<Response> {

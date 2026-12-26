@@ -70,6 +70,81 @@ describe('inboxService', () => {
     )
   })
 
+  describe('inbox action receipts', () => {
+    const none = { count: 0, is_capped: false }
+    const summary = { total: none, categories: { interaction: none, security: none, system: none } }
+    const message = {
+      id: '018f0000-0000-7000-8000-000000000001',
+      category: 'interaction',
+      event_type: 'comment.like',
+      priority: 'normal',
+      title: 'Test',
+      body: null,
+      aggregate_count: 1,
+      is_read: true,
+      first_event_at: '2026-03-31T00:00:00Z',
+      last_event_at: '2026-03-31T00:00:00Z',
+      created_at: '2026-03-31T00:00:00Z',
+      updated_at: '2026-03-31T01:00:00Z',
+    }
+
+    describe.each([
+      { method: 'markInboxRead', path: 'read' },
+      { method: 'archiveInboxMessage', path: 'archive' },
+    ] as const)('$method', ({ method, path }) => {
+      it('rejects a receipt for another row, including case changes to non-UUID IDs', async () => {
+        clientMocks.patch.mockResolvedValueOnce({ message, summary })
+        await expect(inboxService[method]('018f0000-0000-7000-8000-000000000002')).rejects.toThrow(
+          'Invalid inbox message response'
+        )
+        clientMocks.patch.mockResolvedValueOnce({ message: { ...message, id: 'A' }, summary })
+        await expect(inboxService[method]('a')).rejects.toThrow('Invalid inbox message response')
+      })
+
+      it('preserves the requested spelling of an equivalent UUID and forwards cancellation', async () => {
+        const id = message.id.toUpperCase()
+        const config = { signal: new AbortController().signal, skipErrorToast: true }
+        clientMocks.patch.mockResolvedValueOnce({ message, summary })
+        await expect(inboxService[method](id, config)).resolves.toEqual({
+          message: { ...message, id },
+          summary,
+        })
+        expect(clientMocks.patch).toHaveBeenCalledExactlyOnceWith(
+          `/inbox/${id}/${path}`,
+          undefined,
+          config
+        )
+      })
+
+      it('rejects incomplete receipts before applying either the row or the summary', async () => {
+        clientMocks.patch.mockResolvedValueOnce({ message: { id: message.id }, summary })
+        await expect(inboxService[method](message.id)).rejects.toThrow(
+          'Invalid inbox message response'
+        )
+        clientMocks.patch.mockResolvedValueOnce({ message, summary: {} })
+        await expect(inboxService[method](message.id)).rejects.toThrow(
+          'Invalid inbox message response'
+        )
+      })
+    })
+
+    it.each([
+      { method: 'markAllInboxRead', path: 'read-all' },
+      { method: 'archiveReadInboxMessages', path: 'archive-read' },
+    ] as const)('$method never supplies a row to the store', async ({ method, path }) => {
+      clientMocks.post.mockResolvedValueOnce({ message, summary })
+      await expect(inboxService[method]()).rejects.toThrow('Invalid inbox bulk response')
+      clientMocks.post.mockResolvedValueOnce({ count: -1, summary })
+      await expect(inboxService[method]()).rejects.toThrow('Invalid inbox bulk response')
+      clientMocks.post.mockResolvedValueOnce({ count: 1, summary: null })
+      await expect(inboxService[method]()).rejects.toThrow('Invalid inbox bulk response')
+      const config = { signal: new AbortController().signal }
+      clientMocks.post.mockResolvedValueOnce({ count: 0, message, summary })
+      await expect(inboxService[method](config)).resolves.toEqual({ count: 0, summary })
+      expect(clientMocks.post).toHaveBeenLastCalledWith(`/inbox/${path}`, undefined, config)
+    })
+  })
+
   it('splits SSE frames and preserves incomplete remainder chunks', () => {
     const { frames, remainder } = splitInboxSseFrames(
       [
