@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService } from '@/api'
+import { assertUuidV7String } from '@/types/publicId'
 import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
 
@@ -291,10 +292,28 @@ describe('PostActionStrip favorite actions', () => {
     document.removeEventListener('journalfavoritechange', changes)
   })
 
-  it('synchronizes the shared favorite status after a confirmed removal', async () => {
+  it('clears an already absent favorite without a success toast or an offline retry', async () => {
     vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: true })
     const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
-    const { wrapper, favorites } = await setup()
+    const { wrapper, favorites, success, error } = await setup()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(remove).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+    expect(await favorites.getFavoriteStatus(POST_ID)).toBe(false)
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('synchronizes the shared favorite status after a confirmed removal', async () => {
+    vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: true })
+    const remove = vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue({
+      id: assertUuidV7String(NEXT_POST_ID),
+      post_id: assertUuidV7String(POST_ID),
+      created_at: '2026-11-07',
+    })
+    const { wrapper, favorites, success } = await setup()
     expect(await favorites.getFavoriteStatus(POST_ID)).toBe(true)
 
     await wrapper.get('button').trigger('click')
@@ -303,6 +322,7 @@ describe('PostActionStrip favorite actions', () => {
     expect(remove).toHaveBeenCalledWith(POST_ID)
     expect(await favorites.getFavoriteStatus(POST_ID)).toBe(false)
     expect(favoriteService.check).toHaveBeenCalledTimes(2)
+    expect(success).toHaveBeenCalledExactlyOnceWith('Unfavorite')
   })
 
   it('keeps a completed write in the same session after the action strip unmounts', async () => {

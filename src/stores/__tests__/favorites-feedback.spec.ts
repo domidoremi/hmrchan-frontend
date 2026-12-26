@@ -65,7 +65,7 @@ describe('favorites feedback request boundary', () => {
       id: id(11),
       post: undefined,
     })
-    serviceMocks.removeByPostId.mockResolvedValue(undefined)
+    serviceMocks.removeByPostId.mockResolvedValue(original)
     serviceMocks.getSummary.mockResolvedValue({ total: 1 })
   })
 
@@ -132,7 +132,7 @@ describe('favorites feedback request boundary', () => {
       id(1),
       { folder_name: 'Tour', notes: 'Encore', tags: ['live'] },
     ])
-    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
     expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([id(1)])
   })
 
@@ -149,7 +149,7 @@ describe('favorites feedback request boundary', () => {
       skipAuth: true,
     }
     const run = invoke('remove', feedback)
-    expect(await run.promise).toEqual({ success: true })
+    expect(await run.promise).toEqual({ success: true, data: original })
     expect(run.service.mock.calls).toEqual([run.legacyArgs])
     expect(extraAccess).not.toHaveBeenCalled()
   })

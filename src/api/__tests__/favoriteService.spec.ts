@@ -81,14 +81,15 @@ describe('favoriteService', () => {
     it('continues through an empty page when the server provides another cursor', async () => {
       const signal = new AbortController().signal
       const config = { signal, skipErrorToast: true }
+      const removed = { id: favoriteId, post_id: postId, notes: 'Updated', tags: ['live'] }
       clientMocks.get
         .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'page-2+/=' })
         .mockResolvedValueOnce({
-          items: [{ id: favoriteId, post_id: postId }],
+          items: [removed],
           has_more: false,
         })
 
-      await favoriteService.removeByPostId(postId, config)
+      await expect(favoriteService.removeByPostId(postId, config)).resolves.toEqual(removed)
 
       expect(clientMocks.get.mock.calls).toEqual([
         ['/favorites?limit=100', config],

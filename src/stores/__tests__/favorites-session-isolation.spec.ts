@@ -127,7 +127,7 @@ describe('favorites deferred settlement across native private session resets', (
       const nextCachedValue = action === 'remove'
       serviceMocks.check.mockResolvedValue({ is_favorited: nextCachedValue })
       expect(await store.checkFavorited(id(1))).toBe(nextCachedValue)
-      settle(action === 'remove' ? undefined : { ...original, id: id(11) })
+      settle(action === 'remove' ? original : { ...original, id: id(11) })
       const result = await request
       const observed = {
         success: result.success,

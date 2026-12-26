@@ -488,7 +488,7 @@ async function save(post: JournalPost, event: MouseEvent) {
       return
     }
     const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
-    const original = favorites.items[originalPosition]
+    const preview = favorites.items[originalPosition]?.post
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
@@ -498,35 +498,37 @@ async function save(post: JournalPost, event: MouseEvent) {
       return
     }
     notifyFavoriteChange(post.id, requested)
-    if (button && currentPage()) runtime.value?.Experience.savedFeedback(button, post.id, requested)
-    runtime.value?.UI.toast(
-      t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
-      {
-        label: t('spatial.undo'),
-        run: async () => {
-          if (!currentSession()) return
-          if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-          pendingSaves.add(post.id)
-          try {
-            const restored = wasSaved
-              ? original
+    const removed = wasSaved ? result.data : undefined
+    if (!wasSaved || removed) {
+      if (button && currentPage())
+        runtime.value?.Experience.savedFeedback(button, post.id, requested)
+      runtime.value?.UI.toast(
+        t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
+        {
+          label: t('spatial.undo'),
+          run: async () => {
+            if (!currentSession()) return
+            if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
+            pendingSaves.add(post.id)
+            try {
+              const restored = removed
                 ? await favorites.restoreFavorite(
-                    original,
+                    preview && !removed.post ? { ...removed, post: preview } : removed,
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
-                : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-              : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-            if (!currentSession()) return
-            if (!restored.success) throw new Error('journal-action-failed')
-            notifyFavoriteChange(post.id, wasSaved)
-          } finally {
-            if (currentSession()) pendingSaves.delete(post.id)
-          }
+                : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
+              if (!currentSession()) return
+              if (!restored.success) throw new Error('journal-action-failed')
+              notifyFavoriteChange(post.id, wasSaved)
+            } finally {
+              if (currentSession()) pendingSaves.delete(post.id)
+            }
+          },
         },
-      },
-      { type: 'success' }
-    )
+        { type: 'success' }
+      )
+    }
     if (restoreFocus && currentPage()) {
       await nextTick()
       if (currentPage()) restoreFocus()
