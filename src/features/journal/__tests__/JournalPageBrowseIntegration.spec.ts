@@ -1,4 +1,4 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive, ref, shallowRef, type AsyncComponentLoader, type Ref } from 'vue'
 import {
@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => ({
     isInitialized: true,
   },
   ensureAccount: vi.fn(),
+  openDiscussion: vi.fn<(item: JournalDiscussion, onReplies?: (total: number) => void) => void>(),
   ui: { openDialog: vi.fn(), toast: vi.fn<JournalRuntime['UI']['toast']>() },
   favorites: {
     items: [] as { post_id: string }[],
@@ -95,6 +96,7 @@ vi.mock('vue-router', async () => {
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
+  useToastStore: () => ({ success: vi.fn(), error: vi.fn() }),
 }))
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: () => ({ settings: { appearancePreset: 'material-expressive' } }),
@@ -127,7 +129,7 @@ vi.mock('../useJournalData', async (importOriginal) => {
 vi.mock('../useJournalDialogs', () => ({ journalDialogsKey: Symbol('test-journal-dialogs') }))
 vi.mock('../useJournalEvents', () => ({ journalEventsKey: Symbol('test-journal-events') }))
 vi.mock('../useJournalDiscussion', () => ({
-  useJournalDiscussion: () => ({ open: vi.fn() }),
+  useJournalDiscussion: () => ({ open: mocks.openDiscussion }),
 }))
 vi.mock('../asyncView', async () => {
   const { defineAsyncComponent } = await import('vue')
@@ -379,6 +381,7 @@ beforeEach(() => {
     })
   )
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.openDiscussion.mockClear()
   mocks.ui.openDialog.mockClear()
   mocks.ui.toast.mockClear()
   mocks.favorites.items = []
@@ -1182,6 +1185,95 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     await wrapper.get('header button').trigger('click')
     await flushPromises()
     expect(mocks.ui.openDialog).toHaveBeenCalledOnce()
+  })
+
+  async function publishDiscussion(wrapper: VueWrapper) {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+    })
+    const created = discussionPage('new').items[0]!
+    vi.spyOn(discussionService, 'create').mockResolvedValueOnce(created)
+    await wrapper.get('header button').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    const form = new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
+    await form.get('input[name=title]').setValue(created.title)
+    await form.get('textarea').setValue(created.content)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(mocks.openDiscussion.mock.calls[0]?.[0].id).toBe(created.id)
+    return mocks.openDiscussion.mock.calls[0]?.[1]
+  }
+
+  it('refreshes the empty list in server order without delaying the new discussion', async () => {
+    const refresh = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce({ items: [], has_more: false })
+      .mockReturnValueOnce(refresh.promise)
+    const { wrapper } = await renderPage(edition, '/community', null)
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    const onReplies = await publishDiscussion(wrapper)
+    expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20 })
+    onReplies?.(3)
+    const pinned = { ...discussionPage('pinned').items[0]!, is_pinned: true }
+    const page = discussionPage('new')
+    refresh.resolve({ ...page, items: [pinned, ...page.items, ...page.items] })
+    await flushPromises()
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    ).toEqual(['pinned', 'new'])
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('3')
+    onReplies?.(4)
+    await flushPromises()
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('4')
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries only the list if the refresh fails and does not insert an unlisted discussion', async () => {
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(discussionPage('listed'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    const onReplies = await publishDiscussion(wrapper)
+    await wrapper.get('.journal-state button').trigger('click')
+    await flushPromises()
+    onReplies?.(4)
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(discussionService.create).toHaveBeenCalledOnce()
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion listed')
+    expect(wrapper.get(rows).get('small').text()).toContain('0')
+  })
+
+  it('cancels stale pagination on publish and keeps the current category and fresh cursor', async () => {
+    mocks.route.query['category'] = '提问'
+    const previous = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('old', cursor, 'question'))
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(discussionPage('new', 'fresh'))
+      .mockResolvedValueOnce(discussionPage('answer', null, 'question'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    await wrapper.get('.load-more button').trigger('click')
+    await publishDiscussion(wrapper)
+    expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+    expect(list.mock.calls[2]?.[0]).toEqual({ limit: 20 })
+    previous.resolve(discussionPage('stale', null, 'question'))
+    await flushPromises()
+    expect(wrapper.find(rows).exists()).toBe(false)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(list.mock.calls[3]?.[0]).toEqual({ limit: 20, cursor: 'fresh' })
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion answer')
   })
 
   it('waits for the final page before declaring a filtered discussion list empty', async () => {

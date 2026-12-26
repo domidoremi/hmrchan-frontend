@@ -582,8 +582,23 @@ function renderComposer() {
   vnode.appContext = appContext
   render(vnode, composerHost)
 }
-function created(item: Discussion) {
-  discussionDialog.open(discussionModel(item))
+async function created(item: Discussion) {
+  const discussion = discussionModel(item)
+  if (page.value !== 'community' || fixture.value) return discussionDialog.open(discussion)
+
+  // The server owns visibility and ordering. Open immediately, even if the list is slow.
+  const refresh = load()
+  const states = resourceStates.value
+  let latestReplies: number | undefined
+  function syncReplies(replies: number) {
+    if (resourceStates.value !== states) return
+    latestReplies = replies
+    const row = discussions.value.find((entry) => entry.id === item.id)
+    if (row) row.replies = replies
+  }
+  discussionDialog.open(discussion, syncReplies)
+  await refresh
+  if (latestReplies !== undefined) syncReplies(latestReplies)
 }
 function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
