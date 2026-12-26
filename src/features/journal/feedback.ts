@@ -6,6 +6,14 @@ import { useJournalOperationScope } from './useJournalOperationScope'
 // Authentication, challenge, integrity, trust and rate handling stay in client.
 export const journalFavoriteFeedback = { skipErrorToast: true } as const
 
+export type FavoriteChange = { id: string; saved: boolean }
+
+export function announceFavorite(id: string, saved: boolean): FavoriteChange {
+  const detail = { id, saved }
+  document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail }))
+  return detail
+}
+
 export interface SessionJournalFeedbackAdapter extends JournalFeedbackAdapter {
   reset(): void
   dispose(): void

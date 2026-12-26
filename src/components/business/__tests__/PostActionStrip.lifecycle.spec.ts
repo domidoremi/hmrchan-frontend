@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService, type FavoriteResponse } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
+import type { FavoriteChange } from '@/features/journal/feedback'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { assertUuidV7String } from '@/types/publicId'
 import PostActionStrip from '../PostActionStrip.vue'
@@ -15,6 +16,10 @@ const favorite: FavoriteResponse = { id: POST_ID, post_id: POST_ID, created_at: 
 const owner = (id: string) => ({ id, username: id, email: `${id}@example.test`, created_at: '' })
 let pinia: Pinia
 let wrapper: VueWrapper | undefined
+const changes: FavoriteChange[] = []
+function recordChange(event: Event) {
+  changes.push((event as CustomEvent<FavoriteChange>).detail)
+}
 
 async function setup(initiallySaved = false) {
   vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: initiallySaved })
@@ -55,6 +60,8 @@ async function setup(initiallySaved = false) {
 }
 
 beforeEach(() => {
+  changes.length = 0
+  document.addEventListener('journalfavoritechange', recordChange)
   pinia = createPinia()
   setActivePinia(pinia)
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
@@ -63,6 +70,7 @@ beforeEach(() => {
   vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(true)
 })
 afterEach(() => {
+  document.removeEventListener('journalfavoritechange', recordChange)
   wrapper?.unmount()
   wrapper = undefined
   disposePinia(pinia)
@@ -70,6 +78,43 @@ afterEach(() => {
 })
 
 describe('PostActionStrip favorite operation lifecycle', () => {
+  it.each([
+    { saved: false, removed: false, total: 4 },
+    { saved: true, removed: true, total: 2 },
+    { saved: true, removed: false, total: 3 },
+  ])(
+    'updates the shared favorite after saved=$saved, removed=$removed',
+    async ({ saved, removed, total }) => {
+      const { wrapper } = await setup(saved)
+      const favorites = useFavoritesStore(pinia)
+      favorites.total = 3
+      if (saved) favorites.items = [favorite]
+      vi.mocked(favoriteService.removeByPostId).mockResolvedValueOnce(removed)
+      expect(await favorites.readFavoriteStatus(POST_ID.toUpperCase())).toBe(saved)
+
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(await favorites.readFavoriteStatus(POST_ID.toUpperCase())).toBe(!saved)
+      expect(favoriteService.check).toHaveBeenCalledTimes(2)
+      expect(favorites.items).toEqual(saved ? [] : [favorite])
+      expect(favorites.total).toBe(total)
+      expect(changes).toEqual([{ id: POST_ID, saved: !saved }])
+    }
+  )
+
+  it('supersedes an older card check when a detail save finishes first', async () => {
+    const { wrapper } = await setup()
+    const favorites = useFavoritesStore(pinia)
+    const older = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(older.promise)
+    const reading = favorites.readFavoriteStatus(POST_ID)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    older.resolve({ is_favorited: false })
+    expect(await reading).toBe(true)
+    expect(await favorites.checkFavorited(POST_ID)).toBe(true)
+  })
+
   it('skips writes when status stays unknown and retries on the next click', async () => {
     const unavailable = new Error('Status unavailable')
     vi.mocked(favoriteService.check)
@@ -160,6 +205,8 @@ describe('PostActionStrip favorite operation lifecycle', () => {
     async ({ initiallySaved, settle }) => {
       const mutation = Promise.withResolvers<FavoriteResponse>()
       const { wrapper, auth, success, error } = await setup(initiallySaved)
+      const favorites = useFavoritesStore(pinia)
+      favorites.total = 3
       if (initiallySaved)
         vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(async () => {
           await mutation.promise
@@ -173,6 +220,8 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       if (settle === 'success') mutation.resolve(favorite)
       else mutation.reject(new Error('The previous account request failed'))
       await flushPromises()
+      expect(favorites.total).toBe(3)
+      expect(changes).toEqual([])
       expect(wrapper.get('button').attributes('aria-pressed')).toBe(String(initiallySaved))
       expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
       expect(success).not.toHaveBeenCalled()
@@ -232,6 +281,8 @@ describe('PostActionStrip favorite operation lifecycle', () => {
 
     older.resolve(favorite)
     await flushPromises()
+    expect(useFavoritesStore(pinia).items).toEqual([])
+    expect(changes).toEqual([])
     expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
     expect(success).not.toHaveBeenCalled()
   })
@@ -263,6 +314,8 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       if (settle === 'success') mutation.resolve(favorite)
       else mutation.reject(new Error('The unmounted request failed'))
       await flushPromises()
+      expect(useFavoritesStore(pinia).items).toEqual(settle === 'success' ? [favorite] : [])
+      expect(changes).toHaveLength(settle === 'success' ? 1 : 0)
       expect(success).not.toHaveBeenCalled()
       expect(error).not.toHaveBeenCalled()
     }

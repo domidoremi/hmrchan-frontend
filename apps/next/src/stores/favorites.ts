@@ -378,6 +378,17 @@ export const useFavoritesStore = defineStore('favorites', () => {
       : create()
   }
 
+  function confirmFavoriteAdded(item: FavoriteResponse) {
+    recordConfirmedFavorite(item)
+    // A refresh can already include this creation and its updated summary.
+    if (!items.value.some((row) => matchesPublicId(row.id, item.id))) {
+      favoriteCountRevision += 1
+      if (matchesCurrentFilter(item)) items.value.unshift(item)
+      if (typeof total.value === 'number') total.value += 1
+    }
+    confirmCheckedPost(item.post_id, true)
+  }
+
   async function addFavoriteOnce(
     postId: string,
     options?: FavoriteAdditionOptions,
@@ -391,14 +402,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      recordConfirmedFavorite(res)
-      // A refresh can already include this creation and its updated summary.
-      if (!items.value.some((item) => matchesPublicId(item.id, res.id))) {
-        favoriteCountRevision += 1
-        if (matchesCurrentFilter(res)) items.value.unshift(res)
-        if (typeof total.value === 'number') total.value += 1
-      }
-      confirmCheckedPost(postId, true)
+      confirmFavoriteAdded(res)
       return { success: true, data: res }
     } catch {
       return { success: false, error: 'favorite.error.addFailed' }
@@ -480,6 +484,16 @@ export const useFavoritesStore = defineStore('favorites', () => {
     )
   }
 
+  function confirmFavoriteRemoved(postId: string, removed: boolean) {
+    if (removed) favoriteCountRevision += 1
+    activeFavoritesRead?.deletedPostIds.add(publicIdKey(postId))
+    items.value = items.value.filter((item) => !matchesPublicId(item.post_id, postId))
+    if (removed && typeof total.value === 'number') {
+      total.value = Math.max(0, total.value - 1)
+    }
+    confirmCheckedPost(postId, false)
+  }
+
   async function removeFavoriteByPostIdOnce(
     postId: string,
     feedback?: FavoriteFeedbackConfig
@@ -492,13 +506,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.removeByPostIdWithSnapshot(publicPostId, requestConfig)
         : await favoriteService.removeByPostIdWithSnapshot(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      if (removed) favoriteCountRevision += 1
-      activeFavoritesRead?.deletedPostIds.add(publicIdKey(postId))
-      items.value = items.value.filter((f) => !matchesPublicId(f.post_id, postId))
-      if (removed && typeof total.value === 'number') {
-        total.value = Math.max(0, total.value - 1)
-      }
-      confirmCheckedPost(postId, false)
+      confirmFavoriteRemoved(postId, removed !== null)
       return { success: true, removed }
     } catch {
       return { success: false, error: 'favorite.error.removeFailed' }
@@ -585,6 +593,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchTags,
     readFavoriteStatus,
     checkFavorited,
+    confirmFavoriteAdded,
+    confirmFavoriteRemoved,
     addFavorite,
     restoreFavorite,
     removeFavorite,

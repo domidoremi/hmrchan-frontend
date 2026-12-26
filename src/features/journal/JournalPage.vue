@@ -123,7 +123,7 @@ import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { readJournalReminders } from './journalReminders'
 import { useJournalDiscussion } from './useJournalDiscussion'
-import { journalFavoriteFeedback } from './feedback'
+import { announceFavorite, journalFavoriteFeedback, type FavoriteChange } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
 import { discussionCategories, type JournalPost } from './models'
 import type { JournalResourceState } from './resourceState'
@@ -298,7 +298,6 @@ const savedPosts = computed(() => {
   return saved
 })
 const pendingSaves = new Set<string>()
-type FavoriteChange = { id: string; saved: boolean }
 // A queued Undo belongs to one change, even if a later toggle restores the same state.
 const latestChanges = new Map<string, FavoriteChange>()
 watch(
@@ -402,11 +401,6 @@ async function requireAccount() {
   if (auth.isAuthenticated) return user ? currentSession : operations.capture()
   void router.push({ path: '/login', query: { redirect: route.fullPath } })
   return null
-}
-function announceFavorite(id: string, saved: boolean) {
-  const detail = { id, saved }
-  document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail }))
-  return detail
 }
 async function save({ id }: JournalPost, event: MouseEvent) {
   if (!isUuidV7String(id)) {

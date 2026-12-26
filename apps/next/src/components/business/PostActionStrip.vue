@@ -82,7 +82,8 @@ import {
   type PostExternalLink,
   type PostExternalLinkPlatform,
 } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
+import { announceFavorite } from '@/features/journal/feedback'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import { isUuidV7String } from '@/types/publicId'
@@ -116,6 +117,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const authStore = useAuthStore()
+const favorites = useFavoritesStore()
 const toastStore = useToastStore()
 const { isAuthenticated } = storeToRefs(authStore)
 const { t } = useI18n()
@@ -166,14 +168,13 @@ function captureFavoriteRequest() {
   const ownerId = authStore.user?.id
   const session = captureAuthSessionSnapshot()
   const token = favoriteRequestToken
+  const isCurrentSession = () =>
+    authStore.user?.id === ownerId && isAuthSessionSnapshotCurrent(session)
   return {
     ownerId,
+    isCurrentSession,
     isCurrent: () =>
-      !disposed &&
-      token === favoriteRequestToken &&
-      props.postId === postId &&
-      authStore.user?.id === ownerId &&
-      isAuthSessionSnapshotCurrent(session),
+      !disposed && token === favoriteRequestToken && props.postId === postId && isCurrentSession(),
   }
 }
 
@@ -238,18 +239,20 @@ async function toggleFavorite() {
       // The button offered Add. A recheck must never turn it into a removal.
       if (saved !== false) return
     }
-    if (isFavorited.value) {
-      await favoriteService.removeByPostId(postId)
-      if (!request.isCurrent()) return
-      isFavorited.value = false
-      toastStore.success(t('post.unfavorite'))
-      return
+    // The write still belongs to this account if the user has left the post.
+    if (actionType === 'unfavorite') {
+      const removed = await favoriteService.removeByPostId(postId)
+      if (!request.isCurrentSession()) return
+      favorites.confirmFavoriteRemoved(postId, removed)
+    } else {
+      const added = await favoriteService.create(postId)
+      if (!request.isCurrentSession()) return
+      favorites.confirmFavoriteAdded(added)
     }
-
-    await favoriteService.create(postId)
+    announceFavorite(postId, actionType === 'favorite')
     if (!request.isCurrent()) return
-    isFavorited.value = true
-    toastStore.success(t('post.favorite'))
+    isFavorited.value = actionType === 'favorite'
+    toastStore.success(t(actionType === 'favorite' ? 'post.favorite' : 'post.unfavorite'))
   } catch (err) {
     if (!request.isCurrent()) return
     if (!navigator.onLine && ownerId) {
