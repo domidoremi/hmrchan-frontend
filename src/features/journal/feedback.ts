@@ -58,6 +58,20 @@ export function createJournalFeedbackAdapter(
       if (disposed) return
       prune()
       const owner = source
+      // Both surfaces can report one failed write. Sticky errors require manual dismissal.
+      const last = store.toasts.at(-1)
+      if (
+        options?.type === 'error' &&
+        (options.duration ?? 0) === 0 &&
+        !action &&
+        last?.type === 'error' &&
+        owner.ids.has(last.id) &&
+        last.duration === 0 &&
+        !last.action &&
+        last.title === options.title &&
+        last.message === message
+      )
+        return
       const id = store.addToast(options?.type ?? 'info', message, options?.duration, {
         ...(options?.title === undefined ? {} : { title: options.title }),
         ...(action === undefined

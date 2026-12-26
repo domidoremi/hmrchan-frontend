@@ -5,6 +5,7 @@ import { useFavoritesStore } from '../favorites'
 import { useSettingsStore } from '../settings'
 import type { CursorCollectionResponse } from '@/api/client'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 const favoriteServiceMocks = vi.hoisted(() => ({
   check: vi.fn(),
@@ -387,6 +388,108 @@ describe('favorites store', () => {
       expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(1)
     }
   )
+
+  describe('overlapping favorite actions on a card and its detail', () => {
+    const favorite = {
+      id: assertUuidV7String(postId(10)),
+      post_id: assertUuidV7String(postId(1)),
+      created_at: '2026-11-07',
+    }
+    const id = favorite.post_id
+
+    it.each(['add', 'remove'] as const)(
+      'shares the %s request and waits for confirmation before returning status',
+      async (action) => {
+        const store = useFavoritesStore()
+        const adding = action === 'add'
+        const service = adding ? favoriteServiceMocks.create : favoriteServiceMocks.removeByPostId
+        const submit = () => (adding ? store.addFavorite(id) : store.removeFavoriteByPostId(id))
+        const response = Promise.withResolvers<typeof favorite | undefined>()
+        service.mockReturnValue(response.promise)
+        favoriteServiceMocks.check.mockResolvedValue({ is_favorited: !adding })
+        expect(await store.getFavoriteStatus(id)).toBe(!adding)
+        store.total = 7
+        store.items = adding ? [] : [favorite]
+
+        const first = submit()
+        const repeated = submit()
+        const duringWrite = store.getFavoriteStatus(id)
+        response.resolve(adding ? favorite : undefined)
+        const results = await Promise.all([first, repeated])
+        expect.soft(service).toHaveBeenCalledOnce()
+        expect(results[0]?.success).toBe(true)
+        expect(results[1]).toEqual(results[0])
+        expect.soft(await duringWrite).toBe(adding)
+        expect(store.items).toEqual(adding ? [favorite] : [])
+        expect(store.total).toBe(adding ? 8 : 6)
+        expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+      }
+    )
+
+    it('keeps conflicting changes from sharing a restore with metadata', async () => {
+      const store = useFavoritesStore()
+      const original = { ...favorite, folder_name: 'Trip', tags: ['park'] }
+      const response = Promise.withResolvers<typeof original>()
+      favoriteServiceMocks.create.mockReturnValueOnce(response.promise)
+      favoriteServiceMocks.getSummary.mockResolvedValue({ total: 8 })
+      const restoring = store.restoreFavorite(original)
+      const status = store.getFavoriteStatus(id)
+      expect(await store.addFavorite(id)).toEqual({ success: false })
+      expect(await store.addFavorite(id, { notes: 'Different' })).toEqual({ success: false })
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: false })
+      response.resolve(original)
+      expect(await restoring).toEqual({ success: true })
+      expect(await status).toBe(true)
+      expect(favoriteServiceMocks.create.mock.calls).toEqual([
+        [id, { folder_name: 'Trip', tags: ['park'] }],
+      ])
+      expect(favoriteServiceMocks.removeByPostId).not.toHaveBeenCalled()
+      expect(store.items).toEqual([original])
+    })
+
+    it('does not reuse a failed write or return stale status to a competing action', async () => {
+      const store = useFavoritesStore()
+      favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
+      expect(await store.getFavoriteStatus(id)).toBe(true)
+      const removal = Promise.withResolvers<void>()
+      favoriteServiceMocks.removeByPostId.mockReturnValueOnce(removal.promise)
+      store.total = 7
+      const first = store.removeFavoriteByPostId(id)
+      const status = store.getFavoriteStatus(id)
+      removal.reject(new Error('unavailable'))
+      expect(await first).toMatchObject({ success: false })
+      expect(await status).toBeUndefined()
+      expect(await store.getFavoriteStatus(id)).toBe(true)
+      expect(store.total).toBe(7)
+      expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+      expect(store.total).toBe(6)
+      expect(favoriteServiceMocks.removeByPostId).toHaveBeenCalledTimes(2)
+    })
+
+    it('allows unrelated posts and keeps a new session write separate from the old one', async () => {
+      const store = useFavoritesStore()
+      const old = Promise.withResolvers<void>()
+      const current = Promise.withResolvers<void>()
+      favoriteServiceMocks.removeByPostId
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise)
+      const first = store.removeFavoriteByPostId(id)
+      const status = store.getFavoriteStatus(id)
+      store.$reset()
+      store.total = 7
+      const second = store.removeFavoriteByPostId(id)
+      old.resolve()
+      expect(await first).toMatchObject({ success: false })
+      expect(await status).toBeUndefined()
+      const repeated = store.removeFavoriteByPostId(id)
+      expect(await store.removeFavoriteByPostId(postId(2))).toEqual({ success: true })
+      expect(store.total).toBe(6)
+      current.resolve()
+      expect(await Promise.all([second, repeated])).toEqual([{ success: true }, { success: true }])
+      expect(favoriteServiceMocks.removeByPostId.mock.calls).toEqual([[id], [id], [postId(2)]])
+      expect(store.total).toBe(5)
+    })
+  })
 
   it('rejects invalid identifiers before calling the API', async () => {
     const store = useFavoritesStore()

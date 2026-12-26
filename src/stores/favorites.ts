@@ -26,6 +26,11 @@ function feedbackRequestConfig(
 
 const CHECKED_POST_CACHE_LIMIT = 300
 
+type PostWrite = {
+  kind: 'add' | 'remove' | 'custom'
+  request: Promise<{ success: boolean; data?: FavoriteResponse; error?: string }>
+}
+
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
   const items = ref<FavoriteResponse[]>([])
@@ -48,6 +53,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingPostChecks = new Map<string, Promise<boolean | undefined>>()
+  const pendingPostWrites = new Map<string, PostWrite>()
   const pendingFavoriteUpdates = new Map<
     string,
     { pending: number; latest: symbol; overlapped: boolean }
@@ -258,12 +264,18 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function getFavoriteStatus(postId: string): Promise<boolean | undefined> {
+    // A second surface must not toggle from the value cached before a pending write.
+    const sessionVersion = restoreSessionVersion
+    const writing = pendingPostWrites.get(postId)
+    if (writing) {
+      const result = await writing.request
+      if (!result.success || sessionVersion !== restoreSessionVersion) return undefined
+    }
     const cached = checkedPosts.value.get(postId)
     if (cached !== undefined) return cached
     const pendingCheck = pendingPostChecks.get(postId)
     if (pendingCheck) return pendingCheck
 
-    const sessionVersion = restoreSessionVersion
     const request = Promise.resolve()
       .then(async () => {
         try {
@@ -298,7 +310,30 @@ export const useFavoritesStore = defineStore('favorites', () => {
     )
   }
 
-  async function addFavorite(
+  function writePost(
+    postId: string,
+    kind: PostWrite['kind'],
+    submit: () => PostWrite['request']
+  ): PostWrite['request'] {
+    const pending = pendingPostWrites.get(postId)
+    if (pending) {
+      // Opposite changes and writes carrying metadata cannot share a success result.
+      if (kind !== 'custom' && pending.kind === kind) return pending.request
+      return Promise.resolve({ success: false })
+    }
+    const request = submit().finally(() => {
+      if (pendingPostWrites.get(postId)?.request === request) pendingPostWrites.delete(postId)
+    })
+    pendingPostWrites.set(postId, { kind, request })
+    return request
+  }
+
+  function addFavorite(...args: Parameters<typeof createFavorite>) {
+    const [postId, options] = args
+    return writePost(postId, options ? 'custom' : 'add', () => createFavorite(...args))
+  }
+
+  async function createFavorite(
     postId: string,
     options?: { folder_name?: string; notes?: string },
     feedback?: FavoriteFeedbackConfig
@@ -325,7 +360,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function restoreFavorite(
+  function restoreFavorite(...args: Parameters<typeof restoreRemovedFavorite>) {
+    return writePost(args[0].post_id, 'custom', () => restoreRemovedFavorite(...args))
+  }
+
+  async function restoreRemovedFavorite(
     original: FavoriteResponse,
     position = 0,
     feedback?: FavoriteFeedbackConfig
@@ -391,7 +430,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
+  function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
+    return writePost(postId, 'remove', () => removePostFavorite(postId, feedback))
+  }
+
+  async function removePostFavorite(postId: string, feedback?: FavoriteFeedbackConfig) {
     const sessionVersion = restoreSessionVersion
     const finishTotalChange = beginTotalChange()
     try {
@@ -495,6 +538,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     hasPaginationError.value = false
     checkedPosts.value.clear()
     pendingPostChecks.clear()
+    pendingPostWrites.clear()
     pendingFavoriteUpdates.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
