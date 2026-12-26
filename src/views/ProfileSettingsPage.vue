@@ -231,6 +231,7 @@
                           maxlength="255"
                           :placeholder="$t('profile.fullNamePlaceholder')"
                           autocomplete="name"
+                          @update:model-value="editRevisions.full_name++"
                         />
                       </div>
                       <p class="field-hint">{{ $t('profile.displayNameHint') }}</p>
@@ -250,6 +251,7 @@
                           maxlength="500"
                           rows="4"
                           :placeholder="$t('profile.bioPlaceholder')"
+                          @update:model-value="editRevisions.bio++"
                         />
                       </div>
                       <div class="field-hint-row">
@@ -691,6 +693,7 @@ const dataSummaryItems = computed(() => {
 
 const editableFields = ['full_name', 'bio'] as const
 const form = ref({ full_name: '', bio: '' })
+const editRevisions = { full_name: 0, bio: 0 }
 const profileChanges = computed(() => {
   if (!profile.value) return null
   const changes: Partial<typeof form.value> = {}
@@ -824,7 +827,7 @@ async function saveProfile() {
   const changes = profileChanges.value
   if (signal.aborted || isProfileBusy.value || !changes) return
 
-  const submitted = { ...form.value }
+  const submittedRevisions = { ...editRevisions }
   isSaving.value = true
 
   try {
@@ -834,7 +837,7 @@ async function saveProfile() {
     for (const field of editableFields) {
       const confirmed = updated[field] ?? ''
       if (authStore.user) authStore.user[field] = confirmed
-      if (form.value[field] === submitted[field]) form.value[field] = confirmed
+      if (editRevisions[field] === submittedRevisions[field]) form.value[field] = confirmed
     }
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
