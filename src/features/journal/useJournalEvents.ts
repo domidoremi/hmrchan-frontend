@@ -17,6 +17,18 @@ import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
 import type { JournalRuntime } from './runtime'
 
+const detailFields = [
+  'title',
+  'date',
+  'time',
+  'allDay',
+  'venue',
+  'type',
+  'tone',
+  'description',
+  'url',
+] as const
+
 export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>> =
   Symbol('journal-events')
 export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
@@ -93,15 +105,33 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       (notificationState.failed || notificationState.loading) &&
       items.some((item) => reminders.value.has(item.id) && !findEvent(item.id))
     const snapshot = new Map(items.map((item) => [item.id, item]))
+    const dialog = items.length ? document.querySelector('#app-dialog[open]') : null
+    const openId = dialog?.querySelector<HTMLElement>('.event-dialog-remind')?.dataset['remind']
+    const detail = openId ? snapshot.get(openId) : undefined
+    const previous = detail && findEvent(detail.id)
     pageEvents = snapshot
     cacheEvents(items)
     onCleanup?.(() => {
       if (pageEvents === snapshot) pageEvents = undefined
     })
-    if (fillsGap && document.querySelector('#app-dialog.notifications-dialog[open]')) {
-      // Replacing the dialog cancels its request, so keep any other pending details alive.
-      if (notificationState.loading && [...reminders.value].some((id) => !findEvent(id))) return
+    if (detail && detailFields.some((field) => detail[field] !== previous?.[field])) {
+      renderEvent(detail)
+    }
+    if (!dialog?.classList.contains('notifications-dialog')) return
+    // Replacing the dialog cancels its request, so keep any other pending details alive.
+    if (
+      fillsGap &&
+      (!notificationState.loading || [...reminders.value].every((id) => findEvent(id)))
+    ) {
       renderNotifications()
+      return
+    }
+    for (const row of dialog.querySelectorAll<HTMLElement>('[data-event]')) {
+      const id = row.dataset['event']
+      const item = id && snapshot.get(id)
+      if (!item) continue
+      const label = row.querySelector(':scope > span')
+      if (label) label.innerHTML = notificationLabel(item)
     }
   }
   function findEvent(id: string) {
@@ -116,11 +146,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const item = findEvent(id)
     if (!item) return
     reminders.value = readReminders() ?? reminders.value
+    renderEvent(item)
+  }
+  function renderEvent(item: JournalEvent) {
+    const { id } = item
     const esc = ui().escape,
       saved = reminders.value.has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     ui().openDialog(
-      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button class="button button-outline" data-close>${esc(t('common.close'))}</button>${url ? `<a class="text-button" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
+      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button id="event-dialog-close" class="button button-outline" data-close>${esc(t('common.close'))}</button>${url ? `<a id="event-dialog-details" class="text-button" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
       'event-dialog',
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
@@ -147,13 +181,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     refreshLocalizedControls()
     ui().toast(t(save ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
   }
+  function notificationLabel(item: JournalEvent) {
+    const esc = ui().escape
+    return `${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small>`
+  }
   function renderNotifications(loading = false) {
     const list = Array.from(reminders.value, findEvent).filter((item) => item !== undefined)
     const failed = !loading && list.length < reminders.value.size
     const esc = ui().escape
     notificationState = { loading, failed, count: list.length }
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small></span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
       'notifications-dialog',
       {
         key: 'notifications',
