@@ -1832,7 +1832,7 @@ describe('VideoPlayer', () => {
       }
     })
 
-    it('stops seeking when the window loses focus and allows a new drag', async () => {
+    it.each(['blur', 0, 2] as const)('ends seek on blur or lost mouseup (%s)', async (end) => {
       const wrapper = createWrapper({ src: '/fixture.mp4' }, document.body)
       const video = wrapper.get('video')
       const progress = wrapper.get('.vp__progress')
@@ -1845,12 +1845,13 @@ describe('VideoPlayer', () => {
       try {
         await video.trigger('loadedmetadata')
         await progress.trigger('mousedown', { clientX: 20, buttons: 1 })
-        expect(move(40, 1)).toBe(false)
+        expect(move(40, 3)).toBe(false)
         expect(video.element.currentTime).toBe(40)
 
-        window.dispatchEvent(new FocusEvent('blur'))
+        if (end === 'blur') window.dispatchEvent(new FocusEvent('blur'))
+        expect(move(80, end === 'blur' ? 1 : end)).toBe(true)
         await video.trigger('seeked')
-        expect(move(80, 0)).toBe(true)
+        expect(move(80, 1)).toBe(true)
         expect(video.element.currentTime).toBe(40)
         expect(progress.classes()).not.toContain('is-active')
 
@@ -1858,7 +1859,7 @@ describe('VideoPlayer', () => {
         expect(move(70, 1)).toBe(false)
         expect(video.element.currentTime).toBe(70)
         document.dispatchEvent(new MouseEvent('mouseup'))
-        expect(move(90, 0)).toBe(true)
+        expect(move(90, 1)).toBe(true)
         expect(video.element.currentTime).toBe(70)
       } finally {
         wrapper.unmount()
