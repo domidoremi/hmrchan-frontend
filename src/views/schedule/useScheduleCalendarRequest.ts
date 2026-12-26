@@ -8,6 +8,7 @@ export function useScheduleCalendarRequest(
 ) {
   const route = useRoute()
   const active = ref(true)
+  const retry = ref(0)
   const enabled = computed(() => active.value && route.name === 'schedule')
 
   onActivated(() => {
@@ -18,7 +19,7 @@ export function useScheduleCalendarRequest(
   })
 
   watch(
-    [year, month, enabled],
+    [year, month, enabled, retry],
     async ([, , isEnabled], _, onCleanup) => {
       if (!isEnabled) return
       const controller = new AbortController()
@@ -30,4 +31,8 @@ export function useScheduleCalendarRequest(
     },
     { immediate: true, flush: 'sync' }
   )
+
+  return () => {
+    retry.value++
+  }
 }
