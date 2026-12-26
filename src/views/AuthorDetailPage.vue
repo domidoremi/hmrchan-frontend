@@ -25,13 +25,13 @@
               :size="88"
               :src="author.avatar_url"
               :author-id="author.id"
-              :alt="author.display_name || author.name || author.username"
+              :alt="authorTitle(author)"
               loading="eager"
             />
 
             <div class="author-info">
               <h1 class="author-name">
-                {{ author.display_name || author.name || author.username }}
+                {{ authorTitle(author) }}
               </h1>
               <p class="author-username">@{{ author.username }}</p>
               <p v-if="author.bio || author.description" class="author-biography">
@@ -179,22 +179,37 @@ function getPostMemo(post: PostListItem) {
   ] as const
 }
 
-function syncAuthorMeta(targetAuthorId: string, currentAuthor: AuthorResponse | null) {
-  if (targetAuthorId !== authorId.value) return
+type AuthorMeta = Partial<
+  Record<'display_name' | 'name' | 'username' | 'bio' | 'description' | 'avatar_url', string | null>
+>
 
-  const title =
-    currentAuthor?.display_name?.trim() ||
-    currentAuthor?.name?.trim() ||
-    currentAuthor?.username?.trim()
+function isAuthorMeta(value: unknown): value is AuthorMeta {
+  if (!value || typeof value !== 'object') return false
+  const meta: Partial<Record<keyof AuthorMeta, unknown>> = value
+  const names = [meta.display_name, meta.name, meta.username]
+  return (
+    names.some((name) => typeof name === 'string' && name.trim()) &&
+    [...names, meta.bio, meta.description, meta.avatar_url].every(
+      (field) => field == null || typeof field === 'string'
+    )
+  )
+}
 
+function authorTitle(meta: AuthorMeta) {
+  return meta.display_name?.trim() || meta.name?.trim() || meta.username?.trim() || ''
+}
+
+function syncAuthorMeta(targetAuthorId: string, currentAuthor: AuthorMeta | null) {
+  if (targetAuthorId !== authorId.value || !currentAuthor) return
+  const title = authorTitle(currentAuthor)
   if (!title) return
 
   applyPageMeta({
     title,
-    description: currentAuthor?.bio ?? currentAuthor?.description,
+    description: currentAuthor.bio ?? currentAuthor.description,
     canonicalPath: route.path,
     ogType: 'article',
-    ogImage: currentAuthor?.avatar_url ?? null,
+    ogImage: currentAuthor.avatar_url ?? null,
   })
 }
 
@@ -240,8 +255,8 @@ function applyFirstPageCursor(cursor: unknown, hasMore: unknown) {
 async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal) {
   try {
     const cached = await authorCache.getAuthor(targetAuthorId)
-    if (!signal.aborted && !liveAuthorId && cached) {
-      syncAuthorMeta(targetAuthorId, cached.data as AuthorResponse)
+    if (!signal.aborted && !liveAuthorId && isAuthorMeta(cached?.data)) {
+      syncAuthorMeta(targetAuthorId, cached.data)
     }
   } catch (readError) {
     reportClientError('author.cache_read_failed', readError)
@@ -278,6 +293,7 @@ async function fetchAuthor() {
 
     if (signal.aborted) return
 
+    if (!isAuthorMeta(authorRes)) throw new Error('Invalid author metadata')
     author.value = authorRes
     const firstPagePosts = mergeById([], postsRes.items, publicIdKey)
     posts.value = firstPagePosts
@@ -288,7 +304,11 @@ async function fetchAuthor() {
 
     try {
       await authorCache.setAuthor(targetAuthorId, authorRes)
-      if (signal.aborted) return
+    } catch (writeError) {
+      reportClientError('author.cache_write_failed', writeError)
+    }
+    if (signal.aborted) return
+    try {
       await setPublicSnapshot(
         AUTHOR_DETAIL_SNAPSHOT_SCOPE,
         { id: targetAuthorId },
@@ -323,6 +343,7 @@ async function fetchAuthor() {
       if (
         cachedSnapshot &&
         matchesPublicId(cachedSnapshot.author?.id, targetAuthorId) &&
+        isAuthorMeta(cachedSnapshot.author) &&
         Array.isArray(cachedSnapshot.posts) &&
         cachedSnapshot.posts.every((post) => typeof post?.id === 'string' && post.id.trim())
       ) {

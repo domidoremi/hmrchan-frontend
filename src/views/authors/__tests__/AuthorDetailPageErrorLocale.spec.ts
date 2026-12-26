@@ -149,11 +149,28 @@ async function switchErrorLanguages(
 }
 
 describe('AuthorDetailPage error language', () => {
-  it('keeps the original network error and retry when the author snapshot read fails', async () => {
+  it.each([
+    null,
+    { display_name: 42 },
+    { name: {} },
+    { username: false },
+    { avatar_url: [] },
+    { description: 42 },
+    { username: '  ' },
+  ])('keeps the network error and retry for unreadable author metadata: %j', async (broken) => {
     mocks.author.mockRejectedValueOnce(await requestFailure('transport'))
-    mocks.snapshot.mockRejectedValueOnce(new Error('Snapshot unavailable'))
+    if (broken) {
+      mocks.snapshot.mockResolvedValueOnce({
+        author: { id: 'author-one', username: 'reader', ...broken },
+        posts: [],
+        has_more: false,
+      })
+    } else {
+      mocks.snapshot.mockRejectedValueOnce(new Error('Snapshot unavailable'))
+    }
     const wrapper = render()
     await flushPromises()
+    expect(wrapper.find('h1').exists()).toBe(false)
     expect(wrapper.get('.state-indicator__description').text()).toBe(ja.error.networkError)
     await wrapper.get('.state-indicator__actions button').trigger('click')
     await flushPromises()

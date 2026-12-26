@@ -162,6 +162,31 @@ it('uses cached metadata only until the live author arrives', async () => {
   }
 })
 
+it('ignores invalid cached metadata and uses the same trimmed live title on the page and in metadata', async () => {
+  vi.mocked(authorCache.getAuthor).mockResolvedValueOnce({
+    id: 'author-one',
+    data: { display_name: 'Earlier', avatar_url: 42 },
+    cached_at: Date.now(),
+  })
+  mocks.author.mockResolvedValueOnce({
+    id: 'author-one',
+    display_name: '   ',
+    name: '  Live author  ',
+    username: 'reader',
+    bio: null,
+  })
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(applyPageMeta).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: 'Live author' })
+    )
+    expect(wrapper.get('h1').text()).toBe('Live author')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('shows live results when the cached profile cannot be read', async () => {
   const failure = new Error('Profile read failed')
   vi.mocked(authorCache.getAuthor).mockRejectedValueOnce(failure)
@@ -215,6 +240,43 @@ it.each(['author', 'snapshot'] as const)(
     }
   }
 )
+
+it('saves the author and first page together even if the profile cache write fails', async () => {
+  const failure = new Error('Profile write failed')
+  vi.mocked(authorCache.setAuthor).mockRejectedValueOnce(failure)
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(reportClientError).toHaveBeenCalledWith('author.cache_write_failed', failure)
+    expect(wrapper.get('h1').text()).toBe('Author')
+    expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+      'author/detail',
+      { id: 'author-one' },
+      {
+        author: expect.objectContaining({ id: 'author-one', display_name: 'Author' }),
+        posts: [{ id: 'post-one', title: 'First item' }],
+        next_cursor: 'cursor-two',
+        has_more: true,
+      }
+    )
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('does not publish malformed live metadata to the page or either cache', async () => {
+  mocks.author.mockResolvedValueOnce({ id: 'author-one', username: 'reader', bio: 42 })
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(wrapper.get('state-indicator-stub').attributes('variant')).toBe('error')
+    expect(applyPageMeta).not.toHaveBeenCalled()
+    expect(authorCache.setAuthor).not.toHaveBeenCalled()
+    expect(setPublicSnapshot).not.toHaveBeenCalled()
+  } finally {
+    wrapper.unmount()
+  }
+})
 
 it('keeps a paginated author visible if the snapshot write fails', async () => {
   const failure = new Error('Snapshot write failed')
