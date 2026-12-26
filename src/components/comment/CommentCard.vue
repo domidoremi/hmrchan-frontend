@@ -290,6 +290,7 @@ import { getUserDisplayName } from '@/utils/user'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { formatRelativeTime } from '@/utils/date'
 import { normalizeHttpUrl } from '@/utils/security'
 import { copyToClipboard } from '@/utils/modernAPIs'
@@ -361,6 +362,7 @@ const favoriting = useAuthEntryAttempt()
 const isFavoriting = favoriting.busy
 const reportFormId = `comment-report-${useId()}`
 const showReportDialog = ref(false)
+useUpdateBlocker(reportFormId, showReportDialog)
 const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
 const reportReason = ref('spam')

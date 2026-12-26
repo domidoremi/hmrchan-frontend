@@ -4,6 +4,10 @@ import { routeLocationKey } from 'vue-router'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Comment, CommentAttachment } from '@/types'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import {
+  hasActiveUpdateBlockers,
+  resetUpdateBlockersForTest,
+} from '@/utils/app-update/updateBlockers'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 const state = vi.hoisted(() => ({
@@ -240,6 +244,7 @@ const favoriteActions = [
 
 describe('CommentCard', () => {
   beforeEach(() => {
+    resetUpdateBlockersForTest()
     state.authStore.user = {
       id: 'viewer-1',
       is_admin: false,
@@ -727,6 +732,22 @@ describe('CommentCard', () => {
     }
   })
 
+  it('protects the report after focus leaves the description until dismissal', async () => {
+    const { wrapper } = mountCommentCard({ attachToBody: true })
+    expect(hasActiveUpdateBlockers()).toBe(false)
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+    const description = wrapper.get<HTMLTextAreaElement>('textarea')
+    description.element.focus()
+    await description.setValue('Keep this report')
+    const cancel = wrapper.get<HTMLButtonElement>('.dialog-stub .button-stub')
+    cancel.element.focus()
+    expect(document.activeElement).toBe(cancel.element)
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    await cancel.trigger('click')
+    expect(hasActiveUpdateBlockers()).toBe(false)
+  })
+
   it('submits reports successfully and surfaces report failures', async () => {
     const { wrapper } = mountCommentCard()
 
@@ -751,6 +772,9 @@ describe('CommentCard', () => {
     await failureWrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.reportFailed')
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    failureWrapper.unmount()
+    expect(hasActiveUpdateBlockers()).toBe(false)
   })
 
   it.each(
@@ -808,17 +832,20 @@ describe('CommentCard', () => {
     const submit = wrapper.findAll('.button-stub').at(-1)!
     await Promise.all([submit.trigger('click'), submit.trigger('click')])
     const requestsWhilePending = state.reportComment.mock.calls.length
+    expect(hasActiveUpdateBlockers()).toBe(true)
     pending.resolve({ success: false, error: 'Report failed' })
     await flushPromises()
 
     expect(requestsWhilePending).toBe(1)
     expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Report failed')
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep this description')
+    expect(hasActiveUpdateBlockers()).toBe(true)
     expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(false)
     await submit.trigger('click')
     await flushPromises()
     expect(state.reportComment).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    expect(hasActiveUpdateBlockers()).toBe(false)
     wrapper.unmount()
   })
 

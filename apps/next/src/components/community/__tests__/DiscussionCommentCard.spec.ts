@@ -4,6 +4,10 @@ import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionComment } from '@/api/discussionService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import {
+  hasActiveUpdateBlockers,
+  resetUpdateBlockersForTest,
+} from '@/utils/app-update/updateBlockers'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
 const state = vi.hoisted(() => {
@@ -247,6 +251,7 @@ const likeActions = [
 
 describe('DiscussionCommentCard', () => {
   beforeEach(() => {
+    resetUpdateBlockersForTest()
     state.authStore.user = {
       id: 'viewer-1',
       is_admin: false,
@@ -699,6 +704,24 @@ describe('DiscussionCommentCard', () => {
     wrapper.unmount()
   })
 
+  it('protects an open report until the dialog closes or the card unmounts', async () => {
+    const { wrapper } = mountDiscussionCommentCard()
+    expect(hasActiveUpdateBlockers()).toBe(false)
+    const openReport = async () => {
+      await wrapper.get('.menu-btn').trigger('click')
+      await wrapper.findAll('.menu-item').at(-1)!.trigger('click')
+    }
+    await openReport()
+    await wrapper.get('textarea').setValue('Keep this report')
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    await wrapper.get('.dialog-stub .button-stub').trigger('click')
+    expect(hasActiveUpdateBlockers()).toBe(false)
+    await openReport()
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    wrapper.unmount()
+    expect(hasActiveUpdateBlockers()).toBe(false)
+  })
+
   it('deduplicates a pending report and allows retry after a current failure', async () => {
     const pending = Promise.withResolvers<void>()
     state.discussionService.reportComment.mockReturnValueOnce(pending.promise)
@@ -709,17 +732,20 @@ describe('DiscussionCommentCard', () => {
     const submit = wrapper.findAll('.button-stub').at(-1)!
     await Promise.all([submit.trigger('click'), submit.trigger('click')])
     const requestsWhilePending = state.discussionService.reportComment.mock.calls.length
+    expect(hasActiveUpdateBlockers()).toBe(true)
     pending.reject(new state.ApiError('Report failed'))
     await flushPromises()
 
     expect(requestsWhilePending).toBe(1)
     expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('Report failed')
     expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Keep this description')
+    expect(hasActiveUpdateBlockers()).toBe(true)
     expect(wrapper.findAllComponents(Button).at(-1)!.props('loading')).toBe(false)
     await submit.trigger('click')
     await flushPromises()
     expect(state.discussionService.reportComment).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+    expect(hasActiveUpdateBlockers()).toBe(false)
     wrapper.unmount()
   })
 

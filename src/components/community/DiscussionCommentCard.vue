@@ -247,6 +247,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useCommentAnchor } from '@/composables/useCommentAnchor'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
@@ -307,6 +308,7 @@ const deleting = useAuthEntryAttempt()
 const isDeleting = deleting.busy
 const reportFormId = `discussion-comment-report-${useId()}`
 const showReportDialog = ref(false)
+useUpdateBlocker(reportFormId, showReportDialog)
 const reporting = useAuthEntryAttempt()
 const isSubmittingReport = reporting.busy
 const reportReason = ref('spam')
