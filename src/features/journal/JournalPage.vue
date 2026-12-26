@@ -20,6 +20,7 @@
       :platform="platform"
       :sort="sort"
       :month="month"
+      :schedule-to="route.query['month'] === month ? `/schedule?month=${month}` : '/schedule'"
       v-bind="
         designEdition === 'archive'
           ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }

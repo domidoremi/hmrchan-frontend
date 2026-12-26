@@ -766,6 +766,32 @@ describe('JournalPage → archive Home search pagination', () => {
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', (edition) => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('links every home calendar entry to the explicit month without carrying feed filters', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'autumn', sort: 'popular', day: '17', saved: '1', month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+      ...empty,
+      calendar_month: params?.month ?? '',
+    }))
+    vi.spyOn(searchService, 'searchPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const { wrapper } = await renderPage(edition, '/', null)
+    const destinations = () =>
+      wrapper.findAll('a[to^="/schedule"]').map((link) => link.attributes('to'))
+    const expected = (path: string) => (edition === 'archive' ? [path] : [path, path, path])
+    expect(destinations()).toEqual(expected('/schedule?month=2026-11'))
+    mocks.route.query['month'] = '2027-01'
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule?month=2027-01'))
+    mocks.route.query['month'] = '2027-13'
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule'))
+    delete mocks.route.query['month']
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule'))
+  })
+
   function scheduleEvent(date: string): ScheduleResponse {
     return {
       id: `event-${date}`,
