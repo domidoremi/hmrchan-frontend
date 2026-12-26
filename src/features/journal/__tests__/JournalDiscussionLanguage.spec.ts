@@ -624,6 +624,147 @@ describe('discussion dialog language', () => {
     }
   )
 
+  async function failEditedReply(submitted: string, next: string) {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.addComment.mockReturnValueOnce(pending.promise)
+    const input = await setReplyDraft(submitted)
+    input.focus()
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    await setReplyDraft(next, input)
+    pending.reject(new Error('Offline'))
+    await flushPromises()
+    return input
+  }
+
+  it('keeps the failed text selectable without replacing the new reply or resending it', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const first = 'First reply <&> "草稿"'
+    const input = await failEditedReply(first, 'Second reply')
+    const saved = host.content.querySelector<HTMLElement>('[data-failed-reply]')!
+    expect(saved.querySelector('p')?.textContent).toBe(first)
+    expect(saved.closest('form')).toBeNull()
+    expect(saved.querySelector('b')?.textContent).toBe(i18n.global.t('comment.error.addFailed'))
+    const edit = saved.querySelector<HTMLButtonElement>('[data-edit-reply]')!
+    expect(edit.disabled).toBe(true)
+    edit.click()
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('Second reply')
+    expect(replyTexts()).toEqual([])
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(saved.querySelector('b')?.textContent).toBe(i18n.global.t('comment.error.addFailed'))
+    expect(saved.querySelector('[data-clear-reply]')?.textContent).toBe(
+      i18n.global.t('spatial.clearDraft')
+    )
+    expect(edit.textContent).toBe(i18n.global.t('common.edit'))
+    mocks.addComment.mockResolvedValueOnce(reply('Second reply'))
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(replyTexts()).toEqual(['Second reply'])
+    expect(input.value).toBe('')
+    expect(saved.querySelector('p')?.textContent).toBe(first)
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    expect(edit.disabled).toBe(false)
+    expect(edit.getAttribute('aria-describedby')).toBe(saved.querySelector('p')?.id)
+    saved.querySelector('p')!.textContent = 'Translated preview'
+    edit.click()
+    await nextTick()
+    expect(input.value).toBe(first)
+    expect(document.activeElement).toBe(input)
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    expect(mocks.addComment).toHaveBeenCalledTimes(2)
+    mocks.addComment.mockResolvedValueOnce(reply(first))
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(replyTexts()).toEqual(['Second reply', first])
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('restores failed replies only in their own view and lets the user clear them individually', async () => {
+    discussion.open(item())
+    await flushPromises()
+    await failEditedReply('First', 'Second')
+    await failEditedReply('Second', '')
+    const drafts = () =>
+      Array.from(
+        host.content.querySelectorAll('[data-failed-reply] p'),
+        (field) => field.textContent
+      )
+    expect(drafts()).toEqual(['First', 'Second'])
+    const other = { ...item('Other'), id: '019ab001-0000-7000-8000-000000000002' }
+    mocks.get.mockResolvedValueOnce({ ...other, is_closed: false })
+    discussion.open(other)
+    await flushPromises()
+    expect(drafts()).toEqual([])
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await nextTick()
+    expect(drafts()).toEqual(['First', 'Second'])
+    const clear = () => host.content.querySelector<HTMLButtonElement>('[data-clear-reply]')!.click()
+    clear()
+    await nextTick()
+    expect(drafts()).toEqual(['Second'])
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    clear()
+    await nextTick()
+    expect(drafts()).toEqual([])
+    expect(document.activeElement).toBe(host.content.querySelector('#comment-form input'))
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(mocks.addComment).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a single copy until the same reply succeeds and never replaces a composition', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const first = 'First   reply'
+    await failEditedReply(first, '')
+    const input = await failEditedReply(first, '')
+    expect(host.content.querySelectorAll('[data-failed-reply]')).toHaveLength(1)
+    const edit = host.content.querySelector<HTMLButtonElement>('[data-edit-reply]')!
+    input.dispatchEvent(new Event('compositionstart'))
+    expect(edit.disabled).toBe(true)
+    edit.click()
+    expect(input.value).toBe('')
+    input.dispatchEvent(new Event('compositionend'))
+    expect(edit.disabled).toBe(false)
+    await setReplyDraft(' ' + first, input)
+    mocks.addComment.mockResolvedValueOnce(reply(first))
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(replyTexts()).toEqual([first])
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('drops failed copies on session reset, including the ones in dialog history', async () => {
+    discussion.open(item())
+    await flushPromises()
+    await failEditedReply('First', '')
+    const other = { ...item('Other'), id: '019ab001-0000-7000-8000-000000000002' }
+    mocks.get.mockResolvedValueOnce({ ...other, is_closed: false })
+    discussion.open(other)
+    await flushPromises()
+    const input = await failEditedReply('Second', 'Unsent')
+    expect(host.content.querySelector('[data-failed-reply] p')?.textContent).toBe('Second')
+    resetPrivateSessionState()
+    await nextTick()
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+    expect(input.value).toBe('Unsent')
+    await setReplyDraft('', input)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await nextTick()
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
   it('restores the reply action after a failed submission and keeps the draft', async () => {
     const onReplies = vi.fn()
     discussion.open(item(), onReplies)
@@ -646,6 +787,7 @@ describe('discussion dialog language', () => {
     expect(submit.hasAttribute('aria-busy')).toBe(false)
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
     expect(input.value).toBe('Retry this reply')
+    expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
     expect(onReplies).not.toHaveBeenCalled()
     expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.addFailed'))
