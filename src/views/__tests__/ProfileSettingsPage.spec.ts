@@ -1110,6 +1110,52 @@ describe('ProfileSettingsPage', () => {
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
   })
 
+  it('guards an edit reverted during save until the user can resubmit it', async () => {
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise).mockResolvedValueOnce(baseProfile)
+    const { wrapper, router } = await mountSettingsRoute()
+    const bio = wrapper.get<HTMLTextAreaElement>('#bio')
+    const form = wrapper.get('form.settings-form')
+    await bio.setValue('Sent bio')
+    await form.trigger('submit')
+    await bio.setValue(baseProfile.bio)
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+    const pending = router.push('/profile')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    save.resolve({ ...baseProfile, bio: 'Sent bio' })
+    await flushPromises()
+    await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+    await pending
+    expect(router.currentRoute.value.path).toBe('/profile/settings')
+    expect(bio.element.value).toBe(baseProfile.bio)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+      { bio: baseProfile.bio },
+      expect.anything()
+    )
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+    await router.push('/profile')
+    expect(router.currentRoute.value.path).toBe('/profile')
+  })
+
+  it('releases a pending navigation if the reverted save fails', async () => {
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    const { wrapper, router } = await mountSettingsRoute()
+    await wrapper.get('#full_name').setValue('Sent name')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await wrapper.get('#full_name').setValue(baseProfile.full_name)
+    const pending = router.push('/profile')
+    await flushPromises()
+    expect(wrapper.find('[role="alertdialog"]').exists()).toBe(true)
+    save.reject(new Error('Offline'))
+    await pending
+    expect(router.currentRoute.value.path).toBe('/profile')
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
+  })
+
   it('continues leaving when the pending save confirms the last edits', async () => {
     const save = Promise.withResolvers<typeof baseProfile>()
     profileMocks.updateProfile.mockReturnValueOnce(save.promise)
