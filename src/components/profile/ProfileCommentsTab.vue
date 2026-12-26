@@ -106,6 +106,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
 import { useHistoryPagination } from './useHistoryPagination'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
@@ -151,7 +152,7 @@ let commentsController: AbortController | null = null
 let commentsRequestToken = 0
 let commentsSummaryController: AbortController | null = null
 let commentsSummaryRequestToken = 0
-let isUnmounted = false
+const removal = useCommentHistoryRemoval('comments')
 
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
@@ -184,6 +185,7 @@ function abortCommentsSummary() {
 async function fetchComments(reset = true): Promise<boolean> {
   if (reset) {
     abortCommentsRequest()
+    abortCommentsSummary()
     isLoading.value = true
   } else {
     if (isLoadingMore.value || isLoading.value) return false
@@ -195,6 +197,8 @@ async function fetchComments(reset = true): Promise<boolean> {
   const requestToken = ++commentsRequestToken
 
   try {
+    if (removal.ready) await removal.ready
+    if (controller.signal.aborted || !removal.isCurrent()) return false
     const res = await historyService.getMyComments(
       {
         limit: pageSize.value,
@@ -287,14 +291,14 @@ function handleDelete(commentId: string) {
 }
 
 async function confirmDelete() {
-  if (deletingId.value !== null || !pendingDeleteId.value) return
+  if (deletingId.value !== null || !pendingDeleteId.value || !removal.isCurrent()) return
   const commentId = pendingDeleteId.value
   const previousTotal = total.value
   deletingId.value = commentId
 
   try {
-    await commentService.deleteComment(commentId, { skipErrorToast: true })
-    if (isUnmounted) return
+    await removal.track(commentService.deleteComment(commentId, { skipErrorToast: true }))
+    if (!removal.isCurrent()) return
     abortCommentsRequest()
     abortCommentsSummary()
     // A refresh during deletion may have already removed the reply and updated its parent.
@@ -311,7 +315,7 @@ async function confirmDelete() {
     }
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
-    if (isUnmounted) return
+    if (!removal.isCurrent()) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
     pendingDeleteId.value = null
@@ -324,7 +328,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  isUnmounted = true
   abortCommentsRequest()
   abortCommentsSummary()
 })
