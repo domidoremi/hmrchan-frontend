@@ -91,6 +91,7 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import DiscussionCommentCard from './DiscussionCommentCard.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
@@ -158,6 +159,22 @@ function sortPinnedFirst(items: DiscussionComment[]) {
   return [...pinned, ...rest]
 }
 
+function incomingComments(
+  items: DiscussionComment[],
+  seen = new Set<string>()
+): DiscussionComment[] {
+  const additions: DiscussionComment[] = []
+  for (const item of items) {
+    const key = publicIdKey(item.id)
+    if (deletedCommentIds.has(key) || seen.has(key)) continue
+    seen.add(key)
+    additions.push(
+      item.replies?.length ? { ...item, replies: incomingComments(item.replies) } : item
+    )
+  }
+  return additions
+}
+
 function patchCommentById(
   list: DiscussionComment[],
   commentId: string,
@@ -165,7 +182,7 @@ function patchCommentById(
 ): { items: DiscussionComment[]; updated: boolean } {
   let updated = false
   const items = list.map((item) => {
-    if (String(item.id) === commentId) {
+    if (matchesPublicId(String(item.id), commentId)) {
       updated = true
       return patcher(item)
     }
@@ -189,7 +206,7 @@ function removeNestedComment(
   const items: DiscussionComment[] = []
 
   for (const item of list) {
-    if (String(item.id) === commentId) {
+    if (matchesPublicId(String(item.id), commentId)) {
       removedCount += 1
       continue
     }
@@ -281,15 +298,8 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     }
 
     const currentItems = comments.value
-    const seenRootIds = new Set(currentItems.map((item) => item.id))
-    const additions: DiscussionComment[] = []
-    for (const item of res.items) {
-      if (deletedCommentIds.has(item.id) || seenRootIds.has(item.id)) continue
-      seenRootIds.add(item.id)
-      additions.push(item)
-    }
-
-    const items = sortPinnedFirst(additions)
+    const seenRootIds = new Set(currentItems.map((item) => publicIdKey(item.id)))
+    const items = sortPinnedFirst(incomingComments(res.items, seenRootIds))
     if (reset || items.length > 0) {
       comments.value = sortPinnedFirst([...currentItems, ...items])
     }
@@ -343,8 +353,8 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
-  if (deletedCommentIds.has(newComment.id)) return
-  if (comments.value.some((item) => item.id === newComment.id)) return
+  if (deletedCommentIds.has(publicIdKey(newComment.id))) return
+  if (comments.value.some((item) => matchesPublicId(item.id, newComment.id))) return
   comments.value = sortPinnedFirst([newComment, ...comments.value])
 }
 
@@ -355,11 +365,12 @@ function handleReplySubmitted({
   parentId: string
   comment: DiscussionComment
 }) {
-  if (deletedCommentIds.has(comment.id)) return
+  const key = publicIdKey(comment.id)
+  if (deletedCommentIds.has(key)) return
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
-    if (existingReplies.some((reply) => reply.id === comment.id)) return item
-    unconfirmedReplyIds.add(comment.id)
+    if (existingReplies.some((reply) => publicIdKey(reply.id) === key)) return item
+    unconfirmedReplyIds.add(key)
     const updatedReplies = [...existingReplies, comment]
     const existingCount = item.reply_count ?? item.replies_count ?? existingReplies.length
     const updatedCount = Math.max(existingCount + 1, updatedReplies.length)
@@ -378,8 +389,9 @@ function handleReplySubmitted({
 function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
-  unconfirmedReplyIds.delete(commentId)
-  deletedCommentIds.add(commentId)
+  const key = publicIdKey(commentId)
+  unconfirmedReplyIds.delete(key)
+  deletedCommentIds.add(key)
   comments.value = sortPinnedFirst(updated.items)
 }
 
@@ -402,22 +414,22 @@ function handleRepliesLoaded(payload: {
 }) {
   const patched = patchCommentById(comments.value, payload.commentId, (item) => {
     const currentReplies = item.replies || []
-    const currentById = new Map(currentReplies.map((reply) => [reply.id, reply]))
+    const currentById = new Map(currentReplies.map((reply) => [publicIdKey(reply.id), reply]))
     const merged = new Map<string, DiscussionComment>()
 
     // Keep server order across pages; locally submitted rows stay at the end until echoed.
     if (payload.append) {
-      for (const reply of currentReplies) {
-        if (!unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+      for (const [key, reply] of currentById) {
+        if (!unconfirmedReplyIds.has(key)) merged.set(key, reply)
       }
     }
-    for (const reply of payload.replies) {
-      if (deletedCommentIds.has(reply.id)) continue
-      if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
-      unconfirmedReplyIds.delete(reply.id)
+    for (const reply of incomingComments(payload.replies)) {
+      const key = publicIdKey(reply.id)
+      if (!merged.has(key)) merged.set(key, currentById.get(key) ?? reply)
+      unconfirmedReplyIds.delete(key)
     }
-    for (const reply of currentReplies) {
-      if (unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+    for (const [key, reply] of currentById) {
+      if (unconfirmedReplyIds.has(key)) merged.set(key, reply)
     }
     const replies = [...merged.values()]
     const existingCount = item.reply_count ?? item.replies_count ?? currentReplies.length

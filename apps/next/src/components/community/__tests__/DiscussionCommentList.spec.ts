@@ -823,6 +823,32 @@ describe('DiscussionCommentList', () => {
     }
   )
 
+  it('does not restore deleted UUIDs or refocus existing roots with a different spelling', async () => {
+    const removed = '019AB001-0000-7000-8000-000000000001'
+    const kept = '019AB001-0000-7000-8000-000000000002'
+    const page = (...ids: string[]) => ids.map((id) => makeComment({ id, replies: [] }))
+    state.getCommentsMock
+      .mockResolvedValueOnce({ items: page(removed, kept), has_more: true, next_cursor: 'more' })
+      .mockResolvedValueOnce({
+        items: page(removed.toLowerCase(), kept.toLowerCase(), 'next', 'NEXT'),
+        has_more: false,
+      })
+    const wrapper = mountDiscussionCommentList('discussion-overlap')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    const original = wrapper.get('.discussion-comment-card-stub')
+    await original.get('.like-btn').trigger('click')
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushUi()
+
+    expect(rootIds(wrapper)).toEqual([kept, 'next', 'NEXT'])
+    expect(wrapper.get('.discussion-comment-card-stub').element).toBe(original.element)
+    expect(original.attributes('data-liked')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('[data-id="next"]').element)
+  })
+
   it('keeps local root additions and deletions when a pending page overlaps them', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
     state.getCommentsMock

@@ -970,6 +970,15 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     }
   )
 
+  it('deduplicates equivalent UUIDs in preloaded replies before expanding', async () => {
+    const id = '019AB001-0000-7000-8000-000000000003'
+    const { root, replyIds } = await mountList(1, [reply(id), reply(id.toLowerCase())])
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-' + id])
+    expect(state.discussionService.getCommentReplies).not.toHaveBeenCalled()
+  })
+
   it('focuses the first preloaded reply on expansion', async () => {
     const { root } = await mountList(2, [reply('a'), reply('b')])
     const button = root.get<HTMLButtonElement>('.show-replies-btn')
@@ -1074,6 +1083,31 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     expect(replyIds()).toEqual(['comment-reply-a', 'comment-reply-c', 'comment-discussion-reply-1'])
     expect(root.props('comment').reply_count).toBe(3)
     expect(root.find('.load-more-replies').exists()).toBe(false)
+  })
+
+  it('ignores equivalent deleted and visible reply UUIDs on an overlapping page', async () => {
+    const removed = '019AB001-0000-7000-8000-000000000003'
+    const kept = '019AB001-0000-7000-8000-000000000004'
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply(removed), reply(kept)], 'next'))
+      .mockResolvedValueOnce(replyPage([reply(removed.toLowerCase()), reply(kept.toLowerCase())]))
+    const { root, replyIds } = await mountList(2)
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    state.authStore.user = { id: 'viewer-1', is_admin: true, roles: [] }
+    const card = root.get('#comment-' + removed)
+    await card.get('.menu-btn').trigger('click')
+    await card.get('.menu-item.danger').trigger('click')
+    await card.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-' + kept])
+    const more = root.get<HTMLButtonElement>('.load-more-replies')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-' + kept])
+    expect(root.props('comment').reply_count).toBe(1)
+    expect(document.activeElement).toBe(root.get('[role="status"]').element)
   })
 
   it('does not restore deleted replies or roll back like state when a continuation arrives', async () => {
