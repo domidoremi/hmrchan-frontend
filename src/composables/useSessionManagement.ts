@@ -160,6 +160,7 @@ export function useSessionManagement() {
   async function revokeSession(sessionId: Device['id']) {
     if (
       isDisposed ||
+      isRevoking.value ||
       revokingSessionIds.value.has(sessionId) ||
       !confirm(t('devices.confirm.revoke'))
     ) {
@@ -182,7 +183,14 @@ export function useSessionManagement() {
   }
 
   async function revokeAllOthers() {
-    if (isDisposed || isRevoking.value || !confirm(t('devices.confirm.revokeAll'))) return
+    if (
+      isDisposed ||
+      isRevoking.value ||
+      revokingSessionIds.value.size > 0 ||
+      !confirm(t('devices.confirm.revokeAll'))
+    ) {
+      return
+    }
 
     const operationSessionVersion = sessionVersion
     isRevoking.value = true
