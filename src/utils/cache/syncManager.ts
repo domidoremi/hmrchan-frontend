@@ -10,6 +10,8 @@ import {
 import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
 import { postService } from '@/api/postService'
+import { notifyFavoriteChange } from '@/features/journal/feedback'
+import { useFavoritesStore } from '@/stores/favorites'
 import {
   captureAuthSessionSnapshot,
   createAuthSessionOperation,
@@ -103,6 +105,14 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
           }
           const completed = await completeClaimedAction(action.id, leaseId)
           if (!completed) throw new Error('Offline action lease was lost before completion')
+          if (
+            operation.isCurrent() &&
+            (action.type === 'favorite' || action.type === 'unfavorite')
+          ) {
+            const saved = action.type === 'favorite'
+            useFavoritesStore().setKnownFavoriteStatus(action.resourceId, saved)
+            notifyFavoriteChange(action.resourceId, saved)
+          }
           results.success++
         }
       } catch (error) {
