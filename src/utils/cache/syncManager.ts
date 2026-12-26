@@ -11,6 +11,10 @@ import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
 import { postService } from '@/api/postService'
 import {
+  publishOfflineFavoriteChange,
+  type OfflineFavoriteChange,
+} from '@/services/favoriteChanges'
+import {
   createAuthSessionOperation,
   subscribeAuthSessionScope,
   type AuthSessionOperation,
@@ -82,6 +86,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
         const leaseId = action.leaseId
         if (!leaseId) throw new Error('Offline action claim is missing its lease')
         let handledAsFailure = false
+        let favoriteChange: OfflineFavoriteChange | undefined
 
         switch (action.type) {
           case 'like': {
@@ -92,19 +97,25 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
             await postService.unlikePost(action.resourceId, { signal: operation.signal })
             break
           }
-          case 'favorite':
-            await favoriteService.create(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
+          case 'favorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const item = await favoriteService.create(
+              id,
               {},
-              { idempotencyKey: action.idempotencyKey, signal: operation.signal }
+              {
+                idempotencyKey: action.idempotencyKey,
+                signal: operation.signal,
+              }
             )
+            favoriteChange = { id, saved: true, item }
             break
-          case 'unfavorite':
-            await favoriteService.removeByPostId(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
-              { signal: operation.signal }
-            )
+          }
+          case 'unfavorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const removed = await favoriteService.removeByPostId(id, { signal: operation.signal })
+            favoriteChange = { id, saved: false, removed }
             break
+          }
           case 'comment':
             {
               const rawContent = action.data?.['content']
@@ -136,6 +147,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
           const completed = await completeClaimedAction(action.id, leaseId)
           if (!completed) throw new Error('Offline action lease was lost before completion')
           results.success++
+          if (favoriteChange && operation.isCurrent()) publishOfflineFavoriteChange(favoriteChange)
         }
       } catch (error) {
         if (!operation.isCurrent()) {

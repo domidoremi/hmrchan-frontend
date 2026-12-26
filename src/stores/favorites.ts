@@ -14,6 +14,7 @@ import { normalizeFavoritesSummaryCount } from '@/api/summaryCounts'
 import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { onOfflineFavoriteChange } from '@/services/favoriteChanges'
 import { readFeedCursor } from '@/utils/feedCursor'
 import { mergeByKey } from '@/utils/mergeById'
 
@@ -615,6 +616,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   onScopeDispose(registerPrivateSessionReset($reset))
+  onOfflineFavoriteChange((change) => {
+    if (change.saved) confirmFavoriteAdded(change.item)
+    else confirmFavoriteRemoved(change.id, change.removed)
+  })
 
   watch(pageSize, (nextPageSize, previousPageSize) => {
     if (nextPageSize === previousPageSize) return

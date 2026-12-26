@@ -1,20 +1,46 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { favoriteService } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { assertUuidV7String } from '@/types/publicId'
+import { syncOfflineActions } from '@/utils/cache/syncManager'
 import PostActionStrip from '../PostActionStrip.vue'
 
-const enqueue = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/cache/offlineQueue', () => ({ addOfflineAction: enqueue }))
+const { enqueue, claim, complete, fail } = vi.hoisted(() => ({
+  enqueue: vi.fn(),
+  claim: vi.fn(),
+  complete: vi.fn(),
+  fail: vi.fn(),
+}))
+vi.mock('@/utils/cache/offlineQueue', () => ({
+  addOfflineAction: enqueue,
+  claimNextOfflineAction: claim,
+  completeClaimedAction: complete,
+  failClaimedAction: fail,
+  releaseClaimedAction: vi.fn(),
+  cleanupFailedActions: vi.fn(),
+}))
 enableAutoUnmount(afterEach)
-const POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+const POST_ID = assertUuidV7String('01890f47-6a35-7cc4-8a2d-7f5b56c9e001')
+const favorite = { id: POST_ID, post_id: POST_ID, created_at: '2026-12-17' }
+let pinia: Pinia
+
+function claimFavorite(type: 'favorite' | 'unfavorite') {
+  claim.mockResolvedValueOnce({
+    id: 'action-1',
+    ownerId: 'owner-a',
+    type,
+    resourceId: POST_ID,
+    idempotencyKey: 'action-1',
+    leaseId: 'lease-1',
+  })
+}
 
 async function setup() {
-  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { template: '<div />' } }],
@@ -46,12 +72,104 @@ async function setup() {
 
 describe('PostActionStrip durable queue confirmation', () => {
   beforeEach(() => {
+    pinia = createPinia()
+    transitionAuthSessionScope('owner-a')
     enqueue.mockReset()
+    claim.mockReset()
+    complete.mockReset().mockResolvedValue(true)
+    fail.mockReset()
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: false })
     vi.spyOn(favoriteService, 'create').mockRejectedValue(new TypeError('Offline'))
   })
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    disposePinia(pinia)
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    { saved: false, removed: false, total: 4 },
+    { saved: true, removed: true, total: 2 },
+    { saved: true, removed: false, total: 3 },
+  ])(
+    'refreshes the open post and cached card after replay (saved=$saved, removed=$removed)',
+    async ({ saved, removed, total }) => {
+      vi.mocked(favoriteService.check).mockResolvedValue({ is_favorited: saved })
+      vi.spyOn(favoriteService, 'removeByPostIdWithSnapshot').mockRejectedValue(
+        new TypeError('Offline')
+      )
+      const { wrapper, info } = await setup()
+      const favorites = useFavoritesStore(pinia)
+      favorites.total = 3
+      if (saved) favorites.items = [favorite]
+      expect(await favorites.readFavoriteStatus(POST_ID.toUpperCase())).toBe(saved)
+      const button = wrapper.get('button')
+      await button.trigger('click')
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Queued for sync'))
+      expect(button.attributes('aria-pressed')).toBe(String(saved))
+
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      vi.mocked(favoriteService.create).mockResolvedValueOnce(favorite)
+      vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(removed)
+      claimFavorite(saved ? 'unfavorite' : 'favorite')
+      expect(await syncOfflineActions('owner-a')).toEqual({ success: 1, failed: 0, errors: [] })
+      await flushPromises()
+      expect(button.attributes('aria-pressed')).toBe(String(!saved))
+      expect(await favorites.readFavoriteStatus(POST_ID.toUpperCase())).toBe(!saved)
+      expect(favorites.items).toEqual(saved ? [] : [favorite])
+      expect(favorites.total).toBe(total)
+      expect(favoriteService.check).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each(['lease', 'session'])(
+    'does not apply a replay after losing its %s during completion',
+    async (boundary) => {
+      const { wrapper } = await setup()
+      const favorites = useFavoritesStore(pinia)
+      favorites.total = 3
+      const completion = Promise.withResolvers<boolean>()
+      complete.mockReturnValueOnce(completion.promise)
+      vi.mocked(favoriteService.create).mockResolvedValueOnce(favorite)
+      claimFavorite('favorite')
+      const syncing = syncOfflineActions('owner-a')
+      await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce())
+      expect(favorites.items).toEqual([])
+      if (boundary === 'session') transitionAuthSessionScope('owner-a')
+      completion.resolve(boundary !== 'lease')
+      await syncing
+      await flushPromises()
+      expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
+      expect(favorites.items).toEqual([])
+      expect(favorites.total).toBe(3)
+    }
+  )
+
+  it('does not retry a completed favorite when the view notification throws', async () => {
+    await setup()
+    const dispatch = vi.spyOn(document, 'dispatchEvent').mockImplementationOnce(() => {
+      throw new Error('View unavailable')
+    })
+    vi.mocked(favoriteService.create).mockResolvedValueOnce(favorite)
+    claimFavorite('favorite')
+
+    expect(await syncOfflineActions('owner-a')).toEqual({ success: 1, failed: 0, errors: [] })
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'journalfavoritechange' })
+    )
+    expect(complete).toHaveBeenCalledExactlyOnceWith('action-1', 'lease-1')
+    expect(fail).not.toHaveBeenCalled()
+    expect(useFavoritesStore(pinia).items).toEqual([favorite])
+  })
+
+  it('does not refresh a disposed favorites store on a later replay', async () => {
+    const previous = useFavoritesStore(pinia)
+    previous.$dispose()
+    vi.mocked(favoriteService.create).mockResolvedValueOnce(favorite)
+    claimFavorite('favorite')
+    expect(await syncOfflineActions('owner-a')).toEqual({ success: 1, failed: 0, errors: [] })
+    expect(previous.items).toEqual([])
+  })
 
   it('does not enqueue an unknown favorite offline', async () => {
     vi.mocked(favoriteService.check).mockRejectedValue(new TypeError('Offline'))
