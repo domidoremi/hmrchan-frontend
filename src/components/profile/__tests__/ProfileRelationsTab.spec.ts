@@ -845,6 +845,123 @@ describe('ProfileRelationsTab', () => {
   }
 
   it.each(['following', 'blocked'] as const)(
+    'refreshes after returning to %s without requiring a repeated action',
+    async (mode) => {
+      const { pending, remove } = await startRemovalAndLeave(mode)
+      const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+      const current = mountRelations(mode)
+      await flushPromises()
+      expect(current.text()).toContain('target-user')
+
+      getList.mockResolvedValueOnce(list('remaining-user'))
+      state.getSummary.mockResolvedValueOnce({ [mode]: 3 })
+      pending.resolve()
+      await flushPromises()
+
+      expect(remove).toHaveBeenCalledOnce()
+      expect(getList).toHaveBeenCalledTimes(3)
+      expect(current.text()).not.toContain('target-user')
+      expect(current.text()).toContain('remaining-user')
+      expect(current.get('.profile-tab-header-stub').attributes('data-count')).toBe('3')
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not restore an old total when a second removal overlaps the first one', async () => {
+    const { pending, remove } = await startRemovalAndLeave()
+    const second = Promise.withResolvers<void>()
+    remove.mockReturnValueOnce(second.promise)
+    const others = [...list('other-user').items, ...list('remaining-user').items]
+    state.getFollowing
+      .mockResolvedValueOnce({
+        ...list('target-user'),
+        items: [...list('target-user').items, ...others],
+      })
+      .mockResolvedValueOnce({ ...list('other-user'), items: others })
+      .mockResolvedValueOnce(list('remaining-user'))
+    state.getSummary
+      .mockResolvedValueOnce({ following: 3 })
+      .mockResolvedValueOnce({ following: 2 })
+      .mockResolvedValueOnce({ following: 1 })
+    const current = mountRelations()
+    await flushPromises()
+    await current.findAll('.relation-actions button:last-child')[1]!.trigger('click')
+    pending.resolve()
+    await flushPromises()
+    expect(current.get('.relation-actions button:last-child').attributes('disabled')).toBeDefined()
+    second.resolve()
+    await flushPromises()
+
+    expect(current.get('.profile-tab-header-stub').attributes('data-count')).toBe('1')
+    expect(current.get('.relation-name').text()).toBe('remaining-user')
+    expect(state.toastStore.success).toHaveBeenCalledOnce()
+    expect(remove).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a confirmed removal hidden when refreshing on return fails and allows retry', async () => {
+    const { pending, remove } = await startRemovalAndLeave()
+    const current = mountRelations()
+    await flushPromises()
+    state.getFollowing
+      .mockRejectedValueOnce(new Error('List unavailable'))
+      .mockResolvedValueOnce(list('remaining-user'))
+    pending.resolve()
+    await flushPromises()
+    expect(current.text()).not.toContain('target-user')
+    const retry = current.get('.state-indicator-stub')
+    expect(retry.attributes('data-variant')).toBe('error')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(current.get('.relation-name').text()).toBe('remaining-user')
+    expect(remove).toHaveBeenCalledOnce()
+  })
+
+  it('discards a pending returning list when the earlier removal completes first', async () => {
+    const { pending } = await startRemovalAndLeave()
+    const page = Promise.withResolvers<ReturnType<typeof list>>()
+    state.getFollowing
+      .mockReturnValueOnce(page.promise)
+      .mockResolvedValueOnce(list('remaining-user'))
+    const current = mountRelations()
+    await flushPromises()
+    const signal = state.getFollowing.mock.calls[1]?.[1]?.signal
+
+    pending.resolve()
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    page.resolve(list('target-user'))
+    await flushPromises()
+    expect(current.text()).toContain('remaining-user')
+    expect(current.text()).not.toContain('target-user')
+    expect(state.getSummary).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['failure', 'new session', 'another list', 'unmounted'] as const)(
+    'skips a returning list refresh after %s',
+    async (scenario) => {
+      const { pending } = await startRemovalAndLeave()
+      try {
+        if (scenario === 'new session') transitionAuthSessionScope('self-user')
+        state.getFollowers.mockResolvedValue(list('follower'))
+        const current = mountRelations(scenario === 'another list' ? 'followers' : 'following')
+        await flushPromises()
+        if (scenario === 'unmounted') current.unmount()
+        if (scenario === 'failure') pending.reject(new Error('Temporary failure'))
+        else pending.resolve()
+        await flushPromises()
+
+        expect(state.getFollowing).toHaveBeenCalledTimes(scenario === 'another list' ? 1 : 2)
+        expect(state.getFollowers).toHaveBeenCalledTimes(scenario === 'another list' ? 1 : 0)
+        expect(state.toastStore.success).not.toHaveBeenCalled()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+      } finally {
+        if (scenario === 'new session') transitionAuthSessionScope(null)
+      }
+    }
+  )
+
+  it.each(['following', 'blocked'] as const)(
     'shares a pending removal when the same %s action is requested after remount',
     async (mode) => {
       const { pending, remove } = await startRemovalAndLeave(mode)
@@ -858,6 +975,8 @@ describe('ProfileRelationsTab', () => {
       await flushPromises()
 
       expect(current.find('.relation-card').exists()).toBe(false)
+      const getList = mode === 'following' ? state.getFollowing : state.getBlockedUsers
+      expect(getList).toHaveBeenCalledTimes(2)
       expect(state.toastStore.success).toHaveBeenCalledOnce()
       expect(state.toastStore.error).not.toHaveBeenCalled()
     }

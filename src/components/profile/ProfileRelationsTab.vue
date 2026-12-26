@@ -106,7 +106,7 @@ import Button from '@/components/ui/Button.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
-import { removeProfileRelation } from './removeProfileRelation'
+import { onProfileRelationRemoved, removeProfileRelation } from './removeProfileRelation'
 import { useHistoryPagination } from './useHistoryPagination'
 
 type RelationMode = 'followers' | 'following' | 'blocked'
@@ -146,6 +146,7 @@ let relationsController: AbortController | null = null
 let summaryController: AbortController | null = null
 let relationsRequestToken = 0
 let relationsViewToken = 0
+let externalRemovalVersion = 0
 
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const currentUserId = computed(() => user.value?.id ?? '')
@@ -298,6 +299,7 @@ async function handleRelationAction(target: UserListItem) {
   if (actionUserId.value || target.id === currentUserId.value || mode === 'followers') return
 
   const viewToken = relationsViewToken
+  const removalVersion = externalRemovalVersion
   const previousTotal = total.value
   const isCurrentView = () => viewToken === relationsViewToken && mode === props.mode
   actionUserId.value = target.id
@@ -307,9 +309,12 @@ async function handleRelationAction(target: UserListItem) {
     abortRelationsRequest()
     abortRelationsSummary()
     users.value = users.value.filter((item) => item.id !== target.id)
-    total.value = typeof previousTotal === 'number' ? Math.max(0, previousTotal - 1) : null
-    if (users.value.length === 0 && hasMore.value) {
-      clear()
+    const overlappingRemoval = removalVersion !== externalRemovalVersion
+    total.value =
+      !overlappingRemoval && previousTotal !== null ? Math.max(0, previousTotal - 1) : null
+    const needsNextPage = users.value.length === 0 && hasMore.value
+    if (needsNextPage) clear()
+    if (needsNextPage || overlappingRemoval) {
       void fetchRelations(true)
     }
     toastStore.success(
@@ -322,6 +327,15 @@ async function handleRelationAction(target: UserListItem) {
     if (isCurrentView()) actionUserId.value = null
   }
 }
+
+onProfileRelationRemoved((mode, targetId) => {
+  // A view that joined this request already handles the result in handleRelationAction.
+  if (mode !== props.mode || actionUserId.value === targetId) return
+  externalRemovalVersion += 1
+  users.value = users.value.filter((item) => item.id !== targetId)
+  total.value = null
+  void fetchRelations(true)
+})
 
 onMounted(() => {
   void fetchRelations(true)
