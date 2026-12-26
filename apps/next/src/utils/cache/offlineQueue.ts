@@ -64,7 +64,8 @@ export async function addOfflineAction(
     status: 'pending',
   }
 
-  await idbAddDurable(QUEUE_STORE, action)
+  // Equal timestamps would otherwise replay by action ID, putting favorite before unfavorite.
+  await idbAddDurable(QUEUE_STORE, action, 'timestamp')
   void requestOfflineSync()
 
   return id

@@ -114,8 +114,12 @@ function writeStore<T>(
   })
 }
 
-/** Rejects on storage failure; resolves only when the insertion commits. */
-export async function idbAddDurable<T>(store: StoreName, value: T): Promise<void> {
+/** Commit an insert, optionally advancing a numeric field beyond its last indexed key. */
+export async function idbAddDurable<T>(
+  store: StoreName,
+  value: T,
+  orderBy?: keyof T & string
+): Promise<void> {
   const db = await getDB()
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite', { durability: 'strict' })
@@ -123,12 +127,29 @@ export async function idbAddDurable<T>(store: StoreName, value: T): Promise<void
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     tx.onabort = () =>
       reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
-    try {
-      const request = tx.objectStore(store).add(value)
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB insertion failed'))
-    } catch (error) {
-      tx.abort()
-      reject(error)
+    const objectStore = tx.objectStore(store)
+    const insert = (row: T) => {
+      try {
+        const request = objectStore.add(row)
+        request.onerror = () => reject(request.error ?? new Error('IndexedDB insertion failed'))
+      } catch (error) {
+        tx.abort()
+        reject(error)
+      }
+    }
+    if (orderBy === undefined) return insert(value)
+
+    // Read the tail in the same write transaction so other tabs cannot claim the same position.
+    const tail = objectStore.index(orderBy).openKeyCursor(null, 'prev')
+    tail.onerror = () => reject(tail.error ?? new Error('IndexedDB index lookup failed'))
+    tail.onsuccess = () => {
+      const previous = tail.result?.key
+      const current = value[orderBy]
+      insert(
+        typeof previous === 'number' && typeof current === 'number' && previous >= current
+          ? { ...value, [orderBy]: previous + 1 }
+          : value
+      )
     }
   })
 }

@@ -90,6 +90,26 @@ describe('offline sync with IndexedDB claims', () => {
     expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
   })
 
+  it('preserves the last favorite intent when the clock moves backwards', async () => {
+    const calls: string[] = []
+    mocks.favoriteRemove.mockImplementation(async () => {
+      calls.push('unfavorite')
+      return true
+    })
+    mocks.favoriteCreate.mockImplementation(async (resourceId) => {
+      calls.push('favorite')
+      return { id: resourceId, post_id: resourceId, created_at: '2026-12-17T00:00:00Z' }
+    })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(2_000)
+    await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    clock.mockReturnValue(1_000)
+    await queue.addOfflineAction('favorite', postId, 'user-a')
+
+    expect(await sync.syncOfflineActions('user-a')).toEqual({ success: 2, failed: 0, errors: [] })
+    expect(calls).toEqual(['unfavorite', 'favorite'])
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
   it('preserves the last favorite intent across retries without blocking other posts', async () => {
     const serverFavorites = new Set([postId])
     mocks.favoriteCreate.mockImplementation(async (resourceId) => {

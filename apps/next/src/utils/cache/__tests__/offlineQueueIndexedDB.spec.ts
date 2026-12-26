@@ -85,6 +85,32 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     expect(await queue.claimNextOfflineAction('user-a', { now })).toBeUndefined()
   })
 
+  it('orders concurrent enqueues for a post even within one millisecond', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const [remove, save] = await Promise.all([
+      queue.addOfflineAction('unfavorite', 'post-1', 'user-a'),
+      queue.addOfflineAction('favorite', 'post-1', 'user-a'),
+    ])
+
+    const first = await queue.claimNextOfflineAction('user-a', { now })
+    expect(first).toMatchObject({ id: remove, type: 'unfavorite' })
+    if (!first?.leaseId) throw new Error('Expected the first claim to have a lease')
+    expect(await queue.completeClaimedAction(remove, first.leaseId)).toBe(true)
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({
+      id: save,
+      type: 'favorite',
+    })
+  })
+
+  it('rejects a failed ordered insert and leaves the previous entry claimable', async () => {
+    const original = await queue.addOfflineAction('favorite', 'post-1', 'user-a')
+    await expect(
+      queue.addOfflineAction('favorite', 'post-2', 'user-a', { invalid: () => {} })
+    ).rejects.toMatchObject({ name: 'DataCloneError' })
+    expect(await queue.getQueueStats()).toEqual({ total: 1, pending: 1, failed: 0 })
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: original })
+  })
+
   it('keeps chronological order while skipping ineligible and excluded actions', async () => {
     const skipped = [
       action('a-other-owner', 1, { ownerId: 'user-b' }),
