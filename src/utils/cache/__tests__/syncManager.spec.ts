@@ -100,6 +100,7 @@ describe('syncManager', () => {
   afterEach(() => {
     disposeAutoSync()
     disposeSwSyncListener()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -409,6 +410,39 @@ describe('syncManager', () => {
     expect(syncRegister).not.toHaveBeenCalled()
   })
 
+  it.each(['lookup', 'registration'])(
+    'falls back once when worker %s stalls past the shared deadline',
+    async (stage) => {
+      vi.useFakeTimers()
+      const registration = await navigator.serviceWorker.getRegistration()
+      const pending = Promise.withResolvers<void>()
+      if (stage === 'lookup') {
+        vi.mocked(navigator.serviceWorker.getRegistration).mockReturnValueOnce(
+          pending.promise.then(() => registration)
+        )
+      } else {
+        vi.mocked(navigator.serviceWorker.getRegistration).mockReturnValueOnce(
+          new Promise((resolve) => setTimeout(() => resolve(registration), 3000))
+        )
+        syncRegister.mockReturnValueOnce(pending.promise)
+      }
+
+      const sync = triggerSync('user-a')
+      try {
+        await vi.advanceTimersByTimeAsync(4999)
+        expect(claimNext).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.any(Object))
+      } finally {
+        pending.resolve()
+        await sync
+      }
+      expect(syncRegister).toHaveBeenCalledTimes(stage === 'lookup' ? 0 : 1)
+      expect(claimNext).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
   it('keeps the online listener usable when worker access throws', async () => {
     vi.stubGlobal('navigator', {
       onLine: false,
@@ -425,12 +459,15 @@ describe('syncManager', () => {
   })
 
   it('does not replay directly after scheduling the active worker', async () => {
+    vi.useFakeTimers()
     await triggerSync('user-a')
     expect(syncRegister).toHaveBeenCalledExactlyOnceWith('sync-offline-actions')
     expect(claimNext).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('falls back to direct sync when background sync registration fails', async () => {
+    vi.useFakeTimers()
     syncRegister.mockRejectedValueOnce(new Error('sync unavailable'))
     claimNext.mockResolvedValue(undefined)
 
@@ -438,6 +475,7 @@ describe('syncManager', () => {
 
     expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions')
     expect(claimNext).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('removes the original listener when the worker container becomes unavailable', () => {

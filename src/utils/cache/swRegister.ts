@@ -83,7 +83,10 @@ type SyncRegistration = ServiceWorkerRegistration & {
   sync?: { register(tag: string): Promise<void> }
 }
 
+const SYNC_REGISTRATION_TIMEOUT_MS = 5000
+
 export async function requestOfflineSync(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     if (
       typeof ServiceWorkerRegistration === 'undefined' ||
@@ -94,13 +97,27 @@ export async function requestOfflineSync(): Promise<boolean> {
     if (!worker?.controller) return false
 
     // A controlled page can outlive its registration. `ready` could wait for a future worker.
-    const registration: SyncRegistration | undefined = await worker.getRegistration()
-    if (!registration?.active || !registration.sync) return false
-    await registration.sync.register('sync-offline-actions')
-    return true
+    // Bound both steps together and don't register a late lookup after direct replay starts.
+    let expired = false
+    const deadline = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true
+        resolve(false)
+      }, SYNC_REGISTRATION_TIMEOUT_MS)
+    })
+    const scheduled = worker
+      .getRegistration()
+      .then(async (registration: SyncRegistration | undefined) => {
+        if (expired || !registration?.active || !registration.sync) return false
+        await registration.sync.register('sync-offline-actions')
+        return true
+      })
+    return await Promise.race([scheduled, deadline])
   } catch (error) {
     console.warn('[Sync] Background sync registration failed:', error)
     return false
+  } finally {
+    clearTimeout(timer)
   }
 }
 
