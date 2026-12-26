@@ -81,6 +81,7 @@
         </button>
 
         <button
+          v-if="!closed"
           type="button"
           class="action-btn"
           :disabled="!isAuthenticated || !canReply"
@@ -91,7 +92,7 @@
         </button>
       </template>
 
-      <template #reply>
+      <template v-if="!closed" #reply>
         <Transition name="slide-down">
           <div v-if="showReplyForm" class="reply-form-wrapper">
             <DiscussionCommentForm
@@ -125,6 +126,7 @@
                 :key="reply.id"
                 :comment="reply"
                 :discussion-id="discussionId"
+                :closed="closed"
                 v-bind="discussionAuthorId ? { discussionAuthorId } : {}"
                 :is-reply="true"
                 :depth="currentDepth + 1"
@@ -262,6 +264,7 @@ interface Props {
   comment: DiscussionComment
   discussionId: string
   discussionAuthorId?: string | undefined
+  closed?: boolean
   isReply?: boolean
   depth?: number
   rootId?: string
@@ -332,6 +335,13 @@ watch([() => props.comment.id, () => props.discussionId, () => user.value?.id], 
   flush: 'sync',
 })
 onDeactivated(cancelCardActions)
+
+watch(
+  () => props.closed,
+  (closed) => {
+    if (closed) showReplyForm.value = false
+  }
+)
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)

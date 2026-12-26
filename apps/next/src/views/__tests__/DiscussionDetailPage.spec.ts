@@ -441,7 +441,7 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.find('.discussion-skeleton').exists()).toBe(false)
   })
 
-  it('replaces the comment list and composer before a previous discussion submission settles', async () => {
+  async function mountWithPendingComment() {
     const { default: DiscussionCommentList } = await vi.importActual<
       typeof import('@/components/community/DiscussionCommentList.vue')
     >('@/components/community/DiscussionCommentList.vue')
@@ -502,6 +502,48 @@ describe('DiscussionDetailPage', () => {
     const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
     expect(signal?.aborted).toBe(false)
     expect(previousComposer.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(true)
+    return {
+      wrapper,
+      DiscussionCommentList,
+      previousList,
+      previousComposer,
+      pendingSubmission,
+      nextDiscussion,
+      makeComment,
+      signal,
+    }
+  }
+
+  it('cancels the pending composer but keeps existing comments when a discussion closes', async () => {
+    const { wrapper, pendingSubmission, makeComment, signal } = await mountWithPendingComment()
+    state.discussionStore.currentDiscussion = {
+      ...state.discussionStore.currentDiscussion,
+      is_closed: true,
+    }
+    await nextTick()
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.findComponent(DiscussionCommentForm).exists()).toBe(false)
+    expect(wrapper.text()).toContain('journal.community.closed')
+    pendingSubmission.resolve({ ...makeComment('discussion-1'), id: 'late' })
+    await flushPromises()
+    expect(wrapper.findAll('.discussion-comment-row').map((row) => row.text())).toEqual([
+      'Comment for discussion-1',
+    ])
+    expect(state.getComments).toHaveBeenCalledTimes(1)
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  it('replaces the comment list and composer before a previous discussion submission settles', async () => {
+    const {
+      wrapper,
+      DiscussionCommentList,
+      previousList,
+      previousComposer,
+      pendingSubmission,
+      nextDiscussion,
+      makeComment,
+      signal,
+    } = await mountWithPendingComment()
 
     state.route.params.id = 'discussion-2'
     await flushPromises()

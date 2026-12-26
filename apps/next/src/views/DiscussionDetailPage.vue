@@ -105,6 +105,7 @@
             :key="discussion.id"
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"
+            :closed="discussion.is_closed ?? false"
           />
         </section>
       </div>

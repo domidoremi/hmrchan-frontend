@@ -6,7 +6,8 @@
   >
     <CommentThreadHeader :title="$t('comment.title')" :count="commentsCount" />
 
-    <DiscussionCommentForm :discussion-id="discussionId" @submitted="handleCommentAdded" />
+    <p v-if="closed" role="status">{{ $t('journal.community.closed') }}</p>
+    <DiscussionCommentForm v-else :discussion-id="discussionId" @submitted="handleCommentAdded" />
 
     <div v-if="isLoading || error" class="read-feedback" :class="{ 'loading-state': isLoading }">
       <div v-if="isLoading" class="spinner" aria-hidden="true" />
@@ -42,6 +43,7 @@
         :comment="comment"
         :discussion-id="discussionId"
         :discussion-author-id="discussionAuthorId"
+        :closed="closed"
         :class="{ 'pagination-anchor': comment.id === pageAnchorId }"
         :tabindex="comment.id === pageAnchorId ? -1 : undefined"
       />
@@ -102,6 +104,7 @@ import { CommentThreadHeader } from '@/components/comment/shared'
 interface Props {
   discussionId: string
   discussionAuthorId?: string
+  closed?: boolean
 }
 
 const props = defineProps<Props>()

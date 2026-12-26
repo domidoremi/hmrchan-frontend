@@ -921,7 +921,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     const root = wrapper.getComponent(DiscussionCommentCard)
     const replyIds = () =>
       root.findAll('.replies-list .discussion-comment-card').map((card) => card.attributes('id'))
-    return { root, replyIds }
+    return { wrapper, root, replyIds }
   }
 
   beforeEach(() => {
@@ -969,6 +969,36 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
       expect(onAnchorMounted.mock.calls).toEqual(id === 'discussion-1' ? [[card]] : [])
     }
   )
+
+  it('preserves reply reading and likes without reopening forms after a discussion closes', async () => {
+    state.discussionService.getCommentReplies
+      .mockResolvedValueOnce(replyPage([reply('a')], 'next'))
+      .mockResolvedValueOnce(replyPage([reply('b')]))
+    const { wrapper, root, replyIds } = await mountList(2)
+    const replyButton = '.action-btn:not([aria-pressed])'
+    await root.get('.show-replies-btn').trigger('click')
+    await flushPromises()
+    await root.get(replyButton).trigger('click')
+    await root.get('#comment-a').get(replyButton).trigger('click')
+    expect(root.findAll('.discussion-comment-form-stub')).toHaveLength(2)
+
+    await wrapper.setProps({ closed: true })
+    expect(wrapper.find('.discussion-comment-form-stub').exists()).toBe(false)
+    expect(root.find(replyButton).exists()).toBe(false)
+    await root.get('.load-more-replies').trigger('click')
+    await flushPromises()
+    expect(replyIds()).toEqual(['comment-a', 'comment-b'])
+    expect(root.find(replyButton).exists()).toBe(false)
+    const like = root.get('#comment-b button[aria-pressed]')
+    await like.trigger('click')
+    await flushPromises()
+    expect(like.attributes('aria-pressed')).toBe('true')
+
+    await wrapper.setProps({ closed: false })
+    expect(root.findAll(replyButton)).toHaveLength(3)
+    expect(root.find('.discussion-comment-form-stub').exists()).toBe(false)
+    expect(wrapper.find('.discussion-comment-form-stub').exists()).toBe(true)
+  })
 
   it('deduplicates equivalent UUIDs in preloaded replies before expanding', async () => {
     const id = '019AB001-0000-7000-8000-000000000003'
