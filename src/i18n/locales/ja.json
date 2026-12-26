@@ -784,7 +784,8 @@
     "sort": {
       "newest": "新着",
       "oldest": "古い順",
-      "popular": "人気"
+      "popular": "人気",
+      "finishReply": "並び順を変更するには、先に返信を送信するかキャンセルしてください。"
     },
     "validation": {
       "required": "コメントを入力してください",

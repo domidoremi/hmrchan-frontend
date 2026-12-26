@@ -5,16 +5,36 @@ import { createI18n } from 'vue-i18n'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import CommentList from '../CommentList.vue'
 
-const { success, remove } = vi.hoisted(() => ({ success: vi.fn(), remove: vi.fn() }))
+const { success, remove, post, uploadImage } = vi.hoisted(() => ({
+  success: vi.fn(),
+  remove: vi.fn(),
+  post: vi.fn(),
+  uploadImage: vi.fn(),
+}))
 
 vi.mock('@/stores', async () => ({
   useCommentsStore: (await import('@/stores/comments')).useCommentsStore,
   useAuthStore: () => ({ user: ref({ id: 'reader' }), isAuthenticated: ref(true) }),
   useToastStore: () => ({ success }),
 }))
-vi.mock('@/composables/useUserAvatar', () => ({ getUserAvatarUrl: () => null }))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRoute: () => ({}),
+  useRouter: () => ({}),
+}))
+vi.mock('@/composables/useUserAvatar', () => ({
+  getUserAvatarUrl: () => null,
+  useUserAvatar: () => ({ avatarUrl: null }),
+}))
+vi.mock('@/api/commentService', () => ({
+  commentService: {
+    validateImageFiles: () => ({ valid: true }),
+    validateImageFile: () => ({ valid: true }),
+    uploadImage,
+  },
+}))
 vi.mock('@/api', () => ({
-  apiClient: { delete: remove },
+  apiClient: { delete: remove, post },
   commentService: {
     likeComment: vi.fn(),
     unlikeComment: vi.fn(),
@@ -51,7 +71,6 @@ async function mountThread() {
       stubs: {
         AnimatedIcon: true,
         Avatar: true,
-        CommentForm: true,
         Dialog: true,
         ConfirmDialog: {
           props: ['isOpen'],
@@ -69,6 +88,94 @@ async function mountThread() {
   await wrapper.get('.show-replies-btn').trigger('click')
   return wrapper
 }
+
+it('protects separate reply drafts sharing a parent when sorting, but allows a top-level draft', async () => {
+  const wrapper = await mountThread()
+  const newest = wrapper.get('.sort-btn')
+  await wrapper.get('textarea').setValue('Top level')
+  await wrapper.get('#comment-root .action-btn:not([aria-pressed])').trigger('click')
+  await wrapper.get('#comment-root textarea').setValue('Root draft')
+  await wrapper.get('#comment-reply .action-btn:not([aria-pressed])').trigger('click')
+  await wrapper.get('#comment-reply textarea').setValue('Nested draft')
+  await wrapper.get('#comment-root .form-actions button[type=button]').trigger('click')
+
+  await newest.trigger('click')
+  await flushPromises()
+  expect(wrapper.get<HTMLTextAreaElement>('#comment-reply textarea').element.value).toBe(
+    'Nested draft'
+  )
+  expect(newest.attributes('aria-pressed')).toBe('false')
+  expect(newest.attributes('aria-disabled')).toBe('true')
+  expect(newest.attributes('aria-description')).toBe('comment.sort.finishReply')
+  expect(wrapper.get('.comment-thread-header').text()).toContain('comment.sort.finishReply')
+  expect(post).not.toHaveBeenCalled()
+
+  await wrapper.get('#comment-reply textarea').setValue('')
+  expect(newest.attributes('aria-disabled')).toBeUndefined()
+  await newest.trigger('click')
+  await flushPromises()
+  expect(newest.attributes('aria-pressed')).toBe('true')
+  expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Top level')
+})
+
+it('preserves an image-only reply through a sort attempt until cancellation', async () => {
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static override createObjectURL = () => 'blob:reply'
+      static override revokeObjectURL = vi.fn()
+    }
+  )
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+  const pending = Promise.withResolvers<{ id: string; url: string }>()
+  uploadImage.mockReturnValueOnce(pending.promise)
+  const wrapper = await mountThread()
+  await wrapper.get('#comment-root .action-btn:not([aria-pressed])').trigger('click')
+  await wrapper.get('#comment-root [aria-label="comment.toolbar.media"]').trigger('click')
+  const input = wrapper.get('#comment-root input[type=file]')
+  Object.defineProperty(input.element, 'files', {
+    value: [new File(['image'], 'reply.png', { type: 'image/png' })],
+  })
+  await input.trigger('change')
+  await flushPromises()
+  const newest = wrapper.get('.sort-btn')
+  await newest.trigger('click')
+  pending.resolve({ id: 'image', url: '/reply.png' })
+  await flushPromises()
+  expect(uploadImage).toHaveBeenCalledTimes(1)
+  expect(wrapper.find('[aria-label="common.remove: reply.png"]').exists()).toBe(true)
+  await newest.trigger('click')
+  expect(wrapper.get('#comment-root input[type=file]').element).toBe(input.element)
+  await wrapper.get('#comment-root .form-actions button[type=button]').trigger('click')
+  await newest.trigger('click')
+  expect(newest.attributes('aria-pressed')).toBe('true')
+})
+
+it('allows sorting after a pending reply is sent', async () => {
+  const pending = Promise.withResolvers<object>()
+  post.mockReturnValueOnce(pending.promise)
+  const wrapper = await mountThread()
+  await wrapper.get('#comment-root .action-btn:not([aria-pressed])').trigger('click')
+  await wrapper.get('#comment-root textarea').setValue('Send once')
+  await wrapper.get('#comment-root form').trigger('submit')
+  const newest = wrapper.get('.sort-btn')
+  await newest.trigger('click')
+  expect(newest.attributes('aria-pressed')).toBe('false')
+  pending.resolve({
+    id: 'new-reply',
+    parent_id: 'root',
+    content: 'Send once',
+    user: { id: 'reader', username: 'Reader' },
+    created_at: '2026-04-10T00:01:00.000Z',
+  })
+  await flushPromises()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('#comment-new-reply').text()).toContain('Send once')
+  await newest.trigger('click')
+  expect(newest.attributes('aria-pressed')).toBe('true')
+})
 
 it.each(['root', 'reply'])('updates the %s like button and count in place', async (id) => {
   const wrapper = await mountThread()

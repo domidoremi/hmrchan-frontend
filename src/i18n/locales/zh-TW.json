@@ -784,7 +784,8 @@
     "sort": {
       "newest": "最新",
       "oldest": "最早",
-      "popular": "熱門"
+      "popular": "熱門",
+      "finishReply": "請先送出或取消回覆，再切換排序。"
     },
     "validation": {
       "required": "評論內容不能為空",

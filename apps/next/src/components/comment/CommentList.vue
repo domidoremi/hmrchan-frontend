@@ -4,7 +4,7 @@
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount">
+    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount" :subtitle="sortHint">
       <template #actions>
         <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
@@ -13,6 +13,8 @@
             class="sort-btn"
             size="compact"
             :pressed="currentSort === option.value"
+            :aria-disabled="hasReplyDraft || undefined"
+            :aria-description="sortHint"
             @click="changeSort(option.value)"
           >
             {{ option.label }}
@@ -111,7 +113,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  provide,
+  shallowReactive,
+  watch,
+  nextTick,
+  useId,
+  useTemplateRef,
+  type ComputedRef,
+} from 'vue'
 import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -137,6 +149,10 @@ const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
 
 const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
+// Multiple reply forms can share a parent ID, but sorting unmounts each form separately.
+const replyDrafts = shallowReactive(new Set<ComputedRef<boolean>>())
+const hasReplyDraft = computed(() => [...replyDrafts].some((draft) => draft.value))
+const sortHint = computed(() => (hasReplyDraft.value ? t('comment.sort.finishReply') : undefined))
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
 const pageState = ref<'loading' | 'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
@@ -213,6 +229,7 @@ function retryComments() {
 }
 
 function changeSort(sort: 'newest' | 'oldest' | 'popular') {
+  if (hasReplyDraft.value) return
   currentSort.value = sort
 }
 
@@ -225,6 +242,10 @@ function handleDeleted() {}
 provide(commentTreeContextKey, {
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
+  trackReplyDraft(active) {
+    replyDrafts.add(active)
+    return () => replyDrafts.delete(active)
+  },
 })
 
 async function loadMore() {
@@ -337,6 +358,10 @@ watch(
 
 .sort-btn.page-control {
   box-shadow: none;
+}
+
+.sort-btn[aria-disabled='true'] {
+  cursor: not-allowed;
 }
 
 .sort-btn.page-control:hover,

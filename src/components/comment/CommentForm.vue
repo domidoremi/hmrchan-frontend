@@ -114,7 +114,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -133,6 +133,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import CommentComposerShell from '@/components/comment/shared/CommentComposerShell.vue'
+import { commentTreeContextKey } from './commentTreeContext'
 
 interface Props {
   postId: string
@@ -223,6 +224,9 @@ const canSubmit = computed(() => {
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+const stopTrackingReply = props.replyTo
+  ? inject(commentTreeContextKey, null)?.trackReplyDraft(shouldBlockUpdate)
+  : undefined
 
 function invalidateSubmission() {
   activeSubmission = null
@@ -250,6 +254,7 @@ watch(
   { flush: 'sync' }
 )
 onBeforeUnmount(() => {
+  stopTrackingReply?.()
   stopSessionSubscription()
   invalidateSubmission()
 })

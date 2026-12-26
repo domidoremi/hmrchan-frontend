@@ -784,7 +784,8 @@
     "sort": {
       "newest": "Newest",
       "oldest": "Oldest",
-      "popular": "Popular"
+      "popular": "Popular",
+      "finishReply": "Send or cancel your reply before changing the sort order."
     },
     "validation": {
       "required": "Comment cannot be empty",
