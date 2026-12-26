@@ -47,7 +47,7 @@
                 <div
                   v-if="
                     platformLabel ||
-                    displayPublishedAt ||
+                    publishedLabel ||
                     displayDuration ||
                     (displayMediaCount && displayMediaCount > 1) ||
                     displayViews !== null ||
@@ -60,7 +60,7 @@
                   <span v-if="platformLabel" class="post-preview-meta-pill">
                     {{ platformLabel }}
                   </span>
-                  <span v-if="displayPublishedAt" class="post-preview-meta-pill">
+                  <span v-if="publishedLabel" class="post-preview-meta-pill">
                     {{ publishedLabel }}
                   </span>
                   <span v-if="displayDuration" class="post-preview-meta-pill">
@@ -681,10 +681,6 @@ const hasDisplayContent = computed(() => Boolean(displayContent.value?.trim()))
 
 const displayPlatform = computed(() => post.value?.platform || props.initialPost?.platform || '')
 
-const displayPublishedAt = computed(
-  () => post.value?.published_at || props.initialPost?.published_at || ''
-)
-
 const displayDuration = computed(() => post.value?.duration || props.initialPost?.duration || null)
 
 const displayMediaCount = computed(() => post.value?.media_count ?? props.initialPost?.media_count)
@@ -736,11 +732,9 @@ const platformLabel = computed(() => {
   return map[raw] ?? raw.replace(/[_-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 })
 
-const publishedLabel = computed(() => {
-  const v = displayPublishedAt.value
-  if (!v) return ''
-  return formatDate(v)
-})
+const publishedLabel = computed(() =>
+  formatDate(post.value?.published_at || props.initialPost?.published_at || '')
+)
 
 const durationLabel = computed(() => {
   const total = displayDuration.value

@@ -432,6 +432,13 @@ describe('PostPreviewModal', () => {
     expect(historyBack).toHaveBeenCalledOnce()
   })
 
+  it('omits an invalid publication date without leaving an empty pill', () => {
+    const wrapper = createWrapper(createInitialPost({ published_at: 'not-a-date' }))
+    const labels = wrapper.findAll('.post-preview-meta-pill').map((pill) => pill.text())
+
+    expect(labels).toEqual(['X', '100 views', '10 likes'])
+  })
+
   it('keeps the preview open when an inner control consumes Escape', () => {
     const historyBack = vi.spyOn(window.history, 'back').mockImplementation(() => {})
     const wrapper = createWrapper(createInitialPost())

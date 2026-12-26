@@ -827,7 +827,8 @@ export function formatCommunityHighlightMeta(
   locale?: string
 ): string {
   if (!item) return ''
-  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate, locale)}`
+  const updated = formatRelativeTime(item.updated_at, translate, locale)
+  return updated ? `${item.comment_count} · ${updated}` : String(item.comment_count)
 }
 
 export function getPortalPreviewAuthorLabel(preview: HomePortalPreview | null | undefined): string {

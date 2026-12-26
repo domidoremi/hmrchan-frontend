@@ -51,6 +51,17 @@ describe('server date formatting', () => {
     expect(translate).not.toHaveBeenCalled()
   })
 
+  it.each(['', '   ', 'not-a-date', 1700000000, null, {}])(
+    'omits invalid server dates instead of rendering an error: %j',
+    (input) => {
+      const translate = vi.fn((key: string) => key)
+      expect(formatRelativeTime(input, translate)).toBe('')
+      expect(formatDate(input)).toBe('')
+      expect(formatDateTime(input)).toBe('')
+      expect(translate).not.toHaveBeenCalled()
+    }
+  )
+
   it('uses an explicit date locale instead of the document language', () => {
     const translate = vi.fn((key: string) => key)
     const input = '2026-11-20T12:30:00Z'

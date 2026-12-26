@@ -140,6 +140,18 @@ describe('postDetailModel', () => {
     ).toBe(true)
   })
 
+  it('hides the published label if the date formatter has no valid date', () => {
+    expect(
+      buildPublishedMeta(
+        { published_at: 'not-a-date' },
+        {
+          formatDate: () => '',
+          translate: (key) => key,
+        }
+      )
+    ).toBe('')
+  })
+
   it('derives published metadata through injected formatters', () => {
     expect(
       buildPublishedMeta(

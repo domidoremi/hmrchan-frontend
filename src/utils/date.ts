@@ -11,19 +11,23 @@ function currentBcp47(lang = document.documentElement.lang || 'en'): string {
   return localeBcp47Map[lang] ?? lang
 }
 
-function parseServerDate(dateStr: string): Date {
-  if (!dateStr) return new Date(NaN)
+function parseServerDate(dateStr: unknown): Date | null {
+  if (typeof dateStr !== 'string') return null
   const normalized = dateStr.trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+  if (!normalized) return null
 
-  if (/[Zz]$/.test(normalized) || /[+-]\d{2}:\d{2}$/.test(normalized)) {
-    return new Date(normalized)
-  }
-
-  return new Date(normalized + 'Z')
+  const hasTimeZone = /[Zz]$/.test(normalized) || /[+-]\d{2}:\d{2}$/.test(normalized)
+  const date = new Date(hasTimeZone ? normalized : normalized + 'Z')
+  return Number.isFinite(date.getTime()) ? date : null
 }
 
-export function formatRelativeTime(dateStr: string, t: TranslateFunction, locale?: string): string {
+export function formatRelativeTime(
+  dateStr: unknown,
+  t: TranslateFunction,
+  locale?: string
+): string {
   const date = parseServerDate(dateStr)
+  if (!date) return ''
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const diffMins = Math.floor(diffMs / 60000)
@@ -38,10 +42,10 @@ export function formatRelativeTime(dateStr: string, t: TranslateFunction, locale
   return date.toLocaleDateString(currentBcp47(locale))
 }
 
-export function formatDate(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleDateString(currentBcp47())
+export function formatDate(dateStr: unknown): string {
+  return parseServerDate(dateStr)?.toLocaleDateString(currentBcp47()) ?? ''
 }
 
-export function formatDateTime(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleString(currentBcp47())
+export function formatDateTime(dateStr: unknown): string {
+  return parseServerDate(dateStr)?.toLocaleString(currentBcp47()) ?? ''
 }

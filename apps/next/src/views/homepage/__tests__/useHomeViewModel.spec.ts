@@ -6,7 +6,7 @@ import type {
   HomeCommunityHighlight,
   HomeScheduleHighlight,
 } from '@/api/homeService'
-import { buildHomePostsFromAggregate } from '../homeModel'
+import { buildHomePostsFromAggregate, formatCommunityHighlightMeta } from '../homeModel'
 import { useHomeViewModel } from '../useHomeViewModel'
 
 function t(key: string, params?: Record<string, unknown>): string {
@@ -291,6 +291,13 @@ describe('useHomeViewModel', () => {
       document.documentElement.lang = previousLanguage
       vi.useRealTimers()
     }
+  })
+
+  it('keeps the comment count when a discussion has no usable timestamp', () => {
+    const discussion = TEST_COMMUNITY_HIGHLIGHTS[0]
+    if (!discussion) throw new Error('Missing discussion fixture')
+    const item = { ...discussion, updated_at: 'not-a-date', comment_count: 0 }
+    expect(formatCommunityHighlightMeta(item, t)).toBe('0')
   })
 
   it('derives homepage content from the bootstrap aggregate', async () => {
