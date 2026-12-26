@@ -1,7 +1,7 @@
 <template>
   <div class="settings-page profile-sub-page">
     <ProfileDraftLeaveGuard
-      :dirty="!!profileChanges && !!authStore.user"
+      :dirty="(isSaving || !!profileChanges) && !!authStore.user"
       :signal="pageController.signal"
     />
     <div class="container">
