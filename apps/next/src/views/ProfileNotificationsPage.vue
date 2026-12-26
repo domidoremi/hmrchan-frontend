@@ -290,8 +290,8 @@ const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
-const isMarkingAllRead = ref(false)
-const isArchivingRead = ref(false)
+const isMarkingAllRead = computed(() => notifStore.isMarkingAllRead)
+const isArchivingRead = computed(() => notifStore.isArchivingRead)
 const pendingStreamRetry = shallowRef<AuthSessionSnapshot | null>(null)
 const streamStatus = useTemplateRef<HTMLSpanElement>('streamStatus')
 const markAllReadButton = useTemplateRef<InstanceType<typeof Button>>('markAllReadButton')
@@ -302,8 +302,6 @@ onScopeDispose(
   subscribeAuthSessionScope((session) => {
     sessionEpoch.value = session.epoch
     if (!session.principalId) preferencesOpen.value = false
-    isMarkingAllRead.value = false
-    isArchivingRead.value = false
     pendingStreamRetry.value = null
   })
 )
@@ -493,35 +491,19 @@ function isCurrentPageSession(session: AuthSessionSnapshot): boolean {
 async function handleMarkAllRead() {
   if (pageDisposed || isMarkingAllRead.value) return
   const session = captureAuthSessionSnapshot()
-  isMarkingAllRead.value = true
-  try {
-    const ok = await notifStore.markAllAsRead()
-    if (!isCurrentPageSession(session)) return
-    if (ok) {
-      toastStore.success(t('profile.allMarkedRead'))
-      return
-    }
-    toastStore.error(t('notification.error.fetchFailed'))
-  } finally {
-    if (isCurrentPageSession(session)) isMarkingAllRead.value = false
-  }
+  const ok = await notifStore.markAllAsRead()
+  if (!isCurrentPageSession(session)) return
+  if (ok) toastStore.success(t('profile.allMarkedRead'))
+  else toastStore.error(t('notification.error.fetchFailed'))
 }
 
 async function handleArchiveRead() {
   if (pageDisposed || isArchivingRead.value) return
   const session = captureAuthSessionSnapshot()
-  isArchivingRead.value = true
-  try {
-    const ok = await notifStore.archiveRead()
-    if (!isCurrentPageSession(session)) return
-    if (ok) {
-      toastStore.success(t('profile.archiveReadSuccess'))
-      return
-    }
-    toastStore.error(t('notification.error.fetchFailed'))
-  } finally {
-    if (isCurrentPageSession(session)) isArchivingRead.value = false
-  }
+  const ok = await notifStore.archiveRead()
+  if (!isCurrentPageSession(session)) return
+  if (ok) toastStore.success(t('profile.archiveReadSuccess'))
+  else toastStore.error(t('notification.error.fetchFailed'))
 }
 
 async function handleRetryStream(event: MouseEvent) {

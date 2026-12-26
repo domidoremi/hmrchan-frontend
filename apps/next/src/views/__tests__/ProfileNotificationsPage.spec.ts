@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
   transitionAuthSessionScope,
 } from '@/services/authSessionScope'
 
@@ -16,6 +17,8 @@ const testState = vi.hoisted(() => ({
     unreadDisplayCount: '99+',
     isLoading: false,
     isSummaryLoading: false,
+    isMarkingAllRead: false,
+    isArchivingRead: false,
     isPreferencesLoading: false,
     error: null as string | null,
     summaryError: null as string | null,
@@ -158,15 +161,36 @@ const preferenceControls = [
 const bulkActions = [
   {
     method: 'markAllAsRead',
+    busy: 'isMarkingAllRead',
     label: 'profile.markAllRead',
     success: 'profile.allMarkedRead',
   },
   {
     method: 'archiveRead',
+    busy: 'isArchivingRead',
     label: 'profile.archiveRead',
     success: 'profile.archiveReadSuccess',
   },
 ] as const
+
+function mockBulkRequest(
+  { method, busy }: (typeof bulkActions)[number],
+  run: () => Promise<boolean>
+) {
+  testState.store[method].mockImplementationOnce(async () => {
+    const session = captureAuthSessionSnapshot()
+    notifications[busy] = true
+    const unsubscribe = subscribeAuthSessionScope(() => {
+      notifications[busy] = false
+    })
+    try {
+      return await run()
+    } finally {
+      unsubscribe()
+      if (isAuthSessionSnapshotCurrent(session)) notifications[busy] = false
+    }
+  })
+}
 
 const headerActions = [
   ...bulkActions,
@@ -225,6 +249,8 @@ describe('ProfileNotificationsPage', () => {
       },
     }
     testState.store.preferencesLoaded = false
+    testState.store.isMarkingAllRead = false
+    testState.store.isArchivingRead = false
     testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
     testState.store.preferencesByCategory.interaction = {
@@ -816,13 +842,32 @@ describe('ProfileNotificationsPage', () => {
   )
 
   it.each(bulkActions)(
+    'keeps $method pending on a new page while the previous request is active',
+    async ({ method, label, busy }) => {
+      notifications[busy] = true
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      const button = getPageAction(wrapper, label)
+      expect(button.attributes('aria-disabled')).toBe('true')
+      expect(button.attributes('aria-busy')).toBe('true')
+      await button.trigger('click')
+      expect(testState.store[method]).not.toHaveBeenCalled()
+
+      notifications[busy] = false
+      await flushPromises()
+      expect(button.attributes('aria-busy')).toBeUndefined()
+      await button.trigger('click')
+      expect(testState.store[method]).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(bulkActions)(
     'keeps the current $method busy until its own request finishes',
-    async ({ method, label, success }) => {
+    async (action) => {
+      const { method, label, success } = action
       const previous = Promise.withResolvers<boolean>()
       const current = Promise.withResolvers<boolean>()
-      testState.store[method]
-        .mockReturnValueOnce(previous.promise)
-        .mockReturnValueOnce(current.promise)
+      mockBulkRequest(action, () => previous.promise)
+      mockBulkRequest(action, () => current.promise)
       const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
       const button = getPageAction(wrapper, label)
 
@@ -932,7 +977,7 @@ describe('ProfileNotificationsPage', () => {
     function mockMarkAllRefresh() {
       const acknowledgement = Promise.withResolvers<void>()
       const refresh = Promise.withResolvers<boolean>()
-      testState.store.markAllAsRead.mockImplementationOnce(async () => {
+      mockBulkRequest(bulkActions[0], async () => {
         const session = captureAuthSessionSnapshot()
         await acknowledgement.promise
         if (!isAuthSessionSnapshotCurrent(session)) return false
@@ -946,12 +991,12 @@ describe('ProfileNotificationsPage', () => {
 
     it.each(bulkActions)(
       'keeps $method focused through waiting and failure and allows retry without refocusing',
-      async ({ method, label }) => {
+      async (action) => {
+        const { method, label } = action
         const first = Promise.withResolvers<boolean>()
         const second = Promise.withResolvers<boolean>()
-        testState.store[method]
-          .mockReturnValueOnce(first.promise)
-          .mockReturnValueOnce(second.promise)
+        mockBulkRequest(action, () => first.promise)
+        mockBulkRequest(action, () => second.promise)
         const wrapper = mountBulkPage()
         const source = getPageAction(wrapper, label)
         source.element.focus()

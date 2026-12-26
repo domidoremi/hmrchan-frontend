@@ -19,6 +19,7 @@ import {
 type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
 type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
+type InboxBulkWrite = 'markAllAsRead' | 'archiveRead'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
@@ -155,6 +156,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
   const pendingReads = new Map<string, { count: number | undefined; request: Promise<boolean> }>()
   const pendingArchives = shallowReactive(new Map<string, Promise<boolean>>())
   const pendingArchiveIds = computed(() => new Set(pendingArchives.keys()))
+  const pendingBulk = shallowReactive(new Map<InboxBulkWrite, Promise<boolean>>())
+  const isMarkingAllRead = computed(() => pendingBulk.has('markAllAsRead'))
+  const isArchivingRead = computed(() => pendingBulk.has('archiveRead'))
   let summaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
@@ -549,25 +553,29 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return request
   }
 
-  function markAllAsRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.markAllInboxRead)
-  }
+  function shareInboxWrite<K>(pending: Map<K, Promise<boolean>>, key: K, action: InboxWrite) {
+    const existing = pending.get(key)
+    if (existing) return existing
 
-  function archiveMessage(messageId: string): Promise<boolean> {
-    const pending = pendingArchives.get(messageId)
-    if (pending) return pending
-
-    const request = applyInboxAction((config) =>
-      inboxService.archiveInboxMessage(messageId, config)
-    ).finally(() => {
-      if (pendingArchives.get(messageId) === request) pendingArchives.delete(messageId)
+    const request = applyInboxAction(action).finally(() => {
+      if (pending.get(key) === request) pending.delete(key)
     })
-    pendingArchives.set(messageId, request)
+    pending.set(key, request)
     return request
   }
 
+  function markAllAsRead(): Promise<boolean> {
+    return shareInboxWrite(pendingBulk, 'markAllAsRead', inboxService.markAllInboxRead)
+  }
+
+  function archiveMessage(messageId: string): Promise<boolean> {
+    return shareInboxWrite(pendingArchives, messageId, (config) =>
+      inboxService.archiveInboxMessage(messageId, config)
+    )
+  }
+
   function archiveRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.archiveReadInboxMessages)
+    return shareInboxWrite(pendingBulk, 'archiveRead', inboxService.archiveReadInboxMessages)
   }
 
   async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
@@ -769,6 +777,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     writeSession = new AbortController()
     pendingReads.clear()
     pendingArchives.clear()
+    pendingBulk.clear()
     confirmedMessages.clear()
     abortFetchNotifications()
     abortFetchSummary()
@@ -823,6 +832,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     hasUnread,
     hasArchivableReadItems,
     pendingArchiveIds,
+    isMarkingAllRead,
+    isArchivingRead,
     preferencesByCategory,
     fetchNotifications,
     fetchSummary,

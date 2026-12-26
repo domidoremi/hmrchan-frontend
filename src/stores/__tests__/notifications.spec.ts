@@ -33,6 +33,7 @@ vi.mock('@/api/inboxService', () => ({
 
 import {
   inboxService,
+  type InboxBulkActionResponse,
   type InboxListResponse,
   type InboxMessage,
   type InboxMessageActionResponse,
@@ -417,6 +418,64 @@ describe('useNotificationsStore', () => {
       expect(store.hasMore).toBe(true)
     }
   )
+
+  it.each([
+    { method: 'markAllAsRead', api: 'markAllInboxRead', busy: 'isMarkingAllRead' },
+    { method: 'archiveRead', api: 'archiveReadInboxMessages', busy: 'isArchivingRead' },
+  ] as const)(
+    'shares the $method bulk write through refresh and frees it for retry',
+    async ({ method, api, busy }) => {
+      const store = useNotificationsStore()
+      const pending = Promise.withResolvers<InboxBulkActionResponse>()
+      apiMocks[api].mockReturnValueOnce(pending.promise)
+      const first = store[method]()
+      const duplicate = store[method]()
+      expect(apiMocks[api]).toHaveBeenCalledOnce()
+      expect(store[busy]).toBe(true)
+      pending.reject(new Error('Offline'))
+      await expect(Promise.all([first, duplicate])).resolves.toEqual([false, false])
+      expect(store[busy]).toBe(false)
+
+      const refresh = Promise.withResolvers<InboxListResponse>()
+      apiMocks.getInbox.mockReturnValueOnce(refresh.promise)
+      const retry = store[method]()
+      await flushPromises()
+      expect(apiMocks.getInbox).toHaveBeenCalledOnce()
+      const duringRefresh = store[method]()
+      expect(apiMocks[api]).toHaveBeenCalledTimes(2)
+      expect(store[busy]).toBe(true)
+      refresh.resolve({ items: [], has_more: false })
+      await expect(Promise.all([retry, duringRefresh])).resolves.toEqual([true, true])
+      expect(store[busy]).toBe(false)
+      expect(apiMocks.getInboxSummary).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('isolates bulk writes by action and session, including late cleanup', async () => {
+    const previous = Promise.withResolvers<InboxBulkActionResponse>()
+    const current = Promise.withResolvers<InboxBulkActionResponse>()
+    apiMocks.markAllInboxRead
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const store = useNotificationsStore()
+    const first = store.markAllAsRead()
+    store.$reset()
+    expect(store.isMarkingAllRead).toBe(false)
+    const second = store.markAllAsRead()
+    expect(apiMocks.markAllInboxRead).toHaveBeenCalledTimes(2)
+    await expect(store.archiveRead()).resolves.toBe(true)
+    expect(store.isMarkingAllRead).toBe(true)
+    expect(store.isArchivingRead).toBe(false)
+    expect(apiMocks.archiveReadInboxMessages).toHaveBeenCalledOnce()
+
+    const response = { count: 1, summary: createSummary({ total: 0 }) }
+    previous.resolve(response)
+    await expect(first).resolves.toBe(false)
+    const duplicate = store.markAllAsRead()
+    expect(apiMocks.markAllInboxRead).toHaveBeenCalledTimes(2)
+    current.resolve(response)
+    await expect(Promise.all([second, duplicate])).resolves.toEqual([true, true])
+  })
 
   it('does not mark a newer aggregate read when a bulk acknowledgement contains no row', async () => {
     const older = createMessage('security-a', { category: 'security' })
