@@ -71,6 +71,9 @@ export interface ListFavoritesParams {
 
 function normalizeFavoritePost(favorite: FavoriteResponse): FavoriteResponse {
   // Legacy rows may only identify the post in the nested summary.
+  if (favorite.post_id == null && isUuidV7String(favorite.post?.id)) {
+    return { ...favorite, post_id: favorite.post.id }
+  }
   if (!favorite.post || !favorite.post_id || matchesPublicId(favorite.post.id, favorite.post_id)) {
     return favorite
   }

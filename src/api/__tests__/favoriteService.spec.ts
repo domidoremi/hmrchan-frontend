@@ -162,6 +162,44 @@ describe('favoriteService', () => {
       )
     })
 
+    it.each([{}, { post_id: null }])(
+      'removes a legacy favorite identified only by post.id: %j',
+      async (fields) => {
+        const post = { id: postId.toUpperCase(), title: 'Saved post' }
+        const row = Object.freeze({
+          ...fields,
+          id: favoriteId,
+          post,
+          notes: 'Read later',
+          tags: ['live'],
+        })
+        clientMocks.get.mockResolvedValueOnce({ items: [row], has_more: false })
+
+        await expect(favoriteService.removeByPostIdWithSnapshot(postId)).resolves.toStrictEqual({
+          ...row,
+          post_id: post.id,
+        })
+        expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+          '/favorites/' + favoriteId,
+          expect.objectContaining({ skipErrorToast: true })
+        )
+      }
+    )
+
+    it('never uses a matching summary to remove a favorite for another post', async () => {
+      const row = { ...other, id: favoriteId, post: { id: postId, title: 'Unrelated summary' } }
+      clientMocks.get.mockResolvedValueOnce({ items: [row], has_more: false })
+      await expect(favoriteService.removeByPostId(postId)).resolves.toBe(false)
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
+
+    it('does not substitute the nested post ID for a missing favorite ID', async () => {
+      const row = { post: { id: postId, title: 'Saved post' } }
+      clientMocks.get.mockResolvedValueOnce({ items: [row], has_more: false })
+      await expect(favoriteService.removeByPostId(postId)).rejects.toThrow('favorite id')
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    })
+
     it('follows an empty page and removes only the matching favorite', async () => {
       const controller = new AbortController()
       const config = { signal: controller.signal, skipErrorToast: false }
