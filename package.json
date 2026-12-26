@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "1.0.1-next.44",
+  "version": "1.0.1-next.45",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.5",

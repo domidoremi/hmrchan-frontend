@@ -328,7 +328,18 @@ export function installUI(runtime, environment) {
     closeDialog()
   })
   const dialog = document.querySelector('#app-dialog')
-  listen(dialog, 'keydown', (event) => trapDialogTab(dialog, event))
+  listen(dialog, 'keydown', (event) => {
+    if (
+      dialog.open &&
+      event.key === 'Enter' &&
+      event.repeat &&
+      event.target.matches?.(
+        'button[data-remind],button[data-dialog-save],button[data-dialog-like]'
+      )
+    )
+      event.preventDefault()
+    trapDialogTab(dialog, event)
+  })
   listen(dialog, 'close', finishDialogClose)
   function isBackdropEvent(event) {
     const box = event.currentTarget.getBoundingClientRect()
