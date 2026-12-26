@@ -1,6 +1,6 @@
 import { effectScope, type EffectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Device, DeviceListResponse } from '@/api/deviceService'
+import type { Device, DeviceListResponse, deviceService } from '@/api/deviceService'
 import type { RequestConfig } from '@/api/client'
 import { assertUuidV7String } from '@/types/publicId'
 import { useSessionManagement } from '../useSessionManagement'
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   getDevices: vi.fn<(config?: RequestConfig) => Promise<DeviceListResponse>>(),
   getCurrentDevice: vi.fn<(config?: RequestConfig) => Promise<Device>>(),
   revokeDevice: vi.fn<(id: Device['id']) => Promise<void>>(),
-  revokeAllDevices: vi.fn<() => Promise<{ revoked_count: number }>>(),
+  revokeAllDevices: vi.fn<typeof deviceService.revokeAllDevices>(),
   trustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
   untrustDevice: vi.fn<(id: Device['id']) => Promise<{ success: boolean }>>(),
   updateDeviceName: vi.fn<(id: Device['id'], name: string) => Promise<{ success: boolean }>>(),
@@ -365,6 +365,20 @@ describe('useSessionManagement request lifecycle', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledExactlyOnceWith('devices.success.revokedAll')
   })
 
+  it('keeps the device list when the service declines bulk revocation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    state.sessions.value = [currentDevice, otherDevice]
+    mocks.revokeAllDevices.mockResolvedValueOnce({ success: false })
+
+    await state.revokeAllOthers()
+
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.revokeAllFailed')
+    expect(mocks.getDevices).not.toHaveBeenCalled()
+    expect(state.sessions.value).toEqual([currentDevice, otherDevice])
+    expect(state.isRevoking.value).toBe(false)
+  })
+
   it('allows bulk revocation to be retried after a request failure', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     mocks.revokeAllDevices.mockRejectedValueOnce(new Error('Request failed'))
@@ -528,14 +542,49 @@ describe('useSessionManagement request lifecycle', () => {
       await state.toggleTrust(currentDevice)
       expect(mocks.trustDevice).toHaveBeenCalledOnce()
 
+      const confirmed = { ...currentDevice, is_trusted: true }
+      const refreshed = { ...confirmed, device_name: 'Refreshed' }
       if (fails) latest.reject(new Error('Refresh unavailable'))
-      else latest.resolve({ items: [{ ...currentDevice, is_trusted: true }] })
+      else latest.resolve({ items: [refreshed] })
       await Promise.all([replacement, mutation])
       expect(state.trustingSessionIds.value.size).toBe(0)
       expect(state.isLoading.value).toBe(false)
-      expect(state.sessions.value[0]?.is_trusted).toBe(!fails)
+      expect(state.sessions.value).toEqual([fails ? confirmed : refreshed])
     }
   )
+
+  it.each([false, true])(
+    'keeps the previous trust state when the service declines the change (was trusted: %s)',
+    async (isTrusted) => {
+      const service = isTrusted ? mocks.untrustDevice : mocks.trustDevice
+      const session = { ...currentDevice, is_trusted: isTrusted }
+      state.sessions.value = [session]
+      service.mockResolvedValueOnce({ success: false })
+
+      await state.toggleTrust(session)
+
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('devices.error.trustFailed')
+      expect(mocks.getDevices).not.toHaveBeenCalled()
+      expect(state.sessions.value[0]?.is_trusted).toBe(isTrusted)
+      expect(state.trustingSessionIds.value.size).toBe(0)
+    }
+  )
+
+  it('does not apply confirmed trust to a different current device', async () => {
+    const request = Promise.withResolvers<{ success: boolean }>()
+    mocks.trustDevice.mockReturnValueOnce(request.promise)
+    mocks.getDevices.mockRejectedValueOnce(new Error('Refresh unavailable'))
+    state.sessions.value = [currentDevice]
+    const pending = state.toggleTrust(currentDevice)
+    const previous = { ...currentDevice, is_current: false }
+    const current = { ...otherDevice, is_current: true }
+    state.sessions.value = [previous, current]
+    request.resolve({ success: true })
+    await pending
+
+    expect(state.sessions.value).toEqual([previous, current])
+  })
 
   it('allows a trust change to be retried after failure', async () => {
     mocks.trustDevice.mockRejectedValueOnce(new Error('Request failed'))

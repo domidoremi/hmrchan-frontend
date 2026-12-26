@@ -195,8 +195,12 @@ export function useSessionManagement() {
     const operationSessionVersion = sessionVersion
     isRevoking.value = true
     try {
-      await deviceService.revokeAllDevices()
+      const result = await deviceService.revokeAllDevices()
       if (!isSessionCurrent(operationSessionVersion)) return
+      if (result?.success === false) {
+        toastStore.error(t('devices.error.revokeAllFailed'))
+        return
+      }
       toastStore.success(t('devices.success.revokedAll'))
       await fetchSessions()
     } catch (error) {
@@ -215,23 +219,28 @@ export function useSessionManagement() {
       return
     }
 
-    const wasTrusted = session.is_trusted
+    const { id, is_trusted: wasTrusted } = session
     const operationSessionVersion = sessionVersion
-    trustingSessionIds.value.add(session.id)
+    trustingSessionIds.value.add(id)
     try {
-      if (wasTrusted) {
-        await deviceService.untrustDevice(session.id)
-      } else {
-        await deviceService.trustDevice(session.id)
-      }
+      const { success } = wasTrusted
+        ? await deviceService.untrustDevice(id)
+        : await deviceService.trustDevice(id)
       if (!isSessionCurrent(operationSessionVersion)) return
+      if (!success) {
+        toastStore.error(t('devices.error.trustFailed'))
+        return
+      }
+      sessions.value = sessions.value.map((device) =>
+        device.id === id && device.is_current ? { ...device, is_trusted: !wasTrusted } : device
+      )
       toastStore.success(wasTrusted ? t('devices.success.untrusted') : t('devices.success.trusted'))
       await fetchSessions()
     } catch (error) {
       if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
     } finally {
-      if (operationSessionVersion === sessionVersion) trustingSessionIds.value.delete(session.id)
+      if (operationSessionVersion === sessionVersion) trustingSessionIds.value.delete(id)
     }
   }
 
