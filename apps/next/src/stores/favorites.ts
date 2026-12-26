@@ -14,7 +14,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { resolvePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { readFeedCursor } from '@/utils/feedCursor'
-import { mergeById } from '@/utils/mergeById'
+import { mergeByKey } from '@/utils/mergeById'
 
 export type FavoriteFeedbackConfig = Pick<RequestConfig, 'skipErrorToast'>
 
@@ -26,6 +26,20 @@ function feedbackRequestConfig(
 }
 
 const CHECKED_POST_CACHE_LIMIT = 300
+
+function normalizeFavoriteRow(item: FavoriteResponse): FavoriteResponse {
+  if (typeof item?.post_id === 'string' && item.post_id.trim()) return item
+  const postId = item?.post?.id
+  if (typeof postId !== 'string' || !postId.trim()) throw new Error('Invalid favorite post id')
+  return { ...item, post_id: postId }
+}
+
+function favoriteKey(item: FavoriteResponse): string {
+  // Legacy rows can lack a favorite ID. Keep their post keys separate from real favorite IDs.
+  return typeof item.id === 'string' && item.id.trim()
+    ? 'favorite:' + publicIdKey(item.id)
+    : 'post:' + publicIdKey(item.post_id)
+}
 
 interface FavoritesListRead {
   deletedFavoriteIds: Set<string>
@@ -171,7 +185,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
       if (controller.signal.aborted || requestToken !== fetchFavoritesToken) return false
 
       const next = readFeedCursor(res, seenCursors)
-      const incomingItems = res.items.filter((item) => {
+      const incomingItems = res.items.map(normalizeFavoriteRow).filter((item) => {
         const key = publicIdKey(item.post_id)
         return (
           !read.deletedFavoriteIds.has(publicIdKey(item.id)) &&
@@ -193,7 +207,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
           }
         })
       }
-      items.value = mergeById(reset ? [] : items.value, incomingItems, publicIdKey)
+      items.value = mergeByKey(reset ? [] : items.value, incomingItems, favoriteKey)
       if (next) seenCursors.add(next)
       else seenCursors.clear()
       nextCursor.value = next

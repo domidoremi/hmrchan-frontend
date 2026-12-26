@@ -258,6 +258,31 @@ describe('journal favorites store synchronization', () => {
     expect(data.resourceStates.value.posts).toBe('ready')
   })
 
+  it('keeps the two legacy posts returned by a successful continuation retry', async () => {
+    const second = favorite(1).post_id
+    const third = favorite(2).post_id
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'next-page'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({
+        items: [{ post_id: second }, { post_id: third }, { post_id: second }],
+        has_more: false,
+      })
+    const data = start()
+    await flushPromises()
+    await data.load(true)
+    expect(data.resourceStates.value.posts).toBe('error')
+    await data.load(true)
+    expect(mocks.list.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'next-page',
+      'next-page',
+    ])
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(0).post_id, second, third])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.hasMore.value).toBe(false)
+  })
+
   it('retries a failed continuation with the same cursor and keeps existing favorites', async () => {
     mocks.list
       .mockResolvedValueOnce(favoritePage(20, 'next-page'))

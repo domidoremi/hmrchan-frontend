@@ -157,6 +157,54 @@ describe('favorites store', () => {
     expect(store.items).toEqual([first, second])
   })
 
+  it('uses post identities for missing favorite IDs without shadowing real favorite IDs', async () => {
+    const id = assertUuidV7String('01900000-0000-7000-8000-000000000abc')
+    const original = favoriteFixture(10, 1, { id })
+    const legacy = { post_id: id, notes: 'Saved note' }
+    const another = { id: null, post: { id: postId(3), title: 'Nested post' } }
+    const separate = favoriteFixture(11, 1)
+    const store = useFavoritesStore()
+    favoriteServiceMocks.list
+      .mockResolvedValueOnce({
+        items: [original, legacy, legacy],
+        next_cursor: 'more',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [{ post_id: id.toUpperCase() }, another, { id: ' ', post_id: postId(3) }, separate],
+        has_more: false,
+      })
+
+    expect(await store.fetchFavorites(true)).toBe(true)
+    expect(await store.loadMore()).toBe(true)
+    expect(store.items).toEqual([original, legacy, { ...another, post_id: postId(3) }, separate])
+    expect(another).not.toHaveProperty('post_id')
+    expect(store.items[1]).not.toHaveProperty('id')
+    expect(store.hasMore).toBe(false)
+  })
+
+  it.each([{}, { post_id: ' ' }, { post_id: 3 }, { post: { id: null } }])(
+    'keeps the retry cursor when a row has no usable post identity: %j',
+    async (broken) => {
+      const first = favoriteFixture(10, 1)
+      const next = favoriteFixture(11, 2)
+      const store = await seedFavorites([first])
+      favoriteServiceMocks.list
+        .mockResolvedValueOnce({ items: [next, broken], has_more: false })
+        .mockResolvedValueOnce({ items: [next], has_more: false })
+      expect(await store.loadMore()).toBe(false)
+      expect(store.items).toEqual([first])
+      expect(store.nextCursor).toBe('opaque:initial-page')
+      expect(store.error).toBe('favorite.error.fetchFailed')
+      expect(await store.loadMore()).toBe(true)
+      expect(favoriteServiceMocks.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cursor: 'opaque:initial-page' }),
+        expect.anything()
+      )
+      expect(store.items).toEqual([first, next])
+    }
+  )
+
   describe('equivalent favorite UUIDs in pagination', () => {
     const first = favoriteFixture(10, 1, {
       id: assertUuidV7String('01900000-0000-7000-8000-000000000abc'),
