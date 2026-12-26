@@ -271,23 +271,80 @@ describe('discussion publishing with a saved draft', () => {
     expect(restoredSubmit.element.disabled).toBe(false)
   })
 
-  it('retains edits made while an earlier version is publishing', async () => {
-    let resolve!: (value: unknown) => void
-    mocks.create.mockImplementation(
-      () =>
-        new Promise((done) => {
-          resolve = done
-        })
-    )
-    const wrapper = makeWrapper()
-    await wrapper.find('input').setValue('Original title')
-    await wrapper.find('textarea').setValue('This draft has enough content.')
-    await wrapper.find('.submit-draft').trigger('click')
-    await wrapper.find('input').setValue('A new version')
-    resolve({ id: 'discussion-1' })
+  async function startPublishing(journal: boolean) {
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    const wrapper = makeWrapper(journal)
+    const title = wrapper.get<HTMLInputElement>('input')
+    const body = wrapper.get<HTMLTextAreaElement>('textarea')
+    await title.setValue('Original title')
+    await body.setValue('This draft has enough content.')
+    if (journal) await wrapper.get('form').trigger('submit')
+    else await wrapper.get('.submit-draft').trigger('click')
+    return { wrapper, title, body, pending }
+  }
+
+  it.each([
+    { journal: false, editedTitle: 'A new version' },
+    { journal: true, editedTitle: 'Original title' },
+  ])(
+    'retains the title retyped while publishing (journal=$journal)',
+    async ({ journal, editedTitle }) => {
+      const { wrapper, title, pending } = await startPublishing(journal)
+      await title.setValue('')
+      await title.setValue(editedTitle)
+      window.dispatchEvent(new Event('pagehide'))
+      pending.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(title.element.value).toBe(editedTitle)
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain(editedTitle)
+      expect(wrapper.emitted('created')).toEqual([[{ id: 'discussion-1' }]])
+    }
+  )
+
+  it.each([false, true])(
+    'keeps the editor and unfinished composition when publishing succeeds (journal=%s)',
+    async (journal) => {
+      const { wrapper, title, body, pending } = await startPublishing(journal)
+      await body.trigger('compositionstart')
+      body.element.value += 'jixu'
+      await body.trigger('input', { isComposing: true })
+      pending.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(title.element.value).toBe('Original title')
+      expect(body.element.value).toBe('This draft has enough content.jixu')
+      const created = { id: 'discussion-1' }
+      expect(wrapper.emitted('created')).toEqual([journal ? [created, 'keep-editing'] : [created]])
+      const submit = wrapper.get<HTMLButtonElement>(
+        journal ? 'button[type=submit]' : '.submit-draft'
+      )
+      expect(submit.element.disabled).toBe(true)
+      body.element.value = 'This draft has enough content.继续'
+      await body.trigger('compositionend')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain('content.继续')
+      expect(submit.element.disabled).toBe(false)
+      expect(mocks.create).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('ignores a form submit while the title is still composing', async () => {
+    const wrapper = makeWrapper(true)
+    const title = wrapper.get<HTMLInputElement>('input')
+    await title.setValue('Original title')
+    await wrapper.get('textarea').setValue('This draft has enough content.')
+    await title.trigger('compositionstart')
+    title.element.value = 'Original title xin'
+    await title.trigger('input', { isComposing: true })
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create).not.toHaveBeenCalled()
+    title.element.value = 'Original title 新'
+    await title.trigger('compositionend')
+    mocks.create.mockResolvedValueOnce({ id: 'discussion-1' })
+    await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('A new version')
-    expect(wrapper.emitted('created')).toHaveLength(1)
+    expect(mocks.create.mock.calls[0]?.[0].title).toBe('Original title 新')
+    expect(title.element.value).toBe('')
   })
 
   it('protects a reopened draft from an earlier editor finishing its submission', async () => {

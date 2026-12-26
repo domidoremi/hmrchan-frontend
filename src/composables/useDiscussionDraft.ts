@@ -89,6 +89,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let owner: string | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
+  let editRevision = 0
   let needsFlush = false
   let persistedRaw: string | null = null
   let conflictingRaw: string | null | undefined
@@ -193,7 +194,9 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   watch(
     value,
     () => {
-      if (hydrating || !owner) return
+      if (hydrating) return
+      editRevision++
+      if (!owner) return
       undoDraft.value = null
       needsFlush = true
       status.value = 'pending'
@@ -252,6 +255,9 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   return {
     status,
     hasDraft,
+    get editRevision() {
+      return editRevision
+    },
     canUndo: computed(() => undoDraft.value !== null),
     flush,
     clear,

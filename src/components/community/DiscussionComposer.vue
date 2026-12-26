@@ -4,7 +4,12 @@
       <span class="eyebrow">COMMUNITY / NEW NOTE</span>
       <h2 id="dialog-title">{{ t('community.newDiscussion') }}</h2>
     </div>
-    <form id="discussion-form" class="form-stack" @submit.prevent="handleSubmit">
+    <form
+      id="discussion-form"
+      class="form-stack"
+      v-on="compositionEvents"
+      @submit.prevent="handleSubmit"
+    >
       <label class="field compose-title"
         ><span
           >标题 <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
@@ -101,7 +106,7 @@
         {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}
       </button>
     </div>
-    <div class="composer-body">
+    <div class="composer-body" v-on="compositionEvents">
       <Input
         v-model="title"
         type="text"
@@ -310,6 +315,18 @@ const isSearching = ref(false)
 const selectedIndex = ref(0)
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
+// While the IME owns the text, v-model still contains the last confirmed value.
+const isComposing = ref(false)
+function endComposition() {
+  isComposing.value = false
+}
+const compositionEvents = {
+  compositionstart() {
+    isComposing.value = true
+  },
+  compositionend: endComposition,
+  focusout: endComposition,
+}
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -327,6 +344,7 @@ const tagLimitExceeded = computed(() => {
 })
 const canSubmit = computed(
   () =>
+    !isComposing.value &&
     !titleTooLong.value &&
     !contentTooLong.value &&
     !tagLimitExceeded.value &&
@@ -336,6 +354,7 @@ const canSubmit = computed(
 const shouldBlockUpdate = computed(() => {
   return (
     isSubmitting.value ||
+    isComposing.value ||
     title.value.trim().length > 0 ||
     content.value.trim().length > 0 ||
     tagInput.value.trim().length > 0 ||
@@ -399,6 +418,7 @@ function closeMentions() {
 function cancelPendingRequests() {
   submitController.value?.abort()
   submitController.value = null
+  endComposition()
   closeMentions()
 }
 
@@ -558,16 +578,7 @@ async function publishDiscussion(payload: CreateDiscussionRequest, signal: Abort
 async function handleSubmit() {
   if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
 
-  const readForm = () =>
-    JSON.stringify([
-      title.value,
-      content.value,
-      tagInput.value,
-      tags.value,
-      selectedPosts.value,
-      category.value,
-    ])
-  const submittedForm = readForm()
+  const submittedRevision = draft.editRevision
 
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
@@ -591,11 +602,12 @@ async function handleSubmit() {
     const discussion = await publishDiscussion(payload, controller.signal)
 
     if (controller.signal.aborted) return
-    if (readForm() === submittedForm) draft.discard()
+    if (!isComposing.value && draft.editRevision === submittedRevision) draft.discard()
     else if (props.journal) draft.flush()
 
     toastStore.success(t('community.publishSuccess'))
-    if (props.journal && draft.hasDraft.value && draft.status.value === 'failed') {
+    const unsaved = draft.hasDraft.value && draft.status.value === 'failed'
+    if (props.journal && (isComposing.value || unsaved)) {
       // Opening the detail dialog would unmount the only copy of the new edits.
       emit('created', discussion, 'keep-editing')
     } else emit('created', discussion)
