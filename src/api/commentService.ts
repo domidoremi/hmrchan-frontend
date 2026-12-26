@@ -143,7 +143,11 @@ export const commentService = {
     imageId: string,
     config?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
   ): Promise<CommentImage> {
-    return apiClient.get<CommentImage>(`/comment-images/${imageId}`, config)
+    const image = await apiClient.get<CommentImage>(`/comment-images/${imageId}`, config)
+    if (image?.id !== imageId || typeof image.url !== 'string' || !image.url.trim()) {
+      throw new Error('Invalid comment image response')
+    }
+    return image
   },
 
   async deleteImage(
