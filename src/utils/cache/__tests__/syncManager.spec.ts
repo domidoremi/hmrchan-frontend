@@ -67,6 +67,7 @@ import { transitionAuthSessionScope } from '@/services/authSessionScope'
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    claimNext.mockReset()
     cleanupFailed.mockResolvedValue(undefined)
     completeClaim.mockResolvedValue(true)
     failClaim.mockResolvedValue(true)
@@ -261,6 +262,68 @@ describe('syncManager', () => {
     expect(releaseClaim).toHaveBeenCalledWith('favorite-reauth', 'lease-reauth')
     expect(claimNext).toHaveBeenCalledTimes(4)
   })
+
+  it.each(['complete', 'fail'])(
+    'stops before another claim when the session changes during %s',
+    async (stage) => {
+      const pending = Promise.withResolvers<boolean>()
+      const settle = stage === 'complete' ? completeClaim : failClaim
+      settle.mockReturnValueOnce(pending.promise)
+      if (stage === 'fail') likePost.mockRejectedValueOnce(new Error('Network unavailable'))
+      claimNext
+        .mockResolvedValueOnce({
+          id: 'first',
+          ownerId: 'user-a',
+          type: 'like',
+          resourceId: 'post-1',
+          leaseId: 'lease-1',
+        })
+        .mockResolvedValueOnce({
+          id: 'second',
+          ownerId: 'user-a',
+          type: 'unlike',
+          resourceId: 'post-2',
+          leaseId: 'lease-2',
+        })
+        .mockResolvedValueOnce(undefined)
+
+      const previous = syncOfflineActions('user-a')
+      await vi.waitFor(() => expect(settle).toHaveBeenCalledWith('first', 'lease-1'))
+      transitionAuthSessionScope('user-a')
+      pending.resolve(true)
+      const result = await previous
+      expect(claimNext).toHaveBeenCalledOnce()
+      expect(releaseClaim).not.toHaveBeenCalled()
+      expect(cleanupFailed).not.toHaveBeenCalled()
+      expect(result.errors).toContainEqual({
+        id: 'session',
+        error: 'Authentication session changed during sync',
+      })
+      expect(await syncOfflineActions('user-a')).toEqual({ success: 1, failed: 0, errors: [] })
+      expect(unlikePost).toHaveBeenCalledOnce()
+      expect(completeClaim).toHaveBeenCalledWith('second', 'lease-2')
+    }
+  )
+
+  it.each([false, true])(
+    'rejects a stale scan even when it returned no lease (found=%s)',
+    async (found) => {
+      const pending = Promise.withResolvers<{ id: string; leaseId: string } | undefined>()
+      claimNext.mockReturnValueOnce(pending.promise)
+      const previous = syncOfflineActions('user-a')
+      transitionAuthSessionScope('user-b')
+      pending.resolve(found ? { id: 'late', leaseId: 'lease-late' } : undefined)
+
+      expect(await previous).toEqual({
+        success: 0,
+        failed: 1,
+        errors: [{ id: 'session', error: 'Authentication session changed during sync' }],
+      })
+      expect(releaseClaim.mock.calls).toEqual(found ? [['late', 'lease-late']] : [])
+      expect(completeClaim).not.toHaveBeenCalled()
+      expect(cleanupFailed).not.toHaveBeenCalled()
+    }
+  )
 
   it('releases an in-flight claim without completing it after the authenticated principal changes', async () => {
     let resolveFavorite: (() => void) | undefined

@@ -14,11 +14,7 @@ import {
   publishOfflineFavoriteChange,
   type OfflineFavoriteChange,
 } from '@/services/favoriteChanges'
-import {
-  createAuthSessionOperation,
-  subscribeAuthSessionScope,
-  type AuthSessionOperation,
-} from '@/services/authSessionScope'
+import { createAuthSessionOperation, subscribeAuthSessionScope } from '@/services/authSessionScope'
 // ==================== Listener state ====================
 let autoSyncAttached = false
 let autoSyncHandler: (() => void) | null = null
@@ -53,32 +49,13 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
   if (!ownerId) return results
 
   const operation = createAuthSessionOperation(ownerId)
-  const recordSessionChange = () => {
-    results.failed++
-    results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
-  }
-  const releaseAction = async (
-    activeOperation: AuthSessionOperation,
-    id: string,
-    leaseId: string
-  ) => {
-    await releaseClaimedAction(id, leaseId)
-    if (!activeOperation.isCurrent()) recordSessionChange()
-  }
-
-  if (!operation.isCurrent()) {
-    recordSessionChange()
-    operation.dispose()
-    return results
-  }
-
   try {
     const attemptedIds = new Set<string>()
-    let action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
-
-    while (action) {
+    while (operation.isCurrent()) {
+      const action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
+      if (!action) break
       if (!operation.isCurrent()) {
-        if (action.leaseId) await releaseAction(operation, action.id, action.leaseId)
+        if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
         break
       }
       attemptedIds.add(action.id)
@@ -141,7 +118,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
 
         if (!handledAsFailure) {
           if (!operation.isCurrent()) {
-            await releaseAction(operation, action.id, leaseId)
+            await releaseClaimedAction(action.id, leaseId)
             break
           }
           const completed = await completeClaimedAction(action.id, leaseId)
@@ -151,7 +128,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
         }
       } catch (error) {
         if (!operation.isCurrent()) {
-          if (action.leaseId) await releaseAction(operation, action.id, action.leaseId)
+          if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
           break
         }
 
@@ -164,12 +141,13 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
           error: error instanceof Error ? error.message : 'Unknown error',
         })
       }
-
-      action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
     }
 
     if (operation.isCurrent()) {
       await cleanupFailedActions(ownerId)
+    } else {
+      results.failed++
+      results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
     }
 
     return results
