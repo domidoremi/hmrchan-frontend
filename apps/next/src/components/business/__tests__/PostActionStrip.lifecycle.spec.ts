@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { favoriteService, type FavoriteResponse } from '@/api'
+import { ApiError, favoriteService, type FavoriteResponse } from '@/api'
 import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import type { FavoriteChange } from '@/features/journal/feedback'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
   vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: false })
   vi.spyOn(favoriteService, 'create').mockResolvedValue(favorite)
-  vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(true)
+  vi.spyOn(favoriteService, 'removeByPostIdWithSnapshot').mockResolvedValue(favorite)
 })
 afterEach(() => {
   document.removeEventListener('journalfavoritechange', recordChange)
@@ -89,7 +89,9 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       const favorites = useFavoritesStore(pinia)
       favorites.total = 3
       if (saved) favorites.items = [favorite]
-      vi.mocked(favoriteService.removeByPostId).mockResolvedValueOnce(removed)
+      vi.mocked(favoriteService.removeByPostIdWithSnapshot).mockResolvedValueOnce(
+        removed ? favorite : null
+      )
       expect(await favorites.readFavoriteStatus(POST_ID.toUpperCase())).toBe(saved)
 
       await wrapper.get('button').trigger('click')
@@ -125,7 +127,7 @@ describe('PostActionStrip favorite operation lifecycle', () => {
     await button.trigger('click')
     await flushPromises()
     expect(favoriteService.create).not.toHaveBeenCalled()
-    expect(favoriteService.removeByPostId).not.toHaveBeenCalled()
+    expect(favoriteService.removeByPostIdWithSnapshot).not.toHaveBeenCalled()
     expect(error).toHaveBeenCalledExactlyOnceWith('Check failed, try again')
     expect(success).not.toHaveBeenCalled()
     expect(button.attributes('disabled')).toBeUndefined()
@@ -133,7 +135,7 @@ describe('PostActionStrip favorite operation lifecycle', () => {
     await button.trigger('click')
     await flushPromises()
     expect(favoriteService.check).toHaveBeenCalledTimes(3)
-    expect(favoriteService.create).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    expect(favoriteService.create).toHaveBeenCalledExactlyOnceWith(POST_ID, undefined)
     expect(button.attributes('aria-pressed')).toBe('true')
   })
 
@@ -156,13 +158,13 @@ describe('PostActionStrip favorite operation lifecycle', () => {
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.attributes('aria-label')).toBe('Unfavorite')
     expect(favoriteService.create).not.toHaveBeenCalled()
-    expect(favoriteService.removeByPostId).not.toHaveBeenCalled()
+    expect(favoriteService.removeByPostIdWithSnapshot).not.toHaveBeenCalled()
     expect(success).not.toHaveBeenCalled()
     expect(error).not.toHaveBeenCalled()
 
     await button.trigger('click')
     await flushPromises()
-    expect(favoriteService.removeByPostId).toHaveBeenCalledExactlyOnceWith(POST_ID)
+    expect(favoriteService.removeByPostIdWithSnapshot).toHaveBeenCalledExactlyOnceWith(POST_ID)
   })
 
   it('does not write if the owner changes before a recheck completes', async () => {
@@ -208,10 +210,7 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       const favorites = useFavoritesStore(pinia)
       favorites.total = 3
       if (initiallySaved)
-        vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(async () => {
-          await mutation.promise
-          return true
-        })
+        vi.mocked(favoriteService.removeByPostIdWithSnapshot).mockReturnValueOnce(mutation.promise)
       else vi.mocked(favoriteService.create).mockReturnValueOnce(mutation.promise)
       await wrapper.get('button').trigger('click')
       auth.user = owner('owner-b')
@@ -285,6 +284,95 @@ describe('PostActionStrip favorite operation lifecycle', () => {
     expect(changes).toEqual([])
     expect(wrapper.get('button').attributes('aria-pressed')).toBe('false')
     expect(success).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('waits for the same post write on return (saved=%s)', async (saved) => {
+    const { wrapper, success } = await setup(saved)
+    const writing = Promise.withResolvers<FavoriteResponse>()
+    if (saved)
+      vi.mocked(favoriteService.removeByPostIdWithSnapshot).mockReturnValueOnce(writing.promise)
+    else vi.mocked(favoriteService.create).mockReturnValueOnce(writing.promise)
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await wrapper.setProps({ postId: NEXT_POST_ID })
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    await wrapper.setProps({ postId: POST_ID.toUpperCase() })
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    await button.trigger('click')
+    writing.resolve(favorite)
+    await flushPromises()
+
+    expect(
+      saved ? favoriteService.removeByPostIdWithSnapshot : favoriteService.create
+    ).toHaveBeenCalledOnce()
+    expect(button.attributes('aria-pressed')).toBe(String(!saved))
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the post after a failed write in the previous view and allows a retry', async () => {
+    const { wrapper, error } = await setup()
+    const writing = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(writing.promise)
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await wrapper.setProps({ postId: NEXT_POST_ID })
+    await wrapper.setProps({ postId: POST_ID })
+    expect(button.attributes('disabled')).toBeDefined()
+    writing.reject(new Error('Request failed'))
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(error).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.create).toHaveBeenCalledTimes(2)
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('shares a pending detail save with the returning card', async () => {
+    const { wrapper } = await setup()
+    const favorites = useFavoritesStore(pinia)
+    favorites.total = 0
+    const writing = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(writing.promise)
+    await wrapper.get('button').trigger('click')
+    const onCard = favorites.addFavorite(POST_ID.toUpperCase())
+    writing.resolve(favorite)
+    await expect(onCard).resolves.toEqual({ success: true, data: favorite })
+    expect(favoriteService.create).toHaveBeenCalledOnce()
+    expect(favorites.total).toBe(1)
+  })
+
+  it('shares the actual removed snapshot with the returning card for undo', async () => {
+    const { wrapper } = await setup(true)
+    const favorites = useFavoritesStore(pinia)
+    favorites.total = 4
+    const removing = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.removeByPostIdWithSnapshot).mockReturnValueOnce(removing.promise)
+    await wrapper.get('button').trigger('click')
+    const onCard = favorites.removeFavoriteByPostId(POST_ID.toUpperCase())
+    const removed = { ...favorite, notes: 'Keep this note' }
+    removing.resolve(removed)
+    await expect(onCard).resolves.toEqual({ success: true, removed })
+    expect(favoriteService.removeByPostIdWithSnapshot).toHaveBeenCalledOnce()
+    expect(favorites.total).toBe(3)
+  })
+
+  it('retains the API failure for detail feedback while the card gets its error key', async () => {
+    const { wrapper, error } = await setup()
+    const writing = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(writing.promise)
+    await wrapper.get('button').trigger('click')
+    const onCard = useFavoritesStore(pinia).addFavorite(POST_ID)
+    writing.reject(new ApiError('Save unavailable', 503))
+    await expect(onCard).resolves.toEqual({ success: false, error: 'favorite.error.addFailed' })
+    await flushPromises()
+    expect(error).toHaveBeenCalledExactlyOnceWith('Save unavailable')
+    expect(changes).toEqual([])
+    expect(favoriteService.create).toHaveBeenCalledOnce()
   })
 
   it('does not apply a save from the previous post to the next post', async () => {

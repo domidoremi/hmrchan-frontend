@@ -60,19 +60,30 @@ type FavoriteRemovalResult = { success: true } | FavoriteRemovalFailure
 type PostRemovalResult =
   { success: true; removed: FavoriteResponse | null } | FavoriteRemovalFailure
 
+interface FavoriteWrite<T> {
+  request: Promise<T>
+  isCurrent: () => boolean
+}
+
+function currentWrite<T>(requests: Map<string, FavoriteWrite<T>>, id: string) {
+  const pending = requests.get(publicIdKey(id))
+  return pending?.isCurrent() ? pending.request : undefined
+}
+
 function shareFavoriteWrite<T>(
-  requests: Map<string, Promise<T>>,
+  requests: Map<string, FavoriteWrite<T>>,
   id: string,
-  write: () => Promise<T>
+  write: () => Promise<T>,
+  isCurrent: () => boolean = () => true
 ): Promise<T> {
-  const key = publicIdKey(id)
-  const pending = requests.get(key)
+  const pending = currentWrite(requests, id)
   if (pending) return pending
 
+  const key = publicIdKey(id)
   const request = write().finally(() => {
-    if (requests.get(key) === request) requests.delete(key)
+    if (requests.get(key)?.request === request) requests.delete(key)
   })
-  requests.set(key, request)
+  requests.set(key, { request, isCurrent })
   return request
 }
 
@@ -96,9 +107,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
-  const pendingFavoriteAdditions = new Map<string, ReturnType<typeof addFavoriteOnce>>()
-  const pendingFavoriteRemovals = new Map<string, Promise<PostRemovalResult>>()
-  const pendingRemovalsByFavoriteId = new Map<string, Promise<FavoriteRemovalResult>>()
+  const pendingFavoriteAdditions = new Map<string, FavoriteWrite<FavoriteResponse | undefined>>()
+  const pendingFavoriteRemovals = new Map<
+    string,
+    FavoriteWrite<FavoriteResponse | null | undefined>
+  >()
+  const pendingRemovalsByFavoriteId = new Map<string, FavoriteWrite<FavoriteRemovalResult>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -366,16 +380,28 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return (await readFavoriteStatus(postId)) ?? false
   }
 
-  function addFavorite(
+  function pendingFavoriteStatus(postId: string): Promise<boolean | undefined> | undefined {
+    const adding = currentWrite(pendingFavoriteAdditions, postId)
+    const removing = currentWrite(pendingFavoriteRemovals, postId)
+    const pending = adding ?? removing
+    // A failed or superseded write needs a fresh check, not an assumed reversal.
+    return pending?.then(
+      (result) => (result === undefined ? undefined : Boolean(adding)),
+      () => undefined
+    )
+  }
+
+  async function addFavorite(
     postId: string,
     options?: FavoriteAdditionOptions,
     feedback?: FavoriteFeedbackConfig
   ) {
-    const create = () => addFavoriteOnce(postId, options, feedback)
-    // Only plain saves are interchangeable across views, not writes with folder or note data.
-    return options === undefined
-      ? shareFavoriteWrite(pendingFavoriteAdditions, postId, create)
-      : create()
+    try {
+      const data = await addFavoriteOrThrow(postId, options, feedback)
+      return data ? { success: true, data } : { success: false }
+    } catch {
+      return { success: false, error: 'favorite.error.addFailed' }
+    }
   }
 
   function confirmFavoriteAdded(item: FavoriteResponse) {
@@ -389,24 +415,28 @@ export const useFavoritesStore = defineStore('favorites', () => {
     confirmCheckedPost(item.post_id, true)
   }
 
-  async function addFavoriteOnce(
+  function addFavoriteOrThrow(
     postId: string,
     options?: FavoriteAdditionOptions,
-    feedback?: FavoriteFeedbackConfig
+    feedback?: FavoriteFeedbackConfig,
+    isCurrentSession?: () => boolean
   ) {
     const sessionVersion = restoreSessionVersion
-    try {
+    const create = async () => {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
       const res = requestConfig
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
-      if (sessionVersion !== restoreSessionVersion) return { success: false }
+      if (sessionVersion !== restoreSessionVersion || isCurrentSession?.() === false)
+        return undefined
       confirmFavoriteAdded(res)
-      return { success: true, data: res }
-    } catch {
-      return { success: false, error: 'favorite.error.addFailed' }
+      return res
     }
+    // Only plain saves are interchangeable across views, not writes with folder or note data.
+    return options === undefined
+      ? shareFavoriteWrite(pendingFavoriteAdditions, postId, create, isCurrentSession)
+      : create()
   }
 
   async function restoreFavorite(
@@ -475,13 +505,16 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  function removeFavoriteByPostId(
+  async function removeFavoriteByPostId(
     postId: string,
     feedback?: FavoriteFeedbackConfig
   ): Promise<PostRemovalResult> {
-    return shareFavoriteWrite(pendingFavoriteRemovals, postId, () =>
-      removeFavoriteByPostIdOnce(postId, feedback)
-    )
+    try {
+      const removed = await removeFavoriteByPostIdOrThrow(postId, feedback)
+      return removed === undefined ? { success: false } : { success: true, removed }
+    } catch {
+      return { success: false, error: 'favorite.error.removeFailed' }
+    }
   }
 
   function confirmFavoriteRemoved(postId: string, removed: boolean) {
@@ -494,23 +527,36 @@ export const useFavoritesStore = defineStore('favorites', () => {
     confirmCheckedPost(postId, false)
   }
 
-  async function removeFavoriteByPostIdOnce(
+  function removeFavoriteByPostIdOrThrow(
     postId: string,
-    feedback?: FavoriteFeedbackConfig
-  ): Promise<PostRemovalResult> {
+    feedback?: FavoriteFeedbackConfig,
+    isCurrentSession?: () => boolean
+  ) {
     const sessionVersion = restoreSessionVersion
-    try {
-      const publicPostId = assertUuidV7String(postId, 'favorite post id')
-      const requestConfig = feedbackRequestConfig(feedback)
-      const removed = requestConfig
-        ? await favoriteService.removeByPostIdWithSnapshot(publicPostId, requestConfig)
-        : await favoriteService.removeByPostIdWithSnapshot(publicPostId)
-      if (sessionVersion !== restoreSessionVersion) return { success: false }
-      confirmFavoriteRemoved(postId, removed !== null)
-      return { success: true, removed }
-    } catch {
-      return { success: false, error: 'favorite.error.removeFailed' }
-    }
+    return shareFavoriteWrite(
+      pendingFavoriteRemovals,
+      postId,
+      async () => {
+        const publicPostId = assertUuidV7String(postId, 'favorite post id')
+        const requestConfig = feedbackRequestConfig(feedback)
+        const removed = requestConfig
+          ? await favoriteService.removeByPostIdWithSnapshot(publicPostId, requestConfig)
+          : await favoriteService.removeByPostIdWithSnapshot(publicPostId)
+        if (sessionVersion !== restoreSessionVersion || isCurrentSession?.() === false)
+          return undefined
+        confirmFavoriteRemoved(postId, removed !== null)
+        return removed
+      },
+      isCurrentSession
+    )
+  }
+
+  // The action strip needs the original error to decide whether to queue an offline retry.
+  async function setPostFavorite(postId: string, saved: boolean, isCurrentSession: () => boolean) {
+    const result = saved
+      ? await addFavoriteOrThrow(postId, undefined, undefined, isCurrentSession)
+      : await removeFavoriteByPostIdOrThrow(postId, undefined, isCurrentSession)
+    return result !== undefined
   }
 
   async function updateFavorite(
@@ -593,6 +639,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
     fetchTags,
     readFavoriteStatus,
     checkFavorited,
+    pendingFavoriteStatus,
+    setPostFavorite,
     confirmFavoriteAdded,
     confirmFavoriteRemoved,
     addFavorite,

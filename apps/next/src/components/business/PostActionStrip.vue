@@ -208,13 +208,30 @@ async function fetchFavoriteStatus(): Promise<boolean | undefined> {
   }
 }
 
+async function initializeFavoriteStatus() {
+  if (!isAuthenticated.value || !isUuidV7String(props.postId)) return
+  const pending = favorites.pendingFavoriteStatus(props.postId)
+  if (pending) {
+    const request = captureFavoriteRequest()
+    isFavoriteLoading.value = true
+    const saved = await pending
+    if (!request.isCurrent()) return
+    isFavoriteLoading.value = false
+    if (saved !== undefined) {
+      isFavorited.value = saved
+      return
+    }
+  }
+  await fetchFavoriteStatus()
+}
+
 watch(
   [() => props.postId, () => authStore.user?.id, isAuthenticated, authSessionEpoch],
   () => {
     abortFavoriteStatusRequest()
     isFavorited.value = undefined
     isFavoriteLoading.value = false
-    void fetchFavoriteStatus()
+    void initializeFavoriteStatus()
   },
   { immediate: true }
 )
@@ -240,19 +257,13 @@ async function toggleFavorite() {
       if (saved !== false) return
     }
     // The write still belongs to this account if the user has left the post.
-    if (actionType === 'unfavorite') {
-      const removed = await favoriteService.removeByPostId(postId)
-      if (!request.isCurrentSession()) return
-      favorites.confirmFavoriteRemoved(postId, removed)
-    } else {
-      const added = await favoriteService.create(postId)
-      if (!request.isCurrentSession()) return
-      favorites.confirmFavoriteAdded(added)
-    }
-    announceFavorite(postId, actionType === 'favorite')
+    const saved = actionType === 'favorite'
+    const confirmed = await favorites.setPostFavorite(postId, saved, request.isCurrentSession)
+    if (!confirmed || !request.isCurrentSession()) return
+    announceFavorite(postId, saved)
     if (!request.isCurrent()) return
-    isFavorited.value = actionType === 'favorite'
-    toastStore.success(t(actionType === 'favorite' ? 'post.favorite' : 'post.unfavorite'))
+    isFavorited.value = saved
+    toastStore.success(t(saved ? 'post.favorite' : 'post.unfavorite'))
   } catch (err) {
     if (!request.isCurrent()) return
     if (!navigator.onLine && ownerId) {
