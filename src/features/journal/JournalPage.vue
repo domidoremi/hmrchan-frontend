@@ -286,12 +286,14 @@ const confirmedSaves = ref(new Map<string, boolean>())
 const favoriteKeys = computed(
   () => new Set(favorites.items.map(({ post_id }) => publicIdKey(post_id)))
 )
+function isCardSaved(key: string) {
+  return confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)
+}
 const savedPosts = computed(() => {
   // Both editions look up the original ID rendered on each card or preview.
   const saved = new Set<string>()
   for (const { id } of posts.value) {
-    const key = publicIdKey(id)
-    if (confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)) saved.add(id)
+    if (isCardSaved(publicIdKey(id))) saved.add(id)
   }
   return saved
 })
@@ -411,21 +413,29 @@ async function save({ id }: JournalPost, event: MouseEvent) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
   }
-  const currentSession = await requireAccount()
   const key = id.toLowerCase()
-  if (!currentSession?.() || pendingSaves.has(key)) return
+  const savedAtClick = isCardSaved(key)
+  const changeAtClick = latestChanges.get(key)
   const button =
     event.currentTarget instanceof Element
       ? event.currentTarget
       : event.target instanceof Element
         ? event.target.closest('button')
         : null
+  const currentSession = await requireAccount()
+  if (!currentSession?.() || pendingSaves.has(key) || latestChanges.get(key) !== changeAtClick)
+    return
   pendingSaves.add(key)
   try {
     const wasSaved = await favorites.readFavoriteStatus(id)
-    if (!currentSession()) return
+    if (!currentSession() || latestChanges.get(key) !== changeAtClick) return
     if (wasSaved === undefined) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+      return
+    }
+    if (wasSaved !== savedAtClick) {
+      // The requested state is already in effect. Refresh the controls without reversing it.
+      announceFavorite(id, wasSaved)
       return
     }
     const originalPosition = favorites.items.findIndex((item) => matchesPublicId(item.post_id, id))

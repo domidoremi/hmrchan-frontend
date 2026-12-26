@@ -159,10 +159,45 @@ it('does not write on unknown favorite status and allows a retry', async () => {
     { type: 'error' }
   )
 
-  mocks.readFavoriteStatus.mockResolvedValueOnce(true)
+  mocks.readFavoriteStatus.mockResolvedValue(true)
+  await button.trigger('click')
+  await flushPromises()
+  expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+  expect(mocks.addFavorite).not.toHaveBeenCalled()
+  expect(mocks.toast).toHaveBeenCalledOnce()
+
   await button.trigger('click')
   await flushPromises()
   expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+})
+
+it('does not reverse an Add click if the list updates while the account loads', async () => {
+  const account = Promise.withResolvers<void>()
+  mocks.ensureAccount.mockReturnValueOnce(account.promise)
+  mocks.readFavoriteStatus.mockResolvedValueOnce(true)
+  await wrapper!.get('[data-save]').trigger('click')
+  mocks.favorites.push({ post_id: '019AB001-0000-7000-8000-000000000001' })
+  account.resolve()
+  await flushPromises()
+
+  expect(mocks.readFavoriteStatus).toHaveBeenCalledOnce()
+  expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+  expect(mocks.addFavorite).not.toHaveBeenCalled()
+  expect(mocks.toast).not.toHaveBeenCalled()
+})
+
+it('does not reverse a Remove click if the post is already absent on recheck', async () => {
+  mocks.favorites.push({ post_id: '019AB001-0000-7000-8000-000000000001' })
+  const button = wrapper!.get('[data-save]')
+  await button.trigger('click')
+  await flushPromises()
+  expect(mocks.addFavorite).not.toHaveBeenCalled()
+  expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+  expect(mocks.toast).not.toHaveBeenCalled()
+
+  await button.trigger('click')
+  await flushPromises()
+  expect(mocks.addFavorite).toHaveBeenCalledOnce()
 })
 
 describe('favorite undo', () => {
@@ -177,6 +212,44 @@ describe('favorite undo', () => {
     if (!action) throw new Error('Expected an Undo action')
     return action
   }
+
+  it('keeps Undo usable when a second Add click finishes loading the account late', async () => {
+    const account = Promise.withResolvers<void>()
+    mocks.ensureAccount.mockResolvedValueOnce(undefined).mockReturnValueOnce(account.promise)
+    mocks.readFavoriteStatus.mockResolvedValueOnce(false).mockResolvedValue(true)
+    if (!wrapper) throw new Error('Expected a mounted journal page')
+    const button = wrapper.get('[data-save]')
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+    await flushPromises()
+    const undo: JournalToastAction | undefined = mocks.toast.mock.calls[0]?.[1]
+    if (!undo) throw new Error('Expected an Undo action')
+
+    account.resolve()
+    await flushPromises()
+    expect(mocks.addFavorite).toHaveBeenCalledOnce()
+    expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.toast).toHaveBeenCalledOnce()
+    await undo.run()
+    expect(mocks.removeFavoriteByPostId).toHaveBeenCalledOnce()
+  })
+
+  it('drops an outdated card click if a dialog changes the same post during recheck', async () => {
+    const status = Promise.withResolvers<boolean>()
+    mocks.readFavoriteStatus.mockReturnValueOnce(status.promise)
+    await wrapper!.get('[data-save]').trigger('click')
+    await flushPromises()
+    expect(mocks.readFavoriteStatus).toHaveBeenCalledOnce()
+    for (const saved of [true, false]) {
+      document.dispatchEvent(
+        new CustomEvent('journalfavoritechange', { detail: { id: id.toUpperCase(), saved } })
+      )
+    }
+    status.resolve(false)
+    await flushPromises()
+    expect(mocks.addFavorite).not.toHaveBeenCalled()
+    expect(mocks.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.toast).not.toHaveBeenCalled()
+  })
 
   it('does not undo a later save even when the post is saved again', async () => {
     const first = await toggle(false)
