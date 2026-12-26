@@ -111,6 +111,7 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
+import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
 import { useHistoryPagination } from './useHistoryPagination'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -177,7 +178,7 @@ let likesController: AbortController | null = null
 let likesRequestToken = 0
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
-let isUnmounted = false
+const removal = useCommentHistoryRemoval('likes')
 
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
@@ -209,6 +210,8 @@ async function fetchLikes(reset = true): Promise<boolean> {
   const requestToken = ++likesRequestToken
 
   try {
+    if (removal.ready) await removal.ready
+    if (controller.signal.aborted || !removal.isCurrent()) return false
     const res = await historyService.getMyLikes(
       {
         limit: pageSize.value,
@@ -301,14 +304,14 @@ function handleUnlike(comment: LikedComment) {
 }
 
 async function confirmUnlike() {
-  if (isUnliking.value || !pendingUnlikeComment.value) return
+  if (isUnliking.value || !pendingUnlikeComment.value || !removal.isCurrent()) return
   const comment = pendingUnlikeComment.value
   const previousTotal = total.value
   isUnliking.value = true
 
   try {
-    await commentService.unlikeComment(comment.id, { skipErrorToast: true })
-    if (isUnmounted) return
+    await removal.track(commentService.unlikeComment(comment.id, { skipErrorToast: true }))
+    if (!removal.isCurrent()) return
     abortLikesRequest()
     abortLikesSummary()
     comments.value = comments.value.filter((c) => c.id !== comment.id)
@@ -319,7 +322,7 @@ async function confirmUnlike() {
     }
     toastStore.success(t('profile.unlikeSuccess'))
   } catch (err) {
-    if (isUnmounted) return
+    if (!removal.isCurrent()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     isUnliking.value = false
@@ -332,7 +335,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  isUnmounted = true
   abortLikesRequest()
   abortLikesSummary()
 })
