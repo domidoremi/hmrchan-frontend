@@ -207,7 +207,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { designEdition } from '@/config/designEdition'
 import { createJournalRuntime, type JournalRuntime } from './runtime'
 import { createJournalFeedbackAdapter, useJournalFeedbackScope } from './feedback'
-import { journalKey } from './context'
+import { journalKey, journalSavesKey, useJournalSaveScope } from './context'
 import { resolveJournalPage } from './journalRoute'
 import { useJournalDialogs } from './useJournalDialogs'
 import { useJournalEvents } from './useJournalEvents'
@@ -254,6 +254,10 @@ const { menuOpen, menuButton, directory } = useJournalDirectory(
   isNext ? '(width > 59rem)' : undefined
 )
 provide(journalKey, runtime)
+provide(
+  journalSavesKey,
+  useJournalSaveScope(() => auth.user?.id)
+)
 useJournalDialogs(runtime)
 useJournalEvents(runtime)
 const navigation = [

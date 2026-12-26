@@ -180,6 +180,7 @@
         </button>
         <button
           class="icon-button post-save"
+          v-bind="saveButtonState(post.id)"
           :class="{ saved: savedPosts.has(post.id) }"
           :aria-pressed="savedPosts.has(post.id)"
           :aria-label="
@@ -336,7 +337,7 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey, useFavoriteCard } from '../context'
+import { journalKey, useFavoriteCard, useSaveButtonState } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { journalPostTimeLabel } from '../localizedPostTime'
 import { sourceGroups } from '../presentation'
@@ -398,6 +399,7 @@ const { locale, t } = useI18n({ useScope: 'global' })
 const headingId = useId()
 const runtime = inject(journalKey, shallowRef(null))
 const vFavoriteCard = useFavoriteCard()
+const saveButtonState = useSaveButtonState()
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')

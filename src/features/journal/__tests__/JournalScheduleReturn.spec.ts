@@ -1,11 +1,11 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, shallowRef } from 'vue'
+import { defineComponent, provide, shallowRef } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api'
 import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
 import SchedulePage from '@/views/SchedulePage.vue'
-import { journalKey } from '../context'
+import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
 import { journalLegacyView } from '../legacyView'
 import JournalPage from '../JournalPage.vue'
 import { journalDialogsKey } from '../useJournalDialogs'
@@ -100,6 +100,12 @@ async function openSchedule() {
   const view = mount(
     defineComponent({
       components: { RouterView },
+      setup() {
+        provide(
+          journalSavesKey,
+          useJournalSaveScope(() => undefined)
+        )
+      },
       template: `
       <RouterView v-slot="{ Component }">
         <KeepAlive :max="10" :exclude="['JournalPage']">
