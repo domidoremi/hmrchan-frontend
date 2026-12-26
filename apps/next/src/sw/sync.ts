@@ -40,7 +40,19 @@ export async function triggerClientSync(): Promise<void> {
             }
           }
 
-          client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
+          try {
+            client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
+          } catch (error) {
+            // A window can disappear after matchAll, before taking ownership of the port.
+            channel.port2.close()
+            resolve({
+              status: 'unavailable',
+              error:
+                error instanceof Error || error instanceof DOMException
+                  ? error.message
+                  : 'window unavailable',
+            })
+          }
         })
       } finally {
         clearTimeout(timeout)

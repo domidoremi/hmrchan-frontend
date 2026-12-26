@@ -19,10 +19,17 @@ function respondingClient(reply: unknown) {
 }
 
 const closePort = vi.fn()
+const closeUnsentPort = vi.fn()
+const closedClient = {
+  postMessage: () => {
+    throw new Error('window closed')
+  },
+}
 
 class MockMessageChannel {
   port1 = { onmessage: null as ((event: MessageEvent) => void) | null, close: closePort }
   port2 = {
+    close: closeUnsentPort,
     reply: (data: unknown) => {
       this.port1.onmessage?.({ data } as MessageEvent)
     },
@@ -73,17 +80,32 @@ describe('triggerClientSync', () => {
 
   it('clears the timeout and closes the port if sending throws', async () => {
     vi.useFakeTimers()
-    matchAll.mockResolvedValue([
-      {
-        postMessage: () => {
-          throw new Error('window closed')
-        },
-      },
-    ])
+    matchAll.mockResolvedValue([closedClient])
 
     await expect(triggerClientSync()).rejects.toThrow('window closed')
     expect(vi.getTimerCount()).toBe(0)
     expect(closePort).toHaveBeenCalledTimes(1)
+    expect(closeUnsentPort).toHaveBeenCalledOnce()
+  })
+
+  it('accepts another acknowledgement if a window closes before delivery', async () => {
+    vi.useFakeTimers()
+    matchAll.mockResolvedValue([closedClient, respondingClient({ ok: true })])
+
+    await expect(triggerClientSync()).resolves.toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(closePort).toHaveBeenCalledTimes(2)
+    expect(closeUnsentPort).toHaveBeenCalledOnce()
+  })
+
+  it('prioritizes a reported queue failure over a window closing before delivery', async () => {
+    matchAll.mockResolvedValue([
+      closedClient,
+      respondingClient({ ok: true }),
+      respondingClient({ ok: false, error: 'queue failed' }),
+    ])
+
+    await expect(triggerClientSync()).rejects.toThrow('queue failed')
   })
 
   it.each([
