@@ -34,7 +34,7 @@ export function supportsCSSProperty(property: string, value?: string): boolean {
 export const browserSupports = {
   scheduler: typeof (globalThis as unknown as { scheduler?: Scheduler }).scheduler !== 'undefined',
   requestIdleCallback: 'requestIdleCallback' in window,
-  intersectionObserver: 'IntersectionObserver' in window,
+  intersectionObserver: typeof IntersectionObserver === 'function',
   resizeObserver: 'ResizeObserver' in window,
   mutationObserver: 'MutationObserver' in window,
   webAnimations: 'animate' in Element.prototype,
@@ -154,9 +154,24 @@ export function createVisibilityObserver(
   callback: (entries: IntersectionObserverEntry[]) => void,
   options: IntersectionObserverInit & { trackVisibility?: boolean; delay?: number } = {}
 ): IntersectionObserver {
+  if (typeof IntersectionObserver !== 'function') {
+    // Do not invent intersections: they can start autoplay or fetch every card's saved state.
+    return {
+      root: options.root ?? null,
+      rootMargin: options.rootMargin ?? '0px',
+      scrollMargin: options.scrollMargin ?? '0px',
+      thresholds: [options.threshold ?? 0].flat(),
+      observe: () => undefined,
+      unobserve: () => undefined,
+      disconnect: () => undefined,
+      takeRecords: () => [],
+    }
+  }
   const { trackVisibility, delay, ...baseOptions } = options
 
-  const supportsV2 = 'isVisible' in IntersectionObserverEntry.prototype
+  const supportsV2 =
+    typeof IntersectionObserverEntry === 'function' &&
+    'isVisible' in IntersectionObserverEntry.prototype
 
   const observerOptions: IntersectionObserverInit = {
     ...baseOptions,

@@ -110,6 +110,38 @@ describe('modernAPIs', () => {
     }
   )
 
+  it('permits observation and cleanup without visibility support or invented callbacks', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    vi.stubGlobal('IntersectionObserverEntry', undefined)
+    const { browserSupports, createVisibilityObserver } = await loadModernApis()
+    const notify = vi.fn()
+    const target = document.createElement('section')
+    const observer = createVisibilityObserver(notify)
+    observer.observe(target)
+    await vi.runAllTimersAsync()
+    expect(browserSupports.intersectionObserver).toBe(false)
+    expect(observer.takeRecords()).toEqual([])
+    expect(notify).not.toHaveBeenCalled()
+    observer.unobserve(target)
+    observer.disconnect()
+  })
+
+  it('keeps native intersection notifications without the entry constructor', async () => {
+    const native = vi.fn()
+    vi.stubGlobal('IntersectionObserver', native)
+    vi.stubGlobal('IntersectionObserverEntry', undefined)
+    const { createVisibilityObserver } = await loadModernApis()
+    const notify = vi.fn()
+    const observer = createVisibilityObserver(notify, {
+      rootMargin: '100px',
+      threshold: 0.2,
+      trackVisibility: true,
+      delay: 120,
+    })
+    expect(native).toHaveBeenCalledExactlyOnceWith(notify, { rootMargin: '100px', threshold: 0.2 })
+    expect(observer).toBe(native.mock.instances[0])
+  })
+
   it('creates observer wrappers and animation fallbacks', async () => {
     const resizeObserver = vi.fn()
     const intersectionObserver = vi.fn()
@@ -143,7 +175,11 @@ describe('modernAPIs', () => {
 
     expect(createResizeObserver(vi.fn())).toBeTruthy()
     createVisibilityObserver(vi.fn(), { threshold: 0.25, trackVisibility: true, delay: 120 })
-    expect(intersectionObserver).toHaveBeenCalled()
+    expect(intersectionObserver).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+      threshold: 0.25,
+      trackVisibility: true,
+      delay: 120,
+    })
     expect(animate(element, [{ opacity: 0 }, { opacity: 1 }], { duration: 120 })).toBeNull()
 
     const transitionCallback = vi.fn()

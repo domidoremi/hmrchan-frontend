@@ -9,9 +9,6 @@ import ja from '@/i18n/locales/ja.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 
-vi.mock('@/utils/modernAPIs', () => ({
-  createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
-}))
 vi.mock('../viewport-motion.js', () => ({
   installViewportMotion: () => ({ refresh: vi.fn(), dispose: vi.fn() }),
 }))
@@ -29,6 +26,8 @@ vi.mock('../motion.js', () => ({
 let runtime, i18n, dialog, content, pinia, store
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.stubGlobal('IntersectionObserver', undefined)
+  vi.stubGlobal('IntersectionObserverEntry', undefined)
   pinia = createPinia()
   setActivePinia(pinia)
   store = useToastStore()
@@ -57,6 +56,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   runtime.dispose()
+  vi.unstubAllGlobals()
   disposePinia(pinia)
   vi.clearAllTimers()
   vi.useRealTimers()
