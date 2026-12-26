@@ -180,6 +180,41 @@ beforeEach(() => {
 })
 
 describe('SearchPage history actions', () => {
+  it.each([
+    ['history', { items: [null] }],
+    ['history', { items: {} }],
+    ['history', { items: [{ id: 'first', query: 'Cats', created_at: 42 }] }],
+    ['history', { items: [{ id: '  ', query: 'Cats' }] }],
+    ['history', { items: [{ id: 'first', query: 42 }] }],
+    ['stats', { top_searches: {} }],
+    ['stats', { top_searches: [null, { query: 'Cats', count: 2 }] }],
+    ['stats', { top_searches: [{ query: '  ', count: 2 }] }],
+    ['stats', { top_searches: [{ query: 'Cats', count: {} }] }],
+  ] as const)('retries both reads after a malformed %s response: %j', async (source, broken) => {
+    authenticated.value = true
+    transitionAuthSessionScope('search-history-reader')
+    mocks.getSearchHistory.mockResolvedValue({
+      ...emptyPage,
+      items: [{ id: 'valid', query: 'Dogs', created_at: '2026-12-19T00:00:00Z' }],
+    })
+    mocks.getStats.mockResolvedValue({ top_searches: null })
+    const request = source === 'history' ? mocks.getSearchHistory : mocks.getStats
+    request.mockResolvedValueOnce(broken)
+    const wrapper = render()
+    await flushPromises()
+    const section = wrapper.get('.search-history-section')
+    expect(section.get('.state-indicator__description').text()).toBe(ja.search.historyLoadFailed)
+    expect(section.find('.search-history-item').exists()).toBe(false)
+
+    await section.get('.state-indicator--error button').trigger('click')
+    await flushPromises()
+    expect(section.get('.search-history-item__query').text()).toBe('Dogs')
+    expect(section.get('.search-history-tag').text()).toContain('#Dogs')
+    expect(mocks.getSearchHistory).toHaveBeenCalledTimes(2)
+    expect(mocks.getStats).toHaveBeenCalledTimes(2)
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+  })
+
   it.each(['delete', 'clear'])('locks all history deletes during a pending %s', async (action) => {
     authenticated.value = true
     transitionAuthSessionScope('search-history-reader')

@@ -26,6 +26,7 @@ import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
 import {
+  assertSearchInsights,
   buildSearchHistoryFilters,
   buildSearchRecordKey,
   buildTopSearchQueries,
@@ -550,6 +551,7 @@ export function useSearchPageState() {
       ])
 
       if (!isCurrent()) return
+      assertSearchInsights(historyResponse.items, statsResponse)
       searchHistory.value = historyResponse.items
       searchStats.value = statsResponse
     } catch {
