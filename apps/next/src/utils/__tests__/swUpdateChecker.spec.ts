@@ -106,9 +106,7 @@ function configureDocument(options?: {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+  await vi.advanceTimersByTimeAsync(0)
 }
 
 async function prepareNativeActivation(controllerScriptUrl: string | null) {
@@ -578,6 +576,76 @@ describe('sw-update-checker', () => {
     if (!action) throw new Error('Expected a manual update action')
     return { serviceWorker, registration, waitingWorker, action }
   }
+
+  it.each([
+    { step: 'lookup', timeout: 5_000 },
+    { step: 'update', timeout: 30_000 },
+  ])('releases a stalled background $step and ignores late results', async ({ step, timeout }) => {
+    const { serviceWorker, registration, waitingWorker } = await prepareManualUpdate()
+    const stalled = Promise.withResolvers<ServiceWorkerRegistration>()
+    if (step === 'lookup') serviceWorker.getRegistration.mockReturnValueOnce(stalled.promise)
+    else registration.update.mockReturnValueOnce(stalled.promise)
+    const visibilityCheck = async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+    }
+    await visibilityCheck()
+    await vi.advanceTimersByTimeAsync(timeout - 1)
+    await visibilityCheck()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    const replacement = Promise.withResolvers<ServiceWorkerRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(replacement.promise)
+    await visibilityCheck()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(3)
+    expect(mocks.reportClientError).toHaveBeenCalledWith(
+      'sw.update.check_failed',
+      expect.objectContaining({ name: 'TimeoutError' })
+    )
+
+    const next = { scriptURL: waitingWorker.scriptURL, postMessage: vi.fn() }
+    registration.waiting = next
+    const calls = registration.update.mock.calls.length
+    stalled.resolve(await serviceWorker.ready)
+    await flushMicrotasks()
+    await visibilityCheck()
+    expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(3)
+    expect(registration.update).toHaveBeenCalledTimes(calls)
+    expect(mocks.toastStore.info).toHaveBeenCalledOnce()
+    replacement.resolve(await serviceWorker.ready)
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows retry after a manual lookup timeout without activating a late result', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    const lookup = Promise.withResolvers<ServiceWorkerRegistration>()
+    serviceWorker.getRegistration.mockReturnValueOnce(lookup.promise)
+    const failed = vi.fn()
+    const request = Promise.resolve(action.onClick()).catch(failed)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+    lookup.resolve(await serviceWorker.ready)
+    await request
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    await action.onClick()
+    expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
+  })
+
+  it('settles pending lookups and removes deadlines when disposed', async () => {
+    const { serviceWorker, action } = await prepareManualUpdate()
+    const lookup = Promise.withResolvers<ServiceWorkerRegistration>()
+    serviceWorker.getRegistration.mockReturnValue(lookup.promise)
+    document.dispatchEvent(new Event('visibilitychange'))
+    const done = vi.fn()
+    void Promise.resolve(action.onClick()).then(done)
+    swUpdateChecker.disposeSwUpdateChecker()
+    await flushMicrotasks()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(done).toHaveBeenCalledOnce()
+    expect(mocks.reportClientError).not.toHaveBeenCalled()
+  })
 
   it('ignores an in-flight manual update after restarting the checker', async () => {
     const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()

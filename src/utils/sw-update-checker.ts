@@ -30,6 +30,9 @@ import {
 import { reportClientError, reportClientEvent } from './clientReporter'
 
 const SW_UPDATE_DEBUG = import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true'
+const REGISTRATION_LOOKUP_TIMEOUT_MS = 5_000
+const UPDATE_CHECK_TIMEOUT_MS = 30_000
+const pendingWorkerWaits = new Set<() => void>()
 
 let isInitialized = false
 let isChecking = false
@@ -458,6 +461,29 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
   showAutoRefreshBlockedToast()
 }
 
+// The native registration APIs cannot be aborted. Only process a result that wins this wait.
+async function waitForWorker<T>(request: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  const deadline = Promise.withResolvers<undefined>()
+  const timer = window.setTimeout(() => {
+    deadline.reject(new DOMException('Service worker request timed out', 'TimeoutError'))
+  }, timeoutMs)
+  const cancel = () => {
+    window.clearTimeout(timer)
+    deadline.resolve(undefined)
+  }
+  pendingWorkerWaits.add(cancel)
+  try {
+    return await Promise.race([request, deadline.promise])
+  } finally {
+    pendingWorkerWaits.delete(cancel)
+    cancel()
+  }
+}
+
+function lookupRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+  return waitForWorker(navigator.serviceWorker.getRegistration(), REGISTRATION_LOOKUP_TIMEOUT_MS)
+}
+
 async function checkForUpdates(showToast: boolean): Promise<void> {
   if (isChecking || !('serviceWorker' in navigator)) return
   const token = initToken
@@ -465,7 +491,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
 
   try {
     // The original ready promise can still resolve to an unregistered worker.
-    const registration = await navigator.serviceWorker.getRegistration()
+    const registration = await lookupRegistration()
     if (!isInitialized || token !== initToken) return
     if (
       !registration ||
@@ -476,7 +502,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
     }
 
     try {
-      await registration.update()
+      await waitForWorker(registration.update(), UPDATE_CHECK_TIMEOUT_MS)
     } catch (error) {
       if (isInvalidStateError(error)) {
         logDebug('Update already in progress')
@@ -542,7 +568,7 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
 async function handleManualUpdateAction(prompt: UpdatePrompt): Promise<void> {
   if (prompt !== updatePrompt || !('serviceWorker' in navigator) || !coordinator?.isLeader()) return
 
-  const registration = await navigator.serviceWorker.getRegistration()
+  const registration = await lookupRegistration()
   if (prompt !== updatePrompt) return
   if (!registration?.waiting) {
     clearWaitingPrompt()
@@ -596,6 +622,8 @@ function attachReactiveReevaluation(showToast: boolean): void {
 export function disposeSwUpdateChecker(): void {
   if (!isInitialized) return
   initToken += 1
+  for (const cancel of pendingWorkerWaits) cancel()
+  pendingWorkerWaits.clear()
 
   if (checkIntervalId) {
     clearInterval(checkIntervalId)
