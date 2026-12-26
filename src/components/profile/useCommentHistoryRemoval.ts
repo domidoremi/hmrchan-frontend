@@ -5,7 +5,7 @@ import {
   type AuthSessionSnapshot,
 } from '@/services/authSessionScope'
 
-type CommentList = 'likes' | 'comment-favorites'
+type CommentList = 'comments' | 'likes' | 'comment-favorites'
 const pending = new Map<CommentList, { session: AuthSessionSnapshot; request: Promise<void> }>()
 
 export function useCommentHistoryRemoval(list: CommentList) {

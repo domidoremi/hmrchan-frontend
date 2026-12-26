@@ -345,6 +345,77 @@ describe('ProfileCommentsTab', () => {
     }
   )
 
+  it.each(['resolve', 'reject'] as const)(
+    'reloads reopened comments and reply counts after the pending deletion %ss',
+    async (completion) => {
+      const pending = Promise.withResolvers<void>()
+      state.getMyComments.mockResolvedValue({
+        items: [
+          { ...comment('reply'), parent_id: 'parent' },
+          { ...comment('parent'), replies_count: 2 },
+        ],
+        next_cursor: 'older',
+        has_more: true,
+      })
+      state.getSummary.mockResolvedValue({ comments: 6 })
+      state.apiDelete.mockReturnValueOnce(pending.promise)
+      const first = mountComments()
+      await flushPromises()
+      await first.get('.delete-btn').trigger('click')
+      await first.get('.confirm-dialog-confirm').trigger('click')
+      first.unmount()
+
+      const current = mountComments()
+      await flushPromises()
+      expect(current.find('.skeleton-timeline').exists()).toBe(true)
+      expect(current.find('.delete-btn').exists()).toBe(false)
+      expect(state.getMyComments).toHaveBeenCalledOnce()
+      if (completion === 'resolve') {
+        state.getMyComments.mockResolvedValueOnce({
+          ...page([], 'older'),
+          items: [{ ...comment('parent'), replies_count: 1 }],
+        })
+        state.getSummary.mockResolvedValueOnce({ comments: 5 })
+        pending.resolve()
+      } else pending.reject(new Error('Deletion failed'))
+      await flushPromises()
+
+      const deleted = completion === 'resolve'
+      expect(state.getMyComments).toHaveBeenCalledTimes(2)
+      expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('reply', { skipErrorToast: true })
+      expect(current.findAll('.card-body').map((el) => el.text())).toEqual(
+        deleted ? ['parent'] : ['reply', 'parent']
+      )
+      expect(current.get('.reply-count').text()).toBe(`${deleted ? 1 : 2} comment.replies`)
+      expect(current.getComponent(LoadMoreSection).props('total')).toBe(deleted ? 5 : 6)
+      expect(current.get('.delete-btn').attributes('disabled')).toBeUndefined()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('aborts the superseded summary before a page-size refresh can start fallback stats', async () => {
+    const pending = Promise.withResolvers<{ comments: null }>()
+    const refreshed = Promise.withResolvers<ReturnType<typeof page>>()
+    state.getMyComments
+      .mockResolvedValueOnce(page(['first'], 'next'))
+      .mockReturnValueOnce(refreshed.promise)
+    state.getSummary.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ comments: 4 })
+    const wrapper = mountComments()
+    await flushPromises()
+    const signal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal
+    pageSize.value = 30
+    await flushPromises()
+    pending.resolve({ comments: null })
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(state.getStats).not.toHaveBeenCalled()
+    refreshed.resolve(page(['new'], 'older'))
+    await flushPromises()
+    expect(wrapper.get('.card-body').text()).toBe('new')
+    expect(wrapper.getComponent(LoadMoreSection).props('total')).toBe(4)
+  })
+
   it('keeps the source title as text when a comment has no valid post', async () => {
     state.getMyComments.mockResolvedValue({
       items: [{ ...comment('orphan'), post_id: 'invalid', post_title: 'Original title' }],
