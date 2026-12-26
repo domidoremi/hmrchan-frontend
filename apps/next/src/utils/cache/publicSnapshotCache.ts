@@ -49,6 +49,12 @@ function cloneSnapshotData<T>(value: T): T {
   return deepClone(value)
 }
 
+function isFreshSnapshot(cachedAt: number, ttl: number): boolean {
+  if (!Number.isFinite(cachedAt)) return false
+  const age = Date.now() - cachedAt
+  return age >= 0 && age < ttl
+}
+
 export async function getPublicSnapshot<T>(
   scope: string,
   params: object = {},
@@ -57,7 +63,7 @@ export async function getPublicSnapshot<T>(
   const key = buildSnapshotKey(scope, params)
   const memCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
   if (memCached) {
-    return Date.now() - memCached.cached_at >= ttl ? undefined : cloneSnapshotData(memCached.data)
+    return isFreshSnapshot(memCached.cached_at, ttl) ? cloneSnapshotData(memCached.data) : undefined
   }
 
   const state = getActivity(key)
@@ -70,7 +76,7 @@ export async function getPublicSnapshot<T>(
     const currentMemCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
     // A newer write can already have been evicted, or the key explicitly deleted.
     const cached = currentMemCached ?? (state.revision === readRevision ? idbCached : undefined)
-    if (!cached || Date.now() - cached.cached_at >= ttl) return undefined
+    if (!cached || !isFreshSnapshot(cached.cached_at, ttl)) return undefined
 
     if (!currentMemCached) {
       memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)

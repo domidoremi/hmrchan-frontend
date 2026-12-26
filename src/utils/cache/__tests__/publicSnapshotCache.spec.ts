@@ -82,6 +82,18 @@ describe('publicSnapshotCache', () => {
   })
 
   describe.each(['memory', 'idb'] as const)('%s snapshots', (tier) => {
+    it.each([undefined, NaN, Infinity, String(now), now + 1])(
+      'ignores an invalid snapshot timestamp: %s',
+      async (cached_at) => {
+        const record = { key: snapshotKey(), scope, params, data: { items: [] }, cached_at }
+        storage.records.set(record.key, record)
+        if (tier === 'memory') memoryCache.set(record.key, record, CACHE_TTL.MEMORY_EXTENDED)
+
+        expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+        expect(memoryCache.get(record.key)).toEqual(tier === 'idb' ? undefined : record)
+      }
+    )
+
     it.each([
       { age: ttl - 1, fresh: true },
       { age: ttl, fresh: false },

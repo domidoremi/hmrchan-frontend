@@ -51,6 +51,22 @@ describe('publicSnapshotCache', () => {
   })
 
   describe.each(sources)('%s TTL boundary', (source) => {
+    it.each([undefined, NaN, Infinity, String(cachedAt), cachedAt + 1])(
+      'ignores an invalid snapshot timestamp: %s',
+      async (cached_at) => {
+        await setPublicSnapshot(scope, params, snapshot)
+        const [key] = idbRecords.keys()
+        if (!key) throw new Error('Missing snapshot key')
+        const record = { key, scope, params, data: snapshot, cached_at }
+        idbRecords.set(key, record)
+        if (source === 'IDB') memoryCache.clear()
+        else memoryCache.set(key, record, CACHE_TTL.MEMORY_EXTENDED)
+
+        expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+        expect(memoryCache.get(key)).toEqual(source === 'IDB' ? undefined : record)
+      }
+    )
+
     it.each([shortTtl - 1, shortTtl, shortTtl + 1])(
       'accepts only snapshot ages below the caller TTL (age: %i ms)',
       async (age) => {
