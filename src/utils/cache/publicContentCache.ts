@@ -1,6 +1,7 @@
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
 import type { AuthorListItem, AuthorResponse, ListAuthorsParams } from '@/api/authorService'
 import type { ListPostsParams, PostDetailResponse, PostListItem } from '@/api/postService'
+import { isCachedAuthorList } from '@/utils/authorList'
 import { authorCache } from './authorCache'
 import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
@@ -335,13 +336,13 @@ export async function getPublicAuthorList(
       }
     } catch (error) {
       config?.signal?.throwIfAborted()
-      if (!cached || !canUseStale(error)) throw error
+      if (!cached || !canUseStale(error) || !isCachedAuthorList(cached.data)) throw error
       const meta = cursorMeta(cached.meta)
       cacheStats.recordStale('PUBLIC_AUTHOR_LIST')
       cacheStats.recordFallback('PUBLIC_AUTHOR_LIST')
       cacheStats.recordLayerHit('PUBLIC_AUTHOR_LIST', 'idb')
       return {
-        data: cached.data as AuthorListItem[],
+        data: cached.data,
         total: cached.total,
         meta: cached.meta,
         next_cursor: meta.next_cursor,

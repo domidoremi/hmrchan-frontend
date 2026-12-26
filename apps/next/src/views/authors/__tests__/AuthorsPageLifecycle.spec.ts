@@ -114,6 +114,8 @@ describe('Author directory request lifecycle', () => {
     { issue: 'null row', data: [author('stale'), null] },
     { issue: 'blank id', data: [author('  ')] },
     { issue: 'incomplete card', data: [{ id: 'partial' }] },
+    { issue: 'invalid portrait', data: [{ ...author('stale'), avatar_url: 42 }] },
+    { issue: 'invalid name', data: [{ ...author('stale'), display_name: {} }] },
   ])('ignores a list cache $issue and uses the live cursor', async ({ data }) => {
     if (data) {
       mocks.getList.mockResolvedValueOnce({

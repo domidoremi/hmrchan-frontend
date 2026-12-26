@@ -28,21 +28,7 @@ export function extractAuthorsCursorState(
   }
 }
 
-export function isCachedAuthorList(items: unknown): items is AuthorListItem[] {
-  if (!Array.isArray(items)) return false
-  for (const item of items) {
-    if (
-      typeof item?.id !== 'string' ||
-      !item.id.trim() ||
-      typeof item.platform !== 'string' ||
-      typeof item.username !== 'string' ||
-      typeof item.is_verified !== 'boolean'
-    ) {
-      return false
-    }
-  }
-  return true
-}
+export { isCachedAuthorList } from '@/utils/authorList'
 
 export function mergeUniqueAuthorsById(
   existing: AuthorListItem[],

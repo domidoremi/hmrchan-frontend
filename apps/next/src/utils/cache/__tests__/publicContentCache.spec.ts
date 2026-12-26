@@ -785,6 +785,28 @@ describe('publicContentCache', () => {
     })
   })
 
+  it('preserves the network failure instead of serving a broken author card offline', async () => {
+    vi.mocked(authorCache.getList).mockResolvedValueOnce({
+      cache_key: 'authors',
+      data: [
+        {
+          id: 'author',
+          platform: 'youtube',
+          username: 'reader',
+          is_verified: false,
+          avatar_url: 12,
+        },
+      ],
+      total: 1,
+      cached_at: Date.now(),
+    })
+    const failure = new Error('offline')
+    await expect(getPublicAuthorList({}, vi.fn().mockRejectedValueOnce(failure))).rejects.toBe(
+      failure
+    )
+    expect(cacheStats.recordStale).not.toHaveBeenCalled()
+  })
+
   it('keeps author list network results and offline fallback available', async () => {
     vi.mocked(authorCache.getList).mockResolvedValueOnce(undefined)
     const author = { id: 'author', platform: 'youtube', username: 'author', is_verified: false }

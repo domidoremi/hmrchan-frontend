@@ -51,6 +51,19 @@ describe('searchService', () => {
     })
   })
 
+  it.each([{ avatar_url: 12 }, { is_verified: 'false' }, { username: [] }])(
+    'rejects malformed fields on sparse author search results: %j',
+    async (fields) => {
+      clientMocks.get.mockResolvedValueOnce({
+        items: [{ id: 'author', ...fields }],
+        has_more: false,
+      })
+      await expect(searchService.searchAuthors({ q: 'reader' })).rejects.toThrow(
+        'Invalid author item'
+      )
+    }
+  )
+
   it('builds cursor-based author search queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

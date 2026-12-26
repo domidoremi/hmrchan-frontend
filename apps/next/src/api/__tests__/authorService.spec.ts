@@ -45,6 +45,40 @@ describe('authorService', () => {
     await expect(authorService.listAuthorPosts('author-1')).rejects.toThrow('Invalid feed page')
   })
 
+  const author = { id: 'first', username: 'reader', platform: 'youtube', is_verified: false }
+
+  it.each([
+    { username: null },
+    { platform: 1 },
+    { is_verified: 'false' },
+    { is_verified: undefined },
+    { avatar_url: { path: '/image' } },
+    { display_name: [] },
+    { name: true },
+    { description: 5 },
+  ])(
+    'rejects the entire continuation when an author card has invalid fields: %j',
+    async (fields) => {
+      clientMocks.get.mockResolvedValueOnce({
+        items: [author, { ...author, id: 'second', ...fields }],
+        has_more: false,
+      })
+      await expect(authorService.listAuthors({ cursor: 'next' })).rejects.toThrow(
+        'Invalid author item'
+      )
+    }
+  )
+
+  it('keeps a legacy first page with nullable author presentation fields', async () => {
+    const items = [{ ...author, display_name: null, avatar_url: null, description: null }]
+    clientMocks.get.mockResolvedValueOnce({ items })
+    await expect(authorService.listAuthors()).resolves.toEqual({
+      items,
+      next_cursor: null,
+      has_more: false,
+    })
+  })
+
   it('builds cursor-based author list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
