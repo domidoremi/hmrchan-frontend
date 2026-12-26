@@ -262,6 +262,42 @@ describe('event dialog language', () => {
     }
   )
 
+  it('requests a saved reminder UUID once and accepts an equivalent detail ID', async () => {
+    const requested = id.toUpperCase()
+    values = JSON.stringify([requested, id])
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    expect(mocks.getById.mock.calls.map(([eventId]) => eventId)).toEqual([requested])
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.eventCount', { count: 1 })
+    )
+    expect(document.querySelectorAll('.search-result')).toHaveLength(1)
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    expect(JSON.parse(values)).toEqual([])
+  })
+
+  it('uses the calendar UUID for a saved reminder and preserves other original IDs on removal', async () => {
+    const other = '019AB001-0000-7000-8000-000000000002'
+    values = JSON.stringify([id.toUpperCase()])
+    events.remember([item()])
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(mocks.getById).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.dataset['remind']).toBe(id)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    values = JSON.stringify([other, id.toUpperCase()])
+    button.click()
+    expect(JSON.parse(values)).toEqual([other])
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it.each([0, 301])(
     'keeps a saved event updated after switching to a month with %i other events',
     async (count) => {

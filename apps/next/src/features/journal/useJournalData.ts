@@ -6,6 +6,7 @@ import { discussionService, type Discussion } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { publicIdKey } from '@/types/publicId'
 import { mergeById } from '@/utils/mergeById'
 import { readFeedCursor } from './feedCursor'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
@@ -272,7 +273,8 @@ export function useJournalData(page: Ref<string>) {
                 if (typeof item.id !== 'string' || !item.id.trim()) {
                   throw new Error('Invalid schedule event ID')
                 }
-                if (!collected.has(item.id)) collected.set(item.id, eventModel(item))
+                const key = publicIdKey(item.id)
+                if (!collected.has(key)) collected.set(key, eventModel(item))
               }
               next = nextCursor
               if (!next) break

@@ -321,10 +321,19 @@ const operations = useJournalOperationScope(
     saveSession.value++
   }
 )
-const reminders = ref(new Set<string>())
+const reminderIds = ref(new Map<string, string>())
+const reminders = computed(() => {
+  // The cards use the IDs from the current month; the count also includes other months.
+  const ids = new Map(reminderIds.value)
+  for (const { id } of events.value) {
+    const key = publicIdKey(id)
+    if (ids.has(key)) ids.set(key, id)
+  }
+  return new Set(ids.values())
+})
 const reminderKey = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
 function readReminders() {
-  reminders.value = readJournalReminders(reminderKey.value) ?? new Set()
+  reminderIds.value = readJournalReminders(reminderKey.value) ?? new Map()
 }
 watch(
   reminderKey,

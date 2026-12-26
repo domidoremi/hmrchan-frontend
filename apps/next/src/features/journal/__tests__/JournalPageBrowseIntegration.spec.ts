@@ -883,10 +883,10 @@ describe.each(['editorial', 'archive'] as const)(
     })
     afterEach(() => vi.restoreAllMocks())
 
-    async function schedule(savedOnly = false) {
+    async function schedule(savedOnly = false, ids = eventIds) {
       const data = controlledData()
       data.month.value = mocks.route.query['month'] ?? data.month.value
-      data.events.value = eventIds.map((id, index) => ({
+      data.events.value = ids.map((id, index) => ({
         id,
         title: `Schedule ${id}`,
         day: 15 + index,
@@ -997,6 +997,20 @@ describe.each(['editorial', 'archive'] as const)(
           String(selected.some((id) => id === card.attributes('data-remind')))
         )
     }
+
+    it('matches an equivalent UUID reminder in the saved calendar without folding other IDs', async () => {
+      const id = '019ab001-0000-7000-8000-000000000001'
+      stored = JSON.stringify([id, 'first', 'FIRST'])
+      const selected = [id.toUpperCase(), 'first', 'FIRST']
+      const { wrapper, i18n } = await schedule(true, selected)
+      expectSaved(wrapper, i18n, true, selected)
+      const activeReminder = wrapper.get('[data-remind]').element
+
+      stored = JSON.stringify([id, id.toUpperCase()])
+      await storage(reminderKey)
+      expectSaved(wrapper, i18n, true, [id.toUpperCase()])
+      expect(wrapper.get('[data-remind]').element).toBe(activeReminder)
+    })
 
     it('counts each non-blank reminder once in the saved calendar', async () => {
       stored = JSON.stringify(['', '   ', null, 'first', 'first'])

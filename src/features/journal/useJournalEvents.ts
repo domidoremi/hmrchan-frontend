@@ -12,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client/error-mapping'
 import { scheduleService } from '@/api/scheduleService'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { parseScheduleInstant, resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { readJournalReminders } from './journalReminders'
@@ -50,11 +51,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   const reminders = () => readJournalReminders(key.value)
   function cacheEvents(items: JournalEvent[]) {
-    for (const item of items) recentEvents.set(item.id, item)
+    for (const item of items) recentEvents.set(publicIdKey(item.id), item)
     while (recentEvents.size > 300) recentEvents.delete(recentEvents.keys().next().value!)
   }
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
-    const snapshot = new Map(items.map((item) => [item.id, item]))
+    const snapshot = new Map(items.map((item) => [publicIdKey(item.id), item]))
     pageEvents = snapshot
     if (notificationEvents?.owner === key.value) {
       const saved = notificationEvents.items
@@ -68,10 +69,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     })
   }
   function findEvent(id: string) {
+    const eventKey = publicIdKey(id)
     return (
-      pageEvents?.get(id) ??
-      (notificationEvents?.owner === key.value ? notificationEvents.items.get(id) : undefined) ??
-      recentEvents.get(id)
+      pageEvents?.get(eventKey) ??
+      (notificationEvents?.owner === key.value
+        ? notificationEvents.items.get(eventKey)
+        : undefined) ??
+      recentEvents.get(eventKey)
     )
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
@@ -86,7 +90,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const item = findEvent(id)
     if (!item) return
     const esc = ui().escape,
-      saved = reminders()?.has(id) ?? false
+      saved = reminders()?.has(publicIdKey(id)) ?? false
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     const detailHref = router.resolve(detailLocation(id)).href
     ui().openDialog(
@@ -95,10 +99,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
   }
-  function syncReminders(selected: Set<string>, changed: boolean) {
+  function syncReminders(selected: ReadonlyMap<string, string>, changed: boolean) {
     if (changed) {
       try {
-        localStorage.setItem(key.value, JSON.stringify([...selected]))
+        localStorage.setItem(key.value, JSON.stringify([...selected.values()]))
       } catch {
         ui().toast(t('journal.toast.saveFailed'))
         return false
@@ -115,9 +119,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       return
     }
     // Storage can be newer than the button, so apply the displayed action only once.
-    const changed = selected.has(id) !== enabled
-    if (enabled) selected.add(id)
-    else selected.delete(id)
+    const eventKey = publicIdKey(id)
+    const changed = selected.has(eventKey) !== enabled
+    if (enabled) selected.set(eventKey, id)
+    else selected.delete(eventKey)
     if (syncReminders(selected, changed)) {
       refreshLocalizedControls()
       ui().toast(t(enabled ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
@@ -125,17 +130,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function notifications() {
     const saved = reminders()
-    const ids = saved ? [...saved] : []
+    const ids = saved ? [...saved.values()] : []
     const owner = key.value
     // Keep missing IDs in the snapshot so the calendar can fill them while details load.
-    const snapshot = new Map(ids.map((id) => [id, findEvent(id)]))
+    const snapshot = new Map(ids.map((id) => [publicIdKey(id), findEvent(id)]))
     notificationEvents = { owner, items: snapshot }
     const unavailable = new Set<string>()
-    const isMissing = (id: string) => !snapshot.get(id)
-    const render = (selected: Set<string> | null, loading = false) => {
-      const list = ids
-        .filter((id) => selected?.has(id))
-        .map((id) => snapshot.get(id))
+    const isMissing = (id: string) => !snapshot.get(publicIdKey(id))
+    const render = (selected: ReadonlyMap<string, string> | null, loading = false) => {
+      const list = [...snapshot]
+        .filter(([id]) => selected?.has(id))
+        .map(([, item]) => item)
         .filter((item) => item !== undefined)
       const failed = !selected || (!loading && list.length < selected.size)
       const esc = ui().escape
@@ -190,10 +195,14 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       const loaded = await Promise.allSettled(
         batch.map(async (id) => {
           const event = await scheduleService.getById(id, { signal, skipErrorToast: true })
-          if (signal.aborted || event?.id !== id || !parseScheduleInstant(event.start_date))
+          if (
+            signal.aborted ||
+            !matchesPublicId(event?.id, id) ||
+            !parseScheduleInstant(event.start_date)
+          )
             return null
           const source = resolveScheduleSourceDays(event)
-          return eventModel(source ? { ...event, display_day: source.start } : event)
+          return eventModel({ ...event, id, ...(source ? { display_day: source.start } : {}) })
         })
       )
       if (
@@ -207,13 +216,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           const id = batch[offset]
           const error: unknown = result.reason
           if (id && error instanceof ApiError && (error.status === 404 || error.status === 410)) {
-            unavailable.add(id)
+            unavailable.add(publicIdKey(id))
           }
           continue
         }
         if (!result.value || !isMissing(result.value.id)) continue
         const item = result.value
-        snapshot.set(item.id, item)
+        snapshot.set(publicIdKey(item.id), item)
         cacheEvents([item])
       }
     }
@@ -236,7 +245,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (date) date.textContent = journalDateLabel(date.dataset['date']!, locale.value)
       const button = root.querySelector<HTMLElement>('.event-dialog-remind')
       if (button) {
-        const saved = reminders()?.has(button.dataset['remind']!) ?? false
+        const saved = reminders()?.has(publicIdKey(button.dataset['remind']!)) ?? false
         if (button.getAttribute('aria-pressed') !== String(saved)) {
           const icon = button.querySelector('.icon')
           if (icon) icon.outerHTML = ui().icon(saved ? 'check' : 'bell')

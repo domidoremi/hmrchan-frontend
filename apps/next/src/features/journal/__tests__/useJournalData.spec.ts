@@ -240,23 +240,31 @@ describe('journal live data', () => {
       const day = projected ? { display_day: '2026-07-01' } : {}
       const first = { id: 'first', title: 'Original event', ...day }
       const second = { id: 'second', title: 'Another event', ...day }
+      const uuid = { id: '019AB001-0000-7000-8000-000000000001', ...day }
+      const distinct = { ...first, id: 'FIRST' }
       if (!projected) mocks.schedules.mockResolvedValueOnce(response('probe'))
       mocks.schedules
         .mockResolvedValueOnce({
           ...month,
-          items: [first, first],
+          items: [first, first, uuid],
           has_more: true,
           next_cursor: 'p2',
         })
         .mockResolvedValueOnce({
           ...month,
-          items: [{ ...first, title: 'Duplicate' }, second, second],
+          items: [
+            { ...first, title: 'Duplicate' },
+            { ...uuid, id: uuid.id.toLowerCase() },
+            second,
+            second,
+            distinct,
+          ],
           has_more: false,
         })
 
       const data = start(projected ? 'home' : 'schedule')
       await flushPromises()
-      expect(data.events.value).toEqual([first, second])
+      expect(data.events.value).toEqual([first, uuid, second, distinct])
       expect(data.resourceStates.value.events).toBe('ready')
     }
   )
