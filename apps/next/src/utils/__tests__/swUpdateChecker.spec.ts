@@ -67,7 +67,10 @@ class MockServiceWorkerContainer extends EventTarget {
     this.ready = Promise.resolve(registration as ServiceWorkerRegistration)
   }
 
-  getRegistration = vi.fn(async () => this.registration as ServiceWorkerRegistration)
+  getRegistration = vi.fn(
+    async (): Promise<ServiceWorkerRegistration | undefined> =>
+      this.registration as ServiceWorkerRegistration
+  )
 }
 
 let documentFocused = true
@@ -592,6 +595,34 @@ describe('sw-update-checker', () => {
     await mocks.toastStore.info.mock.calls[1]?.[2]?.action?.onClick()
     expect(waitingWorker.postMessage).toHaveBeenCalledOnce()
   })
+
+  it('does not activate an old ready worker after unregistration', async () => {
+    const { serviceWorker, waitingWorker, action } = await prepareManualUpdate()
+    serviceWorker.getRegistration.mockResolvedValueOnce(undefined)
+    await action.onClick()
+    expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledExactlyOnceWith('toast-id')
+  })
+
+  it.each(['unregistered', 'inactive', 'no waiting worker'])(
+    'withdraws a stale prompt on a background check (%s) and can prompt again',
+    async (state) => {
+      const { serviceWorker, registration, waitingWorker } = await prepareManualUpdate()
+      if (state === 'unregistered') serviceWorker.getRegistration.mockResolvedValueOnce(undefined)
+      else registration.waiting = null
+      if (state === 'inactive') Object.assign(registration, { active: null })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(registration.update).toHaveBeenCalledTimes(state === 'no waiting worker' ? 2 : 1)
+      expect(mocks.toastStore.removeToast).toHaveBeenCalledExactlyOnceWith('toast-id')
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+
+      registration.waiting = waitingWorker
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushMicrotasks()
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('allows a new prompt when the waiting worker disappeared before the click', async () => {
     const { registration, waitingWorker, action } = await prepareManualUpdate()

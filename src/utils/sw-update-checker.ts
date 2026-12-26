@@ -135,6 +135,12 @@ function dismissUpdateToast(): void {
   updateToastId = null
 }
 
+function clearWaitingPrompt(): void {
+  // A worker can leave waiting before controllerchange confirms its activation.
+  if (!pendingActivationMode) lastKnownWaitingScriptUrl = null
+  dismissUpdateToast()
+}
+
 function clearAutoReloadTimer(): void {
   if (!autoReloadTimerId) return
   clearTimeout(autoReloadTimerId)
@@ -461,11 +467,16 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
   isChecking = true
 
   try {
-    const registration =
-      (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
+    // The original ready promise can still resolve to an unregistered worker.
+    const registration = await navigator.serviceWorker.getRegistration()
     if (!isInitialized || token !== initToken) return
-    if (!registration) return
-    if (!registration.active && !registration.installing && !registration.waiting) return
+    if (
+      !registration ||
+      (!registration.active && !registration.installing && !registration.waiting)
+    ) {
+      clearWaitingPrompt()
+      return
+    }
 
     try {
       await registration.update()
@@ -479,9 +490,7 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
     if (!isInitialized || token !== initToken) return
 
     if (!registration.waiting) {
-      if (!pendingActivationMode) {
-        lastKnownWaitingScriptUrl = null
-      }
+      clearWaitingPrompt()
       return
     }
 
@@ -535,11 +544,10 @@ async function handleManualUpdateAction(): Promise<void> {
   if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
   const token = initToken
 
-  const registration =
-    (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
+  const registration = await navigator.serviceWorker.getRegistration()
   if (token !== initToken) return
   if (!registration?.waiting) {
-    dismissUpdateToast()
+    clearWaitingPrompt()
     return
   }
 
