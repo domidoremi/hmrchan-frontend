@@ -305,7 +305,10 @@ async function fetchAuthor() {
     if (signal.aborted || isAbortError(err)) return
     liveAuthorId = ''
 
-    if (isServiceUnavailableError(err)) {
+    const serviceUnavailable = isServiceUnavailableError(err)
+    const networkError =
+      err instanceof ApiError && err.status === 0 && err.messageKey === 'error.networkError'
+    if (serviceUnavailable || networkError) {
       controller.abort()
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
@@ -329,7 +332,9 @@ async function fetchAuthor() {
         syncAuthorMeta(targetAuthorId, cachedSnapshot.author)
         return
       }
+    }
 
+    if (serviceUnavailable) {
       const fallbackAuthor = getFallbackAuthorById(targetAuthorId)
       if (fallbackAuthor) {
         const fallbackPosts = getFallbackAuthorPosts(targetAuthorId, {

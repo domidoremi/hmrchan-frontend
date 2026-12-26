@@ -12,6 +12,7 @@ import AuthorDetailPage from '@/views/AuthorDetailPage.vue'
 const mocks = vi.hoisted(() => ({
   author: vi.fn(),
   posts: vi.fn(),
+  snapshot: vi.fn(),
   routerPush: vi.fn(),
 }))
 
@@ -50,7 +51,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/utils/cache', () => ({
   authorCache: { getAuthor: async () => undefined, setAuthor: async () => undefined },
-  getPublicSnapshot: async () => undefined,
+  getPublicSnapshot: mocks.snapshot,
   setPublicSnapshot: async () => undefined,
 }))
 vi.mock('@/utils/pageMeta', () => ({ applyPageMeta: vi.fn() }))
@@ -87,6 +88,7 @@ beforeEach(() => {
     bio: 'Current biography',
   })
   mocks.posts.mockReset().mockResolvedValue(firstPage)
+  mocks.snapshot.mockReset().mockResolvedValue(undefined)
   mocks.routerPush.mockReset()
 })
 
@@ -147,6 +149,44 @@ async function switchErrorLanguages(
 }
 
 describe('AuthorDetailPage error language', () => {
+  it.each(['author', 'posts'] as const)(
+    'restores the saved page and cursor when the %s response stream breaks',
+    async (request) => {
+      mocks[request].mockRejectedValueOnce(await requestFailure('transport'))
+      mocks.snapshot.mockResolvedValueOnce({
+        author: { id: 'author-one', username: 'reader', display_name: 'Saved author' },
+        posts: [{ id: 'saved', title: 'Saved post' }],
+        next_cursor: 'saved-cursor',
+        has_more: true,
+      })
+      const wrapper = render()
+      await flushPromises()
+      expect(mocks.snapshot).toHaveBeenCalledExactlyOnceWith('author/detail', { id: 'author-one' })
+      expect(wrapper.get('h1').text()).toBe('Saved author')
+      expect(wrapper.get('.test-post').text()).toBe('Saved post')
+
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'saved-cursor', limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual([
+        'Saved post',
+        'First item',
+      ])
+    }
+  )
+
+  it('does not replace an unmarked status-zero error with a snapshot', async () => {
+    mocks.author.mockRejectedValueOnce(new ApiError(customMessage, 0))
+    const wrapper = render()
+    await flushPromises()
+    expect(mocks.snapshot).not.toHaveBeenCalled()
+    expect(wrapper.get('.state-indicator__description').text()).toBe(customMessage)
+  })
+
   it.each([
     ['transport', { status: 0, messageKey: 'error.networkError' }],
     ['generic', { message: 'Unexpected response content' }],
