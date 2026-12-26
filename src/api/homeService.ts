@@ -397,13 +397,24 @@ function normalizeFeaturedItem(item: HomeFeaturedItem): HomeFeaturedItem {
   }
 }
 
-function normalizeStoryDeckItem(item: HomeStoryDeckItem): HomeStoryDeckItem {
-  return {
-    ...item,
-    image: normalizeImageAsset(item.image),
-    author: normalizeAuthorBrief(item.author),
-    deep_link: normalizeHomeLink(item.deep_link),
+function normalizeStoryDeck(deck: HomeStoryDeckResponse | undefined): HomeStoryDeckResponse {
+  const items: HomeStoryDeckItem[] = []
+  if (Array.isArray(deck?.items)) {
+    for (const item of deck.items) {
+      const postId = typeof item?.post_id === 'string' ? item.post_id.trim() : ''
+      if (!postId) continue
+      items.push({
+        ...item,
+        post_id: postId,
+        published_at:
+          typeof item.published_at === 'string' ? item.published_at.trim() || null : null,
+        image: normalizeImageAsset(item.image),
+        author: normalizeAuthorBrief(item.author),
+        deep_link: normalizeHomeLink(item.deep_link),
+      })
+    }
   }
+  return { items, total: deck?.total ?? 0 }
 }
 
 function normalizeLatestTextItem(item: HomeLatestTextPostItem): HomeLatestTextPostItem {
@@ -477,10 +488,7 @@ function normalizeAggregate(payload: HomeAggregateResponse): HomeAggregateRespon
       community: (payload.trends?.community ?? []).map(normalizeCommunityHighlight),
     },
     latest_text_posts: (payload.latest_text_posts ?? []).map(normalizeLatestTextItem),
-    story_deck: {
-      items: (payload.story_deck?.items ?? []).map(normalizeStoryDeckItem),
-      total: payload.story_deck?.total ?? 0,
-    },
+    story_deck: normalizeStoryDeck(payload.story_deck),
   }
 }
 
@@ -696,10 +704,7 @@ export const homeService = {
     )
     return {
       ...result,
-      payload: {
-        items: (result.payload.items ?? []).map(normalizeStoryDeckItem),
-        total: result.payload.total ?? 0,
-      },
+      payload: normalizeStoryDeck(result.payload),
     }
   },
 
@@ -789,7 +794,10 @@ export const homeService = {
     const buildUnavailableResult = async (reason: string | null): Promise<HomeBootstrapResult> => {
       if (cachedSnapshot) {
         return {
-          payload: cachedSnapshot,
+          payload: {
+            ...cachedSnapshot,
+            story_deck: normalizeStoryDeck(cachedSnapshot.story_deck),
+          },
           visibility: DEFAULT_PUBLIC_VISIBILITY_SCOPE,
           etag: null,
           source: 'cached',

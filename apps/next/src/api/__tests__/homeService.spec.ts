@@ -65,6 +65,76 @@ describe('homeService', () => {
     mockSetPublicSnapshot.mockResolvedValue(undefined)
   })
 
+  it.each(['aggregate', 'cached'] as const)(
+    'drops unusable story deck IDs but keeps valid stories from the %s homepage',
+    async (source) => {
+      const payload = {
+        ...buildHomepageBootstrapFallback(),
+        story_deck: {
+          items: [
+            { post_id: 42 },
+            { post_id: 'legacy', deep_link: '/post/legacy', published_at: '2026-03-13T10:00:00Z' },
+            { post_id: '   ' },
+            {},
+            null,
+            { post_id: 'story-2', meta: 'Author · yesterday', published_at: 1700000000 },
+          ],
+          total: 21,
+        },
+      }
+      if (source === 'cached') {
+        mockGetPublicSnapshot.mockResolvedValueOnce(payload)
+        mockApiClient.get.mockRejectedValueOnce(new Error('Service Unavailable'))
+      } else {
+        mockApiClient.get.mockResolvedValueOnce(payload)
+      }
+
+      const result = await homeService.loadHomepageBootstrap()
+
+      expect(result.source).toBe(source)
+      expect(result.payload.story_deck).toMatchObject({
+        items: [
+          { post_id: 'legacy', deep_link: '', published_at: '2026-03-13T10:00:00Z' },
+          { post_id: 'story-2', meta: 'Author · yesterday', published_at: null },
+        ],
+        total: 21,
+      })
+      expect(mockSetPublicSnapshot.mock.calls).toEqual(
+        source === 'cached' ? [] : [['home/bootstrap', {}, result.payload]]
+      )
+    }
+  )
+
+  it('clears non-string and blank times in the standalone story deck', async () => {
+    mockApiClient.get.mockResolvedValueOnce({
+      items: [
+        { post_id: 'one', published_at: 1700000000 },
+        { post_id: 'two', published_at: '  ' },
+      ],
+      total: 2,
+    })
+
+    const result = await homeService.getStoryDeck()
+
+    expect(result.payload.items).toMatchObject([
+      { post_id: 'one', published_at: null },
+      { post_id: 'two', published_at: null },
+    ])
+  })
+
+  it('ignores a malformed story deck collection without losing the rest of the homepage', async () => {
+    mockApiClient.get.mockResolvedValueOnce({
+      ...buildHomepageBootstrapFallback(),
+      version: 'home.v1.live',
+      story_deck: { items: {} },
+    })
+
+    await expect(homeService.loadHomepageBootstrap()).resolves.toMatchObject({
+      source: 'aggregate',
+      payload: { version: 'home.v1.live', story_deck: { items: [], total: 0 } },
+    })
+  })
+
   it('keeps a successful aggregate result when its snapshot write fails', async () => {
     const payload = { ...buildHomepageBootstrapFallback(), version: 'home.v1.live' }
     mockGetPublicSnapshot.mockResolvedValueOnce({ ...payload, version: 'home.v1.cached' })
