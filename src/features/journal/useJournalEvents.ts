@@ -216,12 +216,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         const batch = missing.slice(index, index + 3).filter((id) => !findEvent(id))
         if (!batch.length) continue
         const loaded = await Promise.allSettled(
-          batch.map((id) =>
-            scheduleService.getById(id, {
+          batch.map(async (id) => {
+            const event = await scheduleService.getById(id, {
               signal: controller.signal,
               skipErrorToast: true,
             })
-          )
+            if (event?.id !== id) throw new Error('Unexpected saved schedule detail')
+            const source = resolveScheduleSourceDays(event)
+            return eventModel(source ? { ...event, display_day: source.start } : event)
+          })
         )
         if (
           owner !== key.value ||
@@ -233,9 +236,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
         for (const value of loaded) {
           if (value.status !== 'fulfilled' || findEvent(value.value.id)) continue
-          const event = value.value
-          const source = resolveScheduleSourceDays(event)
-          cacheEvents([eventModel(source ? { ...event, display_day: source.start } : event)])
+          cacheEvents([value.value])
         }
       }
       renderNotifications()

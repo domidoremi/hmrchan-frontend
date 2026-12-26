@@ -520,6 +520,35 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['empty', undefined],
+    ['invalid date', { ...detailItem(), start_date: 'not-a-date' }],
+    ['wrong event', { ...detailItem(), id: 'second', title: 'Mismatched detail' }],
+  ] as const)('retries only the invalid saved detail (%s)', async (_, invalid) => {
+    const second = { ...item(), id: 'second', title: 'Other event' }
+    values = JSON.stringify([id, second.id])
+    mocks.getById.mockResolvedValueOnce(invalid).mockResolvedValueOnce(detailItem(second))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    expect(document.querySelector('.notification-summary')?.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    expect(document.querySelectorAll('.search-result')).toHaveLength(1)
+    expect(document.querySelector('.search-result')?.textContent).toContain(second.title)
+    mocks.getById.mockResolvedValueOnce(detailItem())
+    document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
+    await flushPromises()
+
+    expect(mocks.getById.mock.calls.map(([requested]) => requested)).toEqual([id, second.id, id])
+    expect(
+      Array.from(document.querySelectorAll('.search-result'), (row) =>
+        row.getAttribute('data-event')
+      )
+    ).toEqual([id, second.id])
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+  })
+
   it('keeps retry available only for entries still missing after a calendar update', async () => {
     const second = { ...item(), id: 'second', title: 'Other event' }
     values = JSON.stringify([second.id, id])
