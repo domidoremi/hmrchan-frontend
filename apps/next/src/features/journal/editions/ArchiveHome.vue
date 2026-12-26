@@ -19,7 +19,7 @@
         :retry="retry"
         @change="change"
         @reset="resetFilters"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
         @more="$emit('more')"
         @adjust="searchInput?.focus()"
         @explore="router.push('/explore')"
@@ -98,7 +98,7 @@
             :empty="!events.length"
             empty-message="本月暂无日程"
             empty-message-key="journal.calendar.noneThisMonth"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'events')"
           />
         </div>
       </section>
@@ -131,7 +131,7 @@
           :empty="!discussions.length"
           empty-message="暂无讨论"
           empty-message-key="journal.states.noDiscussions"
-          @retry="$emit('retry')"
+          @retry="$emit('retry', 'discussions')"
         />
       </section>
     </div>
@@ -150,7 +150,7 @@ import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
 import NextCollection from './NextCollection.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import '../styles/home-loading.css'
 
@@ -175,7 +175,7 @@ const props = withDefaults(
   { query: '', layout: 'grid', hasMore: false }
 )
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   open: [post: JournalPost]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]

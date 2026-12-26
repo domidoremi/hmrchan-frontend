@@ -387,6 +387,43 @@ describe('journal live data', () => {
     expect(data.loading.value).toBe(false)
   })
 
+  it('keeps a pending home continuation and its cursor when retrying the calendar', async () => {
+    mocks.route.query['month'] = '2026-07'
+    const nextPosts = heldPage()
+    const calendar = heldPage<ReturnType<typeof projectedPage>>()
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })
+      .mockReturnValueOnce(nextPosts.promise)
+    mocks.schedules
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(calendar.promise)
+    const data = start('home')
+    await flushPromises()
+
+    const pagination = data.load(true)
+    const retry = data.retryHome('events')
+    await data.retryHome('events')
+    expect(mocks.schedules).toHaveBeenCalledTimes(2)
+    expect(mocks.posts.mock.calls[1]![1].signal.aborted).toBe(false)
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+    expect(data.hasMore.value).toBe(true)
+    expect(data.resourceStates.value).toEqual({
+      posts: 'loading',
+      events: 'loading',
+      discussions: 'ready',
+    })
+
+    calendar.complete(projectedPage('2026-07', 'calendar', '2026-07-01'))
+    await retry
+    expect(data.loading.value).toBe(true)
+    nextPosts.complete(response('second'))
+    await pagination
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.events.value.map(({ id }) => id)).toEqual(['calendar'])
+    expect(data.loading.value).toBe(false)
+    expect(data.error.value).toBe('')
+  })
+
   it('only fetches another post page when loading more on home', async () => {
     mocks.posts
       .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'post-cursor' })

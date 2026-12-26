@@ -21,7 +21,7 @@
       :month="month"
       v-bind="
         designEdition === 'archive'
-          ? { query, layout, hasMore, retry: retryBrowse, loadMore: loadBrowseMore }
+          ? { query, layout, hasMore, retry: () => retryHome('posts'), loadMore: loadBrowseMore }
           : {}
       "
       v-on="designEdition === 'archive' ? { change } : {}"
@@ -31,7 +31,7 @@
       @platform="change('platform', $event)"
       @sort="change('sort', $event)"
       @more="load(true)"
-      @retry="load()"
+      @retry="retryHome"
     />
     <JournalBrowse
       v-else-if="page === 'explore' || page === 'favorites'"
@@ -184,6 +184,7 @@ const {
   error,
   hasMore,
   load,
+  retryHome,
   fixture,
   month,
 } = useJournalData(page)

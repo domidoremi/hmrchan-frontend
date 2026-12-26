@@ -124,10 +124,18 @@ export function useJournalData(page: Ref<string>) {
           : 'ready'
     syncError()
   }
-  async function load(more = false) {
+  function load(more = false) {
+    return loadResources(more)
+  }
+  async function retryHome(resource: JournalResource) {
+    if (page.value !== 'home' || resourceStates.value[resource] !== 'error') return
+    await loadResources(resource === 'posts' && hasMore.value, resource)
+  }
+  async function loadResources(more: boolean, retry?: JournalResource) {
     const feed = page.value === 'community' ? 'discussions' : 'posts'
     if (more && (resourceStates.value[feed] === 'loading' || !hasMore.value)) return
-    if (!more) {
+    const refresh = !more && !retry
+    if (refresh) {
       controller.abort()
       controller = new AbortController()
       generation++
@@ -138,6 +146,7 @@ export function useJournalData(page: Ref<string>) {
     const valid = () => request === generation && !current.signal.aborted
     const config = { signal: current.signal, skipErrorToast: true }
     async function track(resource: JournalResource, task: () => Promise<void>) {
+      if (retry && resource !== retry) return
       resourceStates.value[resource] = 'loading'
       syncError()
       try {
@@ -152,7 +161,7 @@ export function useJournalData(page: Ref<string>) {
     }
     activeLoads++
     loading.value = true
-    if (!more) {
+    if (refresh) {
       error.value = ''
       feedCursors.clear()
       cursor = null
@@ -359,6 +368,7 @@ export function useJournalData(page: Ref<string>) {
     error,
     hasMore,
     load,
+    retryHome,
     fixture,
     month,
   }

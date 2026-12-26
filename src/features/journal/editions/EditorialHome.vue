@@ -31,7 +31,7 @@
         :empty="!allPosts.length"
         empty-message="暂无动态"
         empty-message-key="journal.states.noPosts"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
       />
       <a
         class="cover-next-chapter cover-next-chapter-end"
@@ -118,7 +118,7 @@
           :events="events.slice(0, 1)"
           :states="states"
           :month-name="monthName"
-          @retry="$emit('retry')"
+          @retry="$emit('retry', 'events')"
         />
       </div>
     </ImmersiveChapter>
@@ -164,7 +164,7 @@
               :empty="!events.length"
               empty-message="本月暂无日程"
               empty-message-key="journal.calendar.noneThisMonth"
-              @retry="$emit('retry')"
+              @retry="$emit('retry', 'events')"
             />
           </div>
         </div>
@@ -213,7 +213,7 @@
             :empty="!discussions.length"
             empty-message="暂无讨论"
             empty-message-key="journal.states.noDiscussions"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'discussions')"
           />
         </div>
       </section>
@@ -236,7 +236,7 @@ import { useHomeChapterWheel } from './useHomeChapterWheel'
 import { useReadingMasonry } from './useReadingMasonry'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import '../styles/home-loading.css'
 import '../styles/home-reading-masonry.css'
 import EditorialFilm from './EditorialFilm.vue'
@@ -264,7 +264,7 @@ const props = defineProps<{
   month: string
 }>()
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
   sort: [value: string]

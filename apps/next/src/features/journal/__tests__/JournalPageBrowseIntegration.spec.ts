@@ -6,6 +6,8 @@ import {
   type Discussion,
   type DiscussionListResponse,
 } from '@/api/discussionService'
+import { postService } from '@/api/postService'
+import { scheduleService } from '@/api/scheduleService'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import JournalPage from '../JournalPage.vue'
@@ -98,7 +100,8 @@ vi.mock('../useJournalData', async (importOriginal) => {
   return {
     useJournalData: (page: Ref<string>) => {
       mocks.usedPages.push(page.value)
-      if (page.value === 'community') return actual.useJournalData(page)
+      if (page.value === 'community' || (page.value === 'home' && !mocks.data))
+        return actual.useJournalData(page)
       if (!mocks.data) throw new Error('Controlled journal data was not prepared')
       return mocks.data
     },
@@ -296,6 +299,48 @@ beforeEach(() => {
   mocks.favorites = reactive({ items: [], checkFavorited: mocks.favorites.checkFavorited })
   mocks.favorites.checkFavorited.mockReset().mockResolvedValue(true)
   mocks.intersections.clear()
+})
+
+describe.each(['editorial', 'archive'] as const)('JournalPage → %s Home retries', (edition) => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('retries only the selected home section when several requests fail', async () => {
+    mocks.route.query = { month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    const posts = vi
+      .spyOn(postService, 'listPosts')
+      .mockRejectedValueOnce(new Error('Posts offline'))
+      .mockResolvedValue(empty)
+    const events = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockResolvedValue({ ...empty, calendar_month: '2026-11' })
+    const discussions = vi
+      .spyOn(discussionService, 'list')
+      .mockRejectedValueOnce(new Error('Discussion offline'))
+      .mockResolvedValue(empty)
+    const { wrapper } = await renderPage(edition, '/', null)
+
+    await wrapper.get('button[aria-label="Reload Discussions"]').trigger('click')
+    await flushPromises()
+    expect(discussions).toHaveBeenCalledTimes(2)
+    expect(events).toHaveBeenCalledOnce()
+    expect(posts).toHaveBeenCalledOnce()
+    expect(wrapper.find('button[aria-label="Reload Discussions"]').exists()).toBe(false)
+
+    await wrapper.get('button[aria-label="Reload Schedule"]').trigger('click')
+    await flushPromises()
+    expect(events).toHaveBeenCalledTimes(2)
+    expect(posts).toHaveBeenCalledOnce()
+    await wrapper
+      .get(edition === 'archive' ? '.browse-state-action' : 'button[aria-label="Reload Posts"]')
+      .trigger('click')
+    await flushPromises()
+    expect(posts).toHaveBeenCalledTimes(2)
+    expect(events).toHaveBeenCalledTimes(2)
+    expect(discussions).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-state="error"]').exists()).toBe(false)
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
