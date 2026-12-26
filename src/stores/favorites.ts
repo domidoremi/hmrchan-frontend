@@ -322,7 +322,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   ): PostWrite['request'] {
     const pending = pendingPostWrites.get(postId)
     if (pending) {
-      // Opposite changes and writes carrying metadata cannot share a success result.
+      // Opposite changes, edits and record-specific undo cannot share a success result.
       if (kind !== 'custom' && pending.kind === kind) return pending.request
       return Promise.resolve({ success: false })
     }
@@ -435,19 +435,29 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
-    return writePost(postId, 'remove', () => removePostFavorite(postId, feedback))
+  function removeFavoriteByPostId(...args: Parameters<typeof removePostFavorite>) {
+    const [postId, , expectedFavoriteId] = args
+    return writePost(postId, expectedFavoriteId === undefined ? 'remove' : 'custom', () =>
+      removePostFavorite(...args)
+    )
   }
 
-  async function removePostFavorite(postId: string, feedback?: FavoriteFeedbackConfig) {
+  async function removePostFavorite(
+    postId: string,
+    feedback?: FavoriteFeedbackConfig,
+    expectedFavoriteId?: FavoriteResponse['id']
+  ) {
     const sessionVersion = restoreSessionVersion
     const finishTotalChange = beginTotalChange()
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
-      const removed = requestConfig
-        ? await favoriteService.removeByPostId(publicPostId, requestConfig)
-        : await favoriteService.removeByPostId(publicPostId)
+      const removed =
+        expectedFavoriteId !== undefined
+          ? await favoriteService.removeByPostId(publicPostId, requestConfig, expectedFavoriteId)
+          : requestConfig
+            ? await favoriteService.removeByPostId(publicPostId, requestConfig)
+            : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
       items.value = items.value.filter((f) => f.post_id !== postId)

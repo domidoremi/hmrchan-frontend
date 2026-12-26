@@ -498,8 +498,12 @@ async function save(post: JournalPost, event: MouseEvent) {
       return
     }
     notifyFavoriteChange(post.id, requested)
-    const removed = wasSaved ? result.data : undefined
-    if (!wasSaved || removed) {
+    const receipt = result.data
+    if (!wasSaved && (receipt?.post_id !== post.id || !isUuidV7String(receipt.id))) {
+      runtime.value?.UI.toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
+      return
+    }
+    if (receipt) {
       if (button && currentPage())
         runtime.value?.Experience.savedFeedback(button, post.id, requested)
       runtime.value?.UI.toast(
@@ -511,13 +515,17 @@ async function save(post: JournalPost, event: MouseEvent) {
             if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
             pendingSaves.add(post.id)
             try {
-              const restored = removed
+              const restored = wasSaved
                 ? await favorites.restoreFavorite(
-                    preview && !removed.post ? { ...removed, post: preview } : removed,
+                    preview && !receipt.post ? { ...receipt, post: preview } : receipt,
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
-                : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
+                : await favorites.removeFavoriteByPostId(
+                    post.id,
+                    journalFavoriteFeedback,
+                    receipt.id
+                  )
               if (!currentSession()) return
               if (!restored.success) throw new Error('journal-action-failed')
               notifyFavoriteChange(post.id, wasSaved)
