@@ -82,6 +82,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       )
       let pending = false
       let replyPending = false
+      let draftRevision = 0
       const input = document.querySelector<HTMLInputElement>('#app-dialog .comment-form input')
       const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
       const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
@@ -111,7 +112,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const controller = new AbortController()
       dialogController = controller
       viewController = controller
-      input?.addEventListener('input', syncUpdateBlocker, { signal: controller.signal })
+      input?.addEventListener(
+        'input',
+        () => {
+          draftRevision++
+          syncUpdateBlocker()
+        },
+        { signal: controller.signal }
+      )
       controller.signal.addEventListener(
         'abort',
         () => {
@@ -131,8 +139,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         event.preventDefault()
         const form = event.currentTarget as HTMLFormElement
         const input = form.elements.namedItem('comment') as HTMLInputElement
-        const content = input.value.trim()
+        const submitted = input.value
+        const content = submitted.trim()
         if (!content || pending || controller.signal.aborted || state !== 'ready') return
+        const submittedRevision = draftRevision
         const hadReplyFocus = form.contains(document.activeElement)
         setPending('reply')
         void (async () => {
@@ -154,7 +164,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               discussion.replies++
               onReplies?.(discussion.replies)
             }
-            if (input.value.trim() === content) input.value = ''
+            if (draftRevision === submittedRevision && input.value === submitted) input.value = ''
             if (
               form.contains(document.activeElement) ||
               (hadReplyFocus && document.activeElement === document.body)
