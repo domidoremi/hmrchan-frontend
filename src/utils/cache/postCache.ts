@@ -1,7 +1,8 @@
 import { matchesPublicId } from '@/types/publicId'
-import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
+import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
-import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
+import { readMemoryRecord, readStoredRecord } from './readCacheRecord'
+import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
 import { invalidatePostEntityRefresh, trackPostEntityRefresh } from './postEntityRefresh'
 
@@ -63,11 +64,31 @@ export interface CachedPostEntity {
   cached_at: number
 }
 
+function isPostKey(key: unknown): key is string {
+  return typeof key === 'string' && key.trim().length > 0
+}
+
+function isValidList(list: CachedPostList, key: string): boolean {
+  if (
+    list.cache_key !== key ||
+    isCacheExpired(list.cached_at, CACHE_TTL.POST_LIST) ||
+    !Number.isSafeInteger(list.total) ||
+    list.total < 0 ||
+    !Array.isArray(list.uuids)
+  )
+    return false
+  // Unlike Array.every, iteration also visits holes in a persisted sparse index.
+  for (const uuid of list.uuids) {
+    if (!isPostKey(uuid)) return false
+  }
+  return true
+}
+
 function postEntityKey(data: unknown): string | undefined {
   if (!data || typeof data !== 'object') return
   const id = 'id' in data ? data.id : undefined
   const key = 'uuid' in data && data.uuid ? data.uuid : id
-  if (!key || typeof key !== 'string') return
+  if (!isPostKey(key)) return
   if (id !== undefined && !matchesPublicId(id, key)) return
   return key
 }
@@ -89,22 +110,20 @@ export const postCache = {
     const read = trackPostEntityRefresh(uuid)
 
     try {
-      const memCached = memoryCache.get<CachedPostEntity>(memKey)
-      const stored = memCached ?? (await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`))
-      const currentMemCached = memoryCache.get<CachedPostEntity>(memKey)
-      const cached = currentMemCached ?? (read.isActive() ? stored : undefined)
+      const isValid = (record: CachedPostEntity) =>
+        !isCacheExpired(record.cached_at, CACHE_TTL.POST_ENTITY) &&
+        matchesPublicId(postEntityKey(record.data), uuid)
+      const cached =
+        readMemoryRecord(memKey, isValid) ??
+        (await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
+          memoryKey: memKey,
+          memoryTtl: CACHE_TTL.MEMORY,
+          isActive: read.isActive,
+        }))
       if (cached) {
-        if (
-          Date.now() - cached.cached_at < CACHE_TTL.POST_ENTITY &&
-          matchesPublicId(postEntityKey(cached.data), uuid)
-        ) {
-          if (!currentMemCached) memoryCache.set(memKey, cached, CACHE_TTL.MEMORY)
-          cacheStats.recordHit('POST_ENTITY')
-          cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-          return cached.data
-        }
-        memoryCache.delete(memKey)
-        await idbDelete(STORES.POSTS, `entity:${uuid}`)
+        cacheStats.recordHit('POST_ENTITY')
+        cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
+        return cached.data
       }
 
       cacheStats.recordMiss('POST_ENTITY')
@@ -187,19 +206,12 @@ export const postCache = {
     const startTime = performance.now()
     const cacheKey = generateCacheKey('post_list', params)
 
-    const memCached = memoryCache.get<CachedPostList>(cacheKey)
-    const stored = memCached ?? (await idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey))
-    const listCache = memoryCache.get<CachedPostList>(cacheKey) ?? stored
+    const isValid = (list: CachedPostList) => isValidList(list, cacheKey)
+    const listCache =
+      readMemoryRecord(cacheKey, isValid) ??
+      (await readStoredRecord(STORES.POST_LISTS, cacheKey, isValid))
 
     if (!listCache) {
-      cacheStats.recordMiss('POST_LIST')
-      cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
-      return undefined
-    }
-
-    const age = Date.now() - listCache.cached_at
-    if (age >= CACHE_TTL.POST_LIST) {
-      await idbDelete(STORES.POST_LISTS, cacheKey)
       cacheStats.recordMiss('POST_LIST')
       cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
       return undefined

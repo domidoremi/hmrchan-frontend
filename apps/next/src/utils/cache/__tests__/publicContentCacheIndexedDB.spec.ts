@@ -66,6 +66,48 @@ describe('public content cache with IndexedDB persistence', () => {
     })
   })
 
+  it.each(['list', 'entity'])(
+    'keeps another tab’s fresh post %s when expiring memory',
+    async (kind) => {
+      const { postCache } = await import('../postCache')
+      const params = { limit: 20 }
+      await postCache.setList(params, [newerPost], 1)
+      const key =
+        kind === 'list' ? generateCacheKey('post_list', params) : `post_entity:${newerPost.id}`
+      memory.set(key, { ...memory.get<object>(key), cached_at: 0 })
+
+      expect(await postCache.getList(params)).toMatchObject({ data: [newerPost], total: 1 })
+      memory.clear()
+
+      expect(await postCache.getList(params)).toMatchObject({ data: [newerPost], total: 1 })
+    }
+  )
+
+  it('fetches and saves the new page even when the stored post index is malformed', async () => {
+    const params = { limit: 20 }
+    const key = generateCacheKey('post_list', params)
+    await idb.idbSet(STORES.POST_LISTS, {
+      cache_key: key,
+      uuids: null,
+      total: 1,
+      cached_at: Date.now(),
+    })
+    const fetcher = vi.fn(async () => ({ items: [newerPost], next_cursor: null, has_more: false }))
+
+    expect(await content.getPublicPostList(params, fetcher)).toMatchObject({
+      data: [newerPost],
+      source: 'network',
+    })
+    expect(fetcher).toHaveBeenCalledOnce()
+    memory.clear()
+    expect(await idb.idbGet(STORES.POST_LISTS, key)).toMatchObject({ uuids: [newerPost.id] })
+    expect(
+      await content.getPublicPostList(params, async () => {
+        throw new Error('Offline')
+      })
+    ).toMatchObject({ data: [newerPost], source: 'cache' })
+  })
+
   it('keeps the newer list and snapshot after an earlier prewarm response arrives last', async () => {
     const params = { limit: 20, cursor: null }
     const olderResponse = Promise.withResolvers<CursorCollectionResponse<PostListItem>>()

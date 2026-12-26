@@ -31,6 +31,14 @@ vi.mock('../idb', () => ({
   idbGet: storage.get,
   idbSet: storage.set,
   idbDelete: storage.delete,
+  idbMutate: async (store: string, key: string, update: (record: unknown) => unknown) => {
+    const path = `${store}/${key}`
+    const next = update(storage.records.get(path))
+    if (next === undefined) return false
+    if (next === null) storage.records.delete(path)
+    else storage.records.set(path, structuredClone(next))
+    return true
+  },
   idbDeleteExpired: vi.fn(),
   idbPruneByIndex: vi.fn(),
 }))
@@ -75,6 +83,63 @@ describe('postCache', () => {
     expect(await postCache.getPostEntity(summary.id)).toEqual(summary)
     memoryCache.clear()
     expect((await postCache.getList({ limit: 20 }))?.data).toEqual([summary])
+  })
+
+  describe.each(['memory', 'idb'])('%s post records', (tier) => {
+    const now = Date.UTC(2026, 11, 18)
+
+    it.each([now + 1, String(now)])('ignores invalid entity timestamps: %s', async (cached_at) => {
+      vi.setSystemTime(now)
+      const key = 'post_entity:one'
+      const entity = { uuid: 'one', data: { id: 'one', media_files: [{ id: 'old' }] }, cached_at }
+      storage.records.set('posts/entity:one', { ...entity, uuid: 'entity:one' })
+      if (tier === 'memory') memoryCache.set(key, entity)
+
+      expect(await postCache.getPostEntity('one')).toBeUndefined()
+      expect(memoryCache.get(key)).toBeUndefined()
+      expect(storage.records.has('posts/entity:one')).toBe(false)
+    })
+
+    it.each([
+      { cached_at: now + 1 },
+      { cached_at: String(now) },
+      { cached_at: undefined },
+      { cache_key: 'post_list:limit=10' },
+      { total: -1 },
+      { uuids: 'post-1' },
+      { uuids: ['post-1', null] },
+      { uuids: ['  '] },
+      { uuids: Array<string>(1) },
+    ])('discards an invalid post index before any entity reads: %j', async (invalid) => {
+      vi.setSystemTime(now)
+      const params = { limit: 20 }
+      const key = generateCacheKey('post_list', params)
+      const list = { cache_key: key, uuids: [], total: 0, cached_at: now, ...invalid }
+      storage.records.set(`post-lists/${key}`, list)
+      if (tier === 'memory') memoryCache.set(key, list)
+
+      expect(await postCache.getList(params)).toBeUndefined()
+      expect(storage.get).not.toHaveBeenCalledWith('posts', expect.anything())
+      expect(memoryCache.get(key)).toBeUndefined()
+      expect(storage.records.has(`post-lists/${key}`)).toBe(false)
+    })
+  })
+
+  it('preserves a fresh index written after the stale IndexedDB read started', async () => {
+    const params = { limit: 20 }
+    const key = generateCacheKey('post_list', params)
+    const saved = { id: 'post-1' }
+    await postCache.setList(params, [saved], 1)
+    memoryCache.clear()
+    storage.get.mockResolvedValueOnce({
+      cache_key: key,
+      cached_at: Date.now() - CACHE_TTL.POST_LIST,
+      uuids: [],
+      total: 0,
+    })
+
+    await postCache.getList(params)
+    expect(await postCache.getList(params)).toMatchObject({ data: [saved] })
   })
 
   it('keeps a valid detail when a mismatched or unidentified write arrives', async () => {
