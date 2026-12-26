@@ -152,20 +152,43 @@ describe('ContactPage', () => {
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
-  it('keeps the message when the server declines submission', async () => {
-    mocks.sendMessage.mockResolvedValue({ success: false })
-    const wrapper = setup()
-    await fill(wrapper)
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(wrapper.find('[role="status"]').exists()).toBe(false)
-    expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
-    expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe(
-      'A photo does not load.'
-    )
-    expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
-    wrapper.unmount()
-  })
+  it.each([false, 'false', 1, undefined])(
+    'keeps all fields until retry when success is %j',
+    async (success) => {
+      mocks.sendMessage.mockResolvedValue({ success })
+      const wrapper = setup()
+      await fill(wrapper)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+      expect(wrapper.get('#contact-name').element).toHaveProperty('value', 'Test reader')
+      expect(wrapper.get('#contact-email').element).toHaveProperty(
+        'value',
+        'reader@example.invalid'
+      )
+      expect(wrapper.get('#contact-subject').element).toHaveProperty('value', 'Image display')
+      expect(wrapper.get('#contact-message').element).toHaveProperty(
+        'value',
+        'A photo does not load.'
+      )
+      expect(wrapper.get('input[value="bug"]').element).toHaveProperty('checked', true)
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+
+      mocks.sendMessage.mockResolvedValue({ success: true })
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+      expect(mocks.sendMessage.mock.calls[1]?.[0]).toEqual(mocks.sendMessage.mock.calls[0]?.[0])
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+      expect(wrapper.get('#contact-message').element).toHaveProperty('value', '')
+      expect(getActiveUpdateBlockerIds()).toEqual([])
+      wrapper.unmount()
+    }
+  )
   it.each(['rejected request', 'declined response'] as const)(
     'updates the existing error after a locale change for a %s without resubmitting',
     async (outcome) => {

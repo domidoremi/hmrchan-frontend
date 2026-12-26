@@ -139,7 +139,7 @@ async function handleSubmit() {
       { signal: controller.signal }
     )
     if (controller.signal.aborted) return
-    if (!response.success) throw new Error('Contact submission failed')
+    if (response?.success !== true) throw new Error('Contact submission failed')
     submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
