@@ -5,7 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError, favoriteService, type FavoriteResponse } from '@/api'
 import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
-import type { FavoriteChange } from '@/features/journal/feedback'
+import { announceFavorite, type FavoriteChange } from '@/features/journal/feedback'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { assertUuidV7String } from '@/types/publicId'
 import PostActionStrip from '../PostActionStrip.vue'
@@ -103,6 +103,67 @@ describe('PostActionStrip favorite operation lifecycle', () => {
       expect(changes).toEqual([{ id: POST_ID, saved: !saved }])
     }
   )
+
+  it('follows confirmed changes for the visible post without echoing them', async () => {
+    const { wrapper, success } = await setup()
+    const button = wrapper.get('button')
+    announceFavorite(POST_ID.toUpperCase(), true)
+    announceFavorite(NEXT_POST_ID, false)
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-label')).toBe('Unfavorite')
+    announceFavorite(POST_ID, false)
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(changes).toHaveLength(3)
+    expect(success).not.toHaveBeenCalled()
+    expect(favoriteService.check).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a confirmation from another view over a late initial check', async () => {
+    const older = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check).mockReturnValueOnce(older.promise)
+    const { wrapper } = await setup()
+    const signal = vi.mocked(favoriteService.check).mock.calls[0]?.[1]?.signal
+    announceFavorite(POST_ID, true)
+    older.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(wrapper.get('button').attributes('aria-pressed')).toBe('true')
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('unlocks a superseded recheck without posting a duplicate save', async () => {
+    const recheck = Promise.withResolvers<{ is_favorited: boolean }>()
+    vi.mocked(favoriteService.check)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(recheck.promise)
+    const { wrapper, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    expect(button.attributes('disabled')).toBeDefined()
+    announceFavorite(POST_ID, true)
+    recheck.resolve({ is_favorited: false })
+    await flushPromises()
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending write locked when another view confirms a change', async () => {
+    const writing = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.create).mockReturnValueOnce(writing.promise)
+    const { wrapper, success } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    announceFavorite(POST_ID, true)
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeDefined()
+    writing.resolve(favorite)
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(success).toHaveBeenCalledExactlyOnceWith('Favorite')
+  })
 
   it('supersedes an older card check when a detail save finishes first', async () => {
     const { wrapper } = await setup()

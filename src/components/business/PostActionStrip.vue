@@ -71,7 +71,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -84,10 +84,10 @@ import {
   type PostExternalLinkPlatform,
 } from '@/api'
 import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
-import { announceFavorite } from '@/features/journal/feedback'
+import { announceFavorite, type FavoriteChange } from '@/features/journal/feedback'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -297,8 +297,29 @@ async function toggleFavorite() {
   }
 }
 
+function favoriteChanged(event: Event) {
+  const change = (event as CustomEvent<FavoriteChange>).detail
+  if (
+    !isAuthenticated.value ||
+    !isUuidV7String(change?.id) ||
+    !matchesPublicId(change.id, props.postId) ||
+    typeof change.saved !== 'boolean'
+  )
+    return
+
+  // A confirmation supersedes a status check, but must not unlock a pending write.
+  if (favoriteStatusController) {
+    abortFavoriteStatusRequest()
+    isFavoriteLoading.value = false
+  }
+  isFavorited.value = change.saved
+}
+
+onMounted(() => document.addEventListener('journalfavoritechange', favoriteChanged))
+
 onBeforeUnmount(() => {
   disposed = true
+  document.removeEventListener('journalfavoritechange', favoriteChanged)
   stopSessionSubscription()
   abortFavoriteStatusRequest()
 })
