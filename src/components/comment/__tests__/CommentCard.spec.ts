@@ -333,6 +333,27 @@ describe('CommentCard', () => {
     expect(wrapper.find('.comment-gallery__image').attributes('src')).toBe('/full.png')
   })
 
+  it.each([undefined, null])('keeps a reply readable when its author is %s', async (user) => {
+    const { wrapper } = mountCommentCard({
+      comment: createComment({ parent_id: 'root-1', user }),
+      props: { depth: 1, rootId: 'root-1' },
+    })
+    const author = () => wrapper.get('.comment-item-shell-stub').attributes('author')
+    expect(wrapper.get('.comment-copy').text()).toBe('Hello world')
+    expect(author()).toBe('—')
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.find('.menu-item.danger').exists()).toBe(false)
+    await wrapper.get('.action-btn:not([aria-pressed])').trigger('click')
+    await flushPromises()
+    const draft = () => wrapper.get<HTMLTextAreaElement>('.comment-form-stub textarea')
+    expect(draft().element.value).toBe('')
+
+    await draft().setValue('My reply')
+    await wrapper.setProps({ comment: createComment({ parent_id: 'root-1' }) })
+    expect(author()).toBe('alice')
+    expect(draft().element.value).toBe('My reply')
+  })
+
   it('prefills a nested reply only when opening the form and keeps the draft on refocus', async () => {
     const { wrapper, onReplySubmitted } = mountCommentCard({
       attachToBody: true,

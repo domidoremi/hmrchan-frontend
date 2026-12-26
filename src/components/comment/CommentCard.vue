@@ -2,10 +2,10 @@
   <div :id="`comment-${comment.id}`" class="comment-card">
     <CommentItemShell
       class="comment-card__shell"
-      :author="getUserDisplayName(comment.user)"
+      :author="authorName || '—'"
       :time="formatTime(comment.created_at)"
       :avatar-src="avatarUrl"
-      :avatar-alt="getUserDisplayName(comment.user)"
+      :avatar-alt="authorName"
       :avatar-fallback="avatarFallbackLabel"
       :is-reply="isReply"
     >
@@ -18,7 +18,7 @@
         </Badge>
         <Badge
           v-if="userLevelBadge"
-          :variant="comment.user.level === 'admin' ? 'destructive' : 'secondary'"
+          :variant="comment.user?.level === 'admin' ? 'destructive' : 'secondary'"
           size="sm"
         >
           {{ userLevelBadge }}
@@ -137,7 +137,7 @@
               ref="replyFormRef"
               :post-id="postId"
               :reply-to="depth === 0 ? String(comment.id) : String(rootId || comment.id)"
-              :reply-to-username="comment.user.username"
+              :reply-to-username="comment.user?.username ?? ''"
               @cancel="closeReplyForm"
               @submitted="handleReplySubmitted"
             />
@@ -427,10 +427,13 @@ async function handleShowReplies() {
   await moveReplyFocus(focusId)
 }
 
-const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user.avatar_url))
+const authorName = computed(() =>
+  props.comment.user ? getUserDisplayName(props.comment.user) : ''
+)
+const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user?.avatar_url))
 
 const avatarFallbackLabel = computed(() =>
-  getAvatarFallbackLabel(props.comment.user.username, getUserDisplayName(props.comment.user))
+  getAvatarFallbackLabel(props.comment.user?.username, authorName.value)
 )
 
 const userLevelBadge = computed(() => {
@@ -439,7 +442,8 @@ const userLevelBadge = computed(() => {
     moderator: 'MOD',
     admin: 'ADMIN',
   }
-  return props.comment.user.level ? badges[props.comment.user.level] || null : null
+  const level = props.comment.user?.level
+  return level ? badges[level] || null : null
 })
 
 const commentImages = computed(() =>
@@ -466,7 +470,8 @@ const isAdmin = computed(() => {
 
 const canDelete = computed(() => {
   if (!isAuthenticated.value || !user.value) return false
-  return isAdmin.value || user.value.id === props.comment.user.id
+  const authorId = props.comment.user?.id
+  return isAdmin.value || Boolean(authorId && user.value.id === authorId)
 })
 
 const actualRepliesCount = computed(() => Math.max(loadedRepliesCount.value, replyCount.value))
@@ -537,7 +542,7 @@ function handleReply() {
     return
   }
 
-  openReplyForm(props.depth > 0 ? props.comment.user.username : undefined)
+  openReplyForm(props.depth > 0 ? props.comment.user?.username : undefined)
 }
 
 function handleReplySubmitted() {

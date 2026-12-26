@@ -1323,6 +1323,42 @@ describe('comments store', () => {
     expect(commentRateLimiter.record).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    [{}, false],
+    [{ success: true }, true],
+    [{ id: '  ' }, false],
+    [{ id: 42 }, true],
+  ] as const)('rejects an unusable online comment receipt (%j)', async (receipt, reply) => {
+    const store = useCommentsStore()
+    const root = commentFixture('root', 'Original')
+    store.comments.set('post-1', [root])
+    const form = {
+      content: 'Draft',
+      image_ids: ['image-1'],
+      ...(reply ? { parent_id: root.id } : {}),
+    }
+    apiMocks.post.mockResolvedValueOnce(receipt)
+
+    await expect(store.addComment('post-1', form)).resolves.toEqual({
+      success: false,
+      error: 'comment.error.addFailed',
+    })
+    expect(apiMocks.post).toHaveBeenCalledOnce()
+    expect(apiMocks.get).not.toHaveBeenCalled()
+    expect(store.getCommentsByPostId('post-1')).toEqual([commentFixture('root', 'Original')])
+    expect(commentRateLimiter.record).not.toHaveBeenCalled()
+    expect(store.isLoading).toBe(false)
+
+    apiMocks.post.mockResolvedValueOnce(commentFixture('created', form.content))
+    apiMocks.get.mockResolvedValueOnce({ id: 'image-1', url: '/photo.png' })
+    await expect(store.addComment('post-1', form)).resolves.toMatchObject({
+      success: true,
+      data: { id: 'created', images: [{ id: 'image-1' }] },
+    })
+    expect(store.error).toBeNull()
+    expect(commentRateLimiter.record).toHaveBeenCalledOnce()
+  })
+
   it('keeps the submitted comment and available images when one image lookup fails', async () => {
     const store = useCommentsStore()
     const image = { id: 'image-2', url: '/second.png', width: 100 }
