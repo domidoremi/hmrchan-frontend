@@ -368,6 +368,60 @@ describe('favorites store', () => {
       post: { id: uppercase, title: 'Post' },
     })
 
+    it('shares a failed addition across equivalent post IDs and allows a retry', async () => {
+      const store = await seedFavorites([])
+      const created = Promise.withResolvers<FavoriteResponse>()
+      favoriteServiceMocks.create.mockReturnValue(created.promise)
+      const first = store.addFavorite(uppercase)
+      const second = store.addFavorite(id)
+      created.reject(new Error('Offline'))
+      const failure = { success: false, error: 'favorite.error.addFailed' }
+      expect(await Promise.all([first, second])).toEqual([failure, failure])
+      expect(favoriteServiceMocks.create).toHaveBeenCalledExactlyOnceWith(uppercase, undefined)
+      expect(store.total).toBe(0)
+
+      favoriteServiceMocks.create.mockResolvedValueOnce(row)
+      expect(await store.addFavorite(id)).toEqual({ success: true, data: row })
+      expect(favoriteServiceMocks.create).toHaveBeenCalledTimes(2)
+      expect(store.items).toEqual([row])
+      expect(store.total).toBe(1)
+    })
+
+    it('keeps a new session addition shared after an earlier session settles', async () => {
+      const store = useFavoritesStore()
+      const previous = Promise.withResolvers<FavoriteResponse>()
+      const current = Promise.withResolvers<FavoriteResponse>()
+      favoriteServiceMocks.create
+        .mockReturnValueOnce(previous.promise)
+        .mockReturnValue(current.promise)
+      const old = store.addFavorite(id)
+      store.$reset()
+      const first = store.addFavorite(id)
+      previous.resolve(row)
+      expect(await old).toEqual({ success: false })
+      expect(store.items).toEqual([])
+
+      const second = store.addFavorite(uppercase)
+      current.resolve(row)
+      const saved = { success: true, data: row }
+      expect(await Promise.all([first, second])).toEqual([saved, saved])
+      expect(favoriteServiceMocks.create).toHaveBeenCalledTimes(2)
+      expect(store.items).toEqual([row])
+    })
+
+    it('does not discard distinct favorite metadata while a plain addition is pending', async () => {
+      const store = useFavoritesStore()
+      const options = { folder_name: 'Reading', notes: 'Read later' }
+      const annotated = { ...row, ...options }
+      favoriteServiceMocks.create.mockResolvedValueOnce(row).mockResolvedValueOnce(annotated)
+      const plain = store.addFavorite(id)
+      const withNotes = store.addFavorite(uppercase, options)
+
+      expect(await plain).toEqual({ success: true, data: row })
+      expect(await withNotes).toEqual({ success: true, data: annotated })
+      expect(favoriteServiceMocks.create).toHaveBeenNthCalledWith(2, uppercase, options)
+    })
+
     it('shares the removal and clears the row even when its UUID casing differs', async () => {
       const store = await seedFavorites([row])
       const results = await Promise.all([

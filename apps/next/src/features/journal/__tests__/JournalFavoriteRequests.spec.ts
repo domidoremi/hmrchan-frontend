@@ -131,6 +131,33 @@ function saveButton() {
 }
 
 describe('journal dialog favorite request ordering', () => {
+  it('shares a favorite addition still pending from the previous view', async () => {
+    const created = Promise.withResolvers<FavoriteResponse>()
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: false })
+    mocks.favoriteApi.create.mockReturnValue(created.promise)
+    favorites.total = 0
+    expect(await favorites.readFavoriteStatus(postId)).toBe(false)
+    const earlier = favorites.addFavorite(postId, undefined, journalFavoriteFeedback)
+
+    await dialogs.openPost(post)
+    saveButton().click()
+    await flushPromises()
+    expect(mocks.favoriteApi.create).toHaveBeenCalledExactlyOnceWith(
+      postId,
+      undefined,
+      journalFavoriteFeedback
+    )
+    const initial = { id: postId, saved: false }
+    expect(favoriteChanges).toEqual([initial])
+
+    created.resolve(favorite)
+    await expect(earlier).resolves.toEqual({ success: true, data: favorite })
+    await flushPromises()
+    expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+    expect(favoriteChanges).toEqual([initial, { id: postId, saved: true }])
+    expect(favorites.total).toBe(1)
+  })
+
   it('keeps a loaded favorite removable when both status checks fail', async () => {
     favorites.items = [favorite]
     mocks.favoriteApi.check.mockRejectedValue(new Error('Favorite check failed'))

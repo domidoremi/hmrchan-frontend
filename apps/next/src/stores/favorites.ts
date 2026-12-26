@@ -3,6 +3,7 @@ import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
   favoriteService,
+  type FavoriteCreateRequest,
   type FavoriteResponse,
   type FavoriteFolder,
   type FavoriteTagStats,
@@ -53,8 +54,25 @@ interface FavoriteCheckRead {
   newerValue?: boolean
 }
 
+type FavoriteAdditionOptions = Pick<FavoriteCreateRequest, 'folder_name' | 'notes'>
 type FavoriteRemovalResult =
   { success: true } | { success: false; error?: 'favorite.error.removeFailed' }
+
+function shareFavoriteWrite<T>(
+  requests: Map<string, Promise<T>>,
+  id: string,
+  write: () => Promise<T>
+): Promise<T> {
+  const key = publicIdKey(id)
+  const pending = requests.get(key)
+  if (pending) return pending
+
+  const request = write().finally(() => {
+    if (requests.get(key) === request) requests.delete(key)
+  })
+  requests.set(key, request)
+  return request
+}
 
 export const useFavoritesStore = defineStore('favorites', () => {
   const settingsStore = useSettingsStore()
@@ -76,6 +94,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingChecks = new Map<string, Set<FavoriteCheckRead>>()
+  const pendingFavoriteAdditions = new Map<string, ReturnType<typeof addFavoriteOnce>>()
   const pendingFavoriteRemovals = new Map<string, Promise<FavoriteRemovalResult>>()
   const pendingRemovalsByFavoriteId = new Map<string, Promise<FavoriteRemovalResult>>()
 
@@ -345,9 +364,21 @@ export const useFavoritesStore = defineStore('favorites', () => {
     return (await readFavoriteStatus(postId)) ?? false
   }
 
-  async function addFavorite(
+  function addFavorite(
     postId: string,
-    options?: { folder_name?: string; notes?: string },
+    options?: FavoriteAdditionOptions,
+    feedback?: FavoriteFeedbackConfig
+  ) {
+    const create = () => addFavoriteOnce(postId, options, feedback)
+    // Only plain saves are interchangeable across views, not writes with folder or note data.
+    return options === undefined
+      ? shareFavoriteWrite(pendingFavoriteAdditions, postId, create)
+      : create()
+  }
+
+  async function addFavoriteOnce(
+    postId: string,
+    options?: FavoriteAdditionOptions,
     feedback?: FavoriteFeedbackConfig
   ) {
     const sessionVersion = restoreSessionVersion
@@ -411,17 +442,9 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   function removeFavorite(favoriteId: string): Promise<FavoriteRemovalResult> {
-    const key = publicIdKey(favoriteId)
-    const pending = pendingRemovalsByFavoriteId.get(key)
-    if (pending) return pending
-
-    const request = removeFavoriteOnce(favoriteId).finally(() => {
-      if (pendingRemovalsByFavoriteId.get(key) === request) {
-        pendingRemovalsByFavoriteId.delete(key)
-      }
-    })
-    pendingRemovalsByFavoriteId.set(key, request)
-    return request
+    return shareFavoriteWrite(pendingRemovalsByFavoriteId, favoriteId, () =>
+      removeFavoriteOnce(favoriteId)
+    )
   }
 
   async function removeFavoriteOnce(favoriteId: string): Promise<FavoriteRemovalResult> {
@@ -450,17 +473,9 @@ export const useFavoritesStore = defineStore('favorites', () => {
     postId: string,
     feedback?: FavoriteFeedbackConfig
   ): Promise<FavoriteRemovalResult> {
-    const key = publicIdKey(postId)
-    const pending = pendingFavoriteRemovals.get(key)
-    if (pending) return pending
-
-    const request = removeFavoriteByPostIdOnce(postId, feedback).finally(() => {
-      if (pendingFavoriteRemovals.get(key) === request) {
-        pendingFavoriteRemovals.delete(key)
-      }
-    })
-    pendingFavoriteRemovals.set(key, request)
-    return request
+    return shareFavoriteWrite(pendingFavoriteRemovals, postId, () =>
+      removeFavoriteByPostIdOnce(postId, feedback)
+    )
   }
 
   async function removeFavoriteByPostIdOnce(
@@ -536,6 +551,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     error.value = null
     checkedPosts.value.clear()
     pendingChecks.clear()
+    pendingFavoriteAdditions.clear()
     pendingFavoriteRemovals.clear()
     pendingRemovalsByFavoriteId.clear()
     currentFolder.value = undefined
