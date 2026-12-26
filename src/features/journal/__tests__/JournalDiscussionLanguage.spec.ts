@@ -161,7 +161,11 @@ describe('discussion dialog language', () => {
     }
   )
 
-  it('keeps a new draft protected when an earlier reply succeeds', async () => {
+  it.each([
+    ['different text', 'Next unsent reply'],
+    ['a trailing space', 'Submitted reply '],
+    ['retyped text', 'Submitted reply'],
+  ] as const)('protects %s when an earlier reply succeeds', async (edit, draft) => {
     discussion.open(item())
     await flushPromises()
     const pending = Promise.withResolvers<unknown>()
@@ -170,13 +174,26 @@ describe('discussion dialog language', () => {
     const input = await setReplyDraft('Submitted reply')
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await flushPromises()
-    await setReplyDraft('Next unsent reply', input)
+    if (edit === 'retyped text') await setReplyDraft('', input)
+    await setReplyDraft(draft, input)
 
     pending.resolve(reply('Submitted reply'))
     await flushPromises()
-    expect(input.value).toBe('Next unsent reply')
+    expect(input.value).toBe(draft)
     expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     await setReplyDraft('', input)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('sends trimmed text and clears the unedited draft on success', async () => {
+    discussion.open(item())
+    await flushPromises()
+    mocks.addComment.mockResolvedValueOnce(reply('Submitted reply'))
+    const input = await setReplyDraft('  Submitted reply  ')
+    input.form!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect(mocks.addComment.mock.calls[0]?.[1]).toEqual({ content: 'Submitted reply' })
+    expect(input.value).toBe('')
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
