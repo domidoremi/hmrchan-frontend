@@ -550,7 +550,11 @@ function handleClick(event: MouseEvent) {
   }
   if (data['discussion']) {
     const item = discussions.value.find((entry) => entry.id === data['discussion'])
-    if (item) discussionDialog.open(item)
+    if (item) {
+      discussionDialog.open(item, (replies) => {
+        item.replies = replies
+      })
+    }
   }
   if (data['action'] === 'compose') void compose()
 }

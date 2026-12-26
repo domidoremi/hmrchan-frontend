@@ -515,8 +515,10 @@ describe('discussion dialog language', () => {
   )
 
   it('restores the reply action after a failed submission and keeps the draft', async () => {
-    discussion.open(item())
+    const onReplies = vi.fn()
+    discussion.open(item(), onReplies)
     await flushPromises()
+    onReplies.mockClear()
     const pending = Promise.withResolvers<unknown>()
     mocks.addComment.mockReturnValueOnce(pending.promise)
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
@@ -534,6 +536,7 @@ describe('discussion dialog language', () => {
     expect(submit.hasAttribute('aria-busy')).toBe(false)
     expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
     expect(input.value).toBe('Retry this reply')
+    expect(onReplies).not.toHaveBeenCalled()
     expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
     expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('comment.error.addFailed'))
   })
@@ -681,8 +684,10 @@ describe('discussion dialog language', () => {
   })
 
   it('aborts a pending reply submission when a different discussion replaces the dialog', async () => {
-    discussion.open(item())
+    const onReplies = vi.fn()
+    discussion.open(item(), onReplies)
     await flushPromises()
+    onReplies.mockClear()
 
     let finish!: (value: unknown) => void
     mocks.addComment.mockReturnValueOnce(
@@ -711,6 +716,7 @@ describe('discussion dialog language', () => {
     await flushPromises()
     expect(document.querySelector('#dialog-title')?.textContent).toBe('另一个讨论')
     expect(document.querySelector('#journal-comments')?.textContent).not.toContain('待取消回复')
+    expect(onReplies).not.toHaveBeenCalled()
   })
 
   describe('reply pagination focus', () => {
@@ -800,6 +806,30 @@ describe('discussion dialog language', () => {
       expect(status?.textContent).toBe(i18n.global.t('common.noMoreItems'))
       expect(document.activeElement).toBe(status)
     })
+  })
+
+  it('syncs the full discussion total and counts only newly accepted replies', async () => {
+    const onReplies = vi.fn()
+    mocks.get.mockResolvedValueOnce({ ...item(), replies: 5 })
+    mocks.getComments
+      .mockResolvedValueOnce({ items: [reply('first')], has_more: true, next_cursor: 'p2' })
+      .mockResolvedValueOnce({ items: [reply('new'), reply('other')], has_more: false })
+    discussion.open({ ...item(), replies: 2 }, onReplies)
+    await flushPromises()
+    expect(onReplies).toHaveBeenCalledExactlyOnceWith(5)
+
+    const form = document.querySelector<HTMLFormElement>('#comment-form')!
+    for (const id of ['new', 'new', 'another']) {
+      mocks.addComment.mockResolvedValueOnce(reply(id))
+      await setReplyDraft(id)
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flushPromises()
+    }
+    document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+    await flushPromises()
+    expect(replyTexts()).toEqual(['first', 'new', 'another', 'other'])
+    expect(onReplies.mock.calls).toEqual([[5], [6], [7]])
+    expect(mocks.get).toHaveBeenCalledOnce()
   })
 
   it('merges overlapping replies once and stops on a terminal page with a stale cursor', async () => {
