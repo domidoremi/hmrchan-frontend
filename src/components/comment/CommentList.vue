@@ -4,7 +4,11 @@
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount" :subtitle="sortHint">
+    <CommentThreadHeader
+      :title="t('comment.title')"
+      :count="commentsCount"
+      :subtitle="sortHint ?? ''"
+    >
       <template #actions>
         <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
