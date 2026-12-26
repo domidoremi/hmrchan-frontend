@@ -94,7 +94,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { setLocale, type SupportedLocale } from '@/i18n'
+import { latestLocaleChange, setLocale, type SupportedLocale } from '@/i18n'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore, useThemeStore } from '@/stores'
 import AppearancePresetPicker from '@/components/appearance/AppearancePresetPicker.vue'
@@ -114,8 +114,10 @@ const settingsStore = useSettingsStore()
 const { theme } = storeToRefs(themeStore)
 const colorGroup = useId()
 const languageGroup = useId()
-const languagePending = ref(false)
-const languageFallback = ref(false)
+const pendingChange = ref<number>()
+const failedChange = ref<number>()
+const languagePending = computed(() => pendingChange.value === latestLocaleChange.value)
+const languageFallback = computed(() => failedChange.value === latestLocaleChange.value)
 const languageOptions: { code: SupportedLocale; name: string }[] = [
   { code: 'en', name: 'English' },
   { code: 'ja', name: '日本語' },
@@ -127,16 +129,19 @@ const activeLanguageName = computed(
 )
 async function changeLanguage(code: SupportedLocale) {
   if (languagePending.value || code === locale.value) return
-  languagePending.value = true
-  languageFallback.value = false
+  const change = setLocale(code)
+  const request = latestLocaleChange.value
+  pendingChange.value = request
+  let failed: boolean
   try {
-    await setLocale(code)
-    languageFallback.value = locale.value !== code
+    await change
+    failed = locale.value !== code
   } catch {
-    languageFallback.value = true
-  } finally {
-    languagePending.value = false
+    failed = true
   }
+  if (request !== latestLocaleChange.value) return
+  pendingChange.value = undefined
+  if (failed) failedChange.value = request
 }
 
 const colorOptions: { value: Theme; labelKey: string }[] = [

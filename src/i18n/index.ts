@@ -1,3 +1,4 @@
+import { readonly, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import en from './locales/en.json'
 import { getLocaleConfig, isCJKLocale } from '@/config/locale'
@@ -17,7 +18,8 @@ const localeLoaders: Record<SupportedLocale, () => Promise<LocaleMessages>> = {
 }
 
 const loadedLocales = new Set<SupportedLocale>([FALLBACK_LOCALE])
-let localeChangeVersion = 0
+const localeChangeVersion = ref(0)
+export const latestLocaleChange = readonly(localeChangeVersion)
 
 function isSupportedLocale(locale: string | null | undefined): locale is SupportedLocale {
   return typeof locale === 'string' && SUPPORTED_LOCALES.includes(locale as SupportedLocale)
@@ -101,9 +103,9 @@ export async function preloadActiveLocale(): Promise<SupportedLocale> {
 }
 
 export async function setLocale(locale: SupportedLocale): Promise<void> {
-  const version = ++localeChangeVersion
+  const version = ++localeChangeVersion.value
   const resolvedLocale = await resolveLocale(locale)
-  if (version !== localeChangeVersion) return
+  if (version !== localeChangeVersion.value) return
 
   i18n.global.locale.value = resolvedLocale
   try {
