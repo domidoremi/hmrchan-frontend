@@ -141,6 +141,7 @@ const pageSize = 24
 const isPageActive = ref(true)
 
 const hasMore = computed(() => nextCursor.value !== null || paginationFailed.value)
+const hasDirectoryData = computed(() => authors.value.length > 0 || nextCursor.value !== null)
 const heroBadgeLabel = computed(() =>
   authors.value.length > 0 ? String(authors.value.length) : ''
 )
@@ -176,9 +177,9 @@ function applyPageCursor(cursor: unknown, more: unknown, firstPage: boolean) {
   }
   const state = extractAuthorsCursorState({
     next_cursor: typeof cursor === 'string' && cursor.trim() ? cursor : null,
-    has_more: Boolean(more),
+    has_more: more === true,
   })
-  paginationFailed.value = Boolean(more) && (!state.nextCursor || seenCursors.has(state.nextCursor))
+  paginationFailed.value = more === true && (!state.nextCursor || seenCursors.has(state.nextCursor))
   if (paginationFailed.value) return false
 
   nextCursor.value = state.hasMore ? state.nextCursor : null
@@ -234,7 +235,7 @@ async function persistAuthorsPage(
 }
 
 async function fetchAuthors(reset = true): Promise<boolean> {
-  const hadData = authors.value.length > 0
+  const hadData = hasDirectoryData.value
 
   if (reset) {
     abortFetchAuthors()
@@ -295,7 +296,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
 
-    if (authors.value.length > 0) return false
+    if (hasDirectoryData.value) return false
     const serviceUnavailable = isServiceUnavailableError(err)
     if (serviceUnavailable || isNetworkTransportError(err)) {
       const cachedSnapshot = await readCachedAuthorsPage(params, 'snapshot')

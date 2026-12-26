@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorListItem, CursorCollectionResponse } from '@/api'
+import { ApiError } from '@/api/client'
 import type { CachedAuthorList } from '@/utils/cache'
 import type { PublicPageDataSource } from '@/fallbacks/publicPageFallback'
 import { resolveInvalidContractResourceRedirect } from '@/router/routeSecurityPolicy'
@@ -424,6 +425,88 @@ describe('Author directory request lifecycle', () => {
         has_more: true,
       })
       expect(mocks.setPublicSnapshot).toHaveBeenCalledWith('authors/list', params, recovered)
+    }
+  )
+
+  describe('cached empty directory with a continuation', () => {
+    beforeEach(() => {
+      mocks.getList.mockResolvedValueOnce({
+        cache_key: 'authors',
+        cached_at: Date.now(),
+        data: [],
+        total: 0,
+        meta: { has_more: true, next_cursor: 'A' },
+      })
+    })
+
+    it.each(['503', 'offline', 'interrupted'])(
+      'keeps the list cursor after a failed refresh (%s)',
+      async (failure) => {
+        if (failure === 'interrupted') {
+          mocks.listAuthors.mockReturnValueOnce(Promise.withResolvers<Page>().promise)
+          mocks.getPublicSnapshot.mockResolvedValueOnce(page([author('older')], 'B'))
+        }
+        const error =
+          failure === 'offline'
+            ? new ApiError('Offline', 0, undefined, undefined, 'error.networkError')
+            : new ApiError('Service Unavailable', 503)
+        mocks.listAuthors.mockRejectedValueOnce(error).mockResolvedValueOnce(page([author('next')]))
+        const { wrapper, leave, reopen, readSource } = render()
+        await flushPromises()
+        if (failure === 'interrupted') {
+          await leave()
+          await reopen()
+        }
+        expect(mocks.getList).toHaveBeenCalledOnce()
+        expect(mocks.getPublicSnapshot).not.toHaveBeenCalled()
+        expect(mocks.getFallbackAuthors).not.toHaveBeenCalled()
+        expect(readSource()).toBe('cached')
+        expect(wrapper.find('.state-indicator').exists()).toBe(false)
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+        expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+          { cursor: 'A', limit: 24 },
+          expect.anything()
+        )
+        expect(visibleAuthors(wrapper)).toEqual(['next'])
+      }
+    )
+
+    it('replaces the cached cursor after a successful refresh', async () => {
+      mocks.listAuthors
+        .mockResolvedValueOnce(page([], 'B'))
+        .mockResolvedValueOnce(page([author('live')]))
+      const { wrapper } = render()
+      await flushPromises()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'B', limit: 24 },
+        expect.anything()
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['live'])
+    })
+  })
+
+  it.each(['list', 'snapshot'])(
+    'ignores a non-boolean continuation flag in the %s cache',
+    async (source) => {
+      const items = [author('cached')]
+      const meta = { next_cursor: 'old', has_more: 'false' }
+      if (source === 'list') {
+        mocks.getList.mockResolvedValueOnce({
+          cache_key: 'authors',
+          cached_at: Date.now(),
+          data: items,
+          total: 1,
+          meta,
+        })
+      } else mocks.getPublicSnapshot.mockResolvedValueOnce({ items, ...meta } as unknown as Page)
+      mocks.listAuthors.mockRejectedValueOnce(new Error('Service Unavailable'))
+      const { wrapper } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['cached'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
     }
   )
 
