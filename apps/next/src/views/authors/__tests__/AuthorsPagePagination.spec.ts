@@ -76,6 +76,32 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>) =>
   wrapper.findAll('.authors-grid button').map((card) => card.text())
 
 describe('Author directory pagination', () => {
+  it('supports manual pagination and retry without IntersectionObserver', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const onError = vi.fn()
+    listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'A'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(page([author('last')]))
+    const wrapper = mount(AuthorsPage, {
+      global: { mocks: { $t: (key: string) => key }, config: { errorHandler: onError } },
+    })
+    await flushPromises()
+    expect(onError).not.toHaveBeenCalled()
+    expect(visibleAuthors(wrapper)).toEqual(['first'])
+    expect(wrapper.text()).not.toContain('common.scrollToLoad')
+
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(onError).not.toHaveBeenCalled()
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, 'A', 'A'])
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+  })
+
   it('deduplicates the first nonempty page after an empty initial page', async () => {
     listAuthors
       .mockResolvedValueOnce(page([], 'A'))

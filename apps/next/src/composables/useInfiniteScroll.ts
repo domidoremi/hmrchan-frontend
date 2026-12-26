@@ -80,7 +80,7 @@ export function useInfiniteScroll(
     if (disposed) return false
 
     const sentinel = getSentinel()
-    if (!sentinel || !getEnabled() || !isActive) {
+    if (!sentinel || !getEnabled() || !isActive || typeof IntersectionObserver !== 'function') {
       pauseObserving(!sentinel)
       return false
     }

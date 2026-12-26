@@ -49,6 +49,7 @@ function mountLoadMoreSection(props: LoadMoreSectionProps) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   while (mountedApps.length > 0) {
     const entry = mountedApps.pop()
     entry?.app.unmount()
@@ -178,6 +179,7 @@ describe('LoadMoreSection', () => {
   )
 
   it('renders a single manual load-more action and a scroll hint for observed lists', () => {
+    vi.stubGlobal('IntersectionObserver', class {})
     const sentinelRef = vi.fn()
     const host = mountLoadMoreSection({
       count: 12,
