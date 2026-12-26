@@ -122,11 +122,11 @@ it('keeps focus on the same file when upload actions change', async () => {
   expect(document.activeElement).toBe(action('Cancel'))
   action('Cancel').click()
   await flushPromises()
-  expect(document.activeElement).toBe(action('Remove'))
+  expect(document.activeElement).toBe(action('Retry'))
 
   second.resolve({ id: 'second' })
   await flushPromises()
-  expect(document.activeElement).toBe(action('Remove'))
+  expect(document.activeElement).toBe(action('Retry'))
 })
 
 it('moves focus to an adjacent file during removal and back to the picker when empty', async () => {
@@ -262,6 +262,38 @@ it('retries a failed file and ignores a late completion for a canceled file', as
     ['success', 'recovered'],
     ['canceled', null],
   ])
+})
+
+it('retries a canceled file in a full queue without reselecting or duplicating it', async () => {
+  const first = Promise.withResolvers<{ id: string }>()
+  const retry = Promise.withResolvers<{ id: string }>()
+  const upload = vi
+    .fn<Upload>()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(retry.promise)
+  const app = mountUploader(upload)
+  await app.wrapper.setProps({ maxFiles: 1 })
+  const file = png('camera')
+  await app.select(file)
+  const original = app.queue()[0]!
+  await app.wrapper.get('[aria-label="Cancel"]').trigger('click')
+  expect(upload).toHaveBeenCalledOnce()
+  expect(upload.mock.calls[0]![1].aborted).toBe(true)
+  await app.wrapper.get('.is-canceled [aria-label="Retry"]').trigger('click')
+  expect(upload).toHaveBeenCalledTimes(2)
+  expect(upload.mock.calls[1]![0]).toBe(file)
+  expect(upload.mock.calls[1]![1].aborted).toBe(false)
+
+  first.resolve({ id: 'stale' })
+  await flushPromises()
+  expect(app.queue()).toMatchObject([{ id: original.id, status: 'uploading', remoteId: null }])
+  expect(app.wrapper.emitted('uploaded')).toBeUndefined()
+  retry.resolve({ id: 'current' })
+  await flushPromises()
+  expect(app.queue()).toMatchObject([{ id: original.id, status: 'success', remoteId: 'current' }])
+  expect(app.wrapper.emitted('uploaded')).toHaveLength(1)
+  expect(app.wrapper.emitted('selected')).toHaveLength(1)
+  expect(URL.createObjectURL).toHaveBeenCalledOnce()
 })
 
 it('returns the selected avatar file and clears its local preview without uploading', async () => {

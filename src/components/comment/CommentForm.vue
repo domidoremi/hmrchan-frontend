@@ -120,7 +120,11 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import { commentService, type CommentImageUploadResponse } from '@/api/commentService'
+import {
+  commentService,
+  InvalidCommentImageUploadError,
+  type CommentImageUploadResponse,
+} from '@/api/commentService'
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
@@ -303,7 +307,14 @@ async function uploadCommentImage(
   file: File,
   signal: AbortSignal
 ): Promise<CommentImageUploadResponse> {
-  return commentService.uploadImage(file, { signal, skipErrorToast: true })
+  try {
+    return await commentService.uploadImage(file, { signal, skipErrorToast: true })
+  } catch (error) {
+    if (error instanceof InvalidCommentImageUploadError) {
+      throw new Error(t('uploader.errors.uploadFailed'), { cause: error })
+    }
+    throw error
+  }
 }
 
 async function deleteCommentImage(item: UploadQueueItem) {

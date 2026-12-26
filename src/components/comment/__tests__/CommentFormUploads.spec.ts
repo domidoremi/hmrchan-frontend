@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, expect, it, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { commentService } from '@/api/commentService'
 import CommentForm from '../CommentForm.vue'
 
@@ -21,7 +22,7 @@ vi.mock('@/stores', () => ({
   useCommentsStore: () => ({ addComment }),
   useToastStore: () => ({ error, success: vi.fn() }),
 }))
-vi.mock('@/api/client', () => ({ apiClient: {} }))
+vi.mock('@/api/client', () => ({ apiClient: { post: vi.fn() } }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => {
@@ -154,6 +155,27 @@ it.each(['failure', 'success'])(
     )
   }
 )
+
+it('keeps an upload without an image ID out of the submitted comment until recovery', async () => {
+  const { wrapper, select, upload } = await mountComposer()
+  upload.mockRestore()
+  vi.mocked(apiClient.post)
+    .mockResolvedValueOnce({ images: [{ url: '/photo.png' }] })
+    .mockResolvedValueOnce({ images: [{ id: 'recovered', url: '/photo.png' }] })
+  await select(image('photo'))
+  await wrapper.get('form').trigger('submit')
+  expect(addComment).not.toHaveBeenCalled()
+  expect(error).toHaveBeenCalledExactlyOnceWith('uploader.errors.uploadFailed')
+  expect(wrapper.get('textarea').element.value).toBe('My comment')
+  await wrapper.get('.is-error [aria-label="common.retry"]').trigger('click')
+  await flushPromises()
+  await wrapper.get('form').trigger('submit')
+  expect(addComment).toHaveBeenCalledExactlyOnceWith(
+    'post',
+    { content: 'My comment', image_ids: ['recovered'] },
+    { signal: expect.any(AbortSignal) }
+  )
+})
 
 it.each(['retry', 'remove'])(
   'keeps a failed attachment in the draft until the user chooses to %s it',
