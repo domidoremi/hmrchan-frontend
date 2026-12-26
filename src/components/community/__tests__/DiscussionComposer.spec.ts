@@ -50,6 +50,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
 })
 describe('discussion publishing with a saved draft', () => {
@@ -346,6 +347,49 @@ describe('discussion publishing with a saved draft', () => {
     expect(mocks.create.mock.calls[0]?.[0].title).toBe('Original title 新')
     expect(title.element.value).toBe('')
   })
+
+  it.each([
+    { change: 'replaced', savedTitle: 'Newer draft in another tab' },
+    { change: 'cleared', savedTitle: null },
+    { change: 'unreadable', savedTitle: 'Next local draft' },
+  ])(
+    'keeps new edits visible if their saved copy is $change before publication finishes',
+    async ({ change, savedTitle }) => {
+      const { wrapper, title, pending } = await startPublishing(true)
+      await title.setValue('Next local draft')
+      window.dispatchEvent(new Event('pagehide'))
+      const key = 'momichan:discussion-draft:v1:alice'
+      expect(localStorage.getItem(key)).toContain('Next local draft')
+
+      const other = makeWrapper(true)
+      if (change === 'replaced') {
+        await other.get('input').setValue('Newer draft in another tab')
+        window.dispatchEvent(new Event('pagehide'))
+      } else if (change === 'cleared') {
+        await other.get('[data-draft-clear]').trigger('click')
+      }
+      const saved = localStorage.getItem(key)
+      expect(saved === null ? null : JSON.parse(saved).title).toBe(savedTitle)
+      if (change === 'unreadable') {
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+          throw new Error('Storage unavailable')
+        })
+      }
+
+      pending.resolve({ id: 'published' })
+      await flushPromises()
+      expect(wrapper.emitted('created')).toEqual([[{ id: 'published' }, 'keep-editing']])
+      expect(wrapper.get('.draft-status').text()).toBe('spatial.draftFailed')
+      expect(title.element.value).toBe('Next local draft')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem(key)).toBe(saved)
+      expect(mocks.create).toHaveBeenCalledOnce()
+
+      await title.setValue('Local draft edited again')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem(key)).toContain('Local draft edited again')
+    }
+  )
 
   it('protects a reopened draft from an earlier editor finishing its submission', async () => {
     const pending = Promise.withResolvers<{ id: string }>()

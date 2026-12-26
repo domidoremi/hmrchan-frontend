@@ -603,7 +603,7 @@ async function handleSubmit() {
 
     if (controller.signal.aborted) return
     if (!isComposing.value && draft.editRevision === submittedRevision) draft.discard()
-    else if (props.journal) draft.flush()
+    else if (props.journal) draft.flushBeforeClose()
 
     toastStore.success(t('community.publishSuccess'))
     const unsaved = draft.hasDraft.value && draft.status.value === 'failed'

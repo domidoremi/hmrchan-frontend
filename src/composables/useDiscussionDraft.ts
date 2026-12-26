@@ -165,6 +165,19 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   function flush() {
     if (needsFlush) save()
   }
+  function flushBeforeClose() {
+    if (needsFlush) return save()
+    if (!owner || status.value !== 'saved') return
+    // Another tab may have replaced the autosave while publication was pending.
+    try {
+      const current = localStorage.getItem(draftKey(owner))
+      if (current === persistedRaw) return
+      conflictingRaw = current
+    } catch {
+      // Without a readable copy, the editor may be the only place left with these edits.
+    }
+    status.value = 'failed'
+  }
   function flushWhenHidden() {
     if (document.visibilityState === 'hidden') flush()
   }
@@ -260,6 +273,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     },
     canUndo: computed(() => undoDraft.value !== null),
     flush,
+    flushBeforeClose,
     clear,
     restore,
     discard,
