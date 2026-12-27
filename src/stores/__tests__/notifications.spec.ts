@@ -711,6 +711,31 @@ describe('useNotificationsStore', () => {
     )
   })
 
+  it('does not confirm a lost save from defaults when a readback omits that category', async () => {
+    const store = useNotificationsStore()
+    const previous = { category: 'security' as const, inbox_enabled: true, email_enabled: false }
+    vi.mocked(inboxService.getInboxPreferences)
+      .mockResolvedValueOnce({ items: [previous] })
+      .mockResolvedValueOnce({
+        items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+      })
+    await store.fetchPreferences()
+    vi.mocked(inboxService.patchInboxPreferences).mockRejectedValueOnce(
+      new ApiError('Timeout', 504)
+    )
+
+    await expect(store.savePreferences('security', { email_enabled: true })).resolves.toBe(false)
+    expect(store.unconfirmedPreferences).toEqual(['security'])
+    expect(store.preferencesByCategory.security).toEqual(previous)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+
+    await expect(store.fetchPreferences(true)).resolves.toBe(true)
+    expect(store.unconfirmedPreferences).toEqual([])
+    expect(store.preferencesByCategory.security.email_enabled).toBe(true)
+  })
+
   it('reports an unsaved change if the readback still shows the prior preference', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences()

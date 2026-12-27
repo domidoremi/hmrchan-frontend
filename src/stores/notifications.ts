@@ -405,9 +405,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferences.value = response.items.length > 0 ? response.items : createDefaultPreferences()
+      // Display defaults do not confirm what happened to a write with a missing acknowledgement.
+      const readback = response.items.filter(
+        (item) =>
+          !unconfirmedPreferences.value.includes(item.category) ||
+          (typeof item.inbox_enabled === 'boolean' && typeof item.email_enabled === 'boolean')
+      )
+      const unconfirmed = unconfirmedPreferences.value.filter(
+        (category) => !readback.some((item) => item.category === category)
+      )
+      readback.push(...unconfirmed.map((category) => preferencesByCategory.value[category]))
+      preferences.value = readback.length > 0 ? readback : createDefaultPreferences()
       preferencesLoaded.value = true
-      unconfirmedPreferences.value = []
+      unconfirmedPreferences.value = unconfirmed
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
