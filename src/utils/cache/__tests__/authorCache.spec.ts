@@ -7,8 +7,8 @@ import { memoryCache } from '../memoryCache'
 vi.mock('../idb', () => ({
   STORES: { META: 'meta' },
   idbGet: vi.fn(),
-  idbSet: vi.fn(),
-  idbDelete: vi.fn(),
+  idbSet: vi.fn(async () => undefined),
+  idbDelete: vi.fn(async () => undefined),
   idbMutate: vi.fn(),
   idbPruneByIndex: vi.fn(),
 }))
@@ -59,6 +59,68 @@ it.each([1, CACHE_TTL.AUTHOR_DETAIL])(
     expect((await authorCache.getAuthor('one'))?.data).toEqual(fresh)
     expect(idbDelete).not.toHaveBeenCalled()
     expect(idbMutate).not.toHaveBeenCalled()
+  }
+)
+
+it('does not restore a removed author when an earlier storage read finishes late', async () => {
+  vi.useFakeTimers()
+  const stored = Promise.withResolvers<CachedAuthor>()
+  vi.mocked(idbGet).mockReturnValueOnce(stored.promise)
+  const pending = authorCache.getAuthor('one')
+  await authorCache.deleteAuthor('one')
+  stored.resolve({ id: 'one', data: { display_name: 'Removed' }, cached_at: Date.now() })
+
+  expect(await pending).toBeUndefined()
+  expect(memoryCache.get('author:one')).toBeUndefined()
+})
+
+it('does not restore a removed author before deletion completes or block other profiles', async () => {
+  vi.useFakeTimers()
+  const removal = Promise.withResolvers<void>()
+  vi.mocked(idbDelete).mockReturnValueOnce(removal.promise)
+  vi.mocked(idbGet).mockImplementation(async (_, key) => {
+    const id = key === 'author:one' ? 'one' : 'two'
+    return { id, data: { id }, cached_at: Date.now() }
+  })
+  const deleting = authorCache.deleteAuthor('one')
+  try {
+    expect.soft(await authorCache.getAuthor('one')).toBeUndefined()
+    expect((await authorCache.getAuthor('two'))?.data).toEqual({ id: 'two' })
+  } finally {
+    removal.resolve()
+    await deleting
+    vi.mocked(idbGet).mockReset()
+  }
+  expect(await authorCache.getAuthor('one')).toBeUndefined()
+})
+
+it.each(['success', 'failure'] as const)(
+  'keeps a newer author after an earlier deletion finishes with %s',
+  async (outcome) => {
+    vi.useFakeTimers()
+    const removal = Promise.withResolvers<void>()
+    let stored: unknown
+    vi.mocked(idbDelete).mockImplementationOnce(async () => {
+      await removal.promise
+      stored = undefined
+    })
+    vi.mocked(idbSet).mockImplementationOnce(async (_, record) => {
+      stored = record
+    })
+    const deleting = authorCache.deleteAuthor('one')
+    const current = { id: 'one', display_name: 'Current' }
+    const writing = authorCache.setAuthor('one', current)
+    try {
+      expect((await authorCache.getAuthor('one'))?.data).toEqual(current)
+    } finally {
+      if (outcome === 'success') removal.resolve()
+      else removal.reject(new Error('Delete failed'))
+      await Promise.allSettled([deleting, writing])
+    }
+    await writing
+    memoryCache.clear()
+    vi.mocked(idbGet).mockResolvedValueOnce(stored)
+    expect((await authorCache.getAuthor('one'))?.data).toEqual(current)
   }
 )
 

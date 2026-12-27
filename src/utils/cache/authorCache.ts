@@ -1,7 +1,7 @@
 import { matchesPublicId } from '@/types/publicId'
 import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
-import { readMemoryRecord, readStoredRecord } from './readCacheRecord'
+import { enqueueCacheWrite, readMemoryRecord, readStoredRecord } from './readCacheRecord'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
 
@@ -67,15 +67,17 @@ export const authorCache = {
       etag,
     }
 
-    memoryCache.set(`author:${id}`, cached, CACHE_TTL.MEMORY_EXTENDED)
-    await idbSet(STORES.META, { key: `author:${id}`, ...cached })
+    const key = `author:${id}`
+    memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)
+    await enqueueCacheWrite(key, () => idbSet(STORES.META, { key, ...cached }))
     scheduleMetaPrune()
     cacheStats.recordSet('AUTHOR_DETAIL')
   },
 
   async deleteAuthor(id: string): Promise<void> {
-    memoryCache.delete(`author:${id}`)
-    await idbDelete(STORES.META, `author:${id}`)
+    const key = `author:${id}`
+    memoryCache.delete(key)
+    await enqueueCacheWrite(key, () => idbDelete(STORES.META, key))
     cacheStats.recordDelete('AUTHOR_DETAIL')
   },
 

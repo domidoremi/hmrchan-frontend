@@ -1,10 +1,10 @@
 import { matchesPublicId } from '@/types/publicId'
 import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
-import { readMemoryRecord, readStoredRecord } from './readCacheRecord'
+import { enqueueCacheWrite, readMemoryRecord, readStoredRecord } from './readCacheRecord'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
-import { invalidatePostEntityRefresh, trackPostEntityRefresh } from './postEntityRefresh'
+import { invalidatePostEntityRefresh } from './postEntityRefresh'
 
 export interface CachedPostList {
   cache_key: string
@@ -19,28 +19,8 @@ export interface CachedPostList {
 let postEntityPruneTimer: ReturnType<typeof setTimeout> | null = null
 let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
 
-// Keep persistence operations for the same cache record in invocation order.
-// IndexedDB transactions are asynchronous, and an older request can otherwise
-// finish after a newer request and overwrite the newer value.
-const cacheWriteQueues = new Map<string, Promise<void>>()
-
 // Allow each list to finish independently, but never roll back a newer completed merge.
 const pendingSummaryReads = new Map<string, { started: number; committed: number }>()
-
-function enqueueCacheWrite(key: string, write: () => Promise<void>): Promise<void> {
-  const previous = cacheWriteQueues.get(key)
-  const current = previous ? previous.catch(() => undefined).then(write) : write()
-  cacheWriteQueues.set(key, current)
-
-  const cleanup = () => {
-    if (cacheWriteQueues.get(key) === current) {
-      cacheWriteQueues.delete(key)
-    }
-  }
-  void current.then(cleanup, cleanup)
-
-  return current
-}
 
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
@@ -107,21 +87,17 @@ export const postCache = {
   async getPostEntity(uuid: string): Promise<unknown | undefined> {
     const startTime = performance.now()
     const memKey = `post_entity:${uuid}`
-    const read = trackPostEntityRefresh(uuid)
 
     try {
       const isValid = (record: CachedPostEntity) =>
         !isCacheExpired(record.cached_at, CACHE_TTL.POST_ENTITY) &&
         matchesPublicId(postEntityKey(record.data), uuid)
-      let cached = readMemoryRecord(memKey, isValid)
-      // Memory reflects queued writes and deletions immediately; disk can still hold the old entity.
-      if (!cached && !cacheWriteQueues.has(memKey)) {
-        cached = await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
+      const cached =
+        readMemoryRecord(memKey, isValid) ??
+        (await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
           memoryKey: memKey,
           memoryTtl: CACHE_TTL.MEMORY,
-          isActive: read.isActive,
-        })
-      }
+        }))
       if (cached) {
         cacheStats.recordHit('POST_ENTITY')
         cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
@@ -136,8 +112,6 @@ export const postCache = {
       cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
       console.error('[postCache] getPostEntity error:', error)
       return undefined
-    } finally {
-      read.dispose()
     }
   },
 
@@ -273,7 +247,7 @@ export const postCache = {
     }
     memoryCache.set(cacheKey, listCache, CACHE_TTL.MEMORY)
     await Promise.all([
-      enqueueCacheWrite(`post_list:${cacheKey}`, () => idbSet(STORES.POST_LISTS, listCache)),
+      enqueueCacheWrite(cacheKey, () => idbSet(STORES.POST_LISTS, listCache)),
       this.setPostEntities(posts),
     ])
     schedulePostListPrune()
