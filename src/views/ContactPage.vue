@@ -92,8 +92,18 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  reactive,
+  ref,
+  watchEffect,
+} from 'vue'
+import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check } from '@lucide/vue'
 import { contactService } from '@/api/contactService'
@@ -110,11 +120,33 @@ const topics = computed(() => [
   { value: 'other', label: t('contact.topicOther') },
 ])
 const form = reactive({ name: '', email: '', subject: '', message: '' })
+const hasDraft = computed(() => Object.values(form).some((value) => value.length > 0))
+const pageActive = ref(false)
 const isSubmitting = ref(false),
   submitted = ref(false),
   error = ref('')
 let pendingFocusController: AbortController | null = null
-onBeforeUnmount(() => pendingFocusController?.abort())
+const activatePage = () => {
+  pageActive.value = true
+}
+const deactivatePage = () => {
+  pageActive.value = false
+  pendingFocusController?.abort()
+}
+onMounted(activatePage)
+onActivated(activatePage)
+onDeactivated(deactivatePage)
+onBeforeUnmount(deactivatePage)
+onBeforeRouteLeave(() => !hasDraft.value || window.confirm(t('contact.leaveDraft')))
+watchEffect((onCleanup) => {
+  if (!pageActive.value || !hasDraft.value) return
+  const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+    event.preventDefault()
+    event.returnValue = true
+  }
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+})
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -161,11 +193,14 @@ async function handleSubmit(event: Event) {
       ...form,
       subject: topic + '｜' + form.subject,
     })
-    if (!response.success) throw new Error('Contact submission failed')
+    if (response?.success !== true) {
+      error.value = t(response?.success === false ? 'contact.error' : 'contact.unconfirmed')
+      return
+    }
     submitted.value = true
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    error.value = t('contact.error')
+    error.value = t('contact.unconfirmed')
   } finally {
     isSubmitting.value = false
     await nextTick()

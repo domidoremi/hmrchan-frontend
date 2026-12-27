@@ -946,6 +946,8 @@
     "sending": "傳送中...",
     "success": "訊息已送出",
     "error": "傳送失敗",
+    "unconfirmed": "無法確認留言是否送達，已保留輸入內容。再次傳送可能產生重複留言。",
+    "leaveDraft": "要離開此頁嗎？未傳送的留言可能會遺失。",
     "feedbackTitle": "問題回饋",
     "feedbackSubtitle": "告訴我們你遇到的問題、建議或想法。",
     "feedbackCategory": "回饋類型",

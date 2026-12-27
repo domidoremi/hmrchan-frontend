@@ -946,6 +946,8 @@
     "sending": "发送中...",
     "success": "消息已发送",
     "error": "发送失败",
+    "unconfirmed": "无法确认留言是否送达，已保留输入内容。再次发送可能产生重复留言。",
+    "leaveDraft": "要离开此页吗？未发送的留言可能会丢失。",
     "feedbackTitle": "问题反馈",
     "feedbackSubtitle": "告诉我们你遇到的问题、建议或想法。",
     "feedbackCategory": "反馈类型",

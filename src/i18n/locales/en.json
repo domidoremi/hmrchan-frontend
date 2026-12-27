@@ -946,6 +946,8 @@
     "sending": "Sending...",
     "success": "Message sent successfully!",
     "error": "Failed to send message",
+    "unconfirmed": "We could not confirm delivery. Your message is still here. Sending it again may create a duplicate.",
+    "leaveDraft": "Leave this page now? Your unsent message may be lost.",
     "feedbackTitle": "Product Feedback",
     "feedbackSubtitle": "Share bugs, ideas, and anything we should improve.",
     "feedbackCategory": "Feedback Type",
