@@ -1745,6 +1745,7 @@
       "closed": "Discussion closed",
       "draft": "Draft",
       "replyLabel": "Reply text",
+      "discardReplies": "Closing will discard your reply drafts. Close anyway?",
       "all": "All",
       "general": "General",
       "question": "Questions",

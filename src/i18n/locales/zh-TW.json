@@ -1745,6 +1745,7 @@
       "closed": "討論已結束",
       "draft": "草稿",
       "replyLabel": "回覆內容",
+      "discardReplies": "關閉後將捨棄回覆草稿。仍要關閉嗎？",
       "all": "全部",
       "general": "日常閒聊",
       "question": "提問",

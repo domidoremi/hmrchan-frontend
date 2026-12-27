@@ -1745,6 +1745,7 @@
       "closed": "讨论已结束",
       "draft": "草稿",
       "replyLabel": "回复内容",
+      "discardReplies": "关闭后将丢弃回复草稿。仍要关闭吗？",
       "all": "全部",
       "general": "日常闲聊",
       "question": "提问",

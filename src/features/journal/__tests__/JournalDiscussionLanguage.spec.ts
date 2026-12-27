@@ -249,6 +249,48 @@ describe('discussion dialog language', () => {
     }
   )
 
+  it('asks before closing a discussion with a reply draft and preserves it on cancel', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const input = await setReplyDraft('Unsent reply')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const close = host.dialog.querySelector<HTMLButtonElement>('[data-close]')!
+
+    close.click()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.community.discardReplies')
+    )
+    expect(host.dialog.open).toBe(true)
+    expect(input.value).toBe('Unsent reply')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+
+    close.click()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(host.dialog.open).toBe(false)
+    await vi.waitFor(() => expect(getActiveUpdateBlockerIds()).toEqual([]))
+  })
+
+  it('asks before closing from another view when a reply draft is in the dialog trail', async () => {
+    discussion.open(item())
+    await flushPromises()
+    await setReplyDraft('Reply in previous view')
+    runtime.UI.openDialog('<h2 id="dialog-title">Another view</h2>', 'another-dialog', {
+      key: 'another-view',
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    host.dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(host.dialog.open).toBe(true)
+
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(input.value).toBe('Reply in previous view')
+    await setReplyDraft('', input)
+    runtime.UI.closeDialog()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(host.dialog.open).toBe(false)
+  })
+
   it.each(['success', 'failure'] as const)(
     'keeps close focus and the reply draft after detail load %s',
     async (outcome) => {
@@ -636,6 +678,20 @@ describe('discussion dialog language', () => {
     await flushPromises()
     return input
   }
+
+  it('protects a failed reply copy even when the input is empty', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const input = await failEditedReply('Failed reply', '')
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+
+    runtime.UI.closeDialog()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(host.dialog.open).toBe(true)
+    expect(input.value).toBe('')
+    expect(host.content.querySelector('[data-failed-reply] p')?.textContent).toBe('Failed reply')
+    expect(mocks.addComment).toHaveBeenCalledOnce()
+  })
 
   it('keeps the failed text selectable without replacing the new reply or resending it', async () => {
     discussion.open(item())
