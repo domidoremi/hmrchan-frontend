@@ -119,11 +119,34 @@
         {{ pageStatusKey ? t(pageStatusKey) : '' }}
       </p>
     </div>
+
+    <ConfirmDialog
+      :is-open="!!leaveDecision"
+      variant="warning"
+      :title="t('spatial.draftFailed')"
+      :message="t('comment.discardDraftWarning')"
+      :confirm-text="t('comment.discardDraftAndLeave')"
+      @cancel="settleLeave(false)"
+      @confirm="settleLeave(true)"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onScopeDispose,
+  provide,
+  ref,
+  shallowReactive,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
+import { routerKey } from 'vue-router'
 import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -138,6 +161,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ControlGroup from '@/components/appearance/ControlGroup.vue'
 import CommentThreadHeader from '@/components/comment/shared/CommentThreadHeader.vue'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 
 interface Props {
   postId: string
@@ -149,6 +173,43 @@ const commentsStore = useCommentsStore()
 const authStore = useAuthStore()
 const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
+
+const draftChecks = shallowReactive(new Set<() => boolean>())
+const hasDraft = computed(() => [...draftChecks].some((check) => check()))
+const leaveDecision = shallowRef<(allow: boolean) => void>()
+let pendingLeave: Promise<boolean> | undefined
+
+function settleLeave(allow: boolean) {
+  leaveDecision.value?.(allow)
+  leaveDecision.value = undefined
+  pendingLeave = undefined
+}
+
+const removeLeaveGuard = inject(routerKey, null)?.beforeResolve((to, from) => {
+  if (from.name !== 'post-detail' || from.params['id'] !== props.postId) return
+  if (
+    !hasDraft.value ||
+    (to.name === from.name && to.params['id'] === props.postId) ||
+    to.name === 'login' ||
+    to.name === 'session-unavailable'
+  ) {
+    settleLeave(true)
+    return
+  }
+  pendingLeave ??= new Promise<boolean>((resolve) => {
+    leaveDecision.value = resolve
+  })
+  return pendingLeave
+})
+
+watch(hasDraft, (dirty) => {
+  if (!dirty) settleLeave(true)
+})
+
+onScopeDispose(() => {
+  removeLeaveGuard?.()
+  settleLeave(false)
+})
 
 const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
@@ -254,6 +315,10 @@ provide(commentTreeContextKey, {
   },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
+  registerDraft(check) {
+    draftChecks.add(check)
+    return () => draftChecks.delete(check)
+  },
 })
 
 async function loadMore() {

@@ -1,17 +1,24 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { defineComponent, h, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
+import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  RouterView,
+  useRoute,
+} from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
 import { commentService, type CommentImageUploadResponse } from '@/api/commentService'
 import CommentForm from '../CommentForm.vue'
+import CommentList from '../CommentList.vue'
 
 const { addComment, error } = vi.hoisted(() => ({
   addComment: vi.fn().mockResolvedValue({ success: true }),
   error: vi.fn(),
 }))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({}) }))
 vi.mock('@/composables/useUserAvatar', () => ({ useUserAvatar: () => ({ avatarUrl: null }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 vi.mock('@/stores', () => ({
@@ -19,7 +26,13 @@ vi.mock('@/stores', () => ({
     user: ref({ id: 'reader', username: 'Alice' }),
     isAuthenticated: ref(true),
   }),
-  useCommentsStore: () => ({ addComment }),
+  useCommentsStore: () => ({
+    addComment,
+    getCommentsByPostId: () => [],
+    getCommentsCount: () => 0,
+    getNextCommentsCursor: () => null,
+    fetchComments: async () => ({ success: true }),
+  }),
   useToastStore: () => ({ error, success: vi.fn() }),
 }))
 vi.mock('@/api/client', () => ({ apiClient: { post: vi.fn() } }))
@@ -31,7 +44,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function mountComposer() {
+async function mountComposer(inThread = false) {
   vi.stubGlobal(
     'URL',
     class extends URL {
@@ -43,13 +56,33 @@ async function mountComposer() {
     id: `remote-${file.name}`,
     url: `/images/${file.name}`,
   }))
-  const wrapper = mount(CommentForm, {
-    props: { postId: 'post' },
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        path: '/post/:id',
+        name: 'post-detail',
+        component: defineComponent({
+          setup() {
+            const route = useRoute()
+            return () => {
+              const postId = String(route.params['id'])
+              return h(CommentList, { key: postId, postId })
+            }
+          },
+        }),
+      },
+    ],
+  })
+  await router.push('/post/post')
+  const wrapper = mount(inThread ? RouterView : CommentForm, {
+    ...(inThread ? {} : { props: { postId: 'post' } }),
     global: {
       plugins: [
+        router,
         createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
       ],
-      stubs: { AnimatedIcon: true, Avatar: true },
+      stubs: { AnimatedIcon: true, Avatar: true, teleport: true },
     },
   })
   await wrapper.get('textarea').setValue('My comment')
@@ -60,7 +93,7 @@ async function mountComposer() {
     await input.trigger('change')
     await flushPromises()
   }
-  return { wrapper, select, upload }
+  return { wrapper, select, upload, router }
 }
 
 function image(name: string, sizeMB = 1) {
@@ -68,6 +101,37 @@ function image(name: string, sizeMB = 1) {
   Object.defineProperty(file, 'size', { value: sizeMB * 1024 * 1024 })
   return file
 }
+
+it('protects a failed attachment and its comment when switching posts', async () => {
+  const { wrapper, select, upload, router } = await mountComposer(true)
+  upload.mockRejectedValueOnce(new Error('Upload failed'))
+  await select(image('unposted'))
+
+  await router.push('/post/post#comments')
+  expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+  expect(wrapper.get('textarea').element.value).toBe('My comment')
+
+  const firstAttempt = router.push('/post/other')
+  await flushPromises()
+  expect(router.currentRoute.value.params['id']).toBe('post')
+  const dialog = wrapper.get('[role="alertdialog"]')
+  await dialog.get('button:first-child').trigger('click')
+  expect(isNavigationFailure(await firstAttempt)).toBe(true)
+  expect(wrapper.get('textarea').element.value).toBe('My comment')
+  await wrapper.get('.is-error [aria-label="common.retry"]').trigger('click')
+  await flushPromises()
+  expect(upload.mock.calls.map(([file]) => file.name)).toEqual(['unposted.png', 'unposted.png'])
+
+  const secondAttempt = router.push('/post/other')
+  await flushPromises()
+  await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+  expect(await secondAttempt).toBeUndefined()
+  expect(router.currentRoute.value.params['id']).toBe('other')
+  expect(wrapper.get('textarea').element.value).toBe('')
+  await router.push('/post/post')
+  expect(wrapper.get('textarea').element.value).toBe('')
+  expect(wrapper.find('.sketch-uploader__item').exists()).toBe(false)
+})
 
 it('counts queued and newly accepted images toward the 50 MB limit', async () => {
   const { wrapper, select, upload } = await mountComposer()

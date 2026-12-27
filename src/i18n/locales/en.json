@@ -723,6 +723,8 @@
   "comment": {
     "title": "Comments",
     "loginRequiredTitle": "Sign in to comment",
+    "discardDraftWarning": "Leaving this post will discard your unposted comment or reply, including any attachments.",
+    "discardDraftAndLeave": "Discard and leave",
     "placeholder": "Write your comment...",
     "replyPlaceholder": "Reply to {'@'}{username}...",
     "submit": "Submit",

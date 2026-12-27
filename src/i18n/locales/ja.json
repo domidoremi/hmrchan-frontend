@@ -723,6 +723,8 @@
   "comment": {
     "title": "コメント",
     "loginRequiredTitle": "ログインしてコメント",
+    "discardDraftWarning": "この投稿から移動すると、未投稿のコメントや返信は添付ファイルも含めて破棄されます。",
+    "discardDraftAndLeave": "破棄して移動",
     "placeholder": "コメントを書く...",
     "replyPlaceholder": "{'@'}{username} に返信...",
     "submit": "投稿",

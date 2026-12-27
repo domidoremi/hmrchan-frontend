@@ -115,7 +115,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onBeforeUnmount,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -138,6 +148,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import CommentComposerShell from '@/components/comment/shared/CommentComposerShell.vue'
+import { commentTreeContextKey } from './commentTreeContext'
 
 interface Props {
   postId: string
@@ -222,6 +233,10 @@ const canSubmit = computed(() => {
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+const unregisterDraft = inject(commentTreeContextKey, null)?.registerDraft?.(
+  () => shouldBlockUpdate.value
+)
+if (unregisterDraft) onScopeDispose(unregisterDraft)
 
 function clearDraft() {
   content.value = ''

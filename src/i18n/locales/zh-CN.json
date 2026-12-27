@@ -723,6 +723,8 @@
   "comment": {
     "title": "评论",
     "loginRequiredTitle": "登录后评论",
+    "discardDraftWarning": "离开这条帖子会丢弃尚未发布的评论或回复，包括已添加的附件。",
+    "discardDraftAndLeave": "丢弃并离开",
     "placeholder": "分享你的想法...",
     "replyPlaceholder": "回复 {'@'}{username}...",
     "submit": "发布",
