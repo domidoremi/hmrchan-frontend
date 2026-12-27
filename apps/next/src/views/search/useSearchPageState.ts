@@ -8,7 +8,7 @@ import {
   readPublicVisibilityHeaders,
 } from '@/api/publicVisibility'
 import { searchService } from '@/api/searchService'
-import type { CursorCollectionResponse } from '@/api/client'
+import { ApiError, type CursorCollectionResponse } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
@@ -70,12 +70,20 @@ function createSearchPagination() {
     return true
   }
 
+  function canKeepAfterResize(limit: number, error: unknown) {
+    if (loadedLimit === undefined || loadedLimit === limit || !(error instanceof ApiError))
+      return false
+    const { status } = error
+    return status === 0 || status === 408 || (status >= 500 && status < 600)
+  }
+
   return {
     cursor,
     hasMore: computed(() => hasMore.value),
     failed,
     reset,
     advance,
+    canKeepAfterResize,
     matchesLimit: (limit: number) => loadedLimit === limit,
   }
 }
@@ -298,6 +306,7 @@ export function useSearchPageState() {
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       postsFailed.value = true
+      if (postPages.canKeepAfterResize(limit, err)) return
       results.value = []
       total.value = 0
       postPages.reset()
@@ -310,7 +319,14 @@ export function useSearchPageState() {
   }
 
   async function loadMore() {
-    if (isLoading.value || isLoadingMore.value || !hasMore.value || paginationFailed.value) return
+    if (
+      isLoading.value ||
+      isLoadingMore.value ||
+      !hasMore.value ||
+      paginationFailed.value ||
+      !postPages.matchesLimit(pageSize.value)
+    )
+      return
 
     abortPostsLoadMoreRequest()
     const controller = new AbortController()
@@ -391,6 +407,7 @@ export function useSearchPageState() {
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
       authorsFailed.value = true
+      if (authorPages.canKeepAfterResize(limit, err)) return
       authors.value = []
       authorTotal.value = 0
       authorPages.reset()
@@ -407,7 +424,8 @@ export function useSearchPageState() {
       isLoadingAuthors.value ||
       isLoadingMoreAuthors.value ||
       !hasMoreAuthors.value ||
-      authorsPaginationFailed.value
+      authorsPaginationFailed.value ||
+      !authorPages.matchesLimit(authorPageSize.value)
     ) {
       return
     }
@@ -680,12 +698,13 @@ export function useSearchPageState() {
     }
 
     if (nextQuery) {
-      // A resize may reverse before its first page arrives. Keep the displayed pages and cursors.
+      // A resize may reverse before its first page succeeds. Keep the displayed pages and cursors.
       if (reloadResults || pageSizeChanged || postsSearchInterrupted) {
         postsSearchInterrupted = false
         if (!reloadResults && pageSizeChanged && postPages.matchesLimit(current.pageSize)) {
           abortPostsSearchRequest()
           isLoading.value = false
+          postsFailed.value = false
         } else void search()
       } else if (pendingSearchRecordCount !== null)
         recordSearchHistory(pendingSearchRecordCount, 'posts')
@@ -699,6 +718,7 @@ export function useSearchPageState() {
         ) {
           abortAuthorsSearchRequest()
           isLoadingAuthors.value = false
+          authorsFailed.value = false
         } else void searchAuthors()
       }
       discoverRequestInterrupted = false

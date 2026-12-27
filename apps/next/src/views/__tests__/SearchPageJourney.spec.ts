@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n'
 import { KeepAlive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { expect, it, vi } from 'vitest'
-import type { RequestConfig } from '@/api/client'
+import { ApiError, type RequestConfig } from '@/api/client'
 import { useSettingsStore } from '@/stores/settings'
 import SearchPage from '../SearchPage.vue'
 
@@ -461,9 +461,14 @@ it.each(['editorial', 'travel'])(
   }
 )
 
-it.each(['posts', 'authors'])(
-  'keeps the loaded %s pages when the original limit returns before replacement',
-  async (tab) => {
+it.each([
+  ['posts', 'pending'],
+  ['authors', 'pending'],
+  ['posts', 'timeout'],
+  ['authors', 'timeout'],
+])(
+  'keeps the loaded %s pages when the original limit returns (replacement: %s)',
+  async (tab, replacement) => {
     get.mockReset()
     const pending = Promise.withResolvers<unknown>()
     const originalLimit = tab === 'posts' ? '30' : '20'
@@ -497,13 +502,22 @@ it.each(['posts', 'authors'])(
       if (tab === 'posts') setSearchViewport(600)
       else settings.updateSetting('postsPerPage', 10)
       await flushPromises()
+      if (replacement === 'timeout') {
+        pending.reject(new ApiError('timeout', 408))
+        await flushPromises()
+      }
+      expect(rows()).toEqual(['first', 'second'])
+      expect(wrapper.find('.state-indicator--error button').exists()).toBe(
+        replacement === 'timeout'
+      )
       expect(wrapper.find('.load-more-btn').exists()).toBe(false)
       if (tab === 'posts') setSearchViewport(1024)
       else settings.updateSetting('postsPerPage', 30)
       await flushPromises()
-      pending.resolve(page('stale', null))
+      if (replacement === 'pending') pending.resolve(page('stale', null))
       await flushPromises()
 
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
       expect(calls).toEqual([
         [originalLimit, null],
         [originalLimit, 'A'],
@@ -517,6 +531,49 @@ it.each(['posts', 'authors'])(
     } finally {
       wrapper.unmount()
       vi.unstubAllGlobals()
+    }
+  }
+)
+
+it.each(['posts', 'authors'])(
+  'retries a resized %s search from the first page and drops old rows on access denial',
+  async (tab) => {
+    get.mockReset()
+    const calls: Array<[string | null, string | null]> = []
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== '/search/' + tab) return { items: [], has_more: false, next_cursor: null }
+      calls.push([searchParams.get('limit'), searchParams.get('cursor')])
+      if (calls.length === 2) throw new ApiError('offline', 503)
+      if (calls.length === 4) throw new ApiError('forbidden', 403)
+      const id = calls.length === 1 ? 'original' : 'replacement'
+      return { items: [{ id, title: id, username: id }], has_more: false, next_cursor: null }
+    })
+    const { wrapper, settings } = await mountCachedSearch('/search?q=editorial')
+    const rows = () =>
+      wrapper.findAll('.posts-masonry__item, .authors-grid > *').map((item) => item.text())
+    try {
+      await flushPromises()
+      if (tab === 'authors') await wrapper.get('.filter-tab:last-child').trigger('click')
+      settings.updateSetting('postsPerPage', 10)
+      await flushPromises()
+      expect(rows()).toEqual(['original'])
+      const retry = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
+      retry.element.focus()
+      await retry.trigger('click')
+      await flushPromises()
+      expect(calls.slice(1)).toEqual([
+        ['10', null],
+        ['10', null],
+      ])
+      expect(rows()).toEqual(['replacement'])
+      expect(document.activeElement).toBe(wrapper.get('.search-results').element)
+      settings.updateSetting('postsPerPage', 30)
+      await flushPromises()
+      expect(rows()).toEqual([])
+      expect(wrapper.find('.state-indicator--error button').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
     }
   }
 )

@@ -82,14 +82,7 @@
 
           <template v-else-if="activeTab === 'posts'">
             <StateIndicator
-              v-if="error"
-              variant="error"
-              :description="error"
-              @action="retryInSection(resultsSection, search)"
-            />
-
-            <StateIndicator
-              v-else-if="results.length === 0 && !hasMore"
+              v-if="!error && results.length === 0 && !hasMore"
               variant="empty"
               :description="$t('search.noResults', { query })"
             />
@@ -107,8 +100,15 @@
               </div>
             </template>
 
+            <StateIndicator
+              v-if="error"
+              variant="error"
+              :description="error"
+              @action="retryInSection(resultsSection, search)"
+            />
+
             <LoadMoreSection
-              v-if="(results.length > 0 || hasMore) && !isLoading"
+              v-else-if="(results.length > 0 || hasMore) && !isLoading"
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
@@ -139,14 +139,7 @@
             </div>
 
             <StateIndicator
-              v-else-if="authorError"
-              variant="error"
-              :description="authorError"
-              @action="retryInSection(resultsSection, searchAuthors)"
-            />
-
-            <StateIndicator
-              v-else-if="authors.length === 0 && !hasMoreAuthors"
+              v-else-if="!authorError && authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
@@ -162,8 +155,15 @@
               />
             </div>
 
+            <StateIndicator
+              v-if="authorError"
+              variant="error"
+              :description="authorError"
+              @action="retryInSection(resultsSection, searchAuthors)"
+            />
+
             <LoadMoreSection
-              v-if="(authors.length > 0 || hasMoreAuthors) && !isLoadingAuthors"
+              v-else-if="(authors.length > 0 || hasMoreAuthors) && !isLoadingAuthors"
               :count="authors.length"
               :has-more="hasMoreAuthors"
               :loading="isLoadingMoreAuthors"
