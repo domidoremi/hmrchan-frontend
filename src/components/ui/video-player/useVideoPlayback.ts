@@ -34,6 +34,7 @@ export function useVideoPlayback({
   const bufferedPercent = ref(0)
   let playAttempt = 0
   let lastPlaybackTime = 0
+  let retrySeekPending = false
   let playbackSuspended = false
 
   function forCurrentSource(handler: (element: HTMLVideoElement) => void) {
@@ -61,6 +62,7 @@ export function useVideoPlayback({
 
   const onMediaError = forCurrentSource(() => {
     playAttempt += 1
+    retrySeekPending = false
     isPlaying.value = false
     isBuffering.value = false
     resetView()
@@ -92,6 +94,8 @@ export function useVideoPlayback({
 
   function retryPlayback() {
     if (!video.value || recovery.value !== 'failed') return
+    // KeepAlive may dismiss the retry UI before the same video's metadata arrives.
+    retrySeekPending = lastPlaybackTime > 0
     recovery.value = 'retrying'
     resetProgress()
     void startPlayback(video.value, true)
@@ -116,6 +120,7 @@ export function useVideoPlayback({
 
   function onEnded() {
     isPlaying.value = false
+    retrySeekPending = false
     lastPlaybackTime = 0
     playbackEvents.ended()
   }
@@ -128,20 +133,22 @@ export function useVideoPlayback({
 
   function onLoadedMetadata(element: HTMLVideoElement) {
     updateDuration(element)
-    if (
-      recovery.value === 'retrying' &&
-      lastPlaybackTime > 0 &&
-      lastPlaybackTime < duration.value
-    ) {
+    if (retrySeekPending && lastPlaybackTime < duration.value) {
       element.currentTime = lastPlaybackTime
       currentTime.value = element.currentTime
     }
+    retrySeekPending = false
     playbackEvents.ready()
   }
 
   function onTimeUpdate(element: HTMLVideoElement) {
     currentTime.value = element.currentTime
-    if (!recovery.value && !element.seeking && Number.isFinite(currentTime.value)) {
+    if (
+      !recovery.value &&
+      !retrySeekPending &&
+      !element.seeking &&
+      Number.isFinite(currentTime.value)
+    ) {
       lastPlaybackTime = currentTime.value
     }
     playbackEvents.timeupdate(currentTime.value)
@@ -160,6 +167,7 @@ export function useVideoPlayback({
 
   watch(source, () => {
     playAttempt += 1
+    retrySeekPending = false
     lastPlaybackTime = 0
     isPlaying.value = false
     isBuffering.value = false

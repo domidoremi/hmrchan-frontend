@@ -1269,6 +1269,52 @@ describe('VideoPlayer', () => {
       }
     })
 
+    it('restores a pending retry once without autoplaying when cached before metadata', async () => {
+      const visible = ref(true)
+      const wrapper = mount(
+        {
+          components: { KeepAlive, VideoPlayer },
+          setup: () => ({ visible, src }),
+          template: '<KeepAlive><VideoPlayer v-if="visible" :src="src" /></KeepAlive>',
+        },
+        { global: { plugins: [i18n], directives: { 'click-outside': vClickOutside } } }
+      )
+      const video = wrapper.get('video')
+      const element = video.element
+      Object.defineProperty(element, 'duration', { value: 120 })
+      vi.mocked(element.load).mockImplementation(() => {
+        element.currentTime = 0
+      })
+      const attempt = pendingPlayback()
+      mockPlay.mockReturnValueOnce(attempt.promise)
+
+      await video.trigger('loadedmetadata')
+      element.currentTime = 31
+      await video.trigger('timeupdate')
+      await video.trigger('error')
+      await wrapper.get('.vp__retry').trigger('click')
+      expect(element.currentTime).toBe(0)
+
+      visible.value = false
+      await nextTick()
+      expect(mockPause).toHaveBeenCalledTimes(1)
+      attempt.reject(new DOMException('Playback paused', 'AbortError'))
+      await video.trigger('timeupdate')
+      await video.trigger('loadedmetadata')
+      visible.value = true
+      await nextTick()
+
+      expect(wrapper.get('video').element).toBe(element)
+      expect(element.currentTime).toBe(31)
+      expect(wrapper.get('[role="slider"]').attributes('aria-valuenow')).toBe('31')
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+      await wrapper.get('.vp__center-play').trigger('click')
+      expect(mockPlay).toHaveBeenCalledTimes(2)
+      element.currentTime = 42
+      await video.trigger('loadedmetadata')
+      expect(element.currentTime).toBe(42)
+    })
+
     it('does not carry the saved position into a retry for another source', async () => {
       const wrapper = createWrapper({ src })
       const video = wrapper.get('video')
@@ -1284,6 +1330,8 @@ describe('VideoPlayer', () => {
         await video.trigger('error')
         await wrapper.get('.vp__retry').trigger('click')
         await wrapper.setProps({ src: `${src}?next=1` })
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(0)
 
         await video.trigger('error')
         await wrapper.get('.vp__retry').trigger('click')
