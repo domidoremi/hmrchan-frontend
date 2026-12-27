@@ -869,14 +869,17 @@ describe('ProfileSettingsPage', () => {
       expect(toastStoreState.success).not.toHaveBeenCalled()
       expect(toastStoreState.error).not.toHaveBeenCalled()
       expect(signal?.aborted).toBe(true)
+      expect(wrapper.find('.avatar-retry').exists()).toBe(false)
+      if (change !== 'leave') wrapper.unmount()
     }
   )
 
   it('prevents overlapping avatar uploads and lets the user try again after failure', async () => {
     const pending = Promise.withResolvers<{ url: string }>()
+    const retried = Promise.withResolvers<{ url: string }>()
     profileMocks.uploadAvatar
       .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce({ url: '/new.png' })
+      .mockReturnValueOnce(retried.promise)
     const wrapper = createWrapper()
     await flushPromises()
     const cropper = await selectAvatar(wrapper)
@@ -897,14 +900,70 @@ describe('ProfileSettingsPage', () => {
     expect(toastStoreState.error).toHaveBeenCalledOnce()
     expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeUndefined()
     expect(getActiveUpdateBlockerIds()).toEqual([])
-    const retry = await selectAvatar(wrapper)
-    retry.vm.$emit('crop', cropped)
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    const retry = wrapper.get('.avatar-retry button')
+    expect(retry.text()).toBe('common.retry')
+    await Promise.all([retry.trigger('click'), retry.trigger('click')])
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
+    expect(profileMocks.uploadAvatar.mock.calls[1]?.[0]).toBe(
+      profileMocks.uploadAvatar.mock.calls[0]?.[0]
+    )
+    expect(wrapper.find('[data-testid="image-cropper"]').exists()).toBe(false)
+    expect(URL.createObjectURL).toHaveBeenCalledOnce()
+    retried.resolve({ url: '/new.png' })
     await flushPromises()
+    expect(wrapper.find('.avatar-retry').exists()).toBe(false)
     expect(authStoreState.user.avatar_url).toBe('/new.png')
     expect(wrapper.get('.avatar-wrapper img').attributes('src')).toMatch(/^\/new\.png\?v=\d+$/)
     expect(refreshAvatarCache).toHaveBeenCalledOnce()
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
     expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
+
+  it('clears a failed avatar upload when the private session resets', async () => {
+    profileMocks.uploadAvatar.mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+    expect(wrapper.find('.avatar-retry').exists()).toBe(true)
+
+    resetPrivateSessionState()
+    await flushPromises()
+
+    expect(wrapper.find('.avatar-retry').exists()).toBe(false)
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('replaces a failed crop only when the user confirms another crop', async () => {
+    profileMocks.uploadAvatar
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Busy'))
+      .mockResolvedValueOnce({ url: '/replacement.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const first = await selectAvatar(wrapper)
+    first.vm.$emit('crop', cropped)
+    await flushPromises()
+
+    const canceled = await selectAvatar(wrapper)
+    canceled.vm.$emit('cancel')
+    await flushPromises()
+    expect(wrapper.find('.avatar-retry').exists()).toBe(true)
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+
+    const replacement = await selectAvatar(wrapper)
+    replacement.vm.$emit('crop', new Blob(['replacement'], { type: 'image/png' }))
+    await flushPromises()
+    await wrapper.get('.avatar-retry button').trigger('click')
+    await flushPromises()
+    const [original, next, retry] = profileMocks.uploadAvatar.mock.calls
+    expect(next?.[0]).not.toBe(original?.[0])
+    expect(retry?.[0]).toBe(next?.[0])
+    expect(authStoreState.user.avatar_url).toBe('/replacement.png')
+    expect(wrapper.find('.avatar-retry').exists()).toBe(false)
   })
 
   it.each(['', '/uploads/avatars/retired.png'])(
