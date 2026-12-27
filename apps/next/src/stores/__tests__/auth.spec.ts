@@ -21,6 +21,7 @@ const mockGetDeviceInfo = vi.hoisted(() =>
 )
 const mockReportClientEvent = vi.hoisted(() => vi.fn())
 const mockClearOfflineActions = vi.hoisted(() => vi.fn())
+const mockClearOfflineActionsForOwner = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({
@@ -38,6 +39,7 @@ vi.mock('@/utils/clientReporter', () => ({
 
 vi.mock('@/utils/cache/offlineQueue', () => ({
   clearOfflineActions: mockClearOfflineActions,
+  clearOfflineActionsForOwner: mockClearOfflineActionsForOwner,
 }))
 
 vi.mock('@/services/googleAuthService', async () => {
@@ -218,6 +220,8 @@ describe('auth store', () => {
     foreground.resolve(undefined)
     await logout
     expect(store.user).toBeNull()
+    expect(mockClearOfflineActions).not.toHaveBeenCalled()
+    expect(mockClearOfflineActionsForOwner).not.toHaveBeenCalled()
     expect(store.isInitialized).toBe(true)
     expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/login')
   })
@@ -649,8 +653,25 @@ describe('auth store', () => {
 
     expect(store.user).toBeNull()
     expect(store.runtimeAuthzCache).toBeNull()
-    expect(mockClearOfflineActions).toHaveBeenCalledTimes(1)
+    expect(mockClearOfflineActionsForOwner).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(mockClearOfflineActions).not.toHaveBeenCalled()
     expect(mockRouterPush).toHaveBeenCalledWith('/login')
+  })
+
+  it('clears only the original offline owner if the session expires during logout', async () => {
+    const store = useAuthStore()
+    vi.mocked(authService.resolveSession).mockResolvedValueOnce(createSessionSummary())
+    await store.ensureAuthInitialized()
+    const pending = deferred<void>()
+    vi.mocked(authService.logout).mockReturnValueOnce(pending.promise)
+
+    const logout = store.logout()
+    store.clearLocalSession()
+    pending.reject(new Error('Session expired'))
+    await logout
+
+    expect(mockClearOfflineActionsForOwner).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(mockClearOfflineActions).not.toHaveBeenCalled()
   })
 
   it('restores auth state from the BFF session summary without a browser access token', async () => {

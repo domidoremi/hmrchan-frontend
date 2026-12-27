@@ -220,6 +220,31 @@ export async function idbDeleteMany(store: StoreName, keys: IDBValidKey[]): Prom
   )
 }
 
+export async function idbDeleteByIndex(
+  store: StoreName,
+  indexName: string,
+  key: IDBValidKey
+): Promise<void> {
+  return withStoreRecovery<void>(
+    store,
+    `Failed to delete by ${indexName} from ${store}`,
+    (error: unknown) => {
+      throw error
+    },
+    (db) =>
+      writeStore(db, store, (objectStore) => {
+        const request = objectStore.index(indexName).openKeyCursor(IDBKeyRange.only(key))
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) return
+          objectStore.delete(cursor.primaryKey)
+          cursor.continue()
+        }
+        return request
+      })
+  )
+}
+
 export async function idbPruneByIndex(
   store: StoreName,
   indexName: string,

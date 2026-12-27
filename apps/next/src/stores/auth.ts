@@ -486,6 +486,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout() {
     if (isLoggingOut.value) return
+    const ownerId = user.value?.id
     isLoggingOut.value = true
     sessionController.cancelSessionCheck()
     try {
@@ -494,8 +495,10 @@ export const useAuthStore = defineStore('auth', () => {
     } finally {
       clearPendingGoogleAuthRequest()
       try {
-        const { clearOfflineActions } = await import('@/utils/cache/offlineQueue')
-        await clearOfflineActions()
+        if (ownerId) {
+          const { clearOfflineActionsForOwner } = await import('@/utils/cache/offlineQueue')
+          await clearOfflineActionsForOwner(ownerId)
+        }
       } catch {
         // ignore local queue cleanup failures
       }

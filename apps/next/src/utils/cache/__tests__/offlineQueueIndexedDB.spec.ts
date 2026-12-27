@@ -1,4 +1,4 @@
-import { IDBFactory } from 'fake-indexeddb'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CACHE_DB_VERSION, STORES, upgradeCacheDatabase } from '../idbSchema'
 import type { OfflineAction } from '../offlineQueue'
@@ -35,6 +35,7 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
     vi.resetModules()
     mocks.openDatabase.mockReset()
     vi.stubGlobal('navigator', {})
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
     const factory = new IDBFactory()
     database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open('offline-queue-test', CACHE_DB_VERSION)
@@ -65,6 +66,52 @@ describe('offline queue claims with IndexedDB cursor ordering', () => {
       actions.forEach((value) => store.put(value))
     })
   }
+
+  it('clears only the departing account, including leased and failed actions', async () => {
+    const retained = [
+      action('a-pending', 1),
+      action('a-syncing', 2, { status: 'syncing', leaseId: 'active', leaseExpiresAt: now + 1 }),
+    ]
+    await seed([
+      ...retained,
+      action('b-pending', 3, { ownerId: 'user-b' }),
+      action('b-syncing', 4, { ownerId: 'user-b', status: 'syncing', leaseId: 'other' }),
+      action('b-failed', 5, { ownerId: 'user-b', status: 'failed', retryCount: 3 }),
+    ])
+
+    await queue.clearOfflineActionsForOwner('user-b')
+
+    expect(await idb.idbGetAll(STORES.OFFLINE_QUEUE)).toEqual(retained)
+    expect(await queue.completeClaimedAction('b-syncing', 'other')).toBe(false)
+    expect(await queue.completeClaimedAction('a-syncing', 'active')).toBe(true)
+    expect(await queue.claimNextOfflineAction('user-a', { now })).toMatchObject({ id: 'a-pending' })
+  })
+
+  it('distinguishes a blank owner from an explicit full queue clear', async () => {
+    const actions = [action('a', 1), action('b', 2, { ownerId: 'user-b' })]
+    await seed(actions)
+    await queue.clearOfflineActionsForOwner('   ')
+    expect(await idb.idbGetAll(STORES.OFFLINE_QUEUE)).toEqual(actions)
+
+    await queue.clearOfflineActions()
+    expect(await idb.idbGetAll(STORES.OFFLINE_QUEUE)).toEqual([])
+  })
+
+  it('rolls back an aborted account cleanup without clearing the queue', async () => {
+    const actions = [action('a', 1), action('b', 2, { ownerId: 'user-b' })]
+    await seed(actions)
+    const transaction = database.transaction.bind(database)
+    vi.spyOn(database, 'transaction').mockImplementationOnce((...args) => {
+      const tx = transaction(...args)
+      queueMicrotask(() => tx.abort())
+      return tx
+    })
+
+    await expect(queue.clearOfflineActionsForOwner('user-b')).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(await idb.idbGetAll(STORES.OFFLINE_QUEUE)).toEqual(actions)
+  })
 
   it('claims an earlier unfavorite before a later favorite for the same post', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000)

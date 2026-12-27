@@ -4,6 +4,7 @@ import {
   idbClear,
   idbAddDurable,
   idbDelete,
+  idbDeleteByIndex,
   idbGet,
   idbGetAll,
   idbMutate,
@@ -174,6 +175,11 @@ export async function releaseClaimedAction(id: string, leaseId: string): Promise
     nextAction.status = 'pending'
     return nextAction
   })
+}
+
+export async function clearOfflineActionsForOwner(ownerId: string): Promise<void> {
+  if (!ownerId.trim()) return
+  await idbDeleteByIndex(QUEUE_STORE, 'ownerId', ownerId)
 }
 
 export async function clearOfflineActions(): Promise<void> {
