@@ -287,6 +287,35 @@ describe('discussion drafts', () => {
     state.draft.restore()
     expect(state.fields.title.value).toBe('New')
   })
+  it.each(['before', 'after'] as const)(
+    'preserves a newer draft saved %s another editor clears its form and then undoes',
+    (when) => {
+      const key = 'momichan:discussion-draft:v1:alice'
+      const previous = setup()
+      previous.fields.title.value = 'Original draft'
+      vi.advanceTimersByTime(350)
+      previous.fields.content.value = 'Unsaved changes'
+      if (when === 'after') previous.draft.clear()
+
+      const current = setup()
+      current.fields.title.value = 'Newer draft'
+      current.wrapper.unmount()
+      const saved = localStorage.getItem(key)
+      expect(decodeDiscussionDraft(saved)?.title).toBe('Newer draft')
+
+      if (when === 'before') previous.draft.clear()
+      expect(localStorage.getItem(key)).toBe(saved)
+      previous.draft.restore()
+      expect(previous.fields.title.value).toBe('Original draft')
+      expect(previous.fields.content.value).toBe('Unsaved changes')
+      expect(previous.draft.status.value).toBe('failed')
+      window.dispatchEvent(new Event('pagehide'))
+      previous.wrapper.unmount()
+
+      expect(localStorage.getItem(key)).toBe(saved)
+      expect(setup().fields.title.value).toBe('Newer draft')
+    }
+  )
   it('lets an unchanged instance explicitly discard the saved draft', () => {
     const previous = setup()
     const current = setup()

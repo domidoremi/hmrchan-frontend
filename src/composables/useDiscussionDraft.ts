@@ -221,7 +221,8 @@ export function useDiscussionDraft(
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
     apply(emptyDraft())
-    beginEdit()
+    // Clear and undo only own the version this editor loaded or last saved.
+    editBase = persistedRaw ?? null
     save()
   }
   function restore() {
@@ -230,7 +231,7 @@ export function useDiscussionDraft(
     publishedCleanup = undefined
     apply(undoDraft.value)
     undoDraft.value = null
-    beginEdit()
+    editBase = persistedRaw ?? null
     save()
   }
   function discard() {
