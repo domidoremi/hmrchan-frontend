@@ -1267,45 +1267,47 @@ describe('useNotificationsStore', () => {
     }
   })
 
-  it('re-fetches list and summary before reconnecting the stream after a failure', async () => {
+  it('catches up after subscribing without dropping live messages received during catch-up', async () => {
     vi.useFakeTimers()
-    vi.mocked(inboxService.getInbox)
-      .mockResolvedValueOnce({
-        items: [createMessage('1')],
-        next_cursor: null,
-        has_more: false,
-      })
-      .mockResolvedValueOnce({
-        items: [createMessage('2')],
-        next_cursor: null,
-        has_more: false,
-      })
-    vi.mocked(inboxService.getInboxSummary)
-      .mockResolvedValueOnce(createSummary({ total: 1, interaction: 1 }))
-      .mockResolvedValueOnce(createSummary({ total: 2, interaction: 2 }))
-    vi.mocked(apiMocks.consumeInboxStream)
-      .mockRejectedValueOnce(new Error('stream failed'))
-      .mockImplementationOnce(() => new Promise(() => {}))
-
+    const headers = Promise.withResolvers<Response>()
+    const page = Promise.withResolvers<InboxListResponse>()
+    const missed = createMessage('before-subscription')
+    const pushed = createMessage('after-subscription', { last_event_at: '2026-03-30T01:00:00Z' })
+    apiMocks.openInboxStreamResponse
+      .mockResolvedValueOnce(new Response('ok'))
+      .mockReturnValueOnce(headers.promise)
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    const ready = mockLiveInbox()
     const store = useNotificationsStore()
 
-    await store.initialize()
-    await flushPromises()
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(inboxService.getInbox).toHaveBeenCalledOnce()
+      expect(inboxService.getInboxSummary).toHaveBeenCalledOnce()
 
-    expect(store.streamState).toBe('reconnecting')
+      apiMocks.getInbox.mockReturnValueOnce(page.promise)
+      apiMocks.getInboxSummary.mockResolvedValueOnce(createSummary({ total: 2 }))
+      headers.resolve(new Response('subscribed'))
+      const emit = await ready
+      expect(inboxService.getInbox).toHaveBeenCalledTimes(2)
+      expect(store.streamState).toBe('reconnecting')
+      await emit({ event: 'message.created', data: pushed })
+      page.resolve({ items: [missed], has_more: false })
+      await vi.advanceTimersByTimeAsync(0)
 
-    await vi.advanceTimersByTimeAsync(1_000)
-    await flushPromises()
-
-    expect(inboxService.getInbox).toHaveBeenCalledTimes(2)
-    expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(2)
-    expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
-    expect(store.unreadDisplayCount).toBe('2')
-
-    store.stopStream()
+      expect(store.items).toEqual([pushed, missed])
+      expect(store.unreadCount).toBe(2)
+      expect(store.streamState).toBe('live')
+      await emit({ event: 'snapshot', data: createSummary({ total: 1 }) })
+      expect(store.unreadCount).toBe(2)
+    } finally {
+      store.stopStream()
+    }
   })
 
-  it('keeps loaded notifications and retries a failed catch-up before reopening the stream', async () => {
+  it('keeps loaded notifications and closes a replacement stream if catch-up fails', async () => {
     vi.useFakeTimers()
     const original = createMessage('original')
     const missed = createMessage('missed', { last_event_at: '2026-03-30T01:00:00Z' })
@@ -1315,6 +1317,7 @@ describe('useNotificationsStore', () => {
       .mockResolvedValueOnce({ items: [missed, original], has_more: false })
     apiMocks.getInboxSummary.mockResolvedValue(createSummary({ total: 2 }))
     apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    void mockLiveInbox()
     const ready = mockLiveInbox()
     const store = useNotificationsStore()
 
@@ -1324,13 +1327,14 @@ describe('useNotificationsStore', () => {
       expect(store.items).toEqual([original])
       expect(store.error).toBe('notification.error.fetchFailed')
       expect(store.streamState).toBe('reconnecting')
-      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(apiMocks.consumeInboxStream.mock.calls[1]?.[1].signal.aborted).toBe(true)
 
       await vi.advanceTimersByTimeAsync(2_000)
       expect(store.items).toEqual([missed, original])
       expect(store.error).toBeNull()
       expect(inboxService.getInbox).toHaveBeenCalledTimes(3)
-      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(3)
       await ready
       expect(store.streamState).toBe('live')
     } finally {
@@ -1344,6 +1348,13 @@ describe('useNotificationsStore', () => {
       .mockResolvedValueOnce(createSummary({ total: 2 }))
       .mockRejectedValue(new Error('Offline'))
     apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    apiMocks.consumeInboxStream.mockImplementation(async (_response, { onEvent, signal }) => {
+      const ended = new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true })
+      )
+      await onEvent({ event: 'heartbeat', data: null })
+      await ended
+    })
     const store = useNotificationsStore()
 
     try {
@@ -1352,10 +1363,34 @@ describe('useNotificationsStore', () => {
       expect(store.streamState).toBe('degraded')
       expect(store.unreadDisplayCount).toBe('2')
       expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(6)
-      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(6)
 
       await vi.advanceTimersByTimeAsync(60_000)
       expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(6)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('refreshes through REST when the replacement stream cannot connect', async () => {
+    vi.useFakeTimers()
+    const missed = createMessage('during-outage')
+    apiMocks.openInboxStreamResponse.mockRejectedValue(new Error('Stream unavailable'))
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [], has_more: false })
+      .mockResolvedValueOnce({ items: [missed], has_more: false })
+    apiMocks.getInboxSummary
+      .mockResolvedValueOnce(createSummary({ total: 0 }))
+      .mockResolvedValueOnce(createSummary({ total: 1 }))
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(store.items).toEqual([missed])
+      expect(store.unreadCount).toBe(1)
+      expect(store.streamState).toBe('reconnecting')
     } finally {
       store.stopStream()
     }
@@ -1365,6 +1400,7 @@ describe('useNotificationsStore', () => {
     vi.useFakeTimers()
     const oldRefresh = Promise.withResolvers<InboxListResponse>()
     apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('stream failed'))
+    void mockLiveInbox()
     const store = useNotificationsStore()
     try {
       await store.initialize()
@@ -1380,7 +1416,7 @@ describe('useNotificationsStore', () => {
       expect(store.streamState).toBe('live')
       oldRefresh.resolve({ items: [], has_more: false })
       await flushPromises()
-      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(3)
       expect(store.streamState).toBe('live')
     } finally {
       store.stopStream()
@@ -1393,6 +1429,7 @@ describe('useNotificationsStore', () => {
       await vi.importActual<typeof import('@/api/inboxService')>('@/api/inboxService')
     apiMocks.consumeInboxStream.mockImplementation(consumeInboxStream)
     const summary = createSummary({ total: 4 })
+    apiMocks.getInboxSummary.mockResolvedValue(summary)
     vi.mocked(inboxService.openInboxStreamResponse).mockImplementation(
       async () =>
         new Response(`event: snapshot\ndata: ${JSON.stringify({ type: 'snapshot', summary })}\n\n`)

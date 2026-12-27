@@ -595,19 +595,24 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
     reconnectAttempts += 1
 
-    const lifecycleToken = streamLifecycleToken
-    streamReconnectTimer = setTimeout(async () => {
-      const [listReady, summaryReady] = await Promise.all([
-        fetchNotifications(true),
-        fetchSummary(true),
-      ])
-      if (lifecycleToken !== streamLifecycleToken) return
-      if (!listReady || !summaryReady) {
-        scheduleReconnect(errorKey)
-        return
-      }
-      void openStreamConnection()
-    }, delay)
+    streamReconnectTimer = setTimeout(() => void openStreamConnection(), delay)
+  }
+
+  async function catchUpAfterDisconnect(signal: AbortSignal) {
+    const results = Promise.all([fetchNotifications(true), fetchSummary(true)])
+    const page = fetchNotificationsController
+    const summary = fetchSummaryController
+    const abort = () => {
+      page?.abort()
+      summary?.abort()
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      const [listReady, summaryReady] = await results
+      return listReady && summaryReady
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
   }
 
   async function openStreamConnection(): Promise<void> {
@@ -629,10 +634,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
         scheduleReconnect('notification.error.streamDisconnected')
       }, STREAM_IDLE_TIMEOUT)
     }
-    streamState.value = reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
+    const recovering = reconnectAttempts > 0
+    streamState.value = recovering ? 'reconnecting' : 'connecting'
     streamError.value = null
     waitForStreamEvent()
 
+    let opened = false
     try {
       const response = await inboxService.openInboxStreamResponse({
         signal: controller.signal,
@@ -644,24 +651,56 @@ export const useNotificationsStore = defineStore('notifications', () => {
         return
       }
 
-      streamState.value = 'live'
-      streamError.value = null
+      opened = true
+      if (!recovering) streamState.value = 'live'
+      let receivedHeartbeat = false
 
-      await consumeInboxStream(response, {
+      const consumption = consumeInboxStream(response, {
         signal: controller.signal,
         onEvent(event) {
           if (isCurrentConnection()) {
             waitForStreamEvent()
             // The initial snapshot can arrive even when the stream cannot stay open.
-            if (event.event === 'heartbeat') reconnectAttempts = 0
-            handleStreamEvent(event)
+            if (event.event === 'heartbeat') {
+              receivedHeartbeat = true
+              if (streamState.value === 'live') reconnectAttempts = 0
+            }
+            // A delayed opening snapshot predates the successful post-subscription read.
+            if (event.event !== 'snapshot' || !recovering || streamState.value !== 'live') {
+              handleStreamEvent(event)
+            }
           }
         },
       })
 
+      if (recovering) {
+        // The server acknowledges its subscription before sending headers. Recover missed rows
+        // after that point, while the first-page merge also preserves incoming live events.
+        const caughtUp = await Promise.race([
+          catchUpAfterDisconnect(controller.signal),
+          consumption.then(() => null),
+        ])
+        if (!isCurrentConnection()) return
+        if (caughtUp !== true) {
+          abortStream()
+          scheduleReconnect(caughtUp === null ? 'notification.error.streamDisconnected' : undefined)
+          return
+        }
+        streamState.value = 'live'
+        if (receivedHeartbeat) reconnectAttempts = 0
+      }
+
+      await consumption
       if (isCurrentConnection()) scheduleReconnect('notification.error.streamDisconnected')
     } catch {
-      if (isCurrentConnection()) scheduleReconnect('notification.error.streamFailed')
+      if (!isCurrentConnection()) return
+      if (recovering && !opened) {
+        // REST can still refresh the inbox when the stream endpoint is unavailable.
+        await catchUpAfterDisconnect(controller.signal)
+        if (!isCurrentConnection()) return
+      }
+      abortStream()
+      scheduleReconnect()
     } finally {
       if (streamController === controller) {
         clearTimeout(streamIdleTimer)
