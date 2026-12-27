@@ -591,23 +591,27 @@ describe('SchedulePage', () => {
     }
   })
 
-  it('cancels a pending calendar retry on unmount and ignores its late result', async () => {
-    const retry = Promise.withResolvers<ScheduleCalendarItem[]>()
-    scheduleApi.calendar
-      .mockRejectedValueOnce(new ApiError('calendar failed', 400))
-      .mockReturnValueOnce(retry.promise)
-    const { wrapper } = await mountSchedule('/schedule?view=month&month=2026-07')
+  it.each([200, 404])(
+    'cancels a pending calendar retry on unmount and ignores its late %i result',
+    async (status) => {
+      const retry = Promise.withResolvers<ScheduleCalendarItem[]>()
+      scheduleApi.calendar
+        .mockRejectedValueOnce(new ApiError('calendar failed', 400))
+        .mockReturnValueOnce(retry.promise)
+      const { wrapper } = await mountSchedule('/schedule?view=month&month=2026-07')
 
-    await wrapper.get('[variant="error"] button').trigger('click')
-    await flushPromises()
-    expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
-    wrapper.unmount()
-    retry.resolve([])
-    await flushPromises()
+      await wrapper.get('[variant="error"] button').trigger('click')
+      await flushPromises()
+      expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+      if (status === 404) retry.reject(new ApiError('not found', 404))
+      else retry.resolve([])
+      await flushPromises()
 
-    expect(setPublicSnapshot).not.toHaveBeenCalled()
-    expect(scheduleApi.calendar.mock.calls[1]?.[1]?.signal.aborted).toBe(true)
-  })
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(scheduleApi.calendar.mock.calls[1]?.[1]?.signal.aborted).toBe(true)
+    }
+  )
 
   it('shows the same all-day date in the next action and the month grid', async () => {
     vi.setSystemTime(new Date(2026, 5, 30, 20))
@@ -2353,11 +2357,51 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('keeps the same range empty offline after a calendar 404', async () => {
+    const path = '/schedule?month=2027-02&date=2027-02-14&view=day'
+    const old = {
+      id: 'old',
+      title: 'Cancelled show',
+      start: '2027-02-14',
+      allDay: true,
+      category: 'live',
+    }
+    vi.mocked(getPublicSnapshot).mockResolvedValue([old])
+    vi.mocked(setPublicSnapshot).mockImplementation(async (_scope, _params, data) => {
+      vi.mocked(getPublicSnapshot).mockResolvedValue(data)
+    })
+    scheduleApi.calendar
+      .mockRejectedValueOnce(new ApiError('not found', 404))
+      .mockRejectedValueOnce(new ApiError('offline', 503))
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+
+    const first = await mountSchedule(path)
+    try {
+      expect(first.wrapper.find('.day-events [variant="empty"]').exists()).toBe(true)
+      expect(getPublicSnapshot).not.toHaveBeenCalled()
+    } finally {
+      first.wrapper.unmount()
+    }
+
+    const { wrapper } = await mountSchedule(path)
+    try {
+      expect(wrapper.findAll('.day-events .event-title').map((event) => event.text())).toEqual([])
+      expect(wrapper.find('.day-events [variant="empty"]').exists()).toBe(true)
+      const range = scheduleApi.calendar.mock.calls[0]?.[0]
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith('schedule/calendar', range, [])
+      expect(getPublicSnapshot).toHaveBeenCalledExactlyOnceWith('schedule/calendar', range)
+      expect(getFallbackScheduleCalendar).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['week', 'day', 'month'] as const)(
     'restores the default %s selection after a calendar 404 without a date',
     async (view) => {
       vi.setSystemTime(new Date(2026, 11, 17, 12))
       scheduleApi.calendar.mockRejectedValueOnce(new ApiError('not found', 404))
+      vi.mocked(setPublicSnapshot).mockRejectedValueOnce(new Error('Cache unavailable'))
       let mounted: Awaited<ReturnType<typeof mountSchedule>> | undefined
 
       try {

@@ -55,10 +55,7 @@ export function useScheduleCalendarLoader({
       return
     }
 
-    try {
-      const result = await scheduleService.calendar({ start, end }, { signal })
-      if (signal.aborted) return
-      if (!isScheduleCalendar(result)) throw new Error('Invalid schedule calendar')
+    function applyLiveCalendar(result: ScheduleCalendarItem[]) {
       events.value = result
       eventsSource.value = 'live'
       isLoading.value = false
@@ -66,13 +63,18 @@ export function useScheduleCalendarLoader({
       void setPublicSnapshot(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, { start, end }, result).catch(() => {
         // Snapshot persistence is best effort; keep the successful live response.
       })
+    }
+
+    try {
+      const result = await scheduleService.calendar({ start, end }, { signal })
+      if (signal.aborted) return
+      if (!isScheduleCalendar(result)) throw new Error('Invalid schedule calendar')
+      applyLiveCalendar(result)
     } catch (err) {
       if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
 
       if (err instanceof ApiError && err.status === 404) {
-        events.value = []
-        eventsSource.value = 'live'
-        selectDefaultDay()
+        applyLiveCalendar([])
       } else if (isServiceUnavailableError(err)) {
         const cachedEvents = await getPublicSnapshot<unknown>(SCHEDULE_CALENDAR_SNAPSHOT_SCOPE, {
           start,
