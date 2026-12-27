@@ -27,6 +27,7 @@ const PAGE_LIMIT = 20
 const MAX_STREAM_RECONNECT_ATTEMPTS = 5
 const STREAM_RECONNECT_BASE_DELAY = 1_000
 const STREAM_RECONNECT_MAX_DELAY = 30_000
+const STREAM_INITIAL_HEAD_START = 150
 const STREAM_IDLE_TIMEOUT = 75_000 // The server sends a heartbeat every 25 seconds.
 
 function createSummaryCounter(count = 0, isCapped = false) {
@@ -147,7 +148,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
-  let pendingStreamStart: 'initial' | 'retry' | null = null
+  let waitingForStreamRetry = false
+  let waitingForInitialRead = false
   let writeSession = new AbortController()
   let sessionVersion = 0
   let summaryRevision = 0
@@ -497,7 +499,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     // the replacement request settles so rows from the previous filter cannot
     // be acted on while the new page is loading.
     items.value = []
-    void fetchNotifications(true)
+    if (!waitingForInitialRead) void fetchNotifications(true)
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
@@ -505,7 +507,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     category.value = nextCategory
     // Keep the list aligned with the newly selected category while it reloads.
     items.value = []
-    void fetchNotifications(true)
+    if (!waitingForInitialRead) void fetchNotifications(true)
   }
 
   async function loadMore(): Promise<boolean> {
@@ -615,7 +617,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  async function openStreamConnection(catchUp: boolean): Promise<void> {
+  async function openStreamConnection(
+    catchUp: boolean,
+    readInitialData?: (signal: AbortSignal) => void
+  ): Promise<void> {
     if (!shouldKeepStreamAlive) return
 
     clearReconnectTimer()
@@ -639,6 +644,21 @@ export const useNotificationsStore = defineStore('notifications', () => {
     streamError.value = null
     waitForStreamEvent()
 
+    let initialReadStarted = false
+    const startInitialRead = () => {
+      if (!readInitialData || initialReadStarted) return
+      initialReadStarted = true
+      clearTimeout(initialReadTimer)
+      readInitialData(controller.signal)
+    }
+    // Give the subscription a chance to cover the first read without blocking it on slow headers.
+    const initialReadTimer = readInitialData
+      ? setTimeout(startInitialRead, STREAM_INITIAL_HEAD_START)
+      : undefined
+    if (readInitialData) {
+      controller.signal.addEventListener('abort', startInitialRead, { once: true })
+    }
+
     let opened = false
     try {
       const response = await inboxService.openInboxStreamResponse({
@@ -652,7 +672,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
 
       opened = true
-      if (!catchUp) streamState.value = 'live'
+      const needsCatchUp = catchUp || initialReadStarted
+      startInitialRead()
+      // Capture live rows from the first event, including ones delivered while the REST read runs.
+      const catchUpRead = needsCatchUp ? catchUpAfterDisconnect(controller.signal) : undefined
+      if (!catchUpRead) streamState.value = 'live'
       let receivedHeartbeat = false
 
       const consumption = consumeInboxStream(response, {
@@ -665,21 +689,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
               receivedHeartbeat = true
               if (streamState.value === 'live') reconnectAttempts = 0
             }
-            // A delayed opening snapshot predates the successful post-subscription read.
-            if (event.event !== 'snapshot' || !catchUp || streamState.value !== 'live') {
+            // A delayed opening snapshot predates the successful post-subscription catch-up read.
+            if (event.event !== 'snapshot' || !needsCatchUp || streamState.value !== 'live') {
               handleStreamEvent(event)
             }
           }
         },
       })
 
-      if (catchUp) {
+      if (catchUpRead) {
         // The server acknowledges its subscription before sending headers. Recover missed rows
         // after that point, while the first-page merge also preserves incoming live events.
-        const caughtUp = await Promise.race([
-          catchUpAfterDisconnect(controller.signal),
-          consumption.then(() => null),
-        ])
+        const caughtUp = await Promise.race([catchUpRead, consumption.then(() => null)])
         if (!isCurrentConnection()) return
         if (caughtUp !== true) {
           abortStream()
@@ -694,6 +715,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (isCurrentConnection()) scheduleReconnect('notification.error.streamDisconnected')
     } catch {
       if (!isCurrentConnection()) return
+      startInitialRead()
       if (recovering && !opened) {
         // REST can still refresh the inbox when the stream endpoint is unavailable.
         await catchUpAfterDisconnect(controller.signal)
@@ -702,6 +724,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       abortStream()
       scheduleReconnect()
     } finally {
+      clearTimeout(initialReadTimer)
+      controller.signal.removeEventListener('abort', startInitialRead)
       if (streamController === controller) {
         clearTimeout(streamIdleTimer)
         streamController = null
@@ -709,19 +733,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  // A filter change or retry can replace either request while initialization is pending.
+  // Keep the manual retry pending if either REST read needs to be retried independently.
   function startStreamWhenReady() {
-    if (!pendingStreamStart || isLoading.value || isSummaryLoading.value) return
+    if (!waitingForStreamRetry || isLoading.value || isSummaryLoading.value) return
     if (error.value || summaryError.value) {
       streamState.value = 'degraded'
       return
     }
-    const catchUp = pendingStreamStart === 'retry'
-    pendingStreamStart = null
-    void openStreamConnection(catchUp)
+    waitingForStreamRetry = false
+    void openStreamConnection(true)
   }
 
-  async function startStream(start: 'initial' | 'retry'): Promise<boolean> {
+  function resetStreamLifecycle() {
     const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     clearReconnectTimer()
@@ -729,19 +752,36 @@ export const useNotificationsStore = defineStore('notifications', () => {
     reconnectAttempts = 0
     streamError.value = null
     streamState.value = 'connecting'
-    pendingStreamStart = start
-
-    await Promise.all([fetchNotifications(true), fetchSummary(true)])
-    return lifecycleToken === streamLifecycleToken && pendingStreamStart === null
+    waitingForStreamRetry = false
+    return lifecycleToken
   }
 
   function initialize(): Promise<boolean> {
-    return startStream('initial')
+    const lifecycleToken = resetStreamLifecycle()
+    const firstRead = Promise.withResolvers<boolean>()
+    abortFetchNotifications()
+    waitingForInitialRead = true
+    error.value = null
+    isLoading.value = true
+    void openStreamConnection(false, (signal) => {
+      if (signal.aborted || lifecycleToken !== streamLifecycleToken) {
+        firstRead.resolve(false)
+        return
+      }
+      waitingForInitialRead = false
+      void Promise.all([fetchNotifications(true), fetchSummary(true)]).then(
+        ([listReady, summaryReady]) => {
+          firstRead.resolve(lifecycleToken === streamLifecycleToken && listReady && summaryReady)
+        }
+      )
+    })
+    return firstRead.promise
   }
 
   function stopStream() {
     shouldKeepStreamAlive = false
-    pendingStreamStart = null
+    waitingForInitialRead = false
+    waitingForStreamRetry = false
     streamLifecycleToken += 1
     clearReconnectTimer()
     abortFetchNotifications()
@@ -751,8 +791,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
     streamError.value = null
   }
 
-  function retryStream(): Promise<boolean> {
-    return startStream('retry')
+  async function retryStream(): Promise<boolean> {
+    const lifecycleToken = resetStreamLifecycle()
+    waitingForInitialRead = false
+    waitingForStreamRetry = true
+    await Promise.all([fetchNotifications(true), fetchSummary(true)])
+    return lifecycleToken === streamLifecycleToken && !waitingForStreamRetry
   }
 
   function cancelPendingRequests() {

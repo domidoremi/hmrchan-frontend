@@ -86,7 +86,7 @@ async function renderTab(
   return { wrapper, store, router, toastStore: useToastStore(pinia) }
 }
 
-async function renderStreamingTab() {
+async function renderStreamingTab(firstPage?: InboxListResponse | null) {
   const count = { count: 0, is_capped: false }
   vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce({
     total: count,
@@ -100,7 +100,7 @@ async function renderStreamingTab() {
         signal?.addEventListener('abort', () => resolve(), { once: true })
       )
   )
-  const rendered = await renderTab(undefined, true)
+  const rendered = await renderTab(firstPage, true)
   const stream = consume.mock.lastCall?.[1]
   if (!stream) throw new Error('Expected the inbox stream to start')
   return { ...rendered, emitStreamEvent: stream.onEvent }
@@ -541,5 +541,25 @@ describe('ProfileNotificationsTab', () => {
     await flushPromises()
     expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
     expect(wrapper.get('article').text()).toContain('Notification recovered')
+  })
+
+  it('offers first-page retry if a live row arrives before the initial list recovers', async () => {
+    const { wrapper, store, emitStreamEvent } = await renderStreamingTab(null)
+    try {
+      const live = message('live')
+      await emitStreamEvent({ event: 'message.created', data: live })
+      await flushPromises()
+      expect(wrapper.get('article').text()).toContain(live.title)
+      expect(wrapper.get('[role="status"]').text()).toBe(en.notification.error.fetchFailed)
+
+      getInbox.mockResolvedValueOnce({ items: [live, message('older')], has_more: false })
+      await wrapper.get('.notifications-load-more button').trigger('click')
+      await flushPromises()
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain(en.notification.error.fetchFailed)
+    } finally {
+      store.stopStream()
+    }
   })
 })
