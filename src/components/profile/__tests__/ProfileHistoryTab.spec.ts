@@ -110,6 +110,7 @@ describe('ProfileHistoryTab', () => {
   beforeEach(() => {
     language.value = ''
     locale.value = 'en'
+    window.history.replaceState(null, '')
     transitionAuthSessionScope('account-a')
     pageSize.value = 20
     state.routerPush.mockReset()
@@ -668,6 +669,74 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.findAll('.history-card')).toHaveLength(2)
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
+
+  const historyEntry = { current: '/profile/history', position: 4 }
+
+  async function openPostOnSecondHistoryPage() {
+    window.history.replaceState(historyEntry, '')
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(1, 'cursor-2'))
+      .mockResolvedValueOnce(page(2, 'cursor-3'))
+    const original = mountHistory(false)
+    await flushPromises()
+    await original.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    await original.findAll('.history-card')[1]!.trigger('click')
+    expect(state.routerPush).toHaveBeenCalledExactlyOnceWith('/post/post-2')
+    original.unmount()
+  }
+
+  it('restores loaded pages and their cursor history when returning from a post', async () => {
+    await openPostOnSecondHistoryPage()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce(page(3, 'cursor-2'))
+      .mockResolvedValueOnce(page(3))
+    window.history.replaceState({ ...historyEntry, forward: '/post/post-2' }, '')
+    const reopened = mountHistory(false)
+    await flushPromises()
+
+    expect(reopened.findAll('h3').map((title) => title.text())).toEqual(['Page 1', 'Page 2'])
+    await reopened.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(reopened.findAll('h3').map((title) => title.text())).toEqual(['Page 1', 'Page 2'])
+    expect(reopened.get('.load-more-btn').text()).toContain('common.retry')
+    await reopened.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(reopened.findAll('h3').map((title) => title.text())).toEqual([
+      'Page 1',
+      'Page 2',
+      'Page 3',
+    ])
+    expect(state.getBrowsingHistory.mock.calls.map(([query]) => query.cursor)).toEqual([
+      null,
+      'cursor-2',
+      'cursor-3',
+      'cursor-3',
+    ])
+    expect(reopened.find('.load-more-section').exists()).toBe(false)
+  })
+
+  it.each(['new entry', 'new session', 'different page size'] as const)(
+    'loads fresh history when reopened with a %s',
+    async (entry) => {
+      await openPostOnSecondHistoryPage()
+      state.getBrowsingHistory.mockResolvedValueOnce(page(3))
+      window.history.replaceState(
+        { ...historyEntry, position: entry === 'new entry' ? 6 : 4, forward: '/post/post-2' },
+        ''
+      )
+      if (entry === 'new session') transitionAuthSessionScope('account-a')
+      if (entry === 'different page size') pageSize.value = 30
+      const reopened = mountHistory(false)
+      await flushPromises()
+
+      expect(reopened.findAll('h3').map((title) => title.text())).toEqual(['Page 3'])
+      expect(state.getBrowsingHistory.mock.calls[2]?.[0]).toMatchObject({
+        cursor: null,
+        limit: pageSize.value,
+      })
+    }
+  )
 
   it('retries a malformed history page without skipping or consuming its cursor', async () => {
     state.getBrowsingHistory

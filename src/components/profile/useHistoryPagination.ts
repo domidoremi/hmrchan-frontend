@@ -2,6 +2,12 @@ import { computed, ref, shallowRef } from 'vue'
 import type { CursorCollectionResponse } from '@/api'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 
+export interface HistoryPaginationSnapshot<Item> {
+  items: Item[]
+  nextCursor: string | null
+  seenCursors: string[]
+}
+
 export function useHistoryPagination<RecordType, Item extends { id: string }>(
   normalize: (record: RecordType) => Item
 ) {
@@ -27,5 +33,16 @@ export function useHistoryPagination<RecordType, Item extends { id: string }>(
     nextCursor.value = null
   }
 
-  return { items, nextCursor, hasMore, isEmpty, applyPage, clear }
+  function capture(): HistoryPaginationSnapshot<Item> {
+    return { items: items.value, nextCursor: nextCursor.value, seenCursors: [...seenCursors] }
+  }
+
+  function restore(snapshot: HistoryPaginationSnapshot<Item>) {
+    items.value = snapshot.items
+    nextCursor.value = snapshot.nextCursor
+    seenCursors.clear()
+    for (const cursor of snapshot.seenCursors) seenCursors.add(cursor)
+  }
+
+  return { items, nextCursor, hasMore, isEmpty, applyPage, clear, capture, restore }
 }
