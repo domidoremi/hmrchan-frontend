@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import type { RequestConfig } from '@/api/client'
+import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { readFeedCursor } from '@/utils/feedPagination'
 import {
@@ -126,6 +126,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   const summary = ref<InboxSummary>(createEmptySummary())
   const preferences = ref<InboxPreference[]>(createDefaultPreferences())
   const preferencesLoaded = ref(false)
+  const unconfirmedPreferences = ref<InboxCategory[]>([])
   const hasInitialized = ref(false)
   const savingPreferences = ref<Record<InboxCategory, boolean>>({
     interaction: false,
@@ -399,11 +400,23 @@ export const useNotificationsStore = defineStore('notifications', () => {
       const response = await inboxService.getInboxPreferences({
         signal: controller.signal,
         skipErrorToast: true,
+        cache: 'no-store',
       })
 
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferences.value = response.items.length > 0 ? response.items : createDefaultPreferences()
+      // Display defaults do not confirm what happened to a write with a missing acknowledgement.
+      const readback = response.items.filter(
+        (item) =>
+          !unconfirmedPreferences.value.includes(item.category) ||
+          (typeof item.inbox_enabled === 'boolean' && typeof item.email_enabled === 'boolean')
+      )
+      const unconfirmed = unconfirmedPreferences.value.filter(
+        (category) => !readback.some((item) => item.category === category)
+      )
+      readback.push(...unconfirmed.map((category) => preferencesByCategory.value[category]))
+      preferences.value = readback.length > 0 ? readback : createDefaultPreferences()
       preferencesLoaded.value = true
+      unconfirmedPreferences.value = unconfirmed
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
@@ -429,7 +442,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     if (
       !preferencesLoaded.value ||
       isPreferencesLoading.value ||
-      savingPreferences.value[inboxCategory]
+      savingPreferences.value[inboxCategory] ||
+      unconfirmedPreferences.value.includes(inboxCategory)
     ) {
       return false
     }
@@ -477,8 +491,33 @@ export const useNotificationsStore = defineStore('notifications', () => {
       else preferences.value[index] = confirmed
       await fetchPreferences(true)
       return !requestSession.signal.aborted && requestSessionVersion === sessionVersion
-    } catch {
+    } catch (error) {
       if (requestSession.signal.aborted || requestSessionVersion !== sessionVersion) return false
+
+      if (
+        error instanceof ApiError &&
+        (error.status === 0 || error.status === 408 || error.status >= 500)
+      ) {
+        // The server may have saved both channels even though we did not receive the acknowledgement.
+        unconfirmedPreferences.value.push(inboxCategory)
+        await fetchPreferences(true)
+        if (
+          requestSession.signal.aborted ||
+          requestSessionVersion !== sessionVersion ||
+          unconfirmedPreferences.value.includes(inboxCategory)
+        ) {
+          return false
+        }
+
+        const reloaded = preferencesByCategory.value[inboxCategory]
+        if (
+          reloaded.inbox_enabled === normalized.inbox_enabled &&
+          reloaded.email_enabled === normalized.email_enabled
+        ) {
+          return true
+        }
+      }
+
       preferencesError.value = 'notification.error.preferencesFailed'
       return false
     } finally {
@@ -738,6 +777,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     summary.value = createEmptySummary()
     preferences.value = createDefaultPreferences()
     preferencesLoaded.value = false
+    unconfirmedPreferences.value = []
     hasInitialized.value = false
   }
 
@@ -761,6 +801,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     summary,
     preferences,
     preferencesLoaded,
+    unconfirmedPreferences,
     hasInitialized,
     savingPreferences,
     unreadCount,

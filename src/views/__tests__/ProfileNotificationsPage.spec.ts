@@ -27,6 +27,7 @@ const testState = vi.hoisted(() => ({
       },
     },
     preferencesLoaded: false,
+    unconfirmedPreferences: [] as ('interaction' | 'security' | 'system')[],
     hasMore: false,
     savingPreferences: {
       interaction: false,
@@ -135,6 +136,7 @@ describe('ProfileNotificationsPage', () => {
       },
     }
     testState.store.preferencesLoaded = false
+    testState.store.unconfirmedPreferences = []
     testState.store.isPreferencesLoading = false
     testState.store.preferencesError = null
     testState.store.summaryError = null
@@ -228,6 +230,35 @@ describe('ProfileNotificationsPage', () => {
     expect(switches.every((control) => control.element.disabled)).toBe(true)
     await email.trigger('click')
     expect(store.savePreferences).not.toHaveBeenCalled()
+  })
+
+  it('leaves other settings editable and lets the user refresh an unconfirmed setting', async () => {
+    const store = reactive(testState.store)
+    store.preferencesLoaded = true
+    store.unconfirmedPreferences = ['security']
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-header-actions button').trigger('click')
+    await flushPromises()
+    const controls = wrapper.findAll<HTMLButtonElement>('[role="switch"]')
+    expect(controls.map((control) => control.element.disabled)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+    expect(wrapper.get('.notifications-preferences [role="status"]').text()).toBe(
+      'notification.error.preferencesUnconfirmed'
+    )
+    store.fetchPreferences.mockClear()
+    const refresh = wrapper.get('.notifications-preferences__header button')
+    await refresh.trigger('click')
+    expect(store.fetchPreferences).toHaveBeenCalledExactlyOnceWith(true)
+    store.unconfirmedPreferences = []
+    await flushPromises()
+    expect(controls.every((control) => !control.element.disabled)).toBe(true)
+    wrapper.unmount()
   })
 
   it('allows email only after in-app notifications are enabled for the same category', async () => {

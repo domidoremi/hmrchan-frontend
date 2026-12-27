@@ -1391,6 +1391,7 @@
       "fetchFailed": "載入通知失敗，請稍後再試",
       "summaryFailed": "通知統計更新失敗",
       "preferencesFailed": "儲存通知偏好失敗",
+      "preferencesUnconfirmed": "暫時無法確認部分通知偏好是否已儲存。請重新整理後再變更這些開關。",
       "streamFailed": "即時通知連線失敗",
       "streamDisconnected": "即時通知連線已中斷",
       "streamDegraded": "即時通知暫時暫停"

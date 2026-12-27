@@ -176,10 +176,14 @@
           </div>
 
           <div
-            v-if="notifStore.preferencesError"
+            v-if="notifStore.unconfirmedPreferences.length || notifStore.preferencesError"
             class="notifications-feedback notifications-feedback--inline"
+            role="status"
           >
-            <p>{{ $t(notifStore.preferencesError) }}</p>
+            <p v-if="notifStore.unconfirmedPreferences.length">
+              {{ $t('notification.error.preferencesUnconfirmed') }}
+            </p>
+            <p v-else-if="notifStore.preferencesError">{{ $t(notifStore.preferencesError) }}</p>
           </div>
 
           <div class="notification-preference-list">
@@ -395,7 +399,8 @@ const preferenceRows = computed(() =>
     disabled:
       !notifStore.preferencesLoaded ||
       notifStore.isPreferencesLoading ||
-      notifStore.savingPreferences[category],
+      notifStore.savingPreferences[category] ||
+      notifStore.unconfirmedPreferences.includes(category),
   }))
 )
 
@@ -421,8 +426,11 @@ function formatOptionalCount(count: number, isCapped: boolean): string | undefin
 }
 
 async function ensurePreferencesLoaded() {
-  if (!notifStore.preferencesLoaded || notifStore.preferencesError) {
-    await notifStore.fetchPreferences(Boolean(notifStore.preferencesError))
+  const mustRefresh = Boolean(
+    notifStore.preferencesError || notifStore.unconfirmedPreferences.length
+  )
+  if (!notifStore.preferencesLoaded || mustRefresh) {
+    await notifStore.fetchPreferences(mustRefresh)
   }
 }
 
@@ -490,7 +498,12 @@ async function handlePreferenceChange(
   patch: { inbox_enabled: boolean } | { email_enabled: boolean }
 ) {
   const ok = await notifStore.savePreferences(category, patch)
-  if (!ok && !isUnmounted && !isSessionInvalidated.value) {
+  if (
+    !ok &&
+    !isUnmounted &&
+    !isSessionInvalidated.value &&
+    !notifStore.unconfirmedPreferences.includes(category)
+  ) {
     toastStore.error(t('notification.error.preferencesFailed'))
   }
 }
