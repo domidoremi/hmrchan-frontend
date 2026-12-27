@@ -8,7 +8,7 @@ import {
 } from '@/fallbacks/publicPageFallback'
 import { getFallbackScheduleById } from '@/fallbacks/scheduleFallback'
 import { publicIdKey } from '@/types/publicId'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
 import { matchScheduleDetail } from '@/utils/scheduleDetail'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './scheduleDetailDates'
@@ -100,7 +100,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       const fallbackDetail = serviceUnavailable ? getFallbackScheduleById(eventId) : null
       const recoverySource = resolveScheduleDetailRecoverySource({
         serviceUnavailable,
-        notFound: err instanceof ApiError && err.status === 404,
+        notFound: err instanceof ApiError && (err.status === 404 || err.status === 410),
         hasCachedDetail: Boolean(cachedDetail),
         hasFallbackDetail: Boolean(fallbackDetail),
       })
@@ -118,6 +118,11 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       detailEvent.value = null
       if (recoverySource === 'not-found') {
         detailStatus.value = 'not-found'
+        void deletePublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, snapshotParams).catch(
+          (error: unknown) => {
+            reportClientError('schedule.cache_delete_failed', error, { source: 'detail' })
+          }
+        )
       } else {
         detailStatus.value = 'error'
         detailErrorSource.value = err instanceof ApiError ? err : 'fallback'

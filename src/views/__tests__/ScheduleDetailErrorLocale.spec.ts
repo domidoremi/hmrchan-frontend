@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   },
   cacheRead: vi.fn(),
   cacheWrite: vi.fn(),
+  cacheDelete: vi.fn(),
   markVisited: vi.fn(),
   toastStore: { success: vi.fn(), error: vi.fn() },
 }))
@@ -53,6 +54,7 @@ vi.mock('@/stores/schedule', () => ({
   useScheduleStore: () => ({ markVisited: mocks.markVisited }),
 }))
 vi.mock('@/utils/cache', () => ({
+  deletePublicSnapshot: mocks.cacheDelete,
   getPublicSnapshot: mocks.cacheRead,
   setPublicSnapshot: mocks.cacheWrite,
 }))
@@ -111,6 +113,7 @@ beforeEach(() => {
   mocks.service.getById.mockResolvedValue(recoveredEvent)
   mocks.cacheRead.mockResolvedValue(null)
   mocks.cacheWrite.mockResolvedValue(undefined)
+  mocks.cacheDelete.mockResolvedValue(undefined)
   mocks.router.push.mockResolvedValue(undefined)
   mocks.router.replace.mockResolvedValue(undefined)
   mocks.router.resolve.mockImplementation(({ params }: { params: { id: string } }) => ({
@@ -354,6 +357,7 @@ describe('Schedule route detail persistent error language', () => {
 
   it('keeps the existing not-found state, description and retry after a real 404', async () => {
     mocks.service.getById.mockRejectedValueOnce(new ApiError('Synthetic missing schedule', 404))
+    mocks.cacheDelete.mockRejectedValueOnce(new Error('Cache unavailable'))
     const { wrapper, i18n } = mountPage()
     await flushPromises()
 
@@ -368,6 +372,9 @@ describe('Schedule route detail persistent error language', () => {
       expect(wrapper.get('.schedule-detail-state.state-indicator--not-found').element).toBe(
         indicator.element
       )
+      expect(mocks.cacheDelete).toHaveBeenCalledExactlyOnceWith(detailSnapshotScope, {
+        id: eventId,
+      })
       expect(indicator.findAll('.state-indicator__title')).toHaveLength(1)
       expect(indicator.get('.state-indicator__title').text()).toBe(
         translations[locale].common.notFound

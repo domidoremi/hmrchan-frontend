@@ -6,7 +6,7 @@ import { ApiError } from '@/api'
 import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 import { getFallbackScheduleById, getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 
 import SchedulePage from '../SchedulePage.vue'
@@ -58,6 +58,7 @@ vi.mock('@/fallbacks/publicPageFallback', () => ({
 }))
 
 vi.mock('@/utils/cache', () => ({
+  deletePublicSnapshot: vi.fn(() => Promise.resolve()),
   getPublicSnapshot: vi.fn(() => Promise.resolve(undefined)),
   setPublicSnapshot: vi.fn(() => Promise.resolve()),
 }))
@@ -137,6 +138,7 @@ describe('SchedulePage', () => {
     toastStore.success.mockReset()
     toastStore.error.mockReset()
     vi.mocked(isServiceUnavailableError).mockReset()
+    vi.mocked(deletePublicSnapshot).mockReset()
     vi.mocked(getPublicSnapshot).mockReset()
     vi.mocked(setPublicSnapshot).mockReset()
     vi.mocked(getFallbackScheduleById).mockReset().mockReturnValue(null)
@@ -1101,6 +1103,7 @@ describe('SchedulePage', () => {
 
         expect(router.currentRoute.value.query).toEqual(previousQuery)
         expect(applyPageMeta).toHaveBeenCalledTimes(previousMetaCalls)
+        expect(deletePublicSnapshot).not.toHaveBeenCalled()
         expect(setPublicSnapshot).not.toHaveBeenCalledWith(
           'schedule/detail',
           { id: stale.id },
@@ -2567,6 +2570,49 @@ describe('SchedulePage', () => {
     expect(wrapper.findAll('.calendar-cell[tabindex="0"]')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it.each([404, 410])(
+    'does not restore a removed detail on offline retry after %i',
+    async (status) => {
+      const detail = raceDetail('019ab001-0000-7000-8005-000000000001', 'Removed event', 19)
+      const path = '/schedule/' + detail.id.toUpperCase()
+      const deletion = Promise.withResolvers<void>()
+      scheduleApi.getById
+        .mockResolvedValueOnce(detail)
+        .mockRejectedValueOnce(new ApiError('removed', status))
+        .mockRejectedValueOnce(new ApiError('offline', 503))
+      vi.mocked(isServiceUnavailableError).mockImplementation(
+        (error) => error instanceof ApiError && error.status === 503
+      )
+      vi.mocked(deletePublicSnapshot).mockImplementationOnce(() => {
+        vi.mocked(getPublicSnapshot).mockResolvedValue(undefined)
+        return deletion.promise
+      })
+      const { wrapper, router } = await mountSchedule(path)
+      try {
+        expect(wrapper.get('.schedule-detail-article__title').text()).toBe(detail.title)
+        expect(setPublicSnapshot).toHaveBeenCalledWith('schedule/detail', { id: detail.id }, detail)
+        vi.mocked(getPublicSnapshot).mockResolvedValue(detail)
+        await router.push({ name: 'schedule', query: router.currentRoute.value.query })
+        await flushPromises()
+        await router.push(path)
+        await flushPromises()
+        expect.soft(wrapper.get('.schedule-detail-state').attributes('variant')).toBe('not-found')
+
+        await wrapper.get('.schedule-detail-state button').trigger('click')
+        await flushPromises()
+        expect(getPublicSnapshot).toHaveBeenCalledWith('schedule/detail', { id: detail.id })
+        expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
+        expect(wrapper.get('.schedule-detail-state').attributes('variant')).toBe('error')
+        expect(deletePublicSnapshot).toHaveBeenCalledExactlyOnceWith('schedule/detail', {
+          id: detail.id,
+        })
+      } finally {
+        deletion.resolve()
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('keeps a stable detail shell and avoids toast noise for missing detail routes', async () => {
     scheduleApi.getById.mockRejectedValueOnce(new ApiError('not found', 404, 'NOT_FOUND'))

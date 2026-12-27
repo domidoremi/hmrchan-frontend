@@ -25,6 +25,7 @@ vi.mock('@/stores/settings', () => ({
 }))
 vi.mock('@/stores/schedule', () => ({ useScheduleStore: () => ({ markVisited: vi.fn() }) }))
 vi.mock('@/utils/cache', () => ({
+  deletePublicSnapshot: vi.fn().mockResolvedValue(undefined),
   getPublicSnapshot: vi.fn().mockResolvedValue(undefined),
   setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
 }))
