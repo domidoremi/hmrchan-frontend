@@ -256,6 +256,37 @@ describe('AuthorDetailPage pagination focus', () => {
     }
   )
 
+  it.each([401, 403, 404, 410])(
+    'clears the timeline after a continuation loses access (%i) and retries from the first page',
+    async (status) => {
+      const wrapper = render()
+      await flushPromises()
+      mocks.posts.mockRejectedValueOnce(new ApiError(customMessage, status))
+      const more = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      more.element.focus()
+      await more.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('h1').exists()).toBe(false)
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(mocks.deleteAuthor).toHaveBeenCalledExactlyOnceWith('author-one')
+      expect(mocks.deleteSnapshot).toHaveBeenCalledExactlyOnceWith('author/detail', {
+        id: 'author-one',
+      })
+      const retry = wrapper.get('.state-indicator--error button')
+      expect(document.activeElement).toBe(retry.element)
+      await retry.trigger('click')
+      await flushPromises()
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: null, limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.get('.test-post').text()).toBe('First item')
+    }
+  )
+
   it.each(['author', 'posts'] as const)(
     'does not restore an author after a 403 from %s followed by an offline retry',
     async (request) => {

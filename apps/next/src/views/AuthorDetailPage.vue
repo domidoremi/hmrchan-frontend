@@ -186,6 +186,10 @@ function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
+function isAuthorAccessLost(err: unknown): err is ApiError {
+  return err instanceof ApiError && [401, 403, 404, 410].includes(err.status)
+}
+
 function abortAuthorRequests() {
   paginationController?.abort()
   paginationController = null
@@ -273,8 +277,12 @@ async function loadMorePosts() {
     postsCursor.value = nextCursor
     if (nextCursor) seenPostCursors.add(nextCursor)
   } catch (err) {
-    if (!controller.signal.aborted)
-      postsRequestError.value = err instanceof ApiError ? err : 'common.error'
+    if (controller.signal.aborted || isAbortError(err)) return
+    if (isAuthorAccessLost(err)) {
+      discardAuthorPage(targetId, err)
+      return
+    }
+    postsRequestError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
     if (paginationController === controller) {
       isLoadingMore.value = false
@@ -330,9 +338,12 @@ async function readAuthorSnapshot(targetAuthorId: string) {
 }
 
 function discardAuthorPage(targetAuthorId: string, error: ApiError) {
+  // Pagination can fail while the first page is still persisting its profile.
+  abortAuthorRequests()
   liveAuthorId = ''
   author.value = null
   posts.value = []
+  postsCursor.value = null
   needsPostsRefresh.value = false
   dataSource.value = 'live'
   requestError.value = error.messageKey || error.message.trim() ? error : 'common.error'
@@ -421,7 +432,7 @@ async function fetchAuthor(retryPosts = false) {
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
-    if (err instanceof ApiError && [401, 403, 404, 410].includes(err.status)) {
+    if (isAuthorAccessLost(err)) {
       discardAuthorPage(targetAuthorId, err)
       return
     }

@@ -960,6 +960,42 @@ describe('author detail pagination', () => {
     }
   )
 
+  it('does not republish a revoked timeline from a slow first-page write while away', async () => {
+    const write = Promise.withResolvers<void>()
+    const continuation = Promise.withResolvers<never>()
+    vi.mocked(authorCache.setAuthor).mockReturnValueOnce(write.promise)
+    mocks.posts.mockReturnValueOnce(continuation.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      visitPost()
+      await flushPromises()
+      vi.mocked(applyPageMeta).mockClear()
+      continuation.reject(new ApiError('No access', 403))
+      await flushPromises()
+      write.resolve()
+      await flushPromises()
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      expect(deletePublicSnapshot).toHaveBeenCalledExactlyOnceWith('author/detail', {
+        id: 'author-one',
+      })
+      expect(applyPageMeta).not.toHaveBeenCalled()
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'new', title: 'New post' }],
+        has_more: false,
+      })
+      visitAuthor()
+      await flushPromises()
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.test-post').text()).toBe('New post')
+    } finally {
+      write.resolve()
+      wrapper.unmount()
+    }
+  })
+
   it('refreshes a saved page when returning to the same author', async () => {
     mocks.author.mockRejectedValueOnce(new Error('Service Unavailable'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
