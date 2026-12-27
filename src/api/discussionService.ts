@@ -82,6 +82,8 @@ export interface CreateCommentRequest {
   parent_id?: string
 }
 
+export class UnconfirmedDiscussionCommentError extends Error {}
+
 export interface ListDiscussionsParams {
   limit?: number
   cursor?: string | null
@@ -231,6 +233,34 @@ function normalizeDiscussionComment(
   }
 }
 
+function normalizeCreatedComment(
+  raw: unknown,
+  discussionId: string,
+  parentId: string | undefined
+): DiscussionComment {
+  const comment = normalizeDiscussionComment(raw, discussionId)
+  const data = raw as Record<string, unknown>
+  if (
+    typeof data['content'] !== 'string' ||
+    !data['content'].trim() ||
+    data['discussion_id'] === null
+  ) {
+    throw new Error('Invalid discussion comment content or discussion')
+  }
+
+  // Older responses may omit the parent. An explicit null means a top-level comment.
+  const parent = data['parent_id'] === undefined ? parentId : data['parent_id']
+  const returnedParent = parent == null ? null : normalizeCommentId(parent)
+  if (
+    parentId === undefined
+      ? returnedParent !== null
+      : !matchesPublicId(returnedParent, parentId) || matchesPublicId(comment.id, parentId)
+  ) {
+    throw new Error('Invalid discussion comment parent')
+  }
+  return { ...comment, parent_id: returnedParent }
+}
+
 function normalizeCursorCollection<R>(
   response: unknown,
   mapper: (item: unknown) => R
@@ -334,12 +364,17 @@ export const discussionService = {
     data: CreateCommentRequest,
     config?: RequestConfig
   ): Promise<DiscussionComment> {
+    const parentId = data.parent_id
     const response = await apiClient.post<unknown>(
       `/discussions/${discussionId}/comments`,
       data,
       config
     )
-    return normalizeDiscussionComment(response, discussionId)
+    try {
+      return normalizeCreatedComment(response, discussionId, parentId)
+    } catch (cause) {
+      throw new UnconfirmedDiscussionCommentError('Invalid discussion comment', { cause })
+    }
   },
 
   async getCommentReplies(

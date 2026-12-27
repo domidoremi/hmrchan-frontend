@@ -293,16 +293,62 @@ describe('discussionService', () => {
       reply_count: 2,
     }
 
-    it.each([null, { id: '' }, { id: 'created', discussion_id: 'discussion-2' }])(
-      'does not report a successful submission for an invalid response: %o',
-      async (data) => {
-        clientMocks.post.mockResolvedValueOnce(data)
+    it.each([
+      null,
+      { id: '', content: 'A reply' },
+      { ...response, discussion_id: 'discussion-2' },
+      { ...response, discussion_id: null },
+      { id: 'created' },
+      { ...response, content: ' \n ' },
+      { ...response, content: { text: 'A reply' } },
+      { ...response, parent_id: 'another' },
+      { ...response, parent_id: null },
+      { ...response, parent_id: ['parent-1'] },
+      { ...response, uuid: request.parent_id },
+    ])('does not report a successful submission for an invalid response: %o', async (data) => {
+      clientMocks.post.mockResolvedValueOnce(data)
 
-        await expect(discussionService.addComment('discussion-1', request)).rejects.toThrow(
-          'Invalid discussion comment'
-        )
+      await expect(discussionService.addComment('discussion-1', request)).rejects.toThrow(
+        'Invalid discussion comment'
+      )
+    })
+
+    it('rejects a nested reply returned for a new top-level comment', async () => {
+      clientMocks.post.mockResolvedValueOnce({ ...response, parent_id: 'parent-1' })
+
+      await expect(
+        discussionService.addComment('discussion-1', { content: 'A reply' })
+      ).rejects.toThrow('Invalid discussion comment')
+    })
+
+    it.each([
+      ['01941ae0-1b8f-7000-8000-00000000000A', '01941ae0-1b8f-7000-8000-00000000000a'],
+      ['42', 42],
+    ] as const)(
+      'matches reply receipts to %s and accepts server formatting',
+      async (parent, returned) => {
+        clientMocks.post.mockResolvedValueOnce({
+          ...response,
+          parent_id: returned,
+          content: 'A reply!',
+        })
+
+        await expect(
+          discussionService.addComment('discussion-1', { ...request, parent_id: parent })
+        ).resolves.toMatchObject({
+          ...normalized,
+          parent_id: String(returned),
+          content: 'A reply!',
+        })
       }
     )
+
+    it('passes through errors from the request itself', async () => {
+      const failure = new Error('Request failed')
+      clientMocks.post.mockRejectedValueOnce(failure)
+
+      await expect(discussionService.addComment('discussion-1', request)).rejects.toBe(failure)
+    })
 
     it('preserves two-argument calls and normalizes the created comment', async () => {
       clientMocks.post.mockResolvedValueOnce(response)
@@ -314,7 +360,7 @@ describe('discussionService', () => {
         request,
         undefined
       )
-      expect(comment).toMatchObject(normalized)
+      expect(comment).toMatchObject({ ...normalized, parent_id: request.parent_id })
     })
 
     it('forwards request cancellation and error feedback options while normalizing the comment', async () => {

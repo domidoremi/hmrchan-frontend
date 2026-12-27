@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { discussionService } from '@/api/discussionService'
 
 enableAutoUnmount(afterEach)
 
@@ -13,6 +14,7 @@ const state = vi.hoisted(() => {
     routerPush: vi.fn(),
     route: { fullPath: '' },
     addComment: vi.fn(),
+    post: vi.fn(),
     updateBlocker: vi.fn(),
     applyPlainTextSnippet: vi.fn<typeof import('@/utils/plainTextTools').applyPlainTextSnippet>(
       (value) => ({
@@ -81,7 +83,9 @@ vi.mock('@/stores', () => {
   }
 })
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/client', () => ({ apiClient: { post: state.post } }))
+vi.mock('@/api', async () => ({
+  ...(await import('@/api/discussionService')),
   discussionService: {
     addComment: state.addComment,
   },
@@ -195,6 +199,7 @@ describe('DiscussionCommentForm', () => {
     state.route.fullPath =
       '/community/discussions/0195fe30-6f9d-7f31-9e6f-c9a5c478a336?from=feed#comments'
     state.addComment.mockReset()
+    state.post.mockReset()
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
     state.validateComment.mockClear()
@@ -415,6 +420,23 @@ describe('DiscussionCommentForm', () => {
 
     expect(state.addComment).not.toHaveBeenCalled()
     expect(state.toastStore.error).toHaveBeenCalledWith('Rate limited: 4')
+  })
+
+  it('keeps the reply and warns against resending when the receipt names another parent', async () => {
+    state.addComment.mockImplementationOnce(discussionService.addComment)
+    state.post.mockResolvedValueOnce({ id: 'new', parent_id: 'another', content: 'hello' })
+    const wrapper = mountDiscussionCommentForm({ parentId: 'comment-root' })
+    const input = wrapper.get<HTMLTextAreaElement>('.textarea-stub')
+    await input.setValue('hello')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(state.post).toHaveBeenCalledOnce()
+    expect(input.element.value).toBe('hello')
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+    expect(state.rateLimiter.record).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.addUnconfirmed')
   })
 
   it('surfaces API and generic submission failures on discussion comments', async () => {

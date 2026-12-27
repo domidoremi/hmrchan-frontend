@@ -1,7 +1,11 @@
 import { onBeforeUnmount, onMounted, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { discussionService, type DiscussionComment } from '@/api/discussionService'
+import {
+  discussionService,
+  type DiscussionComment,
+  UnconfirmedDiscussionCommentError,
+} from '@/api/discussionService'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore } from '@/stores'
 import { isUuidV7String, publicIdKey } from '@/types/publicId'
@@ -228,8 +232,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
                 field.focus({ preventScroll: true })
             }
             ui.toast(t('comment.submitSuccess'))
-          } catch {
-            if (isCurrent() && !session?.aborted) ui.toast(t('comment.error.addFailed'))
+          } catch (error) {
+            if (isCurrent() && !session?.aborted) {
+              ui.toast(
+                t(
+                  error instanceof UnconfirmedDiscussionCommentError
+                    ? 'comment.error.addUnconfirmed'
+                    : 'comment.error.addFailed'
+                )
+              )
+            }
           } finally {
             session?.removeEventListener('abort', finishReply)
             if (!session?.aborted) finishReply()

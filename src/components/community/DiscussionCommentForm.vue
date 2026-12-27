@@ -87,7 +87,12 @@ import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useToastStore } from '@/stores'
-import { discussionService, type DiscussionComment, ApiError } from '@/api'
+import {
+  discussionService,
+  type DiscussionComment,
+  ApiError,
+  UnconfirmedDiscussionCommentError,
+} from '@/api'
 import { validateComment, normalizeCommentText, commentRateLimiter } from '@/utils/security'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
@@ -267,7 +272,9 @@ async function handleSubmit() {
     autoResize()
   } catch (err) {
     if (!isCurrent()) return
-    if (err instanceof ApiError) {
+    if (err instanceof UnconfirmedDiscussionCommentError) {
+      toastStore.error(t('comment.error.addUnconfirmed'))
+    } else if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.addFailed'))

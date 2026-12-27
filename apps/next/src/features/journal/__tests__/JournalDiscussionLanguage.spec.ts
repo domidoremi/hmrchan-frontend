@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
+  post: vi.fn(),
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('vue-router', () => ({
@@ -22,7 +23,9 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
-vi.mock('@/api/discussionService', () => ({
+vi.mock('@/api/client', () => ({ apiClient: { post: mocks.post } }))
+vi.mock('@/api/discussionService', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/discussionService')>()),
   discussionService: {
     get: mocks.get,
     getComments: mocks.getComments,
@@ -75,6 +78,7 @@ beforeEach(() => {
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.addComment.mockReset()
+  mocks.post.mockReset()
   mocks.get.mockResolvedValue({ ...item(), is_closed: false })
   mocks.getComments
     .mockReset()
@@ -923,6 +927,27 @@ describe('discussion dialog loading', () => {
       expect(document.activeElement).toBe(document.querySelector(selector))
     }
   )
+
+  it('does not count or clear an unconfirmed reply when the receipt omits its text', async () => {
+    const { discussionService } =
+      await vi.importActual<typeof import('@/api/discussionService')>('@/api/discussionService')
+    mocks.addComment.mockImplementationOnce(discussionService.addComment)
+    mocks.post.mockResolvedValueOnce({ id: 'created' })
+    const entry = item()
+    discussion.open(entry)
+    await flushPromises()
+    const current = submitReply()
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledOnce()
+    expect(current.input.value).toBe(reply.content)
+    expect(document.querySelectorAll('#journal-comments .comment-entry')).toHaveLength(0)
+    expect(entry.replies).toBe(0)
+    expect(current.button.disabled).toBe(false)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('comment.error.addUnconfirmed')
+    )
+  })
 
   it('reports a current reply failure and keeps the draft available for retry', async () => {
     mocks.addComment.mockRejectedValueOnce(new Error('Reply temporarily unavailable'))

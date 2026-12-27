@@ -128,6 +128,7 @@ export {
 } from './historyService'
 export {
   discussionService,
+  UnconfirmedDiscussionCommentError,
   type Discussion,
   type DiscussionComment,
   type DiscussionAuthor,
