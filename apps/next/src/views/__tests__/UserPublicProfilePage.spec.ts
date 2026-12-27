@@ -96,6 +96,16 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
 
 import UserPublicProfilePage from '../UserPublicProfilePage.vue'
 
+function pendingRelationAction() {
+  let resolve!: () => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done
+    reject = fail
+  })
+  return { promise, resolve, reject }
+}
+
 function mountPage() {
   return mount(UserPublicProfilePage, {
     global: {
@@ -108,9 +118,11 @@ function mountPage() {
 
 describe('UserPublicProfilePage', () => {
   beforeEach(() => {
-    state.route = { ...state.route, name: 'user-public-profile', params: { id: 'user-2' } }
-    state.route.params.id = 'user-2'
-    state.route.fullPath = '/users/user-2'
+    state.route = reactive({
+      name: 'user-public-profile',
+      params: { id: 'user-2' },
+      fullPath: '/users/user-2',
+    })
     state.router.push.mockReset()
     state.router.replace.mockReset()
     state.router.back.mockReset()
@@ -173,7 +185,6 @@ describe('UserPublicProfilePage', () => {
   })
 
   it('does not request another route id as a public user while cached', async () => {
-    state.route = reactive(state.route)
     const wrapper = mountPage()
     await flushPromises()
     state.userRelationsService.getUserProfile.mockClear()
@@ -184,6 +195,98 @@ describe('UserPublicProfilePage', () => {
     expect(state.userRelationsService.getUserProfile).not.toHaveBeenCalled()
     expect(state.userRelationsService.getRelation).not.toHaveBeenCalled()
     expect(state.router.replace).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['success', 'failure'] as const)(
+    'does not refresh or notify the next public profile when an earlier action returns %s',
+    async (outcome) => {
+      const pending = pendingRelationAction()
+      state.userRelationsService.followUser.mockReturnValueOnce(pending.promise)
+      const wrapper = mountPage()
+      await flushPromises()
+      await wrapper.get('.action-list button').trigger('click')
+      expect(state.userRelationsService.followUser).toHaveBeenCalledWith('user-2')
+
+      state.userRelationsService.getUserProfile.mockResolvedValueOnce({
+        id: 'user-3',
+        username: 'bob',
+      })
+      state.route.params.id = 'user-3'
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('bob')
+      state.userRelationsService.getUserProfile.mockClear()
+      state.userRelationsService.getRelation.mockClear()
+
+      if (outcome === 'success') pending.resolve()
+      else pending.reject(new Error('synthetic failure'))
+      await flushPromises()
+
+      expect(state.userRelationsService.getUserProfile).not.toHaveBeenCalled()
+      expect(state.userRelationsService.getRelation).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(wrapper.get('h1').text()).toBe('bob')
+      wrapper.unmount()
+    }
+  )
+
+  it('lets another profile act without releasing the pending lock on the original profile', async () => {
+    const aliceFollow = pendingRelationAction()
+    const bobBlock = pendingRelationAction()
+    state.userRelationsService.followUser.mockReturnValueOnce(aliceFollow.promise)
+    state.userRelationsService.blockUser.mockReturnValueOnce(bobBlock.promise)
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('.action-list button').trigger('click')
+
+    state.userRelationsService.getUserProfile.mockResolvedValueOnce({
+      id: 'user-3',
+      username: 'bob',
+    })
+    state.route.params.id = 'user-3'
+    await flushPromises()
+    await wrapper.get('.action-list button:last-child').trigger('click')
+    expect(state.userRelationsService.blockUser).toHaveBeenCalledExactlyOnceWith('user-3')
+
+    state.route.params.id = 'user-2'
+    await flushPromises()
+    await wrapper.get('.action-list button').trigger('click')
+    expect(state.userRelationsService.followUser).toHaveBeenCalledExactlyOnceWith('user-2')
+
+    bobBlock.resolve()
+    await flushPromises()
+    await wrapper.get('.action-list button').trigger('click')
+    expect(state.userRelationsService.followUser).toHaveBeenCalledExactlyOnceWith('user-2')
+
+    state.userRelationsService.getUserProfile.mockClear()
+    aliceFollow.resolve()
+    await flushPromises()
+    expect(state.userRelationsService.getUserProfile).toHaveBeenCalledExactlyOnceWith('user-2')
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.followSuccess')
+    wrapper.unmount()
+  })
+
+  it('does not reload or report the previous viewer’s action after sign-out', async () => {
+    state.authStore = reactive(state.authStore)
+    const pending = pendingRelationAction()
+    state.userRelationsService.blockUser.mockReturnValueOnce(pending.promise)
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('.action-list button:last-child').trigger('click')
+    expect(state.userRelationsService.blockUser).toHaveBeenCalledExactlyOnceWith('user-2')
+    state.userRelationsService.getUserProfile.mockClear()
+    state.userRelationsService.getRelation.mockClear()
+
+    state.authStore.user = null
+    await flushPromises()
+    pending.resolve()
+    await flushPromises()
+
+    expect(wrapper.find('.action-list').exists()).toBe(false)
+    expect(state.userRelationsService.getUserProfile).not.toHaveBeenCalled()
+    expect(state.userRelationsService.getRelation).not.toHaveBeenCalled()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
