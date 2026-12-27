@@ -134,18 +134,23 @@ export const favoriteService = {
     })
   },
 
-  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<void> {
+  async removeByPostId(
+    postId: PublicResourceId,
+    config: RequestConfig = {}
+  ): Promise<FavoriteResponse | undefined> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
     let cursor: string | null = null
     const limit = 100
 
+    config.signal?.throwIfAborted()
     while (true) {
       const list = await this.list({ limit, cursor }, config)
+      config.signal?.throwIfAborted()
       const favorite = list.items.find((item) => item.post_id === publicPostId)
 
       if (favorite) {
         await this.remove(favorite.id, config)
-        return
+        return favorite
       }
 
       if (!list.has_more || !list.next_cursor || list.items.length === 0) return

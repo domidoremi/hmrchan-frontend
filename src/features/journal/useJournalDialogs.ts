@@ -386,7 +386,6 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       const previous = await favorites.checkFavorited(id)
       if (!currentSession()) return
       const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
-      const original = favorites.items[originalPosition]
       const result = previous
         ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
         : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
@@ -397,32 +396,32 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       }
       confirm(id, !previous)
       runtime.value?.Experience.savedFeedback(button, id, !previous)
+      const removed = previous ? result.data : undefined
+      const action = {
+        label: t('spatial.undo'),
+        run: async () => {
+          if (!currentSession()) return
+          if (pending.has(id)) throw new Error('journal-action-busy')
+          pending.add(id)
+          try {
+            const result = removed
+              ? await favorites.restoreFavorite(
+                  removed,
+                  Math.max(0, originalPosition),
+                  journalFavoriteFeedback
+                )
+              : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+            if (!currentSession()) return
+            if (!result.success) throw new Error('journal-action-failed')
+            confirm(id, previous)
+          } finally {
+            if (currentSession()) pending.delete(id)
+          }
+        },
+      }
       ui().toast(
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
-        {
-          label: t('spatial.undo'),
-          run: async () => {
-            if (!currentSession()) return
-            if (pending.has(id)) throw new Error('journal-action-busy')
-            pending.add(id)
-            try {
-              const result = previous
-                ? original
-                  ? await favorites.restoreFavorite(
-                      original,
-                      Math.max(0, originalPosition),
-                      journalFavoriteFeedback
-                    )
-                  : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
-                : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
-              if (!currentSession()) return
-              if (!result.success) throw new Error('journal-action-failed')
-              confirm(id, previous)
-            } finally {
-              if (currentSession()) pending.delete(id)
-            }
-          },
-        },
+        previous && !removed ? undefined : action,
         { type: 'success' }
       )
     } finally {

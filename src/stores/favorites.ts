@@ -50,6 +50,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   let fetchFavoritesController: AbortController | null = null
   let fetchFavoritesToken = 0
   let restoreSessionVersion = 0
+  let removeByPostSession = new AbortController()
   let fetchFoldersController: AbortController | null = null
   let fetchFoldersToken = 0
   let fetchTagsController: AbortController | null = null
@@ -306,20 +307,22 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function removeFavoriteByPostId(postId: string, feedback?: FavoriteFeedbackConfig) {
-    const sessionVersion = restoreSessionVersion
+    const { signal } = removeByPostSession
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
-      const requestConfig = feedbackRequestConfig(feedback)
-      if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
-      else await favoriteService.removeByPostId(publicPostId)
-      if (sessionVersion !== restoreSessionVersion) return { success: false }
+      const removed = await favoriteService.removeByPostId(publicPostId, {
+        ...feedbackRequestConfig(feedback),
+        signal,
+      })
+      if (signal.aborted) return { success: false }
       items.value = items.value.filter((f) => f.post_id !== postId)
-      if (typeof total.value === 'number') {
+      if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
       rememberCheckedPost(postId, false)
-      return { success: true }
+      return removed ? { success: true, data: removed } : { success: true }
     } catch {
+      if (signal.aborted) return { success: false }
       return { success: false, error: 'favorite.error.removeFailed' }
     }
   }
@@ -348,6 +351,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   function $reset() {
     restoreSessionVersion += 1
+    removeByPostSession.abort()
+    removeByPostSession = new AbortController()
     abortFetchFavorites()
     abortFetchFolders()
     abortFetchTags()
@@ -364,7 +369,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
     currentTag.value = undefined
   }
 
-  onScopeDispose(registerPrivateSessionReset($reset))
+  const stopPrivateSessionReset = registerPrivateSessionReset($reset)
+  onScopeDispose(() => {
+    stopPrivateSessionReset()
+    removeByPostSession.abort()
+  })
 
   watch(pageSize, (nextPageSize, previousPageSize) => {
     if (nextPageSize === previousPageSize) return

@@ -84,6 +84,24 @@ describe('favorites deferred settlement across native private session resets', (
     disposePinia(pinia)
   })
 
+  it('cancels pending removal when the private session resets and allows a new removal', async () => {
+    const store = useFavoritesStore()
+    const pendingRemoval = deferred<FavoriteResponse>()
+    serviceMocks.removeByPostId.mockReturnValueOnce(pendingRemoval.promise)
+    const oldRequest = store.removeFavoriteByPostId(id(1))
+    const oldSignal = serviceMocks.removeByPostId.mock.calls[0]?.[1]?.signal
+    expect(oldSignal?.aborted).toBe(false)
+
+    resetPrivateSessionState()
+    expect(oldSignal?.aborted).toBe(true)
+    pendingRemoval.reject(oldSignal.reason)
+    expect(await oldRequest).toEqual({ success: false })
+
+    serviceMocks.removeByPostId.mockResolvedValueOnce(original)
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
+    expect(serviceMocks.removeByPostId.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+  })
+
   it.each(['add', 'restore', 'remove'] as const)(
     'does not let the old %s request change new-session items, count or checked cache',
     async (action) => {
@@ -92,8 +110,8 @@ describe('favorites deferred settlement across native private session resets', (
       store.total = 1
       serviceMocks.check.mockResolvedValue({ is_favorited: true })
       expect(await store.checkFavorited(id(1))).toBe(true)
-      let settle!: (value: FavoriteResponse | undefined) => void
-      const pending = new Promise<FavoriteResponse | undefined>((resolve) => {
+      let settle!: (value: FavoriteResponse) => void
+      const pending = new Promise<FavoriteResponse>((resolve) => {
         settle = resolve
       })
       if (action === 'remove') serviceMocks.removeByPostId.mockReturnValueOnce(pending)
@@ -129,10 +147,9 @@ describe('favorites deferred settlement across native private session resets', (
       const nextCachedValue = action === 'remove'
       serviceMocks.check.mockResolvedValue({ is_favorited: nextCachedValue })
       expect(await store.checkFavorited(id(1))).toBe(nextCachedValue)
-      settle(action === 'remove' ? undefined : { ...original, id: id(11) })
-      const result = await request
+      settle(action === 'remove' ? original : { ...original, id: id(11) })
+      expect(await request).toEqual({ success: false })
       const observed = {
-        success: result.success,
         items: store.items.map((item) => ({
           id: item.id,
           post_id: item.post_id,
@@ -146,7 +163,6 @@ describe('favorites deferred settlement across native private session resets', (
         summaries: serviceMocks.getSummary.mock.calls.length,
       }
       expect(observed).toEqual({
-        success: false,
         items: expectedItems,
         total: 7,
         folder: 'Session B',

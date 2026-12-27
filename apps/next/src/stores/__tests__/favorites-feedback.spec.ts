@@ -81,7 +81,7 @@ describe('favorites feedback request boundary', () => {
     { action: 'remove', skipErrorToast: true },
     { action: 'remove', skipErrorToast: false },
   ] as const)(
-    'forwards only the allowed $skipErrorToast flag for $action',
+    'forwards only the allowed caller flag $skipErrorToast for $action',
     async ({ action, skipErrorToast }) => {
       const extraAccess = vi.fn(() => {
         throw new Error('An unrelated feedback field must not be read')
@@ -99,10 +99,11 @@ describe('favorites feedback request boundary', () => {
       })
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
-      expect(run.service.mock.calls).toEqual([[...run.legacyArgs, { skipErrorToast }]])
+      const signal = expect.any(AbortSignal)
+      const config = action === 'remove' ? { skipErrorToast, signal } : { skipErrorToast }
+      expect(run.service.mock.calls).toEqual([[...run.legacyArgs, config]])
       const forwarded = run.service.mock.calls[0]?.at(-1)
       expect(Object.is(forwarded, feedback)).toBe(false)
-      expect(Object.keys(forwarded as object)).toEqual(['skipErrorToast'])
       expect(extraAccess).not.toHaveBeenCalled()
       expect(feedback.skipErrorToast).toBe(skipErrorToast)
     }
@@ -131,11 +132,13 @@ describe('favorites feedback request boundary', () => {
       feedback: { skipErrorToast: undefined } as UndefinedFeedbackInput as FavoriteFeedbackConfig,
     },
   ] as const)(
-    'keeps legacy service call arity for $action with $kind feedback',
+    'omits the feedback flag for $action with $kind feedback',
     async ({ action, feedback }) => {
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
-      expect(run.service.mock.calls).toEqual([run.legacyArgs])
+      const signal = expect.any(AbortSignal)
+      const expectedArgs = action === 'remove' ? [...run.legacyArgs, { signal }] : run.legacyArgs
+      expect(run.service.mock.calls).toEqual([expectedArgs])
     }
   )
 
@@ -149,7 +152,10 @@ describe('favorites feedback request boundary', () => {
       { folder_name: 'Tour', notes: 'Encore', tags: ['live'] },
     ])
     expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
-    expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([id(1)])
+    expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([
+      id(1),
+      { signal: expect.any(AbortSignal) },
+    ])
   })
 
   it('ignores unrelated feedback fields when the allowed flag is absent', async () => {
@@ -166,8 +172,33 @@ describe('favorites feedback request boundary', () => {
     }
     const run = invoke('remove', feedback as UndefinedFeedbackInput as FavoriteFeedbackConfig)
     expect(await run.promise).toEqual({ success: true })
-    expect(run.service.mock.calls).toEqual([run.legacyArgs])
+    expect(run.service.mock.calls).toEqual([
+      [...run.legacyArgs, { signal: expect.any(AbortSignal) }],
+    ])
     expect(extraAccess).not.toHaveBeenCalled()
+  })
+
+  it('returns the removed favorite from the server even when it is not in the loaded list', async () => {
+    const store = useFavoritesStore()
+    store.total = 2
+    serviceMocks.removeByPostId.mockResolvedValueOnce(original)
+
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(1)
+  })
+
+  it('clears stale local state without inventing a removal receipt or changing the total', async () => {
+    const store = useFavoritesStore()
+    store.items = [original]
+    store.total = 2
+    serviceMocks.check.mockResolvedValue({ is_favorited: true })
+    expect(await store.checkFavorited(id(1))).toBe(true)
+
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(2)
+    expect(await store.checkFavorited(id(1))).toBe(false)
   })
 
   it.each(['add', 'restore', 'remove'] as const)(

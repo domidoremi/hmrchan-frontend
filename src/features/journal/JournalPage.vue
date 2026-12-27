@@ -334,7 +334,6 @@ async function save(post: JournalPost, event: MouseEvent) {
     const wasSaved = await favorites.checkFavorited(post.id)
     if (!currentSession()) return
     const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
-    const original = favorites.items[originalPosition]
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
@@ -348,37 +347,37 @@ async function save(post: JournalPost, event: MouseEvent) {
       new CustomEvent('journalfavoritechange', { detail: { id: post.id, saved: !wasSaved } })
     )
     if (button) runtime.value?.Experience.savedFeedback(button, post.id, !wasSaved)
+    const removed = wasSaved ? result.data : undefined
+    const action = {
+      label: t('spatial.undo'),
+      run: async () => {
+        if (!currentSession()) return
+        if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
+        pendingSaves.add(post.id)
+        try {
+          const restored = removed
+            ? await favorites.restoreFavorite(
+                removed,
+                Math.max(0, originalPosition),
+                journalFavoriteFeedback
+              )
+            : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
+          if (!currentSession()) return
+          if (!restored.success) throw new Error('journal-action-failed')
+          confirmedSaves.value.set(post.id, wasSaved)
+          document.dispatchEvent(
+            new CustomEvent('journalfavoritechange', {
+              detail: { id: post.id, saved: wasSaved },
+            })
+          )
+        } finally {
+          if (currentSession()) pendingSaves.delete(post.id)
+        }
+      },
+    }
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
-      {
-        label: t('spatial.undo'),
-        run: async () => {
-          if (!currentSession()) return
-          if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-          pendingSaves.add(post.id)
-          try {
-            const restored = wasSaved
-              ? original
-                ? await favorites.restoreFavorite(
-                    original,
-                    Math.max(0, originalPosition),
-                    journalFavoriteFeedback
-                  )
-                : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-              : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-            if (!currentSession()) return
-            if (!restored.success) throw new Error('journal-action-failed')
-            confirmedSaves.value.set(post.id, wasSaved)
-            document.dispatchEvent(
-              new CustomEvent('journalfavoritechange', {
-                detail: { id: post.id, saved: wasSaved },
-              })
-            )
-          } finally {
-            if (currentSession()) pendingSaves.delete(post.id)
-          }
-        },
-      },
+      wasSaved && !removed ? undefined : action,
       { type: 'success' }
     )
   } finally {

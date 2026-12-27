@@ -100,6 +100,7 @@ beforeEach(() => {
   mocks.favorites.checkFavorited.mockResolvedValue(false)
   mocks.favorites.addFavorite.mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockResolvedValue({ success: true })
+  mocks.favorites.restoreFavorite.mockResolvedValue({ success: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
   mocks.getPost.mockResolvedValue({
     ...post(),
@@ -560,6 +561,50 @@ describe('imperative dialog language changes', () => {
       journalFavoriteFeedback
     )
     expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('restores the removed favorite including metadata when it was not in the local list', async () => {
+    const removed = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id,
+      folder_name: 'Watch later',
+      tags: ['original tag'],
+      notes: 'Resume at 12:30',
+      created_at: '2026-11-08T20:30:00Z',
+    }
+    mocks.favorites.checkFavorited.mockResolvedValue(true)
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    const action = vi.mocked(runtime.UI.toast).mock.calls.at(-1)![1]!
+    await action.run()
+    await flushPromises()
+    expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not offer Undo when a previously saved post has already been removed', async () => {
+    mocks.favorites.checkFavorited.mockResolvedValue(true)
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(runtime.UI.toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.favoriteRemoved'),
+      undefined,
+      { type: 'success' }
+    )
   })
 
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {
