@@ -641,7 +641,8 @@
     }
   },
   "authors": {
-    "subtitle": "人物與來源"
+    "subtitle": "人物與來源",
+    "cachedPages": "部分結果來自快取。重試可取得最新的作者列表。"
   },
   "post": {
     "by": "作者",

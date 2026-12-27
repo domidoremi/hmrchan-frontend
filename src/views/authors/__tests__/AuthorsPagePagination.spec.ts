@@ -715,6 +715,88 @@ describe('Author directory pagination', () => {
     }
   )
 
+  it('continues from the matching saved page when the author directory is unavailable', async () => {
+    const cursor = 'opaque+/=:%2B'
+    getAuthorsCache.mockResolvedValueOnce({
+      data: [author('first')],
+      meta: { next_cursor: cursor, has_more: true },
+    })
+    listAuthors.mockRejectedValue(new Error('Service unavailable'))
+    isUnavailable.mockReturnValue(true)
+    getSnapshot.mockResolvedValueOnce(page([author('first', 'duplicate'), author('last')]))
+
+    const wrapper = render()
+    await flushPromises()
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(getSnapshot.mock.calls).toEqual([['authors/list', { cursor, limit: 24 }]])
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    expect(wrapper.get('.state-indicator--error').text()).toContain('common.retry')
+    expect(wrapper.text()).toContain('authors.cachedPages')
+    expect(wrapper.text()).toContain('common.noMoreItems')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.findAll('.author-card')[1]?.element)
+    expect(setSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('offers a directory refresh after using a saved continuation with a live first page', async () => {
+    listAuthors
+      .mockResolvedValueOnce(page([author('first')], 'next'))
+      .mockRejectedValueOnce(new Error('Service unavailable'))
+      .mockResolvedValueOnce(page([author('fresh')]))
+    isUnavailable.mockReturnValueOnce(true)
+    getSnapshot.mockResolvedValueOnce(page([author('saved')]))
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(visibleAuthors(wrapper)).toEqual(['first', 'saved'])
+    expect(wrapper.text()).toContain('authors.cachedPages')
+    await wrapper.get('.authors-retry').trigger('click')
+    await flushPromises()
+
+    expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([null, 'next', null])
+    expect(visibleAuthors(wrapper)).toEqual(['fresh'])
+    expect(wrapper.text()).not.toContain('authors.cachedPages')
+    expect(wrapper.find('.authors-retry').exists()).toBe(false)
+  })
+
+  it.each([undefined, page([author('invalid')], 'next')])(
+    'retries the same cursor if the service is unavailable without a usable saved page',
+    async (cached) => {
+      listAuthors
+        .mockResolvedValueOnce(page([author('first')], 'next'))
+        .mockRejectedValueOnce(new Error('Service unavailable'))
+        .mockResolvedValueOnce(page([author('last')]))
+      isUnavailable.mockReturnValueOnce(true)
+      getSnapshot.mockResolvedValueOnce(cached)
+
+      const wrapper = render()
+      await flushPromises()
+      const button = wrapper.get('.load-more-btn')
+      await button.trigger('click')
+      await flushPromises()
+
+      expect(getSnapshot).toHaveBeenCalledWith('authors/list', { cursor: 'next', limit: 24 })
+      expect(visibleAuthors(wrapper)).toEqual(['first'])
+      expect(button.text()).toBe('common.retry')
+      expect(wrapper.text()).not.toContain('authors.cachedPages')
+      await button.trigger('click')
+      await flushPromises()
+      expect(listAuthors.mock.calls.map(([params]) => params.cursor)).toEqual([
+        null,
+        'next',
+        'next',
+      ])
+      expect(visibleAuthors(wrapper)).toEqual(['first', 'last'])
+    }
+  )
+
   it('keeps existing cards and a visible retry for the same cursor after an append fails', async () => {
     const cursor = 'opaque+/=:%2B'
     const pending = Promise.withResolvers<Page>()
