@@ -190,3 +190,78 @@ it('does not show previous-query results while the next search is pending', asyn
     wrapper?.unmount()
   }
 })
+
+it('preserves authors when loading the next page fails and retries without duplicates', async () => {
+  const empty = { items: [], has_more: false, next_cursor: null }
+  const cursors: Array<string | null> = []
+  get.mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/posts') return empty
+    if (pathname !== '/search/authors') throw new Error(`Unexpected request: ${endpoint}`)
+
+    const cursor = searchParams.get('cursor')
+    cursors.push(cursor)
+    if (cursor === null) {
+      return {
+        items: [{ id: 'author-first', username: 'First author' }],
+        has_more: true,
+        next_cursor: 'author-cursor-2',
+      }
+    }
+    if (cursors.length === 2) throw new Error('Next page temporarily unavailable')
+    return {
+      ...empty,
+      items: [
+        { id: 'author-first', username: 'Duplicate author' },
+        { id: 'author-second', username: 'Second author' },
+      ],
+    }
+  })
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: {
+      en: {
+        common: { retry: 'Retry', loadMore: 'Load more' },
+        journal: { browse: { moreRetryHint: 'Could not load more' } },
+      },
+    },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search?q=authors')
+
+  const page = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  try {
+    await flushPromises()
+    const authorTab = page.findAll('.filter-tab').at(1)
+    if (!authorTab) throw new Error('Author tab was not rendered')
+    await authorTab.trigger('click')
+    expect(page.findAll('.author-card').map((card) => card.text())).toEqual(['First author'])
+
+    const nextPage = page.get('.load-more-btn')
+    expect(nextPage.text()).toBe('Load more')
+    await nextPage.trigger('click')
+    await flushPromises()
+
+    expect(page.findAll('.author-card').map((card) => card.text())).toEqual(['First author'])
+    expect(page.get('.author-pagination [role="status"]').text()).toBe('Could not load more')
+    expect(nextPage.text()).toBe('Retry')
+    await nextPage.trigger('click')
+    await flushPromises()
+
+    expect(cursors).toEqual([null, 'author-cursor-2', 'author-cursor-2'])
+    expect(page.findAll('.author-card').map((card) => card.text())).toEqual([
+      'First author',
+      'Second author',
+    ])
+    expect(page.find('.load-more-btn').exists()).toBe(false)
+  } finally {
+    page.unmount()
+  }
+})

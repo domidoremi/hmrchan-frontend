@@ -134,12 +134,12 @@
             />
 
             <StateIndicator
-              v-else-if="authors.length === 0"
+              v-else-if="authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
 
-            <div v-else class="authors-grid">
+            <div v-else-if="authors.length > 0" class="authors-grid">
               <AuthorCard
                 v-for="author in authors"
                 :key="author.id"
@@ -148,6 +148,28 @@
                 :author="author"
                 @click="goToAuthor"
               />
+            </div>
+
+            <div v-if="hasMoreAuthors" class="author-pagination">
+              <p role="status" :class="{ 'sr-only': !authorLoadMoreError }">
+                {{ authorLoadMoreError }}
+              </p>
+              <ControlButton
+                class="load-more-btn"
+                :disabled="isLoadingMoreAuthors"
+                :aria-busy="isLoadingMoreAuthors"
+                @click="loadMoreAuthors"
+              >
+                {{
+                  $t(
+                    isLoadingMoreAuthors
+                      ? 'common.loadingMore'
+                      : authorLoadMoreError
+                        ? 'common.retry'
+                        : 'common.loadMore'
+                  )
+                }}
+              </ControlButton>
             </div>
           </template>
         </div>
@@ -385,14 +407,17 @@ const {
   isLoading,
   isLoadingMore,
   isLoadingAuthors,
+  isLoadingMoreAuthors,
   isDiscoverLoading,
   isHistoryLoading,
   isHistoryMutating,
   error,
   authorError,
+  authorLoadMoreError,
   discoverError,
   historyError,
   hasMore,
+  hasMoreAuthors,
   topSearchQueries,
   mayHaveMoreResults,
   goBack,
@@ -400,6 +425,7 @@ const {
   search,
   searchAuthors,
   loadMore,
+  loadMoreAuthors,
   goToPost,
   goToAuthor,
   goToLogin,
@@ -425,4 +451,14 @@ const tabs = computed(() => [
 
 <style>
 @import '@/styles/page-systems/search-page-view.css' layer(page-systems);
+</style>
+
+<style scoped>
+.author-pagination {
+  display: grid;
+  justify-items: center;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-6);
+  text-align: center;
+}
 </style>

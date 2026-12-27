@@ -678,6 +678,51 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('cancels stale author pages on query changes and unmount', async () => {
+    type AuthorPage = {
+      items: Array<{ id: string }>
+      next_cursor: string | null
+      has_more: boolean
+    }
+    const previousPage = deferred<AuthorPage>()
+    const currentPage = deferred<AuthorPage>()
+    mocks.searchAuthors.mockImplementation(
+      ({ q, cursor }: { q: string; cursor: string | null }) => {
+        if (cursor === 'previous-page') return previousPage.promise
+        if (cursor === 'current-page') return currentPage.promise
+        const isCurrentQuery = q === 'new'
+        return Promise.resolve({
+          items: [{ id: isCurrentQuery ? 'current-author' : 'previous-author' }],
+          next_cursor: isCurrentQuery ? 'current-page' : 'previous-page',
+          has_more: true,
+        })
+      }
+    )
+    const { state, wrapper } = mountSearchState()
+
+    await flushAsync()
+    const previousLoad = state.loadMoreAuthors()
+    const previousSignal = mocks.searchAuthors.mock.calls.at(-1)?.[1].signal as AbortSignal
+
+    routeState.query = { q: 'new' }
+    await flushAsync()
+    expect(previousSignal.aborted).toBe(true)
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+
+    const currentLoad = state.loadMoreAuthors()
+    const currentSignal = mocks.searchAuthors.mock.calls.at(-1)?.[1].signal as AbortSignal
+    previousPage.resolve({ items: [{ id: 'stale' }], next_cursor: null, has_more: false })
+    await previousLoad
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+    expect(state.isLoadingMoreAuthors.value).toBe(true)
+
+    wrapper.unmount()
+    expect(currentSignal.aborted).toBe(true)
+    currentPage.resolve({ items: [{ id: 'after-unmount' }], next_cursor: null, has_more: false })
+    await currentLoad
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+  })
+
   it('replaces an in-flight discovery request when the page size changes', async () => {
     routeState.query = {}
     pageSizeState.value = 10
