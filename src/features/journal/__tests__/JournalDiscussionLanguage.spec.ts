@@ -216,6 +216,112 @@ describe('discussion dialog loading', () => {
     return { input, button }
   }
 
+  it.each(['success', 'failure'])(
+    'restores replies when details rerender during pagination (%s)',
+    async (outcome) => {
+      const finishDetails = delayDetails()
+      const nextPage = Promise.withResolvers<unknown>()
+      mocks.getComments
+        .mockResolvedValueOnce({ items: [], next_cursor: 'more' })
+        .mockReturnValueOnce(nextPage.promise)
+      mocks.addComment.mockResolvedValueOnce(reply)
+      discussion.open(item())
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('[data-more-comments]')!.click()
+      expect(mocks.getComments).toHaveBeenCalledTimes(2)
+      expect(document.querySelector<HTMLButtonElement>('#comment-form button')!.disabled).toBe(true)
+      finishDetails()
+      await flushPromises()
+      const submit = document.querySelector<HTMLButtonElement>('#comment-form button')!
+      expect(submit.disabled).toBe(true)
+
+      if (outcome === 'success') nextPage.resolve({ items: [], next_cursor: null })
+      else nextPage.reject(new Error('Page unavailable'))
+      await flushPromises()
+
+      expect(submit.disabled).toBe(false)
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')!
+      expect(more.disabled).toBe(false)
+      expect(more.hidden).toBe(outcome === 'success')
+      document.querySelector<HTMLInputElement>('#comment-form input')!.value = reply.content
+      submit.click()
+      await flushPromises()
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+      expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    }
+  )
+
+  it('shows a closed discussion even if its comments fail to load', async () => {
+    mocks.get.mockResolvedValueOnce({ ...item('Closed discussion'), is_closed: true })
+    mocks.getComments.mockRejectedValueOnce(new Error('Comments unavailable'))
+    discussion.open(item())
+    await flushPromises()
+
+    expect(document.querySelector('#dialog-title')?.textContent).toBe('Closed discussion')
+    expect(document.querySelector('.discussion-closed')?.textContent).toBe(
+      i18n.global.t('journal.community.closed')
+    )
+    expect(document.querySelector('#comment-form')).toBeNull()
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('comment.error.fetchRepliesFailed')
+    )
+  })
+
+  it('keeps loaded comments and the draft when only the full discussion fails', async () => {
+    mocks.get.mockRejectedValueOnce(new Error('Full discussion unavailable'))
+    mocks.getComments.mockResolvedValueOnce({ items: [reply], next_cursor: null })
+    discussion.open(item())
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.value = 'Keep my draft'
+    await flushPromises()
+
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(document.querySelector('#comment-form input')).toBe(input)
+    expect(input.value).toBe('Keep my draft')
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.toast.discussionFailed')
+    )
+  })
+
+  it('stops a reply waiting for sign-in state if the discussion closes before comments load', async () => {
+    let finishDetails!: (value: unknown) => void
+    let finishComments!: (value: unknown) => void
+    let finishAuth!: () => void
+    mocks.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDetails = resolve
+      })
+    )
+    mocks.getComments.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishComments = resolve
+      })
+    )
+    mocks.ensureAccount.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishAuth = resolve
+      })
+    )
+    discussion.open(item())
+    const { button } = submitReply()
+    expect(button.disabled).toBe(true)
+
+    finishDetails({ ...item('Closed discussion'), is_closed: true })
+    await flushPromises()
+    expect.soft(document.querySelector('.discussion-closed')).not.toBeNull()
+    expect.soft(document.querySelector('#comment-form')).toBeNull()
+
+    finishAuth()
+    await flushPromises()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+
+    finishComments({ items: [reply], next_cursor: null })
+    await flushPromises()
+    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
+    expect(document.querySelector('#comment-form')).toBeNull()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
   it.each([
     { snapshot: 'an older empty snapshot', comments: [] },
     { snapshot: 'a snapshot containing the same reply ID', comments: [reply] },

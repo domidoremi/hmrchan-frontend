@@ -27,6 +27,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let closed = false,
       renderedVersion = version
     const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
+    const setPending = (value: boolean) => {
+      pending = value
+      if (!isCurrent()) return
+      document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
+      document.querySelector('[data-more-comments]')?.toggleAttribute('disabled', pending)
+    }
     const rows = () =>
       comments
         .map(
@@ -34,6 +40,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             `<div class="comment-entry"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
+    const renderComments = () => {
+      const target = document.querySelector('#journal-comments')
+      if (target) target.innerHTML = rows()
+      const more = document.querySelector<HTMLElement>('[data-more-comments]')
+      if (more) more.hidden = !cursor
+    }
     const render = () => {
       ui.openDialog(
         `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button class="text-button" data-more-comments ${cursor ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
@@ -41,20 +53,18 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
       )
       renderedVersion = version
-      document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
+      setPending(pending)
       document.querySelector('#comment-form')?.addEventListener('submit', (event) => {
         event.preventDefault()
         const form = event.currentTarget as HTMLFormElement
         const input = form.elements.namedItem('comment') as HTMLInputElement
-        const button = form.querySelector('button')!
         const content = input.value.trim()
-        if (!content || pending || !isUuidV7String(item.id)) return
-        pending = true
-        button.disabled = true
+        if (closed || !content || pending || !isUuidV7String(item.id)) return
+        setPending(true)
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent()) return
+            if (!isCurrent() || closed) return
             if (!auth.isAuthenticated) {
               ui.closeDialog(true)
               await router.push({ path: '/login', query: { redirect: route.fullPath } })
@@ -66,8 +76,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             const existing = comments.findIndex((comment) => comment.id === response.id)
             if (existing < 0) comments.push(response)
             else comments[existing] = response
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
+            renderComments()
             const field = document.querySelector<HTMLInputElement>('#comment-form input')
             if (field) {
               if (field.value.trim() === content) field.value = ''
@@ -77,15 +86,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           } catch {
             if (isCurrent()) ui.toast(t('comment.error.addFailed'))
           } finally {
-            pending = false
-            if (isCurrent())
-              document.querySelector('#comment-form button')?.removeAttribute('disabled')
+            setPending(false)
           }
         })()
       })
       document.querySelector('[data-more-comments]')?.addEventListener('click', () => {
         if (!cursor || pending) return
-        pending = true
+        setPending(true)
         void discussionService
           .getComments(
             item.id,
@@ -96,37 +103,23 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             if (!isCurrent()) return
             comments.push(...response.items)
             cursor = response.next_cursor ?? null
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
-            const more = document.querySelector<HTMLElement>('[data-more-comments]')
-            if (more) more.hidden = !cursor
+            renderComments()
           })
           .catch(() => {
             if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
           })
-          .finally(() => {
-            pending = false
-          })
+          .finally(() => setPending(false))
       })
     }
     render()
     if (!isUuidV7String(item.id)) return
-    void Promise.all([
-      discussionService.get(item.id, { signal: lifetime.signal, skipErrorToast: true }),
-      discussionService.getComments(
-        item.id,
-        { limit: 20 },
-        { signal: lifetime.signal, skipErrorToast: true }
-      ),
-    ])
-      .then(([full, response]) => {
+    const request = { signal: lifetime.signal, skipErrorToast: true }
+    void discussionService
+      .get(item.id, request)
+      .then((full) => {
         if (!isCurrent()) return
         discussion = discussionModel(full)
         closed = Boolean(full.is_closed)
-        const loaded = new Map(response.items.map((comment) => [comment.id, comment]))
-        for (const comment of comments) loaded.set(comment.id, comment)
-        comments = [...loaded.values()]
-        cursor = response.next_cursor ?? null
         const field = document.querySelector<HTMLInputElement>('#comment-form input')
         const value = field?.value || '',
           focused = field === document.activeElement
@@ -139,6 +132,19 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       })
       .catch(() => {
         if (isCurrent()) ui.toast(t('journal.toast.discussionFailed'))
+      })
+    void discussionService
+      .getComments(item.id, { limit: 20 }, request)
+      .then((response) => {
+        if (!isCurrent()) return
+        const loaded = new Map(response.items.map((comment) => [comment.id, comment]))
+        for (const comment of comments) loaded.set(comment.id, comment)
+        comments = [...loaded.values()]
+        cursor = response.next_cursor ?? null
+        renderComments()
+      })
+      .catch(() => {
+        if (isCurrent()) ui.toast(t('comment.error.fetchRepliesFailed'))
       })
   }
   function refreshLocalizedControls() {
