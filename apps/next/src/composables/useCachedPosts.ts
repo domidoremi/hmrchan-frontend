@@ -1,7 +1,11 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
 import { publicIdKey } from '@/types/publicId'
 import { postCache } from '@/utils/cache'
-import { isMissingPostDetail, trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
+import {
+  isPostAccessDenied,
+  shouldDiscardPostDetail,
+  trackPostEntityRefresh,
+} from '@/utils/cache/postEntityRefresh'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -324,13 +328,12 @@ export function useCachedPost<T>(
           try {
             return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
           } catch (error) {
-            if (
-              isMissingPostDetail(error) &&
-              isCurrent() &&
-              !config?.signal?.aborted &&
-              refresh.isCurrent()
-            ) {
-              void postCache.deletePostEntity(id).catch(() => undefined)
+            if (shouldDiscardPostDetail(error) && isCurrent() && !config?.signal?.aborted) {
+              if (isPostAccessDenied(error)) {
+                data.value = null
+                state.value.source = null
+              }
+              if (refresh.isCurrent()) void postCache.deletePostEntity(id).catch(() => undefined)
             }
             throw error
           }
@@ -343,7 +346,12 @@ export function useCachedPost<T>(
         state,
         data as { value: T },
         null,
-        { shouldUseStaleOnError: shouldUseStalePostDetailOnError, ...options },
+        {
+          ...options,
+          shouldUseStaleOnError: (error) =>
+            shouldUseStalePostDetailOnError(error) &&
+            (options.shouldUseStaleOnError?.(error) ?? true),
+        },
         isCurrent,
         requestConfig
       )
@@ -367,5 +375,5 @@ export function useCachedPost<T>(
 }
 
 export function shouldUseStalePostDetailOnError(error: unknown): boolean {
-  return !isMissingPostDetail(error)
+  return !shouldDiscardPostDetail(error)
 }

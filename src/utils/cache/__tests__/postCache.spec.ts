@@ -670,6 +670,20 @@ describe('postCache', () => {
       expect(await postCache.getPostEntity(cached.id.toUpperCase())).toEqual(latest)
     })
 
+    it.each([401, 403])('clears the displayed post after access loss (%i)', async (status) => {
+      await postCache.setPostEntity(cached.id, cached)
+      const pending = Promise.withResolvers<PostDetailResponse>()
+      const model = useCachedPost(() => pending.promise, { shouldUseStaleOnError: () => true })
+      const loading = model.load(cached.id)
+      await flushPromises()
+      expect(model.data.value).toEqual(cached)
+      const denied = new ApiError('Denied', status)
+      pending.reject(denied)
+      await expect(loading).rejects.toBe(denied)
+      expect(model.data.value).toBeNull()
+      expect(model.state.value).toMatchObject({ source: null, error: denied, revalidating: false })
+    })
+
     describe.each([
       ['foreground', cached.id],
       ['prefetch', cached.id],
@@ -683,27 +697,30 @@ describe('postCache', () => {
           : getPublicPostDetail(id, fetcher, { ...config, waitForRefresh: true })
       }
 
-      it.each([404, 410])('does not reuse a confirmed removal (%i) offline', async (status) => {
-        await postCache.setPostEntity(cached.id, cached)
-        const removed = new ApiError('Removed', status)
-        const unavailable = new ApiError('Unavailable', 503)
-        await expect
-          .soft(
-            refresh(async () => {
-              throw removed
-            })
-          )
-          .rejects.toBe(removed)
-        await flushPromises()
-        expect.soft(await postCache.getPostEntity(cached.id)).toBeUndefined()
-        memoryCache.clear()
-        await expect(
-          useCachedPost(async () => {
-            throw unavailable
-          }).load(cached.id)
-        ).rejects.toBe(unavailable)
-        expect(storage.records.has('posts/entity:' + cached.id)).toBe(false)
-      })
+      it.each([401, 403, 404, 410])(
+        'does not reuse a withdrawn detail (%i) offline',
+        async (status) => {
+          await postCache.setPostEntity(cached.id, cached)
+          const removed = new ApiError('Removed', status)
+          const unavailable = new ApiError('Unavailable', 503)
+          await expect
+            .soft(
+              refresh(async () => {
+                throw removed
+              })
+            )
+            .rejects.toBe(removed)
+          await flushPromises()
+          expect.soft(await postCache.getPostEntity(cached.id)).toBeUndefined()
+          memoryCache.clear()
+          await expect(
+            useCachedPost(async () => {
+              throw unavailable
+            }).load(cached.id)
+          ).rejects.toBe(unavailable)
+          expect(storage.records.has('posts/entity:' + cached.id)).toBe(false)
+        }
+      )
 
       it.each(['superseded', 'aborted'])('ignores a late removal when %s', async (reason) => {
         await postCache.setPostEntity(cached.id, cached)

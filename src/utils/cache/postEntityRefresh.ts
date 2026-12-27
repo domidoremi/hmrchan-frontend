@@ -5,6 +5,14 @@ export function isMissingPostDetail(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 410)
 }
 
+export function isPostAccessDenied(error: unknown): error is ApiError {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403)
+}
+
+export function shouldDiscardPostDetail(error: unknown): boolean {
+  return isPostAccessDenied(error) || isMissingPostDetail(error)
+}
+
 interface PostEntityRefreshState {
   active: Set<symbol>
   current: symbol | null

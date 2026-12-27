@@ -386,7 +386,7 @@ import {
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import { postCache } from '@/utils/cache'
-import { isMissingPostDetail } from '@/utils/cache/postEntityRefresh'
+import { isMissingPostDetail, isPostAccessDenied } from '@/utils/cache/postEntityRefresh'
 import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 import {
   getPostNavigationContext,
@@ -845,6 +845,13 @@ function startCommentsFallbackListeners() {
   checkCommentsVisibility()
 }
 
+function resetDeferredPostContent() {
+  shouldLoadComments.value = false
+  allowAdjacentMediaPreload.value = false
+  disconnectCommentsObserver()
+  stopCommentsFallbackListeners()
+}
+
 function loadCommentsWhenVisible() {
   if (shouldLoadComments.value) return
   shouldLoadComments.value = true
@@ -1129,10 +1136,7 @@ async function fetchPost() {
   isLoading.value = true
   errorState.value = null
   detailFetched.value = false
-  shouldLoadComments.value = false
-  allowAdjacentMediaPreload.value = false
-  disconnectCommentsObserver()
-  stopCommentsFallbackListeners()
+  resetDeferredPostContent()
 
   const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
   if (cachedThumb) {
@@ -1174,6 +1178,19 @@ async function fetchPost() {
     schedulePostViewTracking(currentPostId, requestToken)
   } catch (err) {
     if (signal.aborted || isPostDetailAbortError(err)) return
+    if (isPostAccessDenied(err)) {
+      post.value = null
+      dataSource.value = 'live'
+      closeTextModal()
+      cachedThumbnailUrl.value = null
+      optionalSessionStorage.removeItem(`post-thumbnail-${currentPostId}`)
+      resetDeferredPostContent()
+      applyPageMeta({ canonicalPath: route.path })
+      errorState.value = err.message
+        ? { action: 'api-error', message: err.message }
+        : { action: 'generic-error' }
+      return
+    }
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1253,10 +1270,7 @@ watch(postId, (nextId, prevId) => {
   }
   cachedThumbnailUrl.value = null
   preloadedImages.value = new Set()
-  shouldLoadComments.value = false
-  allowAdjacentMediaPreload.value = false
-  disconnectCommentsObserver()
-  stopCommentsFallbackListeners()
+  resetDeferredPostContent()
   syncNavigationContext()
   void fetchPost()
 })

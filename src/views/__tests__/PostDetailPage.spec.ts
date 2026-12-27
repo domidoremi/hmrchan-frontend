@@ -810,6 +810,43 @@ describe('PostDetailPage', () => {
     }
   )
 
+  it.each([401, 403])(
+    'withdraws cached content and allows retry after access loss (%i)',
+    async (status) => {
+      const pending = createDeferred<never>()
+      const cached = { ...basePost, description: 'Cached body '.repeat(45) }
+      mocks.getPostEntityMock.mockResolvedValueOnce(cached)
+      mocks.loadCachedPostMock.mockReturnValueOnce(pending.promise)
+      mocks.isServiceUnavailableErrorMock.mockReturnValue(status === 403)
+      mocks.getFallbackPostDetailMock.mockReturnValue(cached)
+      const wrapper = mountDetailPage({ attachToBody: true })
+      try {
+        await flushPromises()
+        await wrapper.get('.post-description-more').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('.post-text-content').text()).toContain('Cached body')
+        pending.reject(new ApiError('Access denied', status))
+        await vi.waitFor(() => expect(wrapper.find('.post-text-overlay').exists()).toBe(false))
+        expect(wrapper.find('.post-comments').exists()).toBe(false)
+        expect(wrapper.find('.post-title').exists()).toBe(false)
+        expect(mocks.applyPageMetaMock).toHaveBeenLastCalledWith({
+          canonicalPath: mocks.mockedRoute.path,
+        })
+        expect(mocks.replaceSpy).not.toHaveBeenCalled()
+        expect(mocks.getFallbackPostDetailMock).not.toHaveBeenCalled()
+        const indicator = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(indicator.attributes('description')).toBe('Access denied')
+        indicator.vm.$emit('action')
+        await flushPromises()
+        expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+        expect(wrapper.text()).not.toContain('Cached body')
+      } finally {
+        wrapper.unmount()
+        await flushAnimationFrame()
+      }
+    }
+  )
+
   const missingPostCases = [
     [404, false],
     [404, true],
