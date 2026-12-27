@@ -2,6 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
+import { ApiError } from '@/api/client'
 
 const apiMocks = vi.hoisted(() => ({
   getInbox: vi.fn(),
@@ -658,12 +659,71 @@ describe('useNotificationsStore', () => {
     await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
     expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
     expect(store.savingPreferences.security).toBe(true)
-    pending.reject(new Error('Offline'))
+    pending.reject(new ApiError('Invalid preferences', 422))
     await expect(first).resolves.toBe(false)
     expect(store.preferencesByCategory.security.email_enabled).toBe(true)
     expect(store.preferencesError).toBe('notification.error.preferencesFailed')
     await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(true)
     expect(store.preferencesError).toBeNull()
+  })
+
+  it('recovers the saved preference by reading it after a lost acknowledgement', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const remote = { category: 'security' as const, inbox_enabled: true, email_enabled: true }
+    vi.mocked(inboxService.patchInboxPreferences).mockImplementationOnce(async (patch) => {
+      Object.assign(remote, patch.security)
+      throw new ApiError('Timed out', 408)
+    })
+    vi.mocked(inboxService.getInboxPreferences).mockImplementationOnce(async () => ({
+      items: [{ ...remote }],
+    }))
+
+    await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(true)
+
+    expect(store.preferencesByCategory.security).toMatchObject({
+      inbox_enabled: false,
+      email_enabled: false,
+    })
+    expect(store.preferencesError).toBeNull()
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+  })
+
+  it('does not send stale channel values after an unconfirmed save and failed reload', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    vi.mocked(inboxService.patchInboxPreferences).mockRejectedValueOnce(new ApiError('Offline', 0))
+    vi.mocked(inboxService.getInboxPreferences).mockRejectedValueOnce(new Error('Offline'))
+
+    await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
+    await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
+
+    vi.mocked(inboxService.getInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'security', inbox_enabled: false, email_enabled: false }],
+    })
+    await expect(store.fetchPreferences(true)).resolves.toBe(true)
+    expect(store.preferencesByCategory.security.inbox_enabled).toBe(false)
+    await expect(store.savePreferences('security', { inbox_enabled: true })).resolves.toBe(true)
+    expect(inboxService.patchInboxPreferences).toHaveBeenLastCalledWith(
+      { security: { inbox_enabled: true, email_enabled: false } },
+      expect.anything()
+    )
+  })
+
+  it('reports an unsaved change if the readback still shows the prior preference', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    vi.mocked(inboxService.patchInboxPreferences).mockRejectedValueOnce(
+      new ApiError('Timed out', 408)
+    )
+
+    await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
+
+    expect(store.preferencesByCategory.security.inbox_enabled).toBe(true)
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.unconfirmedPreferences).toEqual([])
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
   })
 
   it('keeps both concurrent updates if one refresh is superseded and the next fails', async () => {

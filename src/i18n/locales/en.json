@@ -1394,6 +1394,7 @@
       "fetchFailed": "Failed to load notifications, please try again later",
       "summaryFailed": "Failed to update notification counts",
       "preferencesFailed": "Failed to save notification preferences",
+      "preferencesUnconfirmed": "Some notification settings could not be confirmed. Refresh before changing those switches again.",
       "streamFailed": "Live notifications could not connect",
       "streamDisconnected": "Live notifications disconnected",
       "streamDegraded": "Live notifications are paused for now"
