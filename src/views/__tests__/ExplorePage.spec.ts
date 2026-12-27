@@ -417,82 +417,95 @@ describe('ExplorePage', () => {
     }
   )
 
-  it('pauses automatic pagination after a failure and retries the same cursor without losing posts', async () => {
-    exploreMocks.getPublicPostList
-      .mockResolvedValueOnce({
-        data: [
-          { id: 'post-1', title: 'First post', platform: 'youtube' },
-          { id: 'post-2', title: 'Second post', platform: 'twitter' },
-        ],
-        meta: { next_cursor: 'next-page', has_more: true },
-        source: 'network',
+  it.each([false, true])(
+    'pauses pagination and retries the same cursor without losing posts (unavailable: %s)',
+    async (unavailable) => {
+      const { ApiError } = await import('@/api/client')
+      exploreMocks.isServiceUnavailableError.mockReturnValue(unavailable)
+      exploreMocks.getFallbackExplorePosts.mockReturnValue({
+        items: [{ id: 'snapshot', title: 'Offline snapshot', platform: 'twitter' }],
+        next_cursor: null,
+        has_more: false,
       })
-      .mockRejectedValueOnce(new Error('Pagination failed'))
-      .mockResolvedValueOnce({
-        data: [{ id: 'post-3', title: 'Third post', platform: 'twitter' }],
-        meta: { next_cursor: 'following-page', has_more: true },
-        source: 'network',
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce({
+          data: [
+            { id: 'post-1', title: 'First post', platform: 'youtube' },
+            { id: 'post-2', title: 'Second post', platform: 'twitter' },
+          ],
+          meta: { next_cursor: 'next-page', has_more: true },
+          source: 'network',
+        })
+        .mockRejectedValueOnce(
+          unavailable ? new ApiError(503, 'Unavailable') : new Error('Pagination failed')
+        )
+        .mockResolvedValueOnce({
+          data: [{ id: 'post-3', title: 'Third post', platform: 'twitter' }],
+          meta: { next_cursor: 'following-page', has_more: true },
+          source: 'network',
+        })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=grid')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
       })
-    const { router } = createWrapper()
-    await router.push('/explore?layout=grid')
-    await router.isReady()
-    const wrapper = mount(ExplorePage, {
-      global: { plugins: [router], mocks: { $t: (key: string) => key } },
-    })
 
-    try {
-      await flushPromises()
-      const registration = vi.mocked(useInfiniteScroll).mock.lastCall
-      if (!registration) throw new Error('Missing infinite scroll registration')
-      const [, loadMore, options] = registration
-      const loadMoreSection = wrapper.getComponent({ name: 'LoadMoreSection' })
-      expect(toValue(options?.enabled)).toBe(true)
-      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
-        'First post',
-        'Second post',
-      ])
+      try {
+        await flushPromises()
+        const registration = vi.mocked(useInfiniteScroll).mock.lastCall
+        if (!registration) throw new Error('Missing infinite scroll registration')
+        const [, loadMore, options] = registration
+        const loadMoreSection = wrapper.getComponent({ name: 'LoadMoreSection' })
+        expect(toValue(options?.enabled)).toBe(true)
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+        ])
 
-      expect(await loadMore()).toBe(false)
-      await flushPromises()
+        expect(await loadMore()).toBe(false)
+        await flushPromises()
 
-      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
-        'First post',
-        'Second post',
-      ])
-      expect(loadMoreSection.props('hasMore')).toBe(true)
-      expect(loadMoreSection.props('loading')).toBe(false)
-      expect(loadMoreSection.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
-      expect(toValue(options?.enabled)).toBe(false)
-      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
-      expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
-        2,
-        { cursor: 'next-page', pageSize: 24 },
-        expect.any(Function),
-        expect.any(Object)
-      )
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+        ])
+        expect(loadMoreSection.props('hasMore')).toBe(true)
+        expect(loadMoreSection.props('loading')).toBe(false)
+        expect(loadMoreSection.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+        expect(toValue(options?.enabled)).toBe(false)
+        expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+        expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+          2,
+          { cursor: 'next-page', pageSize: 24 },
+          expect.any(Function),
+          expect.any(Object)
+        )
 
-      loadMoreSection.vm.$emit('load-more')
-      await flushPromises()
+        loadMoreSection.vm.$emit('load-more')
+        await flushPromises()
 
-      expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
-      expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
-        3,
-        { cursor: 'next-page', pageSize: 24 },
-        expect.any(Function),
-        expect.any(Object)
-      )
-      expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
-        'First post',
-        'Second post',
-        'Third post',
-      ])
-      expect(loadMoreSection.props('errorMessage')).toBeFalsy()
-      expect(loadMoreSection.props('hasMore')).toBe(true)
-      expect(toValue(options?.enabled)).toBe(true)
-    } finally {
-      wrapper.unmount()
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
+        expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+          3,
+          { cursor: 'next-page', pageSize: 24 },
+          expect.any(Function),
+          expect.any(Object)
+        )
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+          'Third post',
+        ])
+        expect(loadMoreSection.props('errorMessage')).toBeFalsy()
+        expect(loadMoreSection.props('hasMore')).toBe(true)
+        expect(toValue(options?.enabled)).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
     }
-  })
+  )
 
   it('requests original media for editorial and archive images', async () => {
     const mediaId = '123e4567-e89b-12d3-a456-426614174000'

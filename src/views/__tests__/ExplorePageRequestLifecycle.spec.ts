@@ -226,6 +226,27 @@ describe('explore request lifecycle', () => {
       await vi.dynamicImportSettled()
     }
   })
+
+  it('continues an offline snapshot using local offsets without calling the service', async () => {
+    holdFallbackModule('content').resolve()
+    mocks.getPublicPostList.mockRejectedValueOnce(new Error('service unavailable'))
+    mocks.getFallbackPosts
+      .mockReturnValueOnce({ items: [post('first')], next_cursor: '24', has_more: true })
+      .mockReturnValueOnce({ items: [post('second')], next_cursor: null, has_more: false })
+    const wrapper = await render()
+    await vi.dynamicImportSettled()
+    await flushPromises()
+
+    expect(visibleIds(wrapper)).toEqual(['first'])
+    const more = wrapper.getComponent({ name: 'LoadMoreSection' })
+    more.vm.$emit('load-more')
+    await flushPromises()
+
+    expect(visibleIds(wrapper)).toEqual(['first', 'second'])
+    expect(mocks.getFallbackPosts).toHaveBeenNthCalledWith(2, { cursor: '24', limit: 24 })
+    expect(mocks.getPublicPostList).toHaveBeenCalledOnce()
+    expect(more.props('hasMore')).toBe(false)
+  })
 })
 
 async function renderKeptAlive() {
@@ -297,14 +318,9 @@ describe('explore editorial image resolution', () => {
 })
 
 describe('explore popular masonry pagination', () => {
-  it.each([
-    { count: 8, source: 'network' },
-    { count: 18, source: 'network' },
-    { count: 8, source: 'fallback' },
-    { count: 18, source: 'fallback' },
-  ])(
-    'keeps the correct cards after $source pagination with $count initial posts',
-    async ({ count, source }) => {
+  it.each([8, 18])(
+    'keeps the correct cards after pagination from %s initial posts',
+    async (count) => {
       mocks.layout = 'wall'
       mocks.sort = 'popular'
       const initialPosts = Array.from({ length: count }, (_, index) => ({
@@ -318,22 +334,12 @@ describe('explore popular masonry pagination', () => {
         meta: { next_cursor: 'next-cursor', has_more: true },
         source: 'network',
       })
-      if (source === 'fallback') {
-        holdFallbackModule('content').resolve()
-        mocks.getPublicPostList.mockRejectedValueOnce(new Error('service unavailable'))
-        mocks.getFallbackPosts.mockReturnValue({
-          items: [incoming],
-          next_cursor: null,
-          has_more: false,
-        })
-      } else {
-        mocks.getPublicPostList.mockResolvedValueOnce({
-          data: [incoming],
-          total: count + 1,
-          meta: { next_cursor: null, has_more: false },
-          source: 'network',
-        })
-      }
+      mocks.getPublicPostList.mockResolvedValueOnce({
+        data: [incoming],
+        total: count + 1,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
       const wrapper = await render()
       await flushPromises()
       expect(visibleIds(wrapper).toSorted()).toEqual(
