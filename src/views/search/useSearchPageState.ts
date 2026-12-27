@@ -586,10 +586,7 @@ export function useSearchPageState() {
     if (activeQuery.value === null) return
     if (query.value) {
       void search()
-      if (
-        activeTab.value === 'authors' ||
-        authorPageSize.value !== Math.min(previousSize, AUTHOR_PAGE_LIMIT)
-      ) {
+      if (authorPageSize.value !== Math.min(previousSize, AUTHOR_PAGE_LIMIT)) {
         void searchAuthors()
       }
       return
