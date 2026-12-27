@@ -432,9 +432,6 @@ function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
   confirmedSaves.value.set(value.id, value.saved)
 }
-function storage(event: StorageEvent) {
-  if (event.key === reminderKey.value) readReminders()
-}
 watch(
   [visiblePosts, () => auth.user?.id],
   async (_value, _previous, onCleanup) => {
@@ -490,7 +487,6 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
-  window.addEventListener('storage', storage)
   document.addEventListener('journalreminderschange', readReminders)
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
@@ -499,7 +495,6 @@ onBeforeUnmount(() => {
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
-  window.removeEventListener('storage', storage)
   document.removeEventListener('journalreminderschange', readReminders)
   document.removeEventListener('journalfavoritechange', favoriteChanged)
 })

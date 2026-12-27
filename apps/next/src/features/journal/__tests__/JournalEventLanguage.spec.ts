@@ -364,6 +364,84 @@ describe('event dialog language', () => {
     )
   })
 
+  it('keeps an open reminder in sync with other tabs without replacing its focused button', () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    button.focus()
+    const reminderKey = 'momichan-journal:reminders:owner'
+    const notify = (key: string) => {
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage }))
+    }
+
+    values = JSON.stringify([id])
+    notify('momichan-journal:reminders:another-owner')
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+
+    notify(reminderKey)
+    expect(document.querySelector('.event-dialog-remind')).toBe(button)
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.removeReminderNamed', { title: item().title })
+    )
+    expect(button.querySelector('.event-remind-label')?.textContent).toBe(
+      i18n.global.t('journal.actions.reminded')
+    )
+    const check = document.createElement('div')
+    check.innerHTML = runtime.UI.icon('check')
+    expect(button.querySelector('svg')?.isEqualNode(check.firstElementChild)).toBe(true)
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+
+    button.click()
+    expect(values).toBe('[]')
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('does not reverse the visible add action before receiving a storage event', () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+
+    values = JSON.stringify([id])
+    button.click()
+
+    expect(JSON.parse(values)).toEqual([id])
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not restore a reminder removed by another tab just before clicking remove', () => {
+    values = JSON.stringify([id])
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+
+    values = '[]'
+    button.click()
+
+    expect(values).toBe('[]')
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('refreshes an open reminder when the active account changes', async () => {
+    vi.mocked(localStorage.getItem).mockImplementation((key) =>
+      key === 'momichan-journal:reminders:owner' ? JSON.stringify([id]) : null
+    )
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+
+    mocks.auth.user.id = 'another-owner'
+    await nextTick()
+
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.actions.remindNamed', { title: item().title })
+    )
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
   it('keeps author data, reminder values and focus while translating actions', async () => {
     openEvent()
     const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!

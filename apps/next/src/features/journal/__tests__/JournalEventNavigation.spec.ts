@@ -84,8 +84,10 @@ const calendarQuery = {
   from: 'calendar',
 }
 let wrapper: VueWrapper | undefined
+let savedIds: string[]
 
 beforeEach(() => {
+  savedIds = [eventId]
   vi.stubGlobal(
     'matchMedia',
     vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
@@ -101,7 +103,7 @@ beforeEach(() => {
       next_cursor: null,
     })
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key) =>
-    key === 'momichan-journal:reminders:guest' ? JSON.stringify([eventId]) : null
+    key === 'momichan-journal:reminders:guest' ? JSON.stringify(savedIds) : null
   )
   prepareJournalDialogHost()
   document.querySelector('#main-content')!.remove()
@@ -115,32 +117,37 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+async function mountCalendar(query: Record<string, string>) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/schedule', name: 'schedule', component: JournalPage },
+      {
+        path: '/schedule/:id',
+        name: 'schedule-detail',
+        component: journalLegacyView(async () => SchedulePage),
+      },
+    ],
+  })
+  await router.push({ name: 'schedule', query })
+  const i18n = createJournalTestI18n('en')
+  wrapper = mount(
+    defineComponent({
+      render: () => h(JournalShell, null, { default: () => h(RouterView) }),
+    }),
+    { attachTo: document.body, global: { plugins: [router, i18n] } }
+  )
+  await vi.waitFor(() => {
+    expect(wrapper!.find(`button[data-event="${eventId}"]`).exists()).toBe(true)
+  })
+  return { router, i18n, view: wrapper }
+}
+
 describe('Journal calendar event navigation', () => {
   it('opens the quick view, loads the internal detail, and returns to the source calendar day', async () => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/schedule', name: 'schedule', component: JournalPage },
-        {
-          path: '/schedule/:id',
-          name: 'schedule-detail',
-          component: journalLegacyView(async () => SchedulePage),
-        },
-      ],
-    })
-    await router.push({ name: 'schedule', query: calendarQuery })
-    const i18n = createJournalTestI18n('en')
-    wrapper = mount(
-      defineComponent({
-        render: () => h(JournalShell, null, { default: () => h(RouterView) }),
-      }),
-      { attachTo: document.body, global: { plugins: [router, i18n] } }
-    )
-    await vi.waitFor(() => {
-      expect(wrapper!.find(`button[data-event="${eventId}"]`).exists()).toBe(true)
-    })
+    const { router, i18n, view } = await mountCalendar(calendarQuery)
 
-    await wrapper.get(`button[data-event="${eventId}"]`).trigger('click')
+    await view.get(`button[data-event="${eventId}"]`).trigger('click')
     const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
     expect(dialog.open).toBe(true)
     expect(dialog.querySelector('#dialog-title')?.textContent).toBe(calendarEvent.title)
@@ -187,7 +194,7 @@ describe('Journal calendar event navigation', () => {
     internal.dispatchEvent(click)
     expect(click.defaultPrevented).toBe(true)
     await vi.waitFor(() => {
-      expect(wrapper!.find('.schedule-detail-article__title').text()).toBe(loadedEvent.title)
+      expect(view.find('.schedule-detail-article__title').text()).toBe(loadedEvent.title)
     })
     expect(scheduleService.getById).toHaveBeenCalledExactlyOnceWith(
       eventId,
@@ -196,17 +203,38 @@ describe('Journal calendar event navigation', () => {
     expect(router.currentRoute.value.name).toBe('schedule-detail')
     expect(router.currentRoute.value.params['id']).toBe(eventId)
     expect(router.currentRoute.value.query).toMatchObject(calendarQuery)
-    expect(wrapper.get('.schedule-date-stamp').attributes('datetime')).toBe('2026-07-01')
+    expect(view.get('.schedule-date-stamp').attributes('datetime')).toBe('2026-07-01')
     expect(dialog.open).toBe(false)
 
-    await wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+    await view.get('.schedule-detail-breadcrumb button').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper!.find('[data-journal-page="schedule"] [data-day="1"]').exists()).toBe(true)
+      expect(view.find('[data-journal-page="schedule"] [data-day="1"]').exists()).toBe(true)
     })
     expect(router.currentRoute.value.name).toBe('schedule')
     expect(router.currentRoute.value.query).toEqual(calendarQuery)
-    expect(wrapper.get('[data-day][aria-pressed="true"]').attributes('data-day')).toBe('1')
-    expect(wrapper.get(`button[data-event="${eventId}"]`).text()).toBe(calendarEvent.title)
+    expect(view.get('[data-day][aria-pressed="true"]').attributes('data-day')).toBe('1')
+    expect(view.get(`button[data-event="${eventId}"]`).text()).toBe(calendarEvent.title)
+  })
+
+  it('syncs the rendered calendar and its quick view when another tab changes a reminder', async () => {
+    const { view } = await mountCalendar({ month: '2026-07', day: '1', calendar: 'month' })
+    const calendarButton = view.get(`button[data-remind="${eventId}"]`)
+    await view.get(`button[data-event="${eventId}"]`).trigger('click')
+    const quickViewButton = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(calendarButton.attributes('aria-pressed')).toBe('true')
+    expect(quickViewButton.getAttribute('aria-pressed')).toBe('true')
+
+    savedIds = []
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'momichan-journal:reminders:guest',
+        storageArea: localStorage,
+      })
+    )
+    await flushPromises()
+
+    expect(calendarButton.attributes('aria-pressed')).toBe('false')
+    expect(quickViewButton.getAttribute('aria-pressed')).toBe('false')
   })
 })

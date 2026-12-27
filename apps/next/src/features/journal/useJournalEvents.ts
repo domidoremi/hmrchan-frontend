@@ -91,25 +91,52 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
   }
-  function toggle(id: string) {
+  function refreshEventReminder(
+    button = document.querySelector<HTMLButtonElement>(
+      '#app-dialog.event-dialog[open] .event-dialog-remind'
+    )
+  ) {
+    if (!button) return
+    const id = button.dataset['remind']!
+    const saved = reminders().has(id)
+    if (button.getAttribute('aria-pressed') !== String(saved)) {
+      button.setAttribute('aria-pressed', String(saved))
+      const icon = button.querySelector('svg')
+      if (icon) icon.outerHTML = ui().icon(saved ? 'check' : 'bell')
+    }
+    const label = button.querySelector('.event-remind-label')
+    if (label) label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
+    const item = findEvent(id)
+    if (item) {
+      button.setAttribute(
+        'aria-label',
+        t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', {
+          title: item.title,
+        })
+      )
+    }
+  }
+  function refreshReminders() {
+    document.dispatchEvent(new Event('journalreminderschange'))
+    refreshEventReminder()
+  }
+  function toggle(id: string, pressed: string | null) {
     if (!findEvent(id)) return
     const selected = reminders()
-    if (selected.has(id)) selected.delete(id)
-    else selected.add(id)
+    const wasSaved = selected.has(id)
+    const saved = pressed === null ? !wasSaved : pressed === 'false'
     try {
-      localStorage.setItem(key.value, JSON.stringify([...selected]))
-      document.dispatchEvent(new Event('journalreminderschange'))
-      for (const button of document.querySelectorAll<HTMLElement>('[data-remind]')) {
-        const saved = selected.has(button.dataset['remind']!)
-        button.classList.toggle('is-set', saved)
-        button.setAttribute('aria-pressed', String(saved))
-        button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}${button.classList.contains('remind') ? '' : `<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`}`
+      if (saved !== wasSaved) {
+        if (saved) selected.add(id)
+        else selected.delete(id)
+        localStorage.setItem(key.value, JSON.stringify([...selected]))
       }
-      refreshLocalizedControls()
-      ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
     } catch {
       ui().toast(t('journal.toast.saveFailed'))
+      return
     }
+    refreshReminders()
+    ui().toast(t(saved ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
   }
   async function notifications() {
     const ids = [...reminders()]
@@ -179,23 +206,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (timezone) timezone.textContent = t('journal.calendar.taipeiTime')
       const date = root.querySelector<HTMLElement>('.event-date')
       if (date) date.textContent = journalDateLabel(date.dataset['date']!, locale.value)
-      const button = root.querySelector<HTMLElement>('.event-dialog-remind')
+      const button = root.querySelector<HTMLButtonElement>('.event-dialog-remind')
       if (button) {
-        const saved = button.getAttribute('aria-pressed') === 'true'
-        const label = button.querySelector('.event-remind-label')
-        if (label)
-          label.textContent = t(saved ? 'journal.actions.reminded' : 'journal.actions.remind')
         const item = findEvent(button.dataset['remind']!)
-        if (item) {
-          const time = root.querySelector('.event-time')
-          if (time) time.textContent = journalEventTimeLabel(item, t)
-          button.setAttribute(
-            'aria-label',
-            t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', {
-              title: item.title,
-            })
-          )
-        }
+        const time = root.querySelector('.event-time')
+        if (item && time) time.textContent = journalEventTimeLabel(item, t)
+        refreshEventReminder(button)
       }
     }
     if (root.classList.contains('notifications-dialog')) {
@@ -218,7 +234,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(key, () => refreshEventReminder(), { flush: 'post' })
   onMounted(() => {
+    window.addEventListener(
+      'storage',
+      (event) => {
+        if (event.storageArea === localStorage && (event.key === key.value || event.key === null)) {
+          refreshReminders()
+        }
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
     document.addEventListener(
       'journalnotifications',
@@ -235,7 +261,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
             ? event.target.closest<HTMLElement>('[data-event],[data-remind],[data-event-detail]')
             : null
         if (target?.dataset['event']) openEvent(target.dataset['event'])
-        if (target?.dataset['remind']) toggle(target.dataset['remind'])
+        if (target?.dataset['remind']) {
+          toggle(target.dataset['remind'], target.getAttribute('aria-pressed'))
+        }
         const detailId = target?.dataset['eventDetail']
         if (
           detailId &&
