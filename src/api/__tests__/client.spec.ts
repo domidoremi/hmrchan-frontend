@@ -97,6 +97,43 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   })
 }
 
+function mockPendingResponse(status: number) {
+  let streamController!: ReadableStreamDefaultController<Uint8Array>
+  let signal: AbortSignal | null | undefined
+  const { promise: reading, resolve: markReading } = Promise.withResolvers<void>()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller
+      controller.enqueue(new TextEncoder().encode('{"started":true'))
+    },
+    pull() {
+      markReading()
+    },
+  })
+  const response = new Response(body, { status })
+  const onAbort = () => streamController.error(signal?.reason)
+  mockFetch.mockImplementationOnce(async (_url: string, init: RequestInit) => {
+    signal = init.signal
+    signal?.addEventListener('abort', onAbort, { once: true })
+    return response
+  })
+
+  return {
+    response,
+    reading,
+    get signal() {
+      return signal
+    },
+    finish() {
+      signal?.removeEventListener('abort', onAbort)
+      if (!signal?.aborted) {
+        streamController.enqueue(new TextEncoder().encode('}'))
+        streamController.close()
+      }
+    },
+  }
+}
+
 function clearCsrfCookie() {
   document.cookie =
     '__Host-momi_origin_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax'
@@ -380,6 +417,72 @@ describe('apiClient', () => {
 
       await expect(requestPromise).rejects.toBeInstanceOf(Error)
       expect(capturedSignal?.aborted).toBe(true)
+    })
+
+    it.each([
+      { status: 200, abort: 'timeout', responseType: 'json' },
+      { status: 200, abort: 'caller', responseType: 'text' },
+      { status: 401, abort: 'timeout', responseType: 'json' },
+    ] as const)(
+      'aborts a stalled $status response body on $abort',
+      async ({ status, abort, responseType }) => {
+        vi.useFakeTimers()
+        establishRuntimeSession()
+        const pending = mockPendingResponse(status)
+        const controller = new AbortController()
+        const onResponseHeaders = vi.fn()
+        const result = apiClient
+          .get('/test', {
+            signal: controller.signal,
+            timeout: 100,
+            responseType,
+            onResponseHeaders,
+            skipSecurity: true,
+            skipErrorToast: true,
+          })
+          .catch((error: unknown) => error)
+
+        try {
+          await pending.reading
+          expect(onResponseHeaders).toHaveBeenCalledTimes(status === 200 ? 1 : 0)
+
+          if (abort === 'caller') controller.abort()
+          else await vi.advanceTimersByTimeAsync(100)
+
+          expect(pending.signal?.aborted).toBe(true)
+          expect(await result).toMatchObject({ status: 408, message: 'error.timeout' })
+          expect(getAuthRuntimeSession()).toBeTruthy()
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+        } finally {
+          pending.finish()
+          await result
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('hands off an unread raw response without aborting its stream later', async () => {
+      vi.useFakeTimers()
+      const pending = mockPendingResponse(200)
+      const controller = new AbortController()
+      try {
+        const response = await apiClient.response('/inbox/stream', {
+          signal: controller.signal,
+          timeout: 100,
+          skipAuth: true,
+          skipSecurity: true,
+        })
+
+        expect(response).toBe(pending.response)
+        expect(response.bodyUsed).toBe(false)
+        await vi.advanceTimersByTimeAsync(100)
+        controller.abort()
+        expect(pending.signal?.aborted).toBe(false)
+      } finally {
+        pending.finish()
+        vi.useRealTimers()
+      }
+      await expect(pending.response.json()).resolves.toEqual({ started: true })
     })
 
     it('raises the hard reload gate on 426 upgrade required responses', async () => {
