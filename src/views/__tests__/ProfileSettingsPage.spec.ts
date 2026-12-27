@@ -1538,6 +1538,7 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it.each([
@@ -1677,6 +1678,90 @@ describe('ProfileSettingsPage', () => {
       wrapper.unmount()
     }
   )
+
+  it.each(['Draft biography', ''])(
+    'keeps a pending bio edit (%j) when refreshing from another settings group',
+    async (bio) => {
+      const wrapper = createWrapper()
+      try {
+        await flushPromises()
+        await wrapper.get('#bio').setValue(bio)
+        await wrapper.get('#settings-tab-privacy').trigger('click')
+        const latest = { ...baseProfile, full_name: 'Latest name' }
+        profileMocks.getProfile.mockResolvedValueOnce(latest)
+        await wrapper.get('header button').trigger('click')
+        await flushPromises()
+        await wrapper.get('#settings-tab-account').trigger('click')
+
+        const form = wrapper.get('form.settings-form')
+        expect(form.get<HTMLInputElement>('#full_name').element.value).toBe(latest.full_name)
+        expect(form.get<HTMLTextAreaElement>('#bio').element.value).toBe(bio)
+        expect(form.get('[role="status"]').text()).toBe('profile.unsavedChanges')
+        expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+
+        profileMocks.updateProfile.mockResolvedValueOnce({ ...latest, bio })
+        await form.trigger('submit')
+        await flushPromises()
+        expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+          { username: undefined, full_name: latest.full_name, bio },
+          { skipErrorToast: true }
+        )
+        expect(form.text()).not.toContain('profile.unsavedChanges')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('preserves a name through refresh failure and retry until an explicit reset', async () => {
+    const wrapper = createWrapper()
+    try {
+      await flushPromises()
+      await wrapper.get('#full_name').setValue('Local name')
+      const latest = { ...baseProfile, full_name: 'Remote name', bio: 'Remote bio' }
+      profileMocks.getProfile
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockResolvedValue(latest)
+      await wrapper.get('header button').trigger('click')
+      await flushPromises()
+      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Local name')
+      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe(latest.bio)
+      expect(wrapper.text()).toContain('profile.unsavedChanges')
+
+      await wrapper.get('.form-actions button[type="button"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe(latest.full_name)
+      expect(wrapper.text()).not.toContain('profile.unsavedChanges')
+      expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('drops a pending edit on account switch even when a refresh finishes late', async () => {
+    const stale = Promise.withResolvers<typeof baseProfile>()
+    const wrapper = createWrapper()
+    try {
+      await flushPromises()
+      await wrapper.get('#bio').setValue('Private draft')
+      profileMocks.getProfile
+        .mockReturnValueOnce(stale.promise)
+        .mockResolvedValueOnce({ ...baseProfile, username: 'user-b', bio: null })
+      await wrapper.get('header button').trigger('click')
+      authStoreState.user.id = 'user-b'
+      await flushPromises()
+      stale.resolve(baseProfile)
+      await flushPromises()
+      expect(profileMocks.getProfile).toHaveBeenCalledTimes(3)
+      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+      expect(wrapper.text()).not.toContain('profile.unsavedChanges')
+    } finally {
+      stale.resolve(baseProfile)
+      wrapper.unmount()
+    }
+  })
 
   it('keeps edits made during a save and reports them as unsaved until resubmitted', async () => {
     const response = Promise.withResolvers<typeof baseProfile>()

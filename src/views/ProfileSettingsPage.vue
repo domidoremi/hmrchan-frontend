@@ -269,7 +269,7 @@
                         type="button"
                         variant="ghost"
                         :disabled="isSaving"
-                        @click="fetchProfile"
+                        @click="fetchProfile('reset')"
                       >
                         <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                         {{ $t('common.reset') }}
@@ -585,7 +585,6 @@ const toastStore = useToastStore()
 const { activeSettingsGroup, selectSettingsGroup } = useProfileSettingsNavigation()
 
 const profile = ref<UserProfile | null>(null)
-// ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
 const profileError = shallowRef<ApiError | 'common.error' | null>(null)
@@ -651,15 +650,11 @@ const dataSummaryItems = computed(() => {
   }))
 })
 
-const form = ref({
-  username: '',
-  full_name: '',
-  bio: '',
-})
-const hasUnsavedProfileChanges = computed(
-  () =>
-    form.value.full_name !== (profile.value?.full_name ?? '') ||
-    form.value.bio !== (profile.value?.bio ?? '')
+const editableFields = ['full_name', 'bio'] as const
+const emptyForm = { username: '', full_name: '', bio: '' }
+const form = ref({ ...emptyForm })
+const hasUnsavedProfileChanges = computed(() =>
+  editableFields.some((field) => form.value[field] !== (profile.value?.[field] ?? ''))
 )
 
 const normalizedIdentityProvider = computed(() => {
@@ -697,7 +692,7 @@ function cancelSettingsReads() {
 
 function clearAccountSettingsState() {
   profile.value = null
-  form.value = { username: '', full_name: '', bio: '' }
+  form.value = { ...emptyForm }
   profileError.value = null
   isLoading.value = false
   deletionStatus.value = null
@@ -714,7 +709,17 @@ function clearAccountSettingsState() {
   avatarUploaderRef.value?.clear?.()
 }
 
-function applyProfileResponse(data: UserProfile, avatarAtStart: number) {
+function applyProfileResponse(
+  data: UserProfile,
+  avatarAtStart: number,
+  baseline: Pick<UserProfile, (typeof editableFields)[number]> | null
+) {
+  form.value.username = data.username
+  for (const field of editableFields) {
+    if (!baseline || form.value[field] === (baseline[field] ?? '')) {
+      form.value[field] = data[field] ?? ''
+    }
+  }
   const currentAvatar = profile.value?.avatar_url
   profile.value =
     avatarRevision !== avatarAtStart && currentAvatar !== undefined
@@ -722,7 +727,7 @@ function applyProfileResponse(data: UserProfile, avatarAtStart: number) {
       : data
 }
 
-async function fetchProfile() {
+async function fetchProfile(mode: 'refresh' | 'reset' = 'refresh') {
   const userId = authStore.user?.id
   const generation = captureGeneration()
   if (isSaving.value || !userId || !isCurrentSettingsSession(userId, generation)) return
@@ -748,12 +753,7 @@ async function fetchProfile() {
     ) {
       return
     }
-    applyProfileResponse(data, avatarAtStart)
-    form.value = {
-      username: data.username,
-      full_name: data.full_name || '',
-      bio: data.bio || '',
-    }
+    applyProfileResponse(data, avatarAtStart, mode === 'reset' ? null : profile.value)
   } catch (err) {
     if (
       controller.signal.aborted ||
@@ -900,12 +900,9 @@ async function saveProfile() {
       { skipErrorToast: true }
     )
     if (!isCurrentSettingsSession(userId, generation)) return
-    applyProfileResponse(updated, avatarAtStart)
-    form.value.username = updated.username
-    for (const field of ['full_name', 'bio'] as const) {
-      const saved = updated[field] ?? ''
-      if (form.value[field] === submitted[field]) form.value[field] = saved
-      if (authStore.user) authStore.user[field] = saved
+    applyProfileResponse(updated, avatarAtStart, submitted)
+    if (authStore.user) {
+      for (const field of editableFields) authStore.user[field] = updated[field] ?? ''
     }
     if (!hasUnsavedProfileChanges.value) toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
