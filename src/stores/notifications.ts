@@ -271,7 +271,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
-    const retryingFirstPage = !afterWrite && error.value !== null && !hasMore.value
     const streamedRows = reset ? new Map<string, InboxMessage>() : null
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
@@ -313,7 +312,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return addedIds ?? new Set<string>()
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
-      if (streamedRows && !retryingFirstPage) {
+      if (streamedRows && afterWrite) {
         // Older pages may be stale after a bulk action. Live rows already match the filters.
         items.value = items.value.filter(({ id }) => streamedRows.has(id))
       }
@@ -598,8 +597,15 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
     const lifecycleToken = streamLifecycleToken
     streamReconnectTimer = setTimeout(async () => {
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
+      const [listReady, summaryReady] = await Promise.all([
+        fetchNotifications(true),
+        fetchSummary(true),
+      ])
       if (lifecycleToken !== streamLifecycleToken) return
+      if (!listReady || !summaryReady) {
+        scheduleReconnect(errorKey)
+        return
+      }
       void openStreamConnection()
     }, delay)
   }

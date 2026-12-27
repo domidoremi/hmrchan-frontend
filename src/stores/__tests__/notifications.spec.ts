@@ -1305,6 +1305,62 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it('keeps loaded notifications and retries a failed catch-up before reopening the stream', async () => {
+    vi.useFakeTimers()
+    const original = createMessage('original')
+    const missed = createMessage('missed', { last_event_at: '2026-03-30T01:00:00Z' })
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [original], has_more: false })
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ items: [missed, original], has_more: false })
+    apiMocks.getInboxSummary.mockResolvedValue(createSummary({ total: 2 }))
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    const ready = mockLiveInbox()
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(store.items).toEqual([original])
+      expect(store.error).toBe('notification.error.fetchFailed')
+      expect(store.streamState).toBe('reconnecting')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(store.items).toEqual([missed, original])
+      expect(store.error).toBeNull()
+      expect(inboxService.getInbox).toHaveBeenCalledTimes(3)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      await ready
+      expect(store.streamState).toBe('live')
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('backs off and stops retrying when the reconnect summary remains unavailable', async () => {
+    vi.useFakeTimers()
+    apiMocks.getInboxSummary
+      .mockResolvedValueOnce(createSummary({ total: 2 }))
+      .mockRejectedValue(new Error('Offline'))
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(32_000)
+      expect(store.streamState).toBe('degraded')
+      expect(store.unreadDisplayCount).toBe('2')
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(6)
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(6)
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('does not reopen the stream when an old reconnect refresh finishes after remount', async () => {
     vi.useFakeTimers()
     const oldRefresh = Promise.withResolvers<InboxListResponse>()
