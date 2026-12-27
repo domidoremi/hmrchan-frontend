@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -21,7 +22,64 @@ import {
   sanitizeValidationArtifact,
 } from '../../../scripts/lib/validation-artifact-sanitizer.js'
 
+const offlineGitPreflight = String.raw`
+import fsPromises from 'node:fs/promises'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+fsPromises.mkdir = async () => {}
+syncBuiltinESMExports()
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context)
+    if (specifier !== './lib/validate-release.js') return resolved
+    const stub = 'export * from ' + JSON.stringify(resolved.url) + '\n' +
+      'export function getValidationStagePlan() { process.exit(0) }'
+    return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true }
+  },
+})
+
+const script = process.argv[1]
+process.argv = [process.execPath, script, '--mode', 'hook']
+await import(pathToFileURL(script).href)
+`
+
+function runValidationGitPreflight(range: string) {
+  return spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      offlineGitPreflight,
+      '--',
+      path.resolve('scripts/validate-release.mjs'),
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, VALIDATION_GIT_RANGE: range },
+      timeout: 5000,
+    }
+  )
+}
+
 describe('validate release helpers', () => {
+  it('rejects an invalid explicit Git range before running validation stages', () => {
+    const result = runValidationGitPreflight('missing-release-fixture-ref..HEAD')
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('VALIDATION_GIT_RANGE')
+    expect(result.stderr).toContain('missing-release-fixture-ref..HEAD')
+  })
+
+  it('accepts a valid explicit Git range with no committed changes', () => {
+    const result = runValidationGitPreflight('HEAD..HEAD')
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+  })
+
   it('runs maintainability, text style, and frontend pattern checks in release static gates', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const packageJson = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))

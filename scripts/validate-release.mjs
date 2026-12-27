@@ -144,11 +144,6 @@ function readGitOutput(args, fallback = '') {
 }
 
 function resolveGitDiffRange(branch) {
-  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
-  if (explicitRange) {
-    return explicitRange
-  }
-
   const upstreamDiff = readGitOutput(['diff', '--name-only', 'origin/main...HEAD'])
   if (upstreamDiff.length > 0) {
     return 'origin/main...HEAD'
@@ -162,9 +157,19 @@ function resolveGitDiffRange(branch) {
   return 'HEAD~1..HEAD'
 }
 
-function resolveChangedFiles(diffRange) {
+function resolveChangedFiles(diffRange, requireValidRange) {
+  const committed = readGitOutput(
+    ['diff', '--name-only', '--end-of-options', diffRange, '--'],
+    null
+  )
+  if (committed === null && requireValidRange) {
+    throw new Error(
+      `Unable to read Git diff for VALIDATION_GIT_RANGE=${JSON.stringify(diffRange)}. Check that the revisions exist in this repository.`
+    )
+  }
+
   const outputs = [
-    readGitOutput(['diff', '--name-only', diffRange]),
+    committed,
     readGitOutput(['diff', '--name-only', '--staged']),
     readGitOutput(['diff', '--name-only']),
     readGitOutput(['ls-files', '--others', '--exclude-standard']),
@@ -185,12 +190,13 @@ function resolveChangedFiles(diffRange) {
 function resolveGitContext() {
   const branch = readGitOutput(['rev-parse', '--abbrev-ref', 'HEAD'], 'unknown')
   const commitSha = readGitOutput(['rev-parse', 'HEAD'], 'unknown')
-  const diffRange = resolveGitDiffRange(branch)
+  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
+  const diffRange = explicitRange || resolveGitDiffRange(branch)
   return {
     branch,
     commitSha,
     diffRange,
-    changedFiles: resolveChangedFiles(diffRange),
+    changedFiles: resolveChangedFiles(diffRange, Boolean(explicitRange)),
   }
 }
 
