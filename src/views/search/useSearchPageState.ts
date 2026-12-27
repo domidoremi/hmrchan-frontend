@@ -43,8 +43,10 @@ function createSearchPagination() {
   const cursor = ref<string | null>(null)
   const hasMore = ref(false)
   const failed = ref(false)
+  let loadedLimit: number | undefined
 
-  function reset() {
+  function reset(limit?: number) {
+    loadedLimit = limit
     seen.clear()
     cursor.value = null
     hasMore.value = false
@@ -53,7 +55,7 @@ function createSearchPagination() {
 
   function advance(page: CursorCollectionResponse<unknown>) {
     if (!page.has_more) {
-      reset()
+      reset(loadedLimit)
       return true
     }
 
@@ -68,7 +70,14 @@ function createSearchPagination() {
     return true
   }
 
-  return { cursor, hasMore: computed(() => hasMore.value), failed, reset, advance }
+  return {
+    cursor,
+    hasMore: computed(() => hasMore.value),
+    failed,
+    reset,
+    advance,
+    matchesLimit: (limit: number) => loadedLimit === limit,
+  }
 }
 
 export function useSearchPageState() {
@@ -261,28 +270,29 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     postsFailed.value = false
-    postPages.reset()
+    const limit = pageSize.value
+    let visibility = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
 
     try {
       const res = await searchService.searchPosts(
         {
           q: query.value,
-          limit: pageSize.value,
+          limit,
           cursor: null,
         },
         {
           signal: requestSignal,
           skipErrorToast: true,
           onResponseHeaders: (headers) => {
-            if (!requestSignal.aborted && requestToken === postsRequestToken) {
-              searchVisibility.value = readPublicVisibilityHeaders(headers)
-            }
+            visibility = readPublicVisibilityHeaders(headers)
           },
         }
       )
       if (requestSignal.aborted || requestToken !== postsRequestToken) return
       results.value = mergeById([], res.items, publicIdKey)
       total.value = results.value.length
+      searchVisibility.value = visibility
+      postPages.reset(limit)
       postPages.advance(res)
       recordSearchHistory(total.value, 'posts')
     } catch (err) {
@@ -300,7 +310,7 @@ export function useSearchPageState() {
   }
 
   async function loadMore() {
-    if (isLoadingMore.value || !hasMore.value || paginationFailed.value) return
+    if (isLoading.value || isLoadingMore.value || !hasMore.value || paginationFailed.value) return
 
     abortPostsLoadMoreRequest()
     const controller = new AbortController()
@@ -362,13 +372,13 @@ export function useSearchPageState() {
     isLoadingAuthors.value = true
     isLoadingMoreAuthors.value = false
     authorsFailed.value = false
-    authorPages.reset()
+    const limit = authorPageSize.value
 
     try {
       const res = await searchService.searchAuthors(
         {
           q: query.value,
-          limit: authorPageSize.value,
+          limit,
           cursor: null,
         },
         { signal: requestSignal, skipErrorToast: true }
@@ -376,6 +386,7 @@ export function useSearchPageState() {
       if (requestSignal.aborted || requestToken !== authorRequestToken) return
       authors.value = mergeById([], res.items, publicIdKey)
       authorTotal.value = authors.value.length
+      authorPages.reset(limit)
       authorPages.advance(res)
     } catch (err) {
       if (requestSignal.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
@@ -669,18 +680,26 @@ export function useSearchPageState() {
     }
 
     if (nextQuery) {
+      // A resize may reverse before its first page arrives. Keep the displayed pages and cursors.
       if (reloadResults || pageSizeChanged || postsSearchInterrupted) {
         postsSearchInterrupted = false
-        void search()
+        if (!reloadResults && pageSizeChanged && postPages.matchesLimit(current.pageSize)) {
+          abortPostsSearchRequest()
+          isLoading.value = false
+        } else void search()
       } else if (pendingSearchRecordCount !== null)
         recordSearchHistory(pendingSearchRecordCount, 'posts')
-      if (
-        reloadResults ||
-        current.authorPageSize !== previous?.authorPageSize ||
-        authorsSearchInterrupted
-      ) {
+      const authorSizeChanged = current.authorPageSize !== previous?.authorPageSize
+      if (reloadResults || authorSizeChanged || authorsSearchInterrupted) {
         authorsSearchInterrupted = false
-        void searchAuthors()
+        if (
+          !reloadResults &&
+          authorSizeChanged &&
+          authorPages.matchesLimit(current.authorPageSize)
+        ) {
+          abortAuthorsSearchRequest()
+          isLoadingAuthors.value = false
+        } else void searchAuthors()
       }
       discoverRequestInterrupted = false
       return

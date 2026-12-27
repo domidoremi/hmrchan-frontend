@@ -4,10 +4,13 @@ import { createI18n } from 'vue-i18n'
 import { KeepAlive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { expect, it, vi } from 'vitest'
+import type { RequestConfig } from '@/api/client'
 import { useSettingsStore } from '@/stores/settings'
 import SearchPage from '../SearchPage.vue'
 
-const { get } = vi.hoisted(() => ({ get: vi.fn<(endpoint: string) => Promise<unknown>>() }))
+const { get } = vi.hoisted(() => ({
+  get: vi.fn<(endpoint: string, config?: RequestConfig) => Promise<unknown>>(),
+}))
 
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -457,6 +460,103 @@ it.each(['editorial', 'travel'])(
     }
   }
 )
+
+it.each(['posts', 'authors'])(
+  'keeps the loaded %s pages when the original limit returns before replacement',
+  async (tab) => {
+    get.mockReset()
+    const pending = Promise.withResolvers<unknown>()
+    const originalLimit = tab === 'posts' ? '30' : '20'
+    const otherLimit = tab === 'posts' ? '20' : '10'
+    const calls: Array<[string | null, string | null]> = []
+    const page = (id: string, next: string | null) => ({
+      items: [{ id, title: id, username: id }],
+      next_cursor: next,
+      has_more: next !== null,
+    })
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      if (pathname !== '/search/' + tab) return { items: [], has_more: false, next_cursor: null }
+      const limit = searchParams.get('limit')
+      const cursor = searchParams.get('cursor')
+      calls.push([limit, cursor])
+      if (limit === otherLimit) return pending.promise
+      if (cursor === 'B') return page('third', null)
+      return cursor === 'A' ? page('second', 'B') : page('first', 'A')
+    })
+    setSearchViewport(1024)
+    const { wrapper, settings } = await mountCachedSearch('/search?q=editorial')
+    const rows = () =>
+      wrapper.findAll('.posts-masonry__item, .authors-grid > *').map((item) => item.text())
+    try {
+      await flushPromises()
+      if (tab === 'authors') await wrapper.get('.filter-tab:last-child').trigger('click')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(rows()).toEqual(['first', 'second'])
+      if (tab === 'posts') setSearchViewport(600)
+      else settings.updateSetting('postsPerPage', 10)
+      await flushPromises()
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      if (tab === 'posts') setSearchViewport(1024)
+      else settings.updateSetting('postsPerPage', 30)
+      await flushPromises()
+      pending.resolve(page('stale', null))
+      await flushPromises()
+
+      expect(calls).toEqual([
+        [originalLimit, null],
+        [originalLimit, 'A'],
+        [otherLimit, null],
+      ])
+      expect(rows()).toEqual(['first', 'second'])
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(calls.at(-1)).toEqual([originalLimit, 'B'])
+      expect(rows()).toEqual(['first', 'second', 'third'])
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it('keeps the guest limit of completed results when a resize is cancelled after headers', async () => {
+  get.mockReset()
+  const pending = Promise.withResolvers<unknown>()
+  const page = { items: [{ id: 'first', title: 'First' }], has_more: false, next_cursor: null }
+  let signal: AbortSignal | null | undefined
+  get.mockImplementation(async (endpoint, config) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname !== '/search/posts') return { ...page, items: [] }
+    const resized = searchParams.get('limit') === '20'
+    config?.onResponseHeaders?.(
+      new Headers({ 'X-Content-Tier': 'guest', 'X-Content-Limit': resized ? '5' : '1' })
+    )
+    if (!resized) return page
+    signal = config?.signal
+    return pending.promise
+  })
+  setSearchViewport(1024)
+  const { wrapper } = await mountCachedSearch('/search?q=editorial')
+  try {
+    await flushPromises()
+    expect(wrapper.find('.login-hint').exists()).toBe(true)
+    setSearchViewport(600)
+    await flushPromises()
+    expect(wrapper.find('.login-hint').exists()).toBe(true)
+    setSearchViewport(1024)
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(get).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('.end-indicator').exists()).toBe(true)
+    expect(wrapper.find('.login-hint').exists()).toBe(true)
+  } finally {
+    pending.resolve(page)
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
 
 it.each([true, false])(
   'waits for a resized post search before showing pagination (has more: %s)',
