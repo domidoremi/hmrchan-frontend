@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import type { RequestConfig } from '@/api/client'
+import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import {
   consumeInboxStream,
@@ -253,7 +253,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     summaryError.value = null
   }
 
-  async function fetchNotificationPage(reset: boolean): Promise<ReadonlySet<string> | null> {
+  async function fetchNotificationPage(
+    reset: boolean,
+    { preserveOnError = false } = {}
+  ): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
     } else if (isLoading.value || !hasMore.value || !nextCursor.value) {
@@ -264,11 +267,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
     const streamedRows = reset ? new Map<string, InboxMessage>() : null
+    const preserveLoadedPage = reset && preserveOnError && hasInitialized.value
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
-    error.value = null
+    if (!preserveLoadedPage) error.value = null
 
-    if (reset) {
+    if (reset && !preserveLoadedPage) {
       nextCursor.value = null
       hasMore.value = false
     }
@@ -297,13 +301,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
       nextCursor.value = response.next_cursor ?? null
       hasMore.value = Boolean(response.has_more && response.next_cursor)
       hasInitialized.value = true
+      error.value = null
       return addedIds ?? new Set<string>()
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
+      if (preserveLoadedPage) return null
       if (reset) {
         items.value = []
         nextCursor.value = null
         hasMore.value = false
+        hasInitialized.value = false
       }
       error.value = 'notification.error.fetchFailed'
       return null
@@ -459,12 +466,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function setStatus(nextStatus: InboxStatus) {
     if (status.value === nextStatus) return
     status.value = nextStatus
+    hasInitialized.value = false
     void fetchNotifications(true)
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
     if (category.value === nextCategory) return
     category.value = nextCategory
+    hasInitialized.value = false
     void fetchNotifications(true)
   }
 
@@ -510,7 +519,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
         await fetchSummary(true)
       }
       return !signal.aborted
-    } catch {
+    } catch (error) {
+      if (
+        !signal.aborted &&
+        error instanceof ApiError &&
+        (error.status === 0 || error.status === 408 || (error.status >= 500 && error.status < 600))
+      ) {
+        // A snapshot can refresh the inbox, but it cannot acknowledge the original write.
+        await Promise.all([
+          fetchNotificationPage(true, { preserveOnError: true }),
+          fetchSummary(true),
+        ])
+      }
       return false
     }
   }

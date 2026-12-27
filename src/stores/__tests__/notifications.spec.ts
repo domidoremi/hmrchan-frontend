@@ -2,6 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
+import { ApiError } from '@/api/client'
 
 const apiMocks = vi.hoisted(() => ({
   getInbox: vi.fn(),
@@ -627,6 +628,100 @@ describe('useNotificationsStore', () => {
     } finally {
       store.stopStream()
     }
+  })
+
+  it.each([0, 408, 503, 504])(
+    'revalidates the inbox without replaying an archive with an unknown outcome (%i)',
+    async (status) => {
+      const active = createMessage('archive-receipt-lost')
+      apiMocks.getInbox.mockResolvedValueOnce({ items: [active], has_more: false })
+      apiMocks.getInboxSummary.mockResolvedValueOnce(createSummary({ total: 1 }))
+      apiMocks.archiveInboxMessage.mockRejectedValueOnce(
+        new ApiError('Receipt not received', status)
+      )
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      await store.fetchSummary(true)
+      expect(store.items).toEqual([active])
+      expect(store.unreadCount).toBe(1)
+
+      // The next reads reflect server state; neither one acknowledges the write.
+      await expect(store.archiveMessage(active.id)).resolves.toBe(false)
+
+      expect(apiMocks.archiveInboxMessage).toHaveBeenCalledOnce()
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      expect(apiMocks.getInboxSummary).toHaveBeenCalledTimes(2)
+      expect(store.items).toEqual([])
+      expect(store.unreadCount).toBe(0)
+    }
+  )
+
+  it.each([false, true])(
+    'keeps the loaded page and cursor when revalidation fails (pagination error: %s)',
+    async (paginationFailed) => {
+      const active = createMessage('archive-outcome-unknown')
+      apiMocks.getInbox
+        .mockResolvedValueOnce({ items: [active], next_cursor: 'next-page', has_more: true })
+        .mockRejectedValueOnce(new ApiError('Offline', 0))
+      apiMocks.archiveInboxMessage.mockRejectedValueOnce(new ApiError('Offline', 0))
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      if (paginationFailed) {
+        await store.loadMore()
+        apiMocks.getInbox.mockRejectedValueOnce(new ApiError('Offline', 0))
+      }
+      const originalError = paginationFailed ? 'notification.error.fetchFailed' : null
+      expect(store.error).toBe(originalError)
+
+      await expect(store.archiveMessage(active.id)).resolves.toBe(false)
+
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(paginationFailed ? 3 : 2)
+      expect(store.items).toEqual([active])
+      expect(store.nextCursor).toBe('next-page')
+      expect(store.hasMore).toBe(true)
+      expect(store.error).toBe(originalError)
+    }
+  )
+
+  it.each(['rejected', 'old session'] as const)(
+    'does not revalidate an archive on %s',
+    async (reason) => {
+      const response = Promise.withResolvers<InboxMessageActionResponse>()
+      apiMocks.archiveInboxMessage.mockReturnValueOnce(response.promise)
+      const store = useNotificationsStore()
+      const pending = store.archiveMessage('notification')
+      if (reason === 'old session') store.$reset()
+      response.reject(new ApiError('Archive failed', reason === 'rejected' ? 403 : 408))
+
+      await expect(pending).resolves.toBe(false)
+
+      expect(apiMocks.getInbox).not.toHaveBeenCalled()
+      expect(apiMocks.getInboxSummary).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not preserve rows from the old filter if archive revalidation fails', async () => {
+    const active = createMessage('previous-filter')
+    const archive = Promise.withResolvers<InboxMessageActionResponse>()
+    const filterPage = Promise.withResolvers<InboxListResponse>()
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [active], has_more: false })
+      .mockReturnValueOnce(filterPage.promise)
+      .mockRejectedValueOnce(new ApiError('Offline', 0))
+    apiMocks.archiveInboxMessage.mockReturnValueOnce(archive.promise)
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    const pending = store.archiveMessage(active.id)
+    store.setCategory('security')
+
+    archive.reject(new ApiError('Receipt not received', 408))
+    await expect(pending).resolves.toBe(false)
+    filterPage.resolve({ items: [], has_more: false })
+    await flushPromises()
+
+    expect(store.category).toBe('security')
+    expect(store.items).toEqual([])
+    expect(store.error).toBe('notification.error.fetchFailed')
   })
 
   it('does not reinsert an archived row from a stale stream update after a first-page reset', async () => {
