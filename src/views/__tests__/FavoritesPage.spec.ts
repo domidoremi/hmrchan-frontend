@@ -262,6 +262,55 @@ describe('FavoritesPage', () => {
     vi.mocked(favoriteService.get).mockReset()
   })
 
+  it.each([undefined, 'stale list note'])(
+    'saves just the folder after detail loading fails (list note: %s)',
+    async (notes) => {
+      testState.favoritesStore.items = [{ ...editorFavorite, notes }]
+      vi.mocked(favoriteService.get).mockRejectedValueOnce(new Error('Unavailable'))
+      testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+      const wrapper = await mountReadyFavorites()
+      await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+      await flushPromises()
+      expect(testState.toastStore.error).toHaveBeenCalledWith('favorites.loadDetailFailed')
+
+      await wrapper.get('#favorite-folder').setValue('  work  ')
+      const save = wrapper.findAll('button').find((button) => button.text() === 'common.save')!
+      await save.trigger('click')
+      expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+        editorFavorite.id,
+        { folder_name: 'work' }
+      )
+    }
+  )
+
+  it('skips untouched or reverted edits and submits explicit clears with other changes', async () => {
+    testState.favoritesStore.items = [editorFavorite]
+    vi.mocked(favoriteService.get).mockResolvedValueOnce({
+      ...editorFavorite,
+      folder_name: 'work',
+      notes: 'keep',
+    })
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    await flushPromises()
+    const save = wrapper.findAll('button').find((button) => button.text() === 'common.save')!
+    expect(save.element.disabled).toBe(true)
+    const notes = wrapper.get('#favorite-notes')
+    await notes.setValue('temporary')
+    await notes.setValue('  keep  ')
+    await save.trigger('click')
+    expect(testState.favoritesStore.updateFavorite).not.toHaveBeenCalled()
+
+    await notes.setValue('')
+    await wrapper.get('#favorite-folder').setValue('new')
+    await save.trigger('click')
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      editorFavorite.id,
+      { folder_name: 'new', notes: null }
+    )
+  })
+
   it('clears explicit nulls, retains omitted fields and protects a pending save until retry', async () => {
     testState.favoritesStore.items = [
       { ...editorFavorite, folder_name: 'list folder', notes: 'old' },
@@ -288,6 +337,12 @@ describe('FavoritesPage', () => {
     expect(notes.element.readOnly).toBe(false)
     expect(notes.element.value).toBe('new note')
     expect(testState.toastStore.error).toHaveBeenCalledWith('favorites.updateFailed')
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+    await saveButton?.trigger('click')
+    expect(testState.favoritesStore.updateFavorite.mock.calls).toEqual([
+      [editorFavorite.id, { notes: 'new note' }],
+      [editorFavorite.id, { notes: 'new note' }],
+    ])
   })
 
   it.each([
@@ -313,10 +368,10 @@ describe('FavoritesPage', () => {
     const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
     expect(saveButton).toBeDefined()
     await saveButton?.trigger('click')
-    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledWith(editorFavorite.id, {
-      folder_name: scenario.folderName || null,
-      notes: scenario.notes,
-    })
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      editorFavorite.id,
+      scenario.field === 'folder' ? { folder_name: null } : { notes: scenario.notes }
+    )
   })
 
   it('keeps the editor form when details belong to a different post', async () => {
@@ -344,6 +399,12 @@ describe('FavoritesPage', () => {
     const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
     expect(saveButton?.element.disabled).toBe(false)
     expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('favorites.loadDetailFailed')
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+    await saveButton?.trigger('click')
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      editorFavorite.id,
+      { notes: 'my draft' }
+    )
   })
 
   it('accepts details when the post UUID differs only by case', async () => {
@@ -480,6 +541,7 @@ describe('FavoritesPage', () => {
     await wrapper.find('button[aria-label="common.edit"]').trigger('click')
     await flushPromises()
 
+    await wrapper.get('#favorite-notes').setValue('edited notes')
     const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
     expect(saveButton).toBeDefined()
     await saveButton!.trigger('click')

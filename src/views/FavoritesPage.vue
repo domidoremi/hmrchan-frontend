@@ -207,6 +207,7 @@
         <Button
           type="button"
           size="sm"
+          :disabled="!favoriteChanges"
           :loading="isSavingFavoriteMeta || isLoadingFavoriteDetail"
           @click="saveFavoriteEditor"
         >
@@ -220,13 +221,17 @@
 <script setup lang="ts">
 defineOptions({ name: 'FavoritesPage' })
 
-import { computed, ref, watch, onActivated, onDeactivated, onUnmounted } from 'vue'
+import { computed, reactive, ref, watch, onActivated, onDeactivated, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { Heart, PencilLine, X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
-import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
+import {
+  favoriteService,
+  type FavoriteResponse,
+  type FavoriteUpdateRequest,
+} from '@/api/favoriteService'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { formatDate } from '@/utils/date'
 import { storePostNavigationContext } from '@/utils/postNavigation'
@@ -316,7 +321,24 @@ const favoriteForm = ref({
   folderName: '',
   notes: '',
 })
-const editedFields = { folderName: false, notes: false }
+const editedFields = reactive({ folderName: false, notes: false })
+const favoriteChanges = computed(() => {
+  const editor = editingFavorite.value
+  if (!editor) return null
+
+  const changes: FavoriteUpdateRequest = {}
+  if (editedFields.folderName) {
+    const folderName = favoriteForm.value.folderName.trim()
+    if (folderName !== String(editor.folder_name ?? '').trim()) {
+      changes.folder_name = folderName || null
+    }
+  }
+  if (editedFields.notes) {
+    const notes = favoriteForm.value.notes.trim()
+    if (notes !== String(editor.notes ?? '').trim()) changes.notes = notes || null
+  }
+  return Object.keys(changes).length ? changes : null
+})
 let favoriteDetailController: AbortController | null = null
 let favoriteDetailRequestToken = 0
 let editorContextToken = 0
@@ -597,21 +619,16 @@ function handleEditorOpenChange(open: boolean) {
 }
 
 async function saveFavoriteEditor() {
-  if (!editingFavorite.value || isSavingFavoriteMeta.value || isLoadingFavoriteDetail.value) return
-
   const editor = editingFavorite.value
+  const changes = favoriteChanges.value
+  if (!editor || !changes || isSavingFavoriteMeta.value || isLoadingFavoriteDetail.value) return
+
   const contextToken = editorContextToken
   const requestToken = ++saveRequestToken
   isSavingFavoriteMeta.value = true
 
-  const folderName = favoriteForm.value.folderName.trim()
-  const notes = favoriteForm.value.notes.trim()
-
   try {
-    const result = await favStore.updateFavorite(editor.id, {
-      folder_name: folderName || null,
-      notes: notes || null,
-    })
+    const result = await favStore.updateFavorite(editor.id, changes)
 
     if (
       requestToken !== saveRequestToken ||
