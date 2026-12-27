@@ -174,6 +174,44 @@ describe('favorites deferred settlement across native private session resets', (
     }
   )
 
+  it.each(['stale response', 'failed response'] as const)(
+    'keeps a confirmed save when a pending check finishes with a %s',
+    async (outcome) => {
+      const store = useFavoritesStore()
+      const checked = deferred<{ is_favorited: boolean }>()
+      serviceMocks.check.mockReturnValueOnce(checked.promise)
+      serviceMocks.create.mockResolvedValueOnce(original)
+      const request = store.checkFavorited(id(1))
+      expect((await store.addFavorite(id(1))).success).toBe(true)
+
+      if (outcome === 'stale response') checked.resolve({ is_favorited: false })
+      else checked.reject(new Error('Check timed out'))
+
+      expect(await request).toBe(true)
+      expect(await store.checkFavorited(id(1))).toBe(true)
+      expect(serviceMocks.check).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('keeps a confirmed removal across cache eviction while a check is pending', async () => {
+    const store = useFavoritesStore()
+    const checked = deferred<{ is_favorited: boolean }>()
+    serviceMocks.check.mockReturnValueOnce(checked.promise)
+    serviceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+    const request = store.checkFavorited(id(1))
+    expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
+
+    // Fill the bounded cache with newer checks so the removed post is evicted.
+    serviceMocks.check.mockResolvedValue({ is_favorited: false })
+    for (let index = 2; index <= 301; index++) {
+      await store.checkFavorited(id(index))
+    }
+    checked.resolve({ is_favorited: true })
+
+    expect(await request).toBe(false)
+    expect(await store.checkFavorited(id(1))).toBe(false)
+  })
+
   it.each(['same-ID reset', 'A→guest→B'] as const)(
     'prevents old check settlement after %s',
     async (resetMode) => {
