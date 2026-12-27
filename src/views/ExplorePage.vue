@@ -626,7 +626,27 @@ async function fetchPosts(reset = true) {
   error.value = null
   failedLoadMode.value = null
 
+  async function applySnapshot() {
+    const { getFallbackExplorePosts } = await loadExploreFallbackModule()
+    if (requestSignal.aborted || requestToken !== fetchPostsToken) return false
+    const snapshot = getFallbackExplorePosts({
+      cursor: reset ? null : nextCursor.value,
+      limit: pageSize.value,
+    })
+
+    if (!applyExplorePage(snapshot.items, extractExploreCursorState(snapshot), reset)) return false
+    dataSource.value = 'fallback'
+
+    await nextTick()
+    if (requestSignal.aborted || requestToken !== fetchPostsToken) return false
+    applyVisiblePosts(reset)
+    return true
+  }
+
   try {
+    // Local snapshot offsets are not service cursors; continue within the same source.
+    if (!reset && isUsingFallback.value) return await applySnapshot()
+
     const requestParams = buildExploreListParams({
       cursor: reset ? null : nextCursor.value,
       pageSize: pageSize.value,
@@ -666,35 +686,19 @@ async function fetchPosts(reset = true) {
       return false
     }
 
-    const publicFallbackModule = await loadPublicFallbackModule()
-    if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
+    if (!reset) {
+      failedLoadMode.value = 'more'
       return false
     }
+
+    const publicFallbackModule = await loadPublicFallbackModule()
+    if (requestSignal.aborted || requestToken !== fetchPostsToken) return false
     if (publicFallbackModule.isServiceUnavailableError(err)) {
-      const { getFallbackExplorePosts } = await loadExploreFallbackModule()
-      if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
-        return false
-      }
-      const fallbackResult = getFallbackExplorePosts({
-        cursor: reset ? null : nextCursor.value,
-        limit: pageSize.value,
-      })
-      const fallbackCursorState = extractExploreCursorState(fallbackResult)
-
-      if (!applyExplorePage(fallbackResult.items, fallbackCursorState, reset)) return false
-      dataSource.value = 'fallback'
-      error.value = null
-
-      await nextTick()
-      if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
-        return false
-      }
-      applyVisiblePosts(reset)
-      return true
+      return await applySnapshot()
     }
 
-    if (!reset || posts.value.length > 0) {
-      failedLoadMode.value = reset ? 'refresh' : 'more'
+    if (posts.value.length > 0) {
+      failedLoadMode.value = 'refresh'
     } else {
       error.value = { message: err instanceof ApiError ? err.message : null }
     }
