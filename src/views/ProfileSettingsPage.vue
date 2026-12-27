@@ -539,6 +539,7 @@ import {
 } from '@lucide/vue'
 import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
+import { createAuthSessionOperation } from '@/services/authSessionScope'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
@@ -586,6 +587,7 @@ const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
+let disposed = false
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -873,12 +875,20 @@ function closeCropper() {
 }
 
 async function handleCroppedImage(blob: Blob) {
-  showCropper.value = false
+  closeCropper()
+  const ownerId = authStore.user?.id
+  if (!ownerId) return
 
-  const file = new File([blob], 'avatar.png', { type: 'image/png' })
-
+  const operation = createAuthSessionOperation(ownerId)
+  const isCurrent = () => !disposed && operation.isCurrent()
   try {
-    const result = await userService.uploadAvatar(file)
+    if (!isCurrent()) return
+    const file = new File([blob], 'avatar.png', { type: 'image/png' })
+    const result = await userService.uploadAvatar(file, {
+      signal: operation.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
 
     const cleanUrl = result.url
 
@@ -892,13 +902,16 @@ async function handleCroppedImage(blob: Blob) {
     refreshAvatarCache()
 
     await authStore.fetchCurrentUser()
-    toastStore.success(t('profile.avatarUpdated'))
+    if (isCurrent()) toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
+  } finally {
+    operation.dispose()
   }
 }
 
@@ -907,6 +920,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   profileFetchController?.abort()
   profileFetchController = null
 })

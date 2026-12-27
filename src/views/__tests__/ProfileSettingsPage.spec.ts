@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -55,6 +56,7 @@ const profileMocks = vi.hoisted(() => ({
 
 const authStoreState = reactive({
   user: {
+    id: 'user-a',
     identity_provider: 'local',
     avatar_url: '',
   },
@@ -266,6 +268,7 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
       name: 'SketchDropUploader',
       props: ['modelValue'],
       emits: ['update:modelValue', 'selected', 'error'],
+      methods: { clear() {} },
       template: '<div data-testid="uploader" />',
     }),
   }
@@ -274,6 +277,7 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
 vi.mock('@/components/ui/ImageCropper.vue', async () => {
   const { defineComponent } = await import('vue')
   return {
+    __esModule: true,
     default: defineComponent({
       name: 'ImageCropper',
       props: ['imageSrc'],
@@ -294,17 +298,22 @@ function createWrapper() {
         },
         teleport: true,
         transition: false,
-        AsyncComponentWrapper: {
-          props: ['isOpen', 'action', 'targetEmail', 'verificationToken', 'imageSrc'],
-          template:
-            '<div data-testid="async-component-wrapper" :data-open="String(isOpen)" :data-action="action" :data-target-email="targetEmail" :data-token="verificationToken" :data-image-src="imageSrc" />',
-        },
       },
       mocks: {
         $t: (key: string) => key,
       },
     },
   })
+}
+
+async function submitCroppedAvatar(wrapper: ReturnType<typeof createWrapper>) {
+  await flushPromises()
+  const file = new File(['avatar'], 'avatar.png', { type: 'image/png' })
+  wrapper.getComponent({ name: 'SketchDropUploader' }).vm.$emit('selected', [{ file }])
+  const cropper = { name: 'ImageCropper' }
+  await vi.waitFor(() => expect(wrapper.findComponent(cropper).exists()).toBe(true))
+  wrapper.getComponent(cropper).vm.$emit('crop', file)
+  expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
 }
 
 const baseProfile = {
@@ -319,6 +328,8 @@ const baseProfile = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    authStoreState.user = { id: 'user-a', identity_provider: 'local', avatar_url: '' }
+    transitionAuthSessionScope(authStoreState.user.id)
     profileMocks.push.mockReset()
     profileMocks.replace.mockReset()
     profileMocks.getProfile.mockReset()
@@ -418,6 +429,7 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    transitionAuthSessionScope(null)
     document.body.innerHTML = ''
   })
 
@@ -474,6 +486,71 @@ describe('ProfileSettingsPage', () => {
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
+  })
+
+  it('does not apply the previous account avatar after leaving settings and signing in again', async () => {
+    const upload = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar.mockReturnValueOnce(upload.promise)
+    const wrapper = createWrapper()
+    await submitCroppedAvatar(wrapper)
+    const signal = profileMocks.uploadAvatar.mock.calls[0]?.[1]?.signal as AbortSignal
+    expect(signal.aborted).toBe(false)
+    wrapper.unmount()
+    transitionAuthSessionScope(null)
+    authStoreState.user = { id: 'user-b', identity_provider: 'local', avatar_url: '/users/b.png' }
+    transitionAuthSessionScope(authStoreState.user.id)
+    expect(signal.aborted).toBe(true)
+
+    upload.resolve({ url: '/users/a.png' })
+    await flushPromises()
+
+    expect(authStoreState.user.avatar_url).toBe('/users/b.png')
+    expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+    expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('does not report success after current-user refresh if the same account has signed in again', async () => {
+    const refresh = Promise.withResolvers<void>()
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/users/a.png' })
+    authStoreState.fetchCurrentUser.mockReturnValueOnce(refresh.promise)
+    const wrapper = createWrapper()
+    try {
+      await submitCroppedAvatar(wrapper)
+      await flushPromises()
+      expect(authStoreState.user.avatar_url).toBe('/users/a.png')
+      expect(profileMocks.refreshAvatarCache).toHaveBeenCalledOnce()
+      expect(authStoreState.fetchCurrentUser).toHaveBeenCalledOnce()
+      transitionAuthSessionScope(null)
+      transitionAuthSessionScope(authStoreState.user.id)
+
+      refresh.resolve()
+      await flushPromises()
+
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('refreshes the current account and confirms its avatar update', async () => {
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/users/a.png' })
+    const wrapper = createWrapper()
+    try {
+      await submitCroppedAvatar(wrapper)
+      await flushPromises()
+
+      expect(wrapper.get<HTMLImageElement>('img.avatar-preview').attributes('src')).toBe(
+        '/users/a.png'
+      )
+      expect(authStoreState.user.avatar_url).toBe('/users/a.png')
+      expect(profileMocks.refreshAvatarCache).toHaveBeenCalledOnce()
+      expect(authStoreState.fetchCurrentUser).toHaveBeenCalledOnce()
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('treats export and delete as accepted async account operations', async () => {
