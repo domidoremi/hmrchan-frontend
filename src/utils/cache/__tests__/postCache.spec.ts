@@ -351,6 +351,54 @@ describe('postCache', () => {
     }
   )
 
+  it.each(['running', 'queued'])(
+    'does not restore an entity while its deletion is %s',
+    async (phase) => {
+      const removed = { id: 'removed', title: 'Old detail' }
+      const other = { id: 'other', title: 'Other detail' }
+      const params = { limit: 2 }
+      await postCache.setList(params, [removed, other], 2)
+      memoryCache.clear()
+      const release = deferred<void>()
+      if (phase === 'running') {
+        storage.delete.mockImplementationOnce(async (store, key) => {
+          await release.promise
+          storage.records.delete(store + '/' + key)
+        })
+      } else {
+        storage.set.mockReturnValueOnce(release.promise)
+      }
+      const write = phase === 'queued' ? postCache.setPostEntity(removed.id, removed) : undefined
+      const deleting = postCache.deletePostEntity(removed.id)
+      try {
+        expect.soft(await postCache.getPostEntity(removed.id)).toBeUndefined()
+        expect.soft(await postCache.getList(params)).toBeUndefined()
+        expect(await postCache.getPostEntity(other.id)).toEqual(other)
+      } finally {
+        release.resolve()
+        await Promise.all([write, deleting])
+      }
+      expect(storage.records.has('posts/entity:removed')).toBe(false)
+      expect(await postCache.getPostEntity(removed.id)).toBeUndefined()
+    }
+  )
+
+  it('keeps a new detail queued after a pending deletion visible in memory and on disk', async () => {
+    const fresh = { id: 'one', title: 'New detail' }
+    const release = deferred<void>()
+    storage.delete.mockReturnValueOnce(release.promise)
+    const deleting = postCache.deletePostEntity(fresh.id)
+    const writing = postCache.setPostEntity(fresh.id, fresh)
+    try {
+      expect(await postCache.getPostEntity(fresh.id)).toEqual(fresh)
+    } finally {
+      release.resolve()
+      await Promise.all([deleting, writing])
+    }
+    memoryCache.clear()
+    expect(await postCache.getPostEntity(fresh.id)).toEqual(fresh)
+  })
+
   it('serializes persistence writes for the same entity key', async () => {
     const firstWrite = deferred<void>()
     const secondWrite = deferred<void>()

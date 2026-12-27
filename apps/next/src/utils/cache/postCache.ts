@@ -113,13 +113,15 @@ export const postCache = {
       const isValid = (record: CachedPostEntity) =>
         !isCacheExpired(record.cached_at, CACHE_TTL.POST_ENTITY) &&
         matchesPublicId(postEntityKey(record.data), uuid)
-      const cached =
-        readMemoryRecord(memKey, isValid) ??
-        (await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
+      let cached = readMemoryRecord(memKey, isValid)
+      // Memory reflects queued writes and deletions immediately; disk can still hold the old entity.
+      if (!cached && !cacheWriteQueues.has(memKey)) {
+        cached = await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
           memoryKey: memKey,
           memoryTtl: CACHE_TTL.MEMORY,
           isActive: read.isActive,
-        }))
+        })
+      }
       if (cached) {
         cacheStats.recordHit('POST_ENTITY')
         cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
