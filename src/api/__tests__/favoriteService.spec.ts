@@ -21,6 +21,33 @@ describe('favoriteService', () => {
     vi.resetAllMocks()
   })
 
+  describe('check', () => {
+    const postId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+
+    it.each([true, false])('accepts the confirmed favorite status %s', async (saved) => {
+      const signal = new AbortController().signal
+      clientMocks.get.mockResolvedValueOnce({ is_favorited: saved })
+      await expect(favoriteService.check(postId, { signal })).resolves.toEqual({
+        is_favorited: saved,
+      })
+      expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith('/favorites/check/' + postId, {
+        signal,
+        skipErrorToast: true,
+      })
+    })
+
+    it.each([
+      undefined,
+      {},
+      { is_favorited: null },
+      { is_favorited: 'false' },
+      { is_favorited: 0 },
+    ])('rejects an ambiguous favorite status (%j)', async (receipt) => {
+      clientMocks.get.mockResolvedValueOnce(receipt)
+      await expect(favoriteService.check(postId)).rejects.toThrow()
+    })
+  })
+
   it('builds cursor-based favorite list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
