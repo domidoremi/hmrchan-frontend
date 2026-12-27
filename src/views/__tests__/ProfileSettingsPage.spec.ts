@@ -596,6 +596,41 @@ describe('ProfileSettingsPage', () => {
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
+  it.each(['refresh', 'reset'])(
+    'keeps the form open and preserves edits made during %s',
+    async (action) => {
+      const wrapper = createWrapper()
+      await flushPromises()
+      const draft = wrapper.get<HTMLTextAreaElement>('#bio')
+      await draft.setValue('Previous draft')
+      const pending = Promise.withResolvers<typeof baseProfile>()
+      profileMocks.getProfile.mockReturnValueOnce(pending.promise)
+
+      await wrapper
+        .get(action === 'refresh' ? 'header button' : '.form-actions button:last-child')
+        .trigger('click')
+
+      expect(wrapper.get('#bio').element).toBe(draft.element)
+      expect(draft.element.value).toBe('Previous draft')
+      expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
+      expect(
+        wrapper.get('.form-actions button[type="submit"]').attributes('disabled')
+      ).toBeDefined()
+      await draft.setValue('Newer draft')
+      pending.resolve({ ...baseProfile, full_name: 'Latest server name', bio: 'Latest server bio' })
+      await flushPromises()
+
+      expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Latest server name')
+      expect(draft.element.value).toBe('Newer draft')
+      await wrapper.get('form.settings-form').trigger('submit')
+      await flushPromises()
+      expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+        { bio: 'Newer draft' },
+        expect.anything()
+      )
+    }
+  )
+
   it('shows a retryable error when the initial profile is invalid', async () => {
     profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, username: ' ' })
     const wrapper = createWrapper()
