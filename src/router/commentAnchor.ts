@@ -13,19 +13,26 @@ export function cancelPendingCommentScroll() {
   cancelPending?.()
 }
 
-function waitForComment(anchorId: string) {
+interface CommentScrollWait {
+  signal: AbortSignal
+  timeoutAfter: Promise<void>
+}
+
+function waitForComment(anchorId: string, wait?: CommentScrollWait) {
   return new Promise<HTMLElement | null>((resolve) => {
     const observer = new MutationObserver(() => {
       const element = document.getElementById(anchorId)
       if (element) finish(element)
     })
     const cancel = () => finish(null)
-    const timeout = window.setTimeout(cancel, maxWaitMs)
+    let timeout: number | undefined
 
     function finish(element: HTMLElement | null) {
+      if (cancelPending !== cancel) return
       observer.disconnect()
       window.clearTimeout(timeout)
       stopListening()
+      wait?.signal.removeEventListener('abort', cancel)
       cancelPending = undefined
       resolve(element)
     }
@@ -33,13 +40,36 @@ function waitForComment(anchorId: string) {
     cancelPending = cancel
     observer.observe(document.body, { childList: true, subtree: true })
     const stopListening = listenForScrollIntent(cancel)
+    wait?.signal.addEventListener('abort', cancel, { once: true })
+    const startTimeout = () => {
+      if (cancelPending === cancel) timeout = window.setTimeout(cancel, maxWaitMs)
+    }
+    if (wait) void wait.timeoutAfter.then(startTimeout, cancel)
+    else startTimeout()
   })
 }
 
-export async function getCommentScrollPosition(commentId: string, behavior: ScrollBehavior) {
+export async function getCommentScrollPosition(
+  commentId: string,
+  behavior: ScrollBehavior,
+  wait?: CommentScrollWait
+) {
+  if (wait?.signal.aborted) return false
+  cancelPendingCommentScroll()
   const anchorId = `comment-${commentId}`
-  const target = document.getElementById(anchorId) ?? (await waitForComment(anchorId))
+  const target = document.getElementById(anchorId) ?? (await waitForComment(anchorId, wait))
   if (!target) return false
   const top = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
   return { el: target, top, behavior }
+}
+
+export async function scrollToLinkedComment(
+  commentId: string,
+  behavior: ScrollBehavior,
+  wait: CommentScrollWait
+) {
+  const position = await getCommentScrollPosition(commentId, behavior, wait)
+  if (position && !wait.signal.aborted && position.el.isConnected) {
+    position.el.scrollIntoView({ behavior })
+  }
 }
