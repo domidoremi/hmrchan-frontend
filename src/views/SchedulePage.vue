@@ -814,6 +814,7 @@ const toastStore = useToastStore()
 const { now: currentTime, today } = useScheduleClock()
 
 const events = ref<ScheduleCalendarItem[]>([])
+let requestedCalendarMonth: string | undefined
 const isLoading = ref(false)
 const error = ref<{ message: string | null } | null>(null)
 const browse = useScheduleBrowseState(today)
@@ -1413,6 +1414,10 @@ function isAbortError(err: unknown): boolean {
 }
 
 async function fetchEvents(signal: AbortSignal) {
+  if (requestedCalendarMonth !== monthKey.value) {
+    requestedCalendarMonth = monthKey.value
+    events.value = []
+  }
   isLoading.value = true
   error.value = null
   const start = new Date(currentYear.value, currentMonth.value - 1, 1).toISOString()

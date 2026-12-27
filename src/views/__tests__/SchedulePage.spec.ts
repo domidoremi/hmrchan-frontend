@@ -758,6 +758,46 @@ describe('SchedulePage', () => {
       expect(findCalendarError(wrapper)).toBeUndefined()
     })
 
+    it('does not show another month’s agenda when a date jump fails', async () => {
+      const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
+      scheduleApi.calendar
+        .mockResolvedValueOnce([octoberEvent])
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce([])
+      const { wrapper, router } = await mountSchedule(
+        '/schedule?view=month&month=2026-10',
+        plannerStubs
+      )
+      const agenda = () =>
+        wrapper.findAll('.agenda-events-list .event-title').map((el) => el.text())
+
+      try {
+        expect(agenda()).toContain(octoberEvent.title)
+        await wrapper.get('.schedule-hero__date-input').setValue('2027-03-01')
+        await flushPromises()
+        expect(router.currentRoute.value.query.month).toBe('2027-03')
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(2)
+        expect(agenda()).not.toContain(octoberEvent.title)
+
+        pending.reject(new ApiError('March calendar failed', 400))
+        await flushPromises()
+        expect(agenda()).not.toContain(octoberEvent.title)
+        const failure = findCalendarError(wrapper)
+        expect(failure?.props('description')).toBe('March calendar failed')
+        failure?.vm.$emit('action')
+        await flushPromises()
+
+        expect(scheduleApi.calendar).toHaveBeenCalledTimes(3)
+        expect(scheduleApi.calendar.mock.calls[2]?.[0]).toEqual(
+          scheduleApi.calendar.mock.calls[1]?.[0]
+        )
+        expect(findCalendarError(wrapper)).toBeUndefined()
+      } finally {
+        pending.resolve([])
+        wrapper.unmount()
+      }
+    })
+
     it('cancels a manual calendar retry before a late response can update the snapshot', async () => {
       const pending = Promise.withResolvers<ScheduleCalendarItem[]>()
       scheduleApi.calendar
