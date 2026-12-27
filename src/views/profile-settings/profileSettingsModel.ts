@@ -114,7 +114,7 @@ export function validateProfileResponse(
     [data.full_name, data.bio, data.avatar_url, data.identity_provider, data.created_at].some(
       (value) => value != null && typeof value !== 'string'
     ) ||
-    editableFields.some((field) => submitted?.[field]?.trim() && data[field] === undefined)
+    editableFields.some((field) => submitted?.[field]?.trim() && !data[field]?.trim())
   ) {
     throw new Error('Invalid profile response')
   }
