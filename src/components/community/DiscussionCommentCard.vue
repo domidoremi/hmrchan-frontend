@@ -33,7 +33,13 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="isDeleting"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ $t('common.delete') }}</span>
               </button>
@@ -52,6 +58,9 @@
 
       <div class="comment-content">
         <p class="comment-copy">{{ comment.content }}</p>
+        <div class="comment-delete-status" :class="{ 'sr-only': !isDeleting }" role="status">
+          {{ isDeleting ? $t('common.loading') : '' }}
+        </div>
       </div>
 
       <template #actions>
@@ -243,6 +252,7 @@ const repliesFailed = ref(false)
 const repliesStatusId = `discussion-reply-status-${useId()}`
 const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
+const isDeleting = ref(false)
 const showReportDialog = ref(false)
 const isSubmittingReport = ref(false)
 const reportReason = ref('spam')
@@ -433,16 +443,21 @@ function handleDelete() {
 }
 
 async function confirmDelete() {
+  if (isDeleting.value) return
+  const commentId = String(props.comment.id)
+  isDeleting.value = true
   try {
-    await discussionService.deleteComment(String(props.comment.id))
+    await discussionService.deleteComment(commentId)
     toastStore.success(t('comment.deleteSuccess'))
-    discussionCommentTreeContext?.onDeleted(String(props.comment.id))
+    discussionCommentTreeContext?.onDeleted(commentId)
   } catch (err) {
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.deleteFailed'))
     }
+  } finally {
+    isDeleting.value = false
   }
 }
 
@@ -539,8 +554,13 @@ onUnmounted(() => {
   transition: background var(--transition-fast);
 }
 
-.menu-item:hover {
+.menu-item:not(:disabled):hover {
   background: color-mix(in srgb, var(--surface-paper-bg) 82%, rgba(255, 255, 255, 0.44));
+}
+
+.menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .menu-item.danger {
@@ -550,6 +570,11 @@ onUnmounted(() => {
 .comment-content {
   display: grid;
   gap: var(--spacing-2);
+}
+
+.comment-delete-status {
+  font-size: var(--text-sm);
+  color: var(--surface-paper-ink-soft);
 }
 
 .comment-copy {
