@@ -1,6 +1,7 @@
 import type { CursorCollectionResponse, RequestConfig } from '@/api/client'
 import type { AuthorListItem, AuthorResponse, ListAuthorsParams } from '@/api/authorService'
 import type { ListPostsParams, PostDetailResponse, PostListItem } from '@/api/postService'
+import { publicIdKey } from '@/types/publicId'
 import { isCachedAuthorList } from '@/utils/authorList'
 import { isCachedPostList } from '@/utils/postList'
 import { authorCache } from './authorCache'
@@ -244,14 +245,19 @@ export async function getPublicPostDetail(
     }
   }
   assertCurrent()
-  const key = keyFor('post-detail', { postId })
+  const key = keyFor('post-detail', { postId: publicIdKey(postId) })
   const refreshToken = Symbol(postId)
-  postDetailRefreshes.set(postId, refreshToken)
+  postDetailRefreshes.set(key, refreshToken)
   const refresh = trackPostEntityRefresh(postId)
-  const canUpdate = () => postDetailRefreshes.get(postId) === refreshToken && refresh.isCurrent()
+  const ownsRefresh = () => postDetailRefreshes.get(key) === refreshToken
+  const canUpdate = () => ownsRefresh() && refresh.isCurrent()
+  const dispose = () => {
+    refresh.dispose()
+    if (ownsRefresh()) postDetailRefreshes.delete(key)
+  }
 
   const refreshAndCache = async () => {
-    if (postDetailRefreshes.get(postId) === refreshToken) refresh.start()
+    if (ownsRefresh()) refresh.start()
     try {
       let fresh: PostDetailResponse
       try {
@@ -269,10 +275,7 @@ export async function getPublicPostDetail(
       }
       return fresh
     } finally {
-      refresh.dispose()
-      if (postDetailRefreshes.get(postId) === refreshToken) {
-        postDetailRefreshes.delete(postId)
-      }
+      dispose()
     }
   }
 
@@ -281,10 +284,7 @@ export async function getPublicPostDetail(
     cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
     assertCurrent()
   } catch (error) {
-    refresh.dispose()
-    if (postDetailRefreshes.get(postId) === refreshToken) {
-      postDetailRefreshes.delete(postId)
-    }
+    dispose()
     throw error
   }
 

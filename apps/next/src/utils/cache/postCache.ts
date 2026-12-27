@@ -1,4 +1,4 @@
-import { matchesPublicId } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
 import { enqueueCacheWrite, readMemoryRecord, readStoredRecord } from './readCacheRecord'
@@ -70,7 +70,7 @@ function postEntityKey(data: unknown): string | undefined {
   const key = 'uuid' in data && data.uuid ? data.uuid : id
   if (!isPostKey(key)) return
   if (id !== undefined && !matchesPublicId(id, key)) return
-  return key
+  return publicIdKey(key)
 }
 
 async function writePostEntity(uuid: string, data: unknown): Promise<void> {
@@ -84,8 +84,9 @@ async function writePostEntity(uuid: string, data: unknown): Promise<void> {
 }
 
 export const postCache = {
-  async getPostEntity(uuid: string): Promise<unknown | undefined> {
+  async getPostEntity(id: string): Promise<unknown | undefined> {
     const startTime = performance.now()
+    const uuid = publicIdKey(id)
     const memKey = `post_entity:${uuid}`
 
     try {
@@ -133,7 +134,8 @@ export const postCache = {
     return result
   },
 
-  async setPostEntity(uuid: string, data: unknown): Promise<void> {
+  async setPostEntity(id: string, data: unknown): Promise<void> {
+    const uuid = publicIdKey(id)
     if (!matchesPublicId(postEntityKey(data), uuid)) return
     pendingSummaryReads.delete(uuid)
     return writePostEntity(uuid, data)
@@ -165,7 +167,8 @@ export const postCache = {
     )
   },
 
-  async deletePostEntity(uuid: string): Promise<void> {
+  async deletePostEntity(id: string): Promise<void> {
+    const uuid = publicIdKey(id)
     pendingSummaryReads.delete(uuid)
     invalidatePostEntityRefresh(uuid)
     memoryCache.delete(`post_entity:${uuid}`)

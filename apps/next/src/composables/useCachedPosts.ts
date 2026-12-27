@@ -1,4 +1,5 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
+import { publicIdKey } from '@/types/publicId'
 import { postCache } from '@/utils/cache'
 import { isMissingPostDetail, trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
 
@@ -40,7 +41,8 @@ interface ActivePostLoad {
 
 const activePostLoads = new Map<string, Set<ActivePostLoad>>()
 
-function trackPostLoad(uuid: string, onInvalidate: () => void) {
+function trackPostLoad(id: string, onInvalidate: () => void) {
+  const uuid = publicIdKey(id)
   const activeLoads = activePostLoads.get(uuid) ?? new Set<ActivePostLoad>()
   const load: ActivePostLoad = { isCurrent: true, onInvalidate }
   activeLoads.add(load)
@@ -58,7 +60,8 @@ function trackPostLoad(uuid: string, onInvalidate: () => void) {
   }
 }
 
-function invalidatePostLoads(uuid: string) {
+function invalidatePostLoads(id: string) {
+  const uuid = publicIdKey(id)
   const activeLoads = activePostLoads.get(uuid)
   if (!activeLoads) return
 

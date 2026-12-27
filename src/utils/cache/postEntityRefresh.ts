@@ -1,4 +1,5 @@
 import { ApiError } from '@/api/client/error-mapping'
+import { publicIdKey } from '@/types/publicId'
 
 export function isMissingPostDetail(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 404 || error.status === 410)
@@ -11,7 +12,8 @@ interface PostEntityRefreshState {
 
 const refreshStates = new Map<string, PostEntityRefreshState>()
 
-export function trackPostEntityRefresh(uuid: string) {
+export function trackPostEntityRefresh(id: string) {
+  const uuid = publicIdKey(id)
   const state = refreshStates.get(uuid) ?? { active: new Set<symbol>(), current: null }
   const token = Symbol(uuid)
   state.active.add(token)
@@ -35,6 +37,6 @@ export function trackPostEntityRefresh(uuid: string) {
   }
 }
 
-export function invalidatePostEntityRefresh(uuid: string): void {
-  refreshStates.delete(uuid)
+export function invalidatePostEntityRefresh(id: string): void {
+  refreshStates.delete(publicIdKey(id))
 }

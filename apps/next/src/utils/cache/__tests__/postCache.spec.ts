@@ -172,7 +172,24 @@ describe('postCache', () => {
     await postCache.setPostEntity(detail.id.toUpperCase(), detail)
     memoryCache.clear()
     expect(await postCache.getPostEntity(legacy.uuid)).toEqual(legacy)
+    expect(await postCache.getPostEntity(legacy.uuid.toUpperCase())).toBeUndefined()
     expect(await postCache.getPostEntity(detail.id.toUpperCase())).toEqual(detail)
+    expect(await postCache.getPostEntity(detail.id)).toEqual(detail)
+  })
+
+  it('merges UUIDv7 summaries with detail without changing row IDs or requested map keys', async () => {
+    const detail = { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a003', media_files: [{ id: 'media' }] }
+    const summary = { id: detail.id.toUpperCase(), title: 'Latest' }
+    await postCache.setPostEntity(detail.id, detail)
+    memoryCache.clear()
+    await postCache.setList({ limit: 1 }, [summary], 1)
+    const merged = { ...detail, ...summary }
+    const entities = await postCache.getPostEntities([summary.id, detail.id])
+    expect(entities.get(detail.id)).toEqual(merged)
+    expect(entities.get(summary.id)).toEqual(merged)
+    memoryCache.clear()
+    expect((await postCache.getList({ limit: 1 }))?.data).toEqual([merged])
+    expect(await postCache.getPostEntity(detail.id)).toEqual(merged)
   })
 
   it.each(['memory', 'idb'] as const)(
@@ -335,12 +352,12 @@ describe('postCache', () => {
   it.each(['delete', 'update'] as const)(
     'discards a pending summary merge after a newer %s of the same post',
     async (operation) => {
-      const summary = { id: 'post-1', title: 'Older summary' }
-      const newer = { id: summary.id, title: 'Newer summary' }
+      const summary = { id: '0195FE30-6F9D-7F31-9E6F-C9A5C478A003', title: 'Older summary' }
+      const newer = { id: summary.id.toLowerCase(), title: 'Newer summary' }
       const pendingRead = deferred<unknown>()
       storage.get.mockReturnValueOnce(pendingRead.promise)
       const merging = postCache.setPostEntities([summary])
-      if (operation === 'delete') await postCache.deletePostEntity(summary.id)
+      if (operation === 'delete') await postCache.deletePostEntity(newer.id)
       else await postCache.setPostEntities([newer])
       pendingRead.resolve(undefined)
       await merging
@@ -622,12 +639,48 @@ describe('postCache', () => {
       }
     )
 
-    describe.each(['foreground', 'prefetch'] as const)('%s detail removal', (source) => {
+    it('invalidates case variants of an in-flight load without rewriting the request ID', async () => {
+      const response = deferred<PostDetailResponse>()
+      const fetcher = vi.fn(() => response.promise)
+      const model = useCachedPost(fetcher)
+      const loading = model.load(cached.id.toUpperCase())
+      await flushPromises()
+      await model.invalidate(cached.id)
+      response.resolve(cached)
+      await expect(loading).rejects.toMatchObject({ name: 'AbortError' })
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(cached.id.toUpperCase())
+      expect(model.data.value).toBeNull()
+      expect(await postCache.getPostEntity(cached.id.toUpperCase())).toBeUndefined()
+    })
+
+    it('keeps newer prefetch data across UUIDv7 aliases when the first cache read finishes late', async () => {
+      const read = deferred<unknown>()
+      const latest = { ...cached, title: 'Latest' }
+      storage.get.mockReturnValueOnce(read.promise)
+      const fetcher = vi.fn(async () => cached)
+      const earlier = getPublicPostDetail(cached.id.toUpperCase(), fetcher, {
+        waitForRefresh: true,
+      })
+      const newer = await getPublicPostDetail(cached.id, async () => latest)
+      read.resolve(undefined)
+      const older = await earlier
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(cached.id.toUpperCase(), {})
+      expect(older.key).toBe(newer.key)
+      memoryCache.clear()
+      expect(await postCache.getPostEntity(cached.id.toUpperCase())).toEqual(latest)
+    })
+
+    describe.each([
+      ['foreground', cached.id],
+      ['prefetch', cached.id],
+      ['foreground', cached.id.toUpperCase()],
+      ['prefetch', cached.id.toUpperCase()],
+    ])('%s detail removal for %s', (source, id) => {
       const refresh = (fetcher: () => Promise<PostDetailResponse>, signal?: AbortSignal) => {
         const config = signal ? { signal } : {}
         return source === 'foreground'
-          ? useCachedPost(fetcher).load(cached.id, config)
-          : getPublicPostDetail(cached.id, fetcher, { ...config, waitForRefresh: true })
+          ? useCachedPost(fetcher).load(id, config)
+          : getPublicPostDetail(id, fetcher, { ...config, waitForRefresh: true })
       }
 
       it.each([404, 410])('does not reuse a confirmed removal (%i) offline', async (status) => {
@@ -669,6 +722,7 @@ describe('postCache', () => {
         await Promise.allSettled([pending])
         await flushPromises()
         const expected = reason === 'aborted' ? cached : newer
+        expect(await postCache.getPostEntity(id)).toEqual(expected)
         expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
         memoryCache.clear()
         expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
