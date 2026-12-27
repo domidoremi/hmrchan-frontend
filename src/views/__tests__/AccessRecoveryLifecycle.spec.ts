@@ -64,10 +64,14 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 let pinia: Pinia
-function mountPage(page: 'forgot' | 'restore') {
+function mountPage(page: 'forgot' | 'restore', attachTo?: HTMLElement) {
   return mount(page === 'forgot' ? ForgotPasswordPage : LoginPage, {
+    attachTo,
     global: {
-      mocks: { $t: (key: string) => key },
+      mocks: {
+        $t: (key: string, values?: { email?: string }) =>
+          values?.email ? `${key}: ${values.email}` : key,
+      },
       stubs: {
         TurnstileWidget: defineComponent({
           name: 'TurnstileWidget',
@@ -218,6 +222,29 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
   })
 
+  it('lets users correct a submitted email without starting a request or clearing the cooldown', async () => {
+    const wrapper = mountPage('forgot', document.body)
+    await submitForgot(wrapper)
+    expect(wrapper.text()).toContain('email.resetEmailSentHint: fi***@example.com')
+
+    await button(wrapper, 'auth.changeEmail').trigger('click')
+    const email = wrapper.get<HTMLInputElement>('#email')
+    expect(email.element.value).toBe('fixture@example.com')
+    expect(document.activeElement).toBe(email.element)
+    await email.setValue('replacement@example.com')
+    await wrapper.get('form').trigger('submit')
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    expect(transport.post).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(button(wrapper, 'email.sendResetLink').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).toHaveBeenCalledTimes(2)
+    expect(transport.post.mock.calls[1]?.[1]).toEqual({ email: 'replacement@example.com' })
+    expect(wrapper.text()).toContain('email.resetEmailSentHint: re***@example.com')
+  })
+
   it('completes a current restoration and removes restore-only query fields', async () => {
     const wrapper = mountPage('restore')
     await submitRestore(wrapper)
@@ -275,6 +302,7 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     const wrapper = mountPage('forgot')
     await submitForgot(wrapper)
     expect(wrapper.text()).toContain('email.resetEmailSent')
+    expect(wrapper.text()).toContain('email.resetEmailSentHint: fi***@example.com')
     expect(wrapper.text()).not.toContain('Account existence detail')
     expect(useToastStore().toasts).toHaveLength(0)
     await button(wrapper, 'email.resendCooldown').trigger('click')
