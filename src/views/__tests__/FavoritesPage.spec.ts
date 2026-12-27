@@ -598,6 +598,9 @@ describe('FavoritesPage', () => {
         expect.any(Object)
       )
       expect(store.isLoading).toBe(true)
+      expect(wrapper.get('select[aria-label="favorites.allFolders"]').element.value).toBe(
+        'New folder'
+      )
       expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
       expect(wrapper.findAll('button[title="common.edit"]')).toHaveLength(0)
       expect(wrapper.findAll('button[title="favorites.remove"]')).toHaveLength(0)
@@ -713,56 +716,73 @@ describe('FavoritesPage', () => {
     }
   )
 
-  it('keeps a failed filter refresh in the full error state and retries from the first page', async () => {
-    const previous = {
-      id: '01900000-0000-7000-8000-000000000010',
-      post_id: '01900000-0000-7000-8000-000000000001',
-      created_at: '2026-12-18T00:00:00Z',
+  it.each(['retry', 'clear'])(
+    'lets the user %s a failed filter without leaving favorites',
+    async (action) => {
+      const previous = {
+        id: '01900000-0000-7000-8000-000000000010',
+        post_id: '01900000-0000-7000-8000-000000000001',
+        created_at: '2026-12-18T00:00:00Z',
+      }
+      const replacement = {
+        ...previous,
+        id: '01900000-0000-7000-8000-000000000020',
+        post_id: '01900000-0000-7000-8000-000000000002',
+        folder_name: 'New folder',
+      }
+      testState.favoriteServiceList
+        .mockResolvedValueOnce({
+          items: [previous],
+          next_cursor: 'previous-page-2',
+          has_more: true,
+        })
+        .mockRejectedValueOnce(new Error('Filter refresh failed'))
+        .mockResolvedValueOnce({ items: [replacement], next_cursor: 'new-page-2', has_more: true })
+      const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+
+        store.folders = [{ folder_name: 'New folder', count: 1 }]
+        await flushPromises()
+        const filter = wrapper.get('select[aria-label="favorites.allFolders"]')
+        await filter.setValue('New folder')
+        await flushPromises()
+
+        expect(store.items).toEqual([])
+        expect(store.nextCursor).toBeNull()
+        expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
+        expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+        const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+        expect(errorState.props('variant')).toBe('error')
+        expect(errorState.props('description')).toEqual(expect.stringMatching(/\S/))
+
+        expect(wrapper.get('select[aria-label="favorites.allFolders"]').element.value).toBe(
+          'New folder'
+        )
+        if (action === 'retry') errorState.vm.$emit('action')
+        else await filter.setValue('')
+        await flushPromises()
+
+        expect(testState.favoriteServiceList).toHaveBeenCalledTimes(3)
+        expect(testState.favoriteServiceList).toHaveBeenNthCalledWith(
+          3,
+          expect.objectContaining({ cursor: null }),
+          expect.any(Object)
+        )
+        expect(testState.favoriteServiceList.mock.lastCall?.[0]?.folder_name).toBe(
+          action === 'retry' ? 'New folder' : undefined
+        )
+        expect(store.items).toEqual([replacement])
+        expect(store.error).toBeNull()
+        expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
+        expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
+      } finally {
+        cleanup()
+      }
     }
-    const replacement = {
-      ...previous,
-      id: '01900000-0000-7000-8000-000000000020',
-      post_id: '01900000-0000-7000-8000-000000000002',
-      folder_name: 'New folder',
-    }
-    testState.favoriteServiceList
-      .mockResolvedValueOnce({ items: [previous], next_cursor: 'previous-page-2', has_more: true })
-      .mockRejectedValueOnce(new Error('Filter refresh failed'))
-      .mockResolvedValueOnce({ items: [replacement], next_cursor: 'new-page-2', has_more: true })
-    const { store, wrapper, cleanup } = mountWithRealFavoritesStore()
-
-    try {
-      await flushPromises()
-      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
-
-      store.setFilter({ folder: 'New folder' })
-      await flushPromises()
-
-      expect(store.items).toEqual([])
-      expect(store.nextCursor).toBeNull()
-      expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
-      expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
-      const errorState = wrapper.getComponent({ name: 'StateIndicator' })
-      expect(errorState.props('variant')).toBe('error')
-      expect(errorState.props('description')).toEqual(expect.stringMatching(/\S/))
-
-      errorState.vm.$emit('action')
-      await flushPromises()
-
-      expect(testState.favoriteServiceList).toHaveBeenCalledTimes(3)
-      expect(testState.favoriteServiceList).toHaveBeenNthCalledWith(
-        3,
-        expect.objectContaining({ cursor: null, folder_name: 'New folder' }),
-        expect.any(Object)
-      )
-      expect(store.items).toEqual([replacement])
-      expect(store.error).toBeNull()
-      expect(wrapper.findAll('.favorite-card')).toHaveLength(1)
-      expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
-    } finally {
-      cleanup()
-    }
-  })
+  )
 
   async function mountFavoriteEditors(keepAlive = false) {
     const first = {

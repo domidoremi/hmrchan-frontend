@@ -24,6 +24,55 @@
       </div>
 
       <template v-else>
+        <PageToolbar tag="section" class="favorites-toolbar">
+          <div class="favorites-toolbar__copy">
+            <h2 class="favorites-toolbar__title">{{ $t('favorites.organizeTitle') }}</h2>
+            <p class="favorites-toolbar__hint">{{ $t('favorites.organizeHint') }}</p>
+          </div>
+
+          <div class="favorites-toolbar__controls">
+            <Select
+              v-model="selectedFolder"
+              class="favorites-filter"
+              :aria-label="$t('favorites.allFolders')"
+            >
+              <option value="">{{ $t('favorites.allFolders') }}</option>
+              <option
+                v-if="
+                  selectedFolder && !folders.some((folder) => folder.folder_name === selectedFolder)
+                "
+                :value="selectedFolder"
+              >
+                {{ selectedFolder }}
+              </option>
+              <option
+                v-for="folder in folders"
+                :key="folder.folder_name"
+                :value="folder.folder_name"
+              >
+                {{ folder.folder_name }} ({{ folder.count }})
+              </option>
+            </Select>
+
+            <Select
+              v-model="selectedTag"
+              class="favorites-filter"
+              :aria-label="$t('favorites.allTags')"
+            >
+              <option value="">{{ $t('favorites.allTags') }}</option>
+              <option
+                v-if="selectedTag && !tags.some((tag) => tag.tag === selectedTag)"
+                :value="selectedTag"
+              >
+                #{{ selectedTag }}
+              </option>
+              <option v-for="tag in tags" :key="tag.tag" :value="tag.tag">
+                #{{ tag.tag }} ({{ tag.count }})
+              </option>
+            </Select>
+          </div>
+        </PageToolbar>
+
         <StateIndicator
           v-if="error && (favorites.length === 0 || !favStore.hasPaginationError)"
           variant="error"
@@ -41,56 +90,6 @@
         </div>
 
         <template v-else>
-          <PageToolbar tag="section" class="favorites-toolbar">
-            <div class="favorites-toolbar__copy">
-              <h2 class="favorites-toolbar__title">{{ $t('favorites.organizeTitle') }}</h2>
-              <p class="favorites-toolbar__hint">{{ $t('favorites.organizeHint') }}</p>
-            </div>
-
-            <div class="favorites-toolbar__controls">
-              <Select
-                v-model="selectedFolder"
-                class="favorites-filter"
-                :aria-label="$t('favorites.allFolders')"
-              >
-                <option value="">{{ $t('favorites.allFolders') }}</option>
-                <option
-                  v-if="
-                    selectedFolder &&
-                    !folders.some((folder) => folder.folder_name === selectedFolder)
-                  "
-                  :value="selectedFolder"
-                >
-                  {{ selectedFolder }}
-                </option>
-                <option
-                  v-for="folder in folders"
-                  :key="folder.folder_name"
-                  :value="folder.folder_name"
-                >
-                  {{ folder.folder_name }} ({{ folder.count }})
-                </option>
-              </Select>
-
-              <Select
-                v-model="selectedTag"
-                class="favorites-filter"
-                :aria-label="$t('favorites.allTags')"
-              >
-                <option value="">{{ $t('favorites.allTags') }}</option>
-                <option
-                  v-if="selectedTag && !tags.some((tag) => tag.tag === selectedTag)"
-                  :value="selectedTag"
-                >
-                  #{{ selectedTag }}
-                </option>
-                <option v-for="tag in tags" :key="tag.tag" :value="tag.tag">
-                  #{{ tag.tag }} ({{ tag.count }})
-                </option>
-              </Select>
-            </div>
-          </PageToolbar>
-
           <StateIndicator
             v-if="favorites.length === 0"
             variant="empty"
