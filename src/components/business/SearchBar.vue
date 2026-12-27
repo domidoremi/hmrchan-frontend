@@ -41,7 +41,7 @@
         class="search-submit-btn"
         :aria-label="$t('common.search')"
         :disabled="!query.trim()"
-        @click="handleSearch"
+        @click="handleSearch()"
       >
         <AnimatedIcon name="search" :fallback-icon="Search" size="sm" />
         <span class="search-submit-text">{{ $t('common.search') }}</span>
@@ -82,7 +82,7 @@
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
                 @mousedown.left.prevent
-                @click="selectHistoryItem(item)"
+                @click="handleSearch(item)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
                 <span class="item-text">{{ item }}</span>
@@ -146,7 +146,6 @@ import { useI18n } from 'vue-i18n'
 import { Search, X, History, FileText, User, Tag } from '@lucide/vue'
 import { searchService, type SearchSuggestion } from '@/api/searchService'
 import { useDebouncedRef } from '@/composables/useDebouncedRef'
-import { optionalLocalStorage } from '@/utils/optionalStorage'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -205,6 +204,7 @@ interface HistoryItem {
 }
 
 const searchHistory = ref<HistoryItem[]>([])
+let storedHistory: string | null = null
 
 const hasSearchText = computed(() => Boolean(query.value.trim()))
 const showDropdown = computed(
@@ -263,14 +263,25 @@ function readHistoryItem(value: unknown, now: number): HistoryItem | null {
   return { term: term.trim(), timestamp }
 }
 
+function persistHistory(value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(HISTORY_KEY)
+    else window.localStorage.setItem(HISTORY_KEY, value)
+    storedHistory = value
+  } catch {
+    // Keep session-only edits until storage actually changes.
+  }
+}
+
 function loadHistory(saved: string | null) {
+  storedHistory = saved
   searchHistory.value = []
   if (!saved) return
   let parsed: unknown
   try {
     parsed = JSON.parse(saved)
   } catch {
-    optionalLocalStorage.removeItem(HISTORY_KEY)
+    persistHistory(null)
     return
   }
   if (!Array.isArray(parsed)) return
@@ -285,35 +296,34 @@ function loadHistory(saved: string | null) {
   }
   searchHistory.value = Array.from(history.values())
   const normalized = JSON.stringify(searchHistory.value)
-  if (normalized !== saved) optionalLocalStorage.setItem(HISTORY_KEY, normalized)
+  if (normalized !== saved) persistHistory(normalized)
 }
 
-function syncHistory(event: StorageEvent) {
-  if (event.key !== null && event.key !== HISTORY_KEY) return
+function syncHistory(event?: StorageEvent) {
+  if (event && event.key !== null && event.key !== HISTORY_KEY) return false
   let saved: string | null
   try {
-    if (event.storageArea !== window.localStorage) return
-    // A newer write may have arrived while this event was queued.
-    saved = event.storageArea.getItem(HISTORY_KEY)
+    if (event && event.storageArea !== window.localStorage) return false
+    saved = window.localStorage.getItem(HISTORY_KEY)
   } catch {
-    // Keep in-memory history when storage access is unavailable.
-    return
+    // An unreadable history is not an empty one. Avoid overwriting it.
+    return false
   }
+  if (saved === storedHistory) return true
   loadHistory(saved)
-  if (hasSearchText.value) return
+  if (hasSearchText.value) return true
   selectedIndex.value = -1
   if (!searchHistory.value.length && historyHeader.value?.contains(document.activeElement)) {
     dismissHistory()
   }
+  return true
 }
 
-function saveHistory(term: string) {
-  if (!term.trim()) return
-
+function saveHistory(term: string, canPersist: boolean) {
   const items = searchHistory.value.filter((item) => item.term !== term)
   items.unshift({ term, timestamp: Date.now() })
   searchHistory.value = items.slice(0, MAX_HISTORY)
-  optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(searchHistory.value))
+  if (canPersist) persistHistory(JSON.stringify(searchHistory.value))
 }
 
 function focusHistoryClear() {
@@ -329,7 +339,7 @@ function dismissHistory() {
 function clearHistory() {
   selectedIndex.value = -1
   searchHistory.value = []
-  optionalLocalStorage.removeItem(HISTORY_KEY)
+  persistHistory(null)
   dismissHistory()
 }
 
@@ -422,13 +432,19 @@ function handleInput(event: Event) {
   isLoading.value = true
 }
 
-async function handleSearch() {
+async function handleSearch(historyTerm?: string) {
+  // A different tab may have changed history before its storage event arrives.
+  const canPersist = syncHistory()
+  if (historyTerm !== undefined) {
+    if (!visibleHistory.value.includes(historyTerm)) return
+    query.value = historyTerm
+  }
   const term = query.value.trim()
   if (!term) return
 
   const revision = ++searchRevision
   resetSuggestions()
-  saveHistory(term)
+  saveHistory(term, canPersist)
 
   // Create a navigable history entry when user confirms (Enter)
   const failure = await router.push({ name: 'search', query: { q: term } })
@@ -441,14 +457,11 @@ function handleEnter(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   if (activeOptionId.value) {
-    query.value = visibleOptions.value[selectedIndex.value] ?? query.value
+    const option = visibleOptions.value[selectedIndex.value]
+    if (!hasSearchText.value) return void handleSearch(option)
+    query.value = option ?? query.value
   }
   void handleSearch()
-}
-
-function selectHistoryItem(item: string) {
-  query.value = item
-  handleSearch()
 }
 
 function selectSuggestion(suggestion: SearchSuggestion) {
@@ -537,7 +550,7 @@ onUnmounted(() => {
 })
 
 onMounted(() => {
-  loadHistory(optionalLocalStorage.getItem(HISTORY_KEY))
+  syncHistory()
   window.addEventListener('storage', syncHistory)
 
   // Sync initial query from URL

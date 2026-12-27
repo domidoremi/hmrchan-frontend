@@ -319,6 +319,46 @@ describe('SearchBar keyboard options', () => {
     }
   )
 
+  it.each(['cleared', 'replaced'])(
+    'uses history %s in another tab before the storage event arrives',
+    async (change) => {
+      const wrapper = mountBar()
+      const input = wrapper.get('input')
+      await input.setValue('fresh')
+      const current = { term: 'other tab', timestamp: Date.now() - 1000 }
+      if (change === 'cleared') localStorage.removeItem('search_history')
+      else localStorage.setItem('search_history', JSON.stringify([current]))
+
+      await input.trigger('keydown', { key: 'Enter' })
+
+      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'fresh' } })
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+        { term: 'fresh', timestamp: Date.now() },
+        ...(change === 'cleared' ? [] : [current]),
+      ])
+    }
+  )
+
+  it.each(['Enter', 'click'])(
+    'does not confirm a removed history option via %s before a queued storage event',
+    async (action) => {
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      const selected = wrapper.get('.dropdown-item.selected')
+      localStorage.setItem('search_history', JSON.stringify(['replacement']))
+
+      if (action === 'Enter') await input.trigger('keydown', { key: 'Enter' })
+      else await selected.trigger('click')
+
+      expect(push).not.toHaveBeenCalled()
+      expect(input.element.value).toBe('')
+      expect(input.attributes('aria-activedescendant')).toBeUndefined()
+      expect(wrapper.get('.item-text').text()).toBe('replacement')
+    }
+  )
+
   it('keeps the first ten usable history entries and lets Enter select the first real term', async () => {
     const timestamp = Date.now() - 3000
     const terms = Array.from({ length: 11 }, (_, index) => ({ term: 'term ' + index, timestamp }))
@@ -1217,6 +1257,23 @@ describe('SearchBar with unavailable history storage', () => {
       'another query',
       'new query',
     ])
+  })
+
+  it('does not overwrite another tab when storage cannot be read before submitting', async () => {
+    localStorage.setItem('search_history', JSON.stringify(['old entry']))
+    const wrapper = mountBar()
+    const input = wrapper.get('input')
+    await input.setValue('fresh')
+    localStorage.removeItem('search_history')
+    const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+    await input.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    read.mockRestore()
+
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'fresh' } })
+    expect(localStorage.getItem('search_history')).toBeNull()
   })
 
   it('retains migrated history in memory when writing the legacy format fails', async () => {
