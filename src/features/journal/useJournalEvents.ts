@@ -10,6 +10,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores'
+import { ApiError } from '@/api/client'
 import { scheduleService } from '@/api/scheduleService'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
@@ -41,8 +42,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const lifetime = new AbortController()
   let version = 0
   let notificationController: AbortController | null = null
+  const unavailableEvents = new Set<string>()
   const ui = () => runtime.value!.UI
-  let notificationState = { loading: false, failed: false, count: 0 }
+  let notificationState = { loading: false, failed: false, count: 0, unavailableCount: 0 }
   function notificationSummary() {
     return notificationState.loading
       ? t('common.loading')
@@ -95,6 +97,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   )
   function cacheEvents(items: JournalEvent[]) {
     for (const item of items) {
+      unavailableEvents.delete(item.id)
       const cache = reminders.value.has(item.id) ? savedEvents : recentEvents
       cache.set(item.id, item)
     }
@@ -102,7 +105,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
     const fillsGap =
-      (notificationState.failed || notificationState.loading) &&
+      (notificationState.failed ||
+        notificationState.loading ||
+        notificationState.unavailableCount > 0) &&
       items.some((item) => reminders.value.has(item.id) && !findEvent(item.id))
     const snapshot = new Map(items.map((item) => [item.id, item]))
     const dialog = items.length ? document.querySelector('#app-dialog[open]') : null
@@ -161,25 +166,32 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function toggle(id: string, pressed: string | null) {
     if (!findEvent(id)) return
+    updateReminders([id], pressed === null ? undefined : pressed === 'false')
+  }
+  function updateReminders(ids: string[], save?: boolean) {
     const selected = readReminders()
     if (!selected) {
       ui().toast(t('journal.toast.saveFailed'))
-      return
+      return false
     }
-    const save = pressed === null ? !selected.has(id) : pressed === 'false'
-    if (save !== selected.has(id)) {
+    const previousSize = selected.size
+    save ??= !selected.has(ids[0]!)
+    for (const id of ids) {
       if (save) selected.add(id)
       else selected.delete(id)
+    }
+    if (selected.size !== previousSize) {
       try {
         localStorage.setItem(key.value, JSON.stringify([...selected]))
       } catch {
         ui().toast(t('journal.toast.saveFailed'))
-        return
+        return false
       }
     }
     reminders.value = selected
     refreshLocalizedControls()
     ui().toast(t(save ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
+    return true
   }
   function notificationLabel(item: JournalEvent) {
     const esc = ui().escape
@@ -187,11 +199,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function renderNotifications(loading = false) {
     const list = Array.from(reminders.value, findEvent).filter((item) => item !== undefined)
-    const failed = !loading && list.length < reminders.value.size
+    const unavailableCount = loading
+      ? 0
+      : [...unavailableEvents].filter((id) => reminders.value.has(id)).length
+    const failed = !loading && list.length + unavailableCount < reminders.value.size
     const esc = ui().escape
-    notificationState = { loading, failed, count: list.length }
+    notificationState = { loading, failed, count: list.length, unavailableCount }
+    const remove = unavailableCount
+      ? `<button class="button button-outline" data-remove-unavailable>${esc(t('journal.calendar.removeUnavailable', { count: unavailableCount }))}</button>`
+      : ''
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${remove}${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
       'notifications-dialog',
       {
         key: 'notifications',
@@ -204,6 +222,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function notifications() {
     reminders.value = readReminders() ?? reminders.value
+    unavailableEvents.clear()
     const owner = key.value
     const missing = [...reminders.value].filter((id) => !findEvent(id))
     renderNotifications(missing.length > 0)
@@ -234,9 +253,13 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         ) {
           return
         }
-        for (const value of loaded) {
-          if (value.status !== 'fulfilled' || findEvent(value.value.id)) continue
-          cacheEvents([value.value])
+        for (const [offset, value] of loaded.entries()) {
+          const id = batch[offset]!
+          if (findEvent(id)) continue
+          if (value.status === 'fulfilled') cacheEvents([value.value])
+          else if (value.reason instanceof ApiError && value.reason.status === 404) {
+            unavailableEvents.add(id)
+          }
         }
       }
       renderNotifications()
@@ -291,6 +314,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (summary) summary.textContent = notificationSummary()
       const retry = root.querySelector('[data-action="notifications"]')
       if (retry) retry.textContent = t('common.retry')
+      const remove = root.querySelector('[data-remove-unavailable]')
+      if (remove)
+        remove.textContent = t('journal.calendar.removeUnavailable', {
+          count: notificationState.unavailableCount,
+        })
       const all = root.querySelector('.all-events-label')
       if (all) all.textContent = t('journal.calendar.allEvents')
       for (const node of root.querySelectorAll('.notification-timezone'))
@@ -307,6 +335,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   watch(
     key,
     () => {
+      unavailableEvents.clear()
       reminders.value = readReminders() ?? new Set<string>()
       if (document.querySelector('#app-dialog.notifications-dialog[open]')) {
         runtime.value?.UI.closeDialog(true)
@@ -342,6 +371,17 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         if (target?.dataset['event']) openEvent(target.dataset['event'])
         if (target?.dataset['remind'])
           toggle(target.dataset['remind'], target.getAttribute('aria-pressed'))
+        if (
+          event.target instanceof Element &&
+          event.target.closest(
+            '#app-dialog.notifications-dialog[open] [data-remove-unavailable]'
+          ) &&
+          notificationState.unavailableCount &&
+          updateReminders([...unavailableEvents], false)
+        ) {
+          unavailableEvents.clear()
+          renderNotifications()
+        }
       },
       { signal: lifetime.signal }
     )
