@@ -168,6 +168,7 @@ export function installUI(runtime, environment) {
     return {
       scroll: content.scrollTop,
       focus: focusSelector(document.activeElement),
+      fieldScope: dialogView?.fieldScope,
       fields: [...content.querySelectorAll('input,textarea,select')].map((el, index) => ({
         index,
         value: el.value,
@@ -258,13 +259,15 @@ export function installUI(runtime, environment) {
     const content = document.querySelector('#dialog-content')
     const snapshot = previous.snapshot
     const fields = content.querySelectorAll('input,textarea,select')
-    snapshot.fields.forEach(({ index, value, checked }) => {
-      const field = fields[index]
-      if (!field) return
-      field.value = value
-      field.checked = checked
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    if (snapshot.fieldScope === dialogView?.fieldScope) {
+      snapshot.fields.forEach(({ index, value, checked }) => {
+        const field = fields[index]
+        if (!field) return
+        field.value = value
+        field.checked = checked
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
     if (snapshot.focus) content.querySelector(snapshot.focus)?.focus({ preventScroll: true })
     content.scrollTop = snapshot.scroll
   }

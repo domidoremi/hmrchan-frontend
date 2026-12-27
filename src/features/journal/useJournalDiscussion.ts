@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import {
   discussionService,
   type DiscussionComment,
@@ -20,8 +20,7 @@ import type { JournalRuntime } from './runtime'
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const auth = useAuthStore(),
-    router = useRouter(),
-    route = useRoute()
+    router = useRouter()
   let replySession: AbortController | undefined
   useJournalOperationScope(
     () => auth.user?.id,
@@ -34,9 +33,42 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const countedReplies = new WeakMap<JournalDiscussion, Set<string>>()
   let reads: AbortController | undefined
   let version = 0
+  let checkingSession = false
+  let refreshReplyAccess: (() => void) | undefined
   function cancelReads() {
     reads?.abort()
     reads = undefined
+    refreshReplyAccess = undefined
+  }
+  function updateReplyAccess(root: Element) {
+    const button = root.querySelector('[data-reply-access]')
+    if (!button) return
+    button.textContent = t(
+      checkingSession ? 'common.loading' : auth.isInitialized ? 'nav.login' : 'common.retry'
+    )
+    button.setAttribute('aria-disabled', String(checkingSession))
+    const status = root.querySelector('[data-reply-access-status]')
+    if (status)
+      status.textContent = t(
+        checkingSession
+          ? 'auth.sessionUnavailable.checking'
+          : auth.isInitialized
+            ? 'comment.loginRequiredTitle'
+            : 'auth.sessionUnavailable.title'
+      )
+  }
+  async function checkReplySession() {
+    if (checkingSession || auth.isInitialized || auth.isAuthenticated) return
+    checkingSession = true
+    refreshReplyAccess?.()
+    try {
+      await ensureAuthStoreLoaded({ initialize: true })
+    } catch {
+      // An unavailable account is not a confirmed guest. Leave Retry available.
+    } finally {
+      checkingSession = false
+      refreshReplyAccess?.()
+    }
   }
   function updateMoreLabel(button: Element) {
     const label = button.hasAttribute('data-retry') ? 'common.retry' : 'comment.loadMoreReplies'
@@ -46,6 +78,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const ui = runtime.value?.UI
     if (!ui || lifetime.signal.aborted) return
     const esc = ui.escape
+    const hasDetail = isUuidV7String(item.id)
     const cursors = new Set<string>()
     reads ??= new AbortController()
     const config = { signal: reads.signal, skipErrorToast: true }
@@ -56,6 +89,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     const canLoadMore = () => Boolean(cursor) || pageStatus === 'retry'
     let pending: 'reply' | 'page' | null = null
     let completedContent: string | null = null
+    let draftOwner: string | undefined
+    let attemptedSessionCheck = false
     let composition: ReturnType<typeof createTextComposition>
     let deferredDetails = false
     let renderedVersion = version
@@ -67,7 +102,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       if (!isCurrent()) return
       document
         .querySelector('#comment-form button')
-        ?.toggleAttribute('disabled', Boolean(pending) || composition.isComposing())
+        ?.toggleAttribute(
+          'disabled',
+          !auth.isAuthenticated || Boolean(pending) || composition.isComposing()
+        )
       const more = document.querySelector<HTMLElement>('[data-more-comments]')
       if (!more) return
       more.hidden = !canLoadMore()
@@ -143,10 +181,31 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     const render = () => {
       const { closed } = discussion
+      const owner = auth.user?.id
+      const editable = auth.isAuthenticated
+      if (owner && owner !== draftOwner) {
+        draftOwner = owner
+        completedContent = null
+      }
+      const editor = draftOwner
+        ? `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required ${editable ? '' : 'readonly'}><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`
+        : ''
+      const access =
+        !editable && hasDetail
+          ? '<p class="dialog-copy" data-reply-access-status role="status"></p><button type="button" class="text-button" data-reply-access></button>'
+          : ''
+      const composer = closed
+        ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>`
+        : editor + access
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button id="journal-comments-more" class="text-button" data-more-comments ${canLoadMore() ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button><p id="journal-comments-end" class="dialog-copy discussion-end" role="status" tabindex="-1" ${pageStatus === 'end' ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p>${closed ? `<p class="dialog-copy discussion-closed">${esc(t('journal.community.closed'))}</p>` : `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><div id="journal-comments">${rows()}</div><button id="journal-comments-more" class="text-button" data-more-comments ${canLoadMore() ? '' : 'hidden'}>${esc(t('comment.loadMoreReplies'))}</button><p id="journal-comments-end" class="dialog-copy discussion-end" role="status" tabindex="-1" ${pageStatus === 'end' ? '' : 'hidden'}>${esc(t('common.noMoreItems'))}</p>${composer}`,
         'discussion-dialog',
-        { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', render }
+        {
+          key: `discussion:${item.id}`,
+          labelKey: 'journal.nav.discussions',
+          ...(draftOwner === undefined ? {} : { fieldScope: draftOwner }),
+          render,
+        }
       )
       renderedVersion = version
       deferredDetails = false
@@ -168,33 +227,31 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       syncPending()
       input?.form?.addEventListener('submit', (event) => {
         event.preventDefault()
-        if (!input.isConnected || !isCurrent() || composition.isComposing() || discussion.closed)
+        if (
+          !input.isConnected ||
+          !isCurrent() ||
+          composition.isComposing() ||
+          discussion.closed ||
+          !auth.isAuthenticated ||
+          auth.user?.id !== draftOwner
+        )
           return
         const content = input.value.trim()
-        if (!content || pending || !isUuidV7String(item.id)) return
+        if (!content || pending || !hasDetail) return
         const finishReply = () => {
           pending = null
           syncPending()
         }
-        const bindSession = () => {
-          replySession ??= new AbortController()
-          replySession.signal.addEventListener('abort', finishReply, { once: true })
-          return replySession.signal
-        }
-        // Guest restoration can establish the very session that will submit the reply.
-        let session = auth.isAuthenticated ? bindSession() : undefined
+        replySession ??= new AbortController()
+        const session = replySession.signal
+        session.addEventListener('abort', finishReply, { once: true })
         pending = 'reply'
         syncPending()
         void (async () => {
           try {
             await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent() || discussion.closed || session?.aborted) return
-            if (!auth.isAuthenticated) {
-              ui.closeDialog(true)
-              await router.push({ path: '/login', query: { redirect: route.fullPath } })
+            if (!isCurrent() || discussion.closed || session.aborted || !auth.isAuthenticated)
               return
-            }
-            session ??= bindSession()
             const response = await discussionService.addComment(
               item.id,
               { content },
@@ -233,7 +290,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             }
             ui.toast(t('comment.submitSuccess'))
           } catch (error) {
-            if (isCurrent() && !session?.aborted) {
+            if (isCurrent() && !session.aborted) {
               ui.toast(
                 t(
                   error instanceof UnconfirmedDiscussionCommentError
@@ -243,8 +300,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
               )
             }
           } finally {
-            session?.removeEventListener('abort', finishReply)
-            if (!session?.aborted) finishReply()
+            session.removeEventListener('abort', finishReply)
+            if (!session.aborted) finishReply()
           }
         })()
       })
@@ -254,11 +311,43 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         syncPending()
         void loadComments('manual')
       })
+      const root = document.querySelector('#app-dialog')!
+      root.querySelector('[data-reply-access]')?.addEventListener('click', () => {
+        if (!isCurrent() || discussion.closed || checkingSession || auth.isAuthenticated) return
+        if (!auth.isInitialized) {
+          void checkReplySession()
+          return
+        }
+        const { fullPath } = router.resolve({ name: 'discussion-detail', params: { id: item.id } })
+        ui.closeDialog(true)
+        void router.push({ path: '/login', query: { redirect: fullPath } })
+      })
+      refreshReplyAccess = () => {
+        if (!isCurrent()) return
+        const nextOwner = auth.user?.id
+        if (owner === nextOwner && editable === auth.isAuthenticated) {
+          updateReplyAccess(root)
+          return
+        }
+        if (composition.isComposing() && (!nextOwner || nextOwner === draftOwner)) {
+          deferredDetails = true
+          syncPending()
+          return
+        }
+        refreshDetails()
+      }
+      updateReplyAccess(root)
+      if (!closed && hasDetail && !attemptedSessionCheck && !auth.isInitialized && !editable) {
+        attemptedSessionCheck = true
+        void checkReplySession()
+      }
     }
     const refreshDetails = () => {
       const field = document.querySelector<HTMLInputElement>('#comment-form input')
-      const value = field?.value || '',
+      const sameOwner = !auth.user || auth.user.id === draftOwner
+      const value = sameOwner ? (field?.value ?? '') : '',
         focused = field === document.activeElement,
+        accessFocused = document.activeElement?.hasAttribute('data-reply-access'),
         selectionStart = field?.selectionStart,
         selectionEnd = field?.selectionEnd,
         selectionDirection = field?.selectionDirection
@@ -267,12 +356,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       if (restored) {
         restored.value = value
         if (focused) restored.focus({ preventScroll: true })
-        if (selectionStart != null && selectionEnd != null)
+        if (sameOwner && selectionStart != null && selectionEnd != null)
           restored.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? 'none')
+      }
+      if (accessFocused) {
+        const target = document.querySelector<HTMLElement>('[data-reply-access]') ?? restored
+        target?.focus({ preventScroll: true })
       }
     }
     render()
-    if (!isUuidV7String(item.id)) return
+    if (!hasDetail) return
     void discussionService
       .get(item.id, config)
       .then((full) => {
@@ -305,8 +398,12 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     const submit = root.querySelector('#comment-form button[type="submit"]')
     if (submit) submit.textContent = t('comment.reply')
+    updateReplyAccess(root)
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch([() => auth.user?.id, () => auth.isAuthenticated, () => auth.isInitialized], () =>
+    refreshReplyAccess?.()
+  )
   onMounted(() => {
     document.addEventListener('dialogwillchange', () => version++, { signal: lifetime.signal })
     document.addEventListener('dialogclosed', cancelReads, { signal: lifetime.signal })

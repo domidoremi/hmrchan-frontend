@@ -9,7 +9,12 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
 
 const mocks = vi.hoisted(() => ({
-  auth: { user: { id: 'owner' } as { id: string } | undefined, isAuthenticated: true },
+  auth: {
+    user: { id: 'owner' } as { id: string } | undefined,
+    isAuthenticated: true,
+    isInitialized: true,
+  },
+  resolve: vi.fn(),
   ensureAccount: vi.fn(),
   push: vi.fn(),
   get: vi.fn(),
@@ -19,8 +24,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ fullPath: '/community' }),
-  useRouter: () => ({ push: mocks.push }),
+  useRouter: () => ({ push: mocks.push, resolve: mocks.resolve }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/client', () => ({ apiClient: { post: mocks.post } }))
@@ -75,7 +79,8 @@ let i18n: ReturnType<typeof createJournalTestI18n>
 let host: ReturnType<typeof prepareJournalDialogHost>
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
+  mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
+  mocks.resolve.mockReturnValue({ fullPath: `/community/discussions/${id}` })
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.addComment.mockReset()
   mocks.post.mockReset()
@@ -972,52 +977,147 @@ describe('discussion dialog loading', () => {
     expect(mocks.push).not.toHaveBeenCalled()
   })
 
-  it('redirects a current guest to login without sending the reply', async () => {
+  const replyAccess = () => document.querySelector<HTMLButtonElement>('[data-reply-access]')!
+
+  it('asks guests to sign in before typing and returns them to the same discussion', async () => {
     mocks.auth.user = undefined
     mocks.auth.isAuthenticated = false
+    const finishDetails = delayDetails()
     discussion.open(item())
     await flushPromises()
-    submitReply()
+
+    expect.soft(document.querySelector('#comment-form input')).toBeNull()
+    expect.soft(mocks.push).not.toHaveBeenCalled()
+    expect.soft(mocks.addComment).not.toHaveBeenCalled()
+    expect.soft(mocks.ensureAccount).not.toHaveBeenCalled()
+    expect(host.dialog.open).toBe(true)
+    const signIn = replyAccess()
+    expect(signIn?.textContent).toBe(i18n.global.t('nav.login'))
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(replyAccess()).toBe(signIn)
+    expect(signIn.textContent).toBe(i18n.global.t('nav.login'))
+    signIn.focus()
+    finishDetails()
+    await flushPromises()
+    expect(replyAccess()).toBe(document.activeElement)
+    replyAccess().click()
     await flushPromises()
 
-    expect(mocks.addComment).not.toHaveBeenCalled()
-    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.resolve).toHaveBeenCalledWith({ name: 'discussion-detail', params: { id } })
     expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
       path: '/login',
-      query: { redirect: '/community' },
+      query: { redirect: `/community/discussions/${id}` },
     })
     expect(host.dialog.open).toBe(false)
   })
 
-  it('submits a guest reply after its initial account restoration resets the session', async () => {
+  it('retries unavailable session restoration before enabling manual reply submission', async () => {
     mocks.auth.user = undefined
     mocks.auth.isAuthenticated = false
-    discussion.open(item())
-    await flushPromises()
+    mocks.auth.isInitialized = false
     const account = Promise.withResolvers<void>()
     mocks.ensureAccount.mockReturnValueOnce(account.promise)
     mocks.addComment.mockResolvedValue(reply)
-    const current = submitReply()
+    discussion.open(item())
     await flushPromises()
-    expect(mocks.addComment).not.toHaveBeenCalled()
-    expect(current.button.disabled).toBe(true)
-
-    resetPrivateSessionState()
-    mocks.auth.user = { id: 'owner' }
-    mocks.auth.isAuthenticated = true
+    expect.soft(mocks.ensureAccount).toHaveBeenCalledExactlyOnceWith({ initialize: true })
+    expect.soft(document.querySelector('#comment-form input')).toBeNull()
+    expect.soft(replyAccess()?.getAttribute('aria-disabled')).toBe('true')
     account.resolve()
     await flushPromises()
 
+    expect.soft(document.querySelector('#comment-form input')).toBeNull()
+    expect.soft(mocks.push).not.toHaveBeenCalled()
+    expect.soft(mocks.addComment).not.toHaveBeenCalled()
+    const retry = replyAccess()
+    expect(retry?.textContent).toBe(i18n.global.t('common.retry'))
+    const restored = Promise.withResolvers<void>()
+    mocks.ensureAccount.mockReturnValueOnce(restored.promise)
+    retry.focus()
+    retry.click()
+    resetPrivateSessionState()
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    mocks.auth.isInitialized = true
+    restored.resolve()
+    await flushPromises()
+
+    const input = document.querySelector('#comment-form input')
+    expect(input).toBe(document.activeElement)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
+    submitReply()
+    await flushPromises()
     expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(
       id,
       { content: reply.content },
       replyConfig
     )
-    expect(document.querySelector('#journal-comments p')?.textContent).toBe(reply.content)
-    expect(current.input.value).toBe('')
-    expect(current.button.disabled).toBe(false)
-    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('comment.submitSuccess'))
-    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('keeps a reply copyable after losing the session without passing it to another account', async () => {
+    discussion.open(item())
+    await flushPromises()
+    document.querySelector<HTMLInputElement>('#comment-form input')!.value = reply.content
+    mocks.auth.user = undefined
+    mocks.auth.isAuthenticated = false
+    await nextTick()
+
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect.soft(input.value).toBe(reply.content)
+    expect.soft(input.readOnly).toBe(true)
+    expect.soft(replyAccess()?.textContent).toBe(i18n.global.t('nav.login'))
+    input.form?.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
+    expect.soft(mocks.addComment).not.toHaveBeenCalled()
+    expect.soft(mocks.push).not.toHaveBeenCalled()
+    expect(host.dialog.open).toBe(true)
+
+    mocks.auth.user = { id: 'another' }
+    mocks.auth.isAuthenticated = true
+    await nextTick()
+    const newInput = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(newInput.value).toBe('')
+    expect(newInput.readOnly).toBe(false)
+  })
+
+  it('finishes input composition before showing the sign-in prompt when the session ends', async () => {
+    discussion.open(item())
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    input.focus()
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    input.value = '候'
+    mocks.auth.user = undefined
+    mocks.auth.isAuthenticated = false
+    await nextTick()
+
+    expect(document.querySelector('#comment-form input')).toBe(input)
+    input.form?.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(mocks.addComment).not.toHaveBeenCalled()
+    input.value = '候補'
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    await flushPromises()
+
+    const readOnly = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(readOnly.value).toBe('候補')
+    expect(readOnly.readOnly).toBe(true)
+    expect(readOnly).toBe(document.activeElement)
+    expect(replyAccess().textContent).toBe(i18n.global.t('nav.login'))
+  })
+
+  it('does not restore the previous account’s draft from the dialog trail', async () => {
+    discussion.open(item())
+    await flushPromises()
+    document.querySelector<HTMLInputElement>('#comment-form input')!.value = reply.content
+    coverDiscussion()
+    mocks.auth.user = { id: 'another' }
+    await nextTick()
+    returnToDiscussion()
+    await flushPromises()
+
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')?.value).toBe('')
   })
 
   it('keeps the draft when returning to a hidden reply completed after a same-account session reset', async () => {
