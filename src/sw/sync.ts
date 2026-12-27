@@ -28,12 +28,15 @@ export async function triggerClientSync(): Promise<void> {
             const response = data as {
               ok?: unknown
               error?: unknown
-              result?: { failed?: unknown }
+              result?: { failed?: unknown; retryAt?: unknown }
             }
             const failed = response.result?.failed
             if (response.ok === false && typeof response.error === 'string') {
               resolve({ status: 'failed', error: response.error })
-            } else if (typeof failed === 'number' && failed > 0) {
+            } else if (
+              (typeof failed === 'number' && failed > 0) ||
+              typeof response.result?.retryAt === 'number'
+            ) {
               resolve({ status: 'failed' })
             } else {
               resolve({ status: response.ok === true ? 'success' : 'unavailable' })

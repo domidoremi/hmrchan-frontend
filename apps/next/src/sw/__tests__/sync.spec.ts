@@ -118,6 +118,10 @@ describe('triggerClientSync', () => {
     ],
     [{ ok: false, error: 'queue failed' }, 'queue failed'],
     [{ ok: false, error: '' }, 'client sync failed'],
+    [
+      { ok: false, result: { success: 0, failed: 0, errors: [], retryAt: 120000 } },
+      'not acknowledged',
+    ],
   ] as const)(
     'rejects a client failure despite another empty queue: %j',
     async (reply, message) => {

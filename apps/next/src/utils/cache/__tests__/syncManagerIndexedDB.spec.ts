@@ -54,9 +54,131 @@ describe('offline sync with IndexedDB claims', () => {
 
   afterEach(() => {
     sync.disposeAutoSync()
+    sync.disposeSwSyncListener()
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     database.close()
+  })
+
+  async function leaveActiveLease() {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const id = await queue.addOfflineAction('favorite', postId, 'user-a')
+    const claim = await queue.claimNextOfflineAction('user-a')
+    expect(claim?.id).toBe(id)
+    mocks.favoriteCreate.mockResolvedValue({
+      id: postId,
+      post_id: postId,
+      created_at: '2026-12-17T00:00:00Z',
+    })
+    return { id, leaseId: claim!.leaseId!, expiresAt: claim!.leaseExpiresAt! }
+  }
+
+  it('recovers an abandoned lease after an online restart and replays later intent in order', async () => {
+    const { id, expiresAt } = await leaveActiveLease()
+    await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    mocks.favoriteRemove.mockResolvedValue(true)
+    const cleanup = vi.spyOn(queue, 'cleanupFailedActions')
+    vi.stubGlobal('navigator', { onLine: true })
+    sync.setupAutoSync(() => 'user-a')
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+    window.dispatchEvent(new Event('online'))
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2))
+
+    await vi.advanceTimersByTimeAsync(expiresAt - Date.now() - 1)
+    expect(mocks.favoriteCreate).not.toHaveBeenCalled()
+    expect(mocks.favoriteRemove).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(mocks.favoriteRemove).toHaveBeenCalledOnce())
+    expect(mocks.favoriteCreate).toHaveBeenCalledExactlyOnceWith(
+      postId,
+      {},
+      expect.objectContaining({ idempotencyKey: id })
+    )
+    expect(mocks.favoriteCreate).toHaveBeenCalledBefore(mocks.favoriteRemove)
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(3))
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
+  it('wakes at the earliest lease and schedules the next without waiting for an online event', async () => {
+    const { expiresAt } = await leaveActiveLease()
+    await queue.addOfflineAction('unfavorite', independentPostId, 'user-a')
+    const next = await queue.claimNextOfflineAction('user-a', { now: Date.now() - 10_000 })
+    mocks.favoriteRemove.mockResolvedValue(true)
+    vi.stubGlobal('navigator', { onLine: true })
+    const cleanup = vi.spyOn(queue, 'cleanupFailedActions')
+    sync.setupAutoSync(() => 'user-a')
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(next!.leaseExpiresAt! - Date.now())
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2))
+    expect(mocks.favoriteRemove).toHaveBeenCalledExactlyOnceWith(
+      independentPostId,
+      expect.any(Object)
+    )
+    expect(mocks.favoriteCreate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(expiresAt - Date.now())
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(3))
+    expect(mocks.favoriteCreate).toHaveBeenCalledOnce()
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
+  it('rechecks an expired lease without repeating a write completed by another tab', async () => {
+    const { id, leaseId, expiresAt } = await leaveActiveLease()
+    await queue.addOfflineAction('unfavorite', postId, 'user-a')
+    mocks.favoriteRemove.mockResolvedValue(true)
+    vi.stubGlobal('navigator', { onLine: true })
+    const cleanup = vi.spyOn(queue, 'cleanupFailedActions')
+    sync.setupAutoSync(() => 'user-a')
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+    expect(await queue.completeClaimedAction(id, leaseId)).toBe(true)
+    await vi.advanceTimersByTimeAsync(expiresAt - Date.now())
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(2))
+    expect(mocks.favoriteCreate).not.toHaveBeenCalled()
+    expect(mocks.favoriteRemove).toHaveBeenCalledExactlyOnceWith(postId, expect.any(Object))
+    expect(await queue.getQueueStats()).toEqual({ total: 0, pending: 0, failed: 0 })
+  })
+
+  it.each(['signed out', 'disposed', 'offline'])(
+    'does not repeat the leased write at expiry when %s',
+    async (state) => {
+      const { id, expiresAt } = await leaveActiveLease()
+      const network = { onLine: true }
+      vi.stubGlobal('navigator', network)
+      const cleanup = vi.spyOn(queue, 'cleanupFailedActions')
+      sync.setupAutoSync(() => 'user-a')
+      await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce())
+      if (state === 'offline') network.onLine = false
+      if (state === 'signed out') {
+        const { transitionAuthSessionScope } = await import('@/services/authSessionScope')
+        transitionAuthSessionScope(null)
+      }
+      if (state === 'disposed') sync.disposeAutoSync()
+      const claim = vi.spyOn(queue, 'claimNextOfflineAction')
+      await vi.advanceTimersByTimeAsync(expiresAt - Date.now())
+      expect(claim).not.toHaveBeenCalled()
+      expect(await queue.getPendingActions('user-a')).toMatchObject([{ id, retryCount: 0 }])
+      expect(mocks.favoriteCreate).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not acknowledge a live lease as a drained queue to the worker', async () => {
+    const { expiresAt } = await leaveActiveLease()
+    const worker = new EventTarget()
+    vi.stubGlobal('navigator', { serviceWorker: worker, onLine: true })
+    const reply = vi.fn()
+    sync.setupSwSyncListener(() => 'user-a')
+    worker.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { type: 'SYNC_OFFLINE_ACTIONS' },
+        ports: [{ postMessage: reply }],
+      })
+    )
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledOnce())
+    expect(reply).toHaveBeenCalledWith({
+      ok: false,
+      result: { success: 0, failed: 0, errors: [], retryAt: expiresAt },
+    })
+    expect(mocks.favoriteCreate).not.toHaveBeenCalled()
   })
 
   it('replays an enqueue that commits after the online scan found an empty queue', async () => {

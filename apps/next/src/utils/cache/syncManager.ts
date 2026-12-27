@@ -5,6 +5,7 @@ import {
   failClaimedAction,
   releaseClaimedAction,
   cleanupFailedActions,
+  OFFLINE_ACTION_LEASE_MS,
   setOfflineSyncFallback,
 } from './offlineQueue'
 import { requestOfflineSync } from './swRegister'
@@ -17,7 +18,8 @@ import {
 } from '@/services/favoriteChanges'
 import { createAuthSessionOperation, subscribeAuthSessionScope } from '@/services/authSessionScope'
 // ==================== Listener state ====================
-let autoSyncAttached = false
+let getAutoSyncOwnerId: (() => string | null | undefined) | null = null
+let leaseRetry: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
 let autoSyncHandler: (() => void) | null = null
 let authSessionUnsubscribe: (() => void) | null = null
 let removeSwSyncListener: (() => void) | null = null
@@ -37,16 +39,36 @@ async function triggerDirectSync(ownerId: string): Promise<void> {
   }
 }
 
-export async function syncOfflineActions(ownerId: string | null | undefined): Promise<{
+function cancelLeaseRetry(): void {
+  if (!leaseRetry) return
+  clearTimeout(leaseRetry.timer)
+  leaseRetry = undefined
+}
+
+function scheduleLeaseRetry(ownerId: string, at: number): void {
+  if (getAutoSyncOwnerId?.() !== ownerId || (leaseRetry && leaseRetry.at <= at)) return
+  cancelLeaseRetry()
+  // Re-scan rather than replaying a captured action: another tab may have finished it.
+  const delay = Math.min(OFFLINE_ACTION_LEASE_MS, Math.max(0, at - Date.now()))
+  const timer = setTimeout(() => {
+    leaseRetry = undefined
+    if (getAutoSyncOwnerId?.() !== ownerId || navigator.onLine === false) return
+    void triggerDirectSync(ownerId).catch((error: unknown) => {
+      console.error('[Sync] Lease recovery failed:', error)
+    })
+  }, delay)
+  leaseRetry = { at, timer }
+}
+
+interface SyncResult {
   success: number
   failed: number
   errors: Array<{ id: string; error: string }>
-}> {
-  const results = {
-    success: 0,
-    failed: 0,
-    errors: [] as Array<{ id: string; error: string }>,
-  }
+  retryAt?: number
+}
+
+export async function syncOfflineActions(ownerId: string | null | undefined): Promise<SyncResult> {
+  const results: SyncResult = { success: 0, failed: 0, errors: [] }
   if (!ownerId) return results
 
   const operation = createAuthSessionOperation(ownerId)
@@ -55,8 +77,15 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
     const attemptedIds = new Set<string>()
     let scanFinished = false
     while (canReplay()) {
-      const action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
+      let retryAt: number | undefined
+      const action = await claimNextOfflineAction(ownerId, {
+        excludeIds: attemptedIds,
+        onActiveLease(expiresAt) {
+          retryAt = Math.min(retryAt ?? expiresAt, expiresAt)
+        },
+      })
       if (!action) {
+        if (retryAt !== undefined) results.retryAt = retryAt
         scanFinished = true
         break
       }
@@ -157,6 +186,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
       results.failed++
       results.errors.push({ id: 'network', error: 'Network unavailable during sync' })
     } else {
+      if (results.retryAt !== undefined) scheduleLeaseRetry(ownerId, results.retryAt)
       await cleanupFailedActions(ownerId)
     }
 
@@ -168,7 +198,8 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
 
 export function disposeAutoSync(): void {
   if (typeof window === 'undefined') return
-  if (!autoSyncAttached) return
+  if (!getAutoSyncOwnerId) return
+  cancelLeaseRetry()
 
   if (autoSyncHandler) {
     window.removeEventListener('online', autoSyncHandler)
@@ -178,7 +209,7 @@ export function disposeAutoSync(): void {
   authSessionUnsubscribe = null
   setOfflineSyncFallback(null)
 
-  autoSyncAttached = false
+  getAutoSyncOwnerId = null
 }
 
 export function disposeSwSyncListener(): void {
@@ -193,7 +224,8 @@ export async function triggerSync(ownerId: string | null | undefined): Promise<v
 
 export function setupAutoSync(getOwnerId: () => string | null | undefined): void {
   if (typeof window === 'undefined') return
-  if (autoSyncAttached) return
+  if (getAutoSyncOwnerId) return
+  getAutoSyncOwnerId = getOwnerId
 
   autoSyncHandler = () => {
     console.log('[Sync] Network restored, triggering sync...')
@@ -207,12 +239,12 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
     if (navigator.onLine && ownerId === getOwnerId()) await triggerDirectSync(ownerId)
   })
   authSessionUnsubscribe = subscribeAuthSessionScope((snapshot) => {
+    cancelLeaseRetry()
     if (!snapshot.principalId || navigator.onLine === false) return
     void triggerSync(snapshot.principalId).catch((error: unknown) => {
       console.error('[Sync] Session startup sync failed:', error)
     })
   })
-  autoSyncAttached = true
 
   if (navigator.onLine !== false && getOwnerId()) {
     autoSyncHandler()
@@ -230,7 +262,8 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
     try {
       const ownerId = getOwnerId()
       const result = await syncOfflineActions(ownerId)
-      replyPort?.postMessage({ ok: Boolean(ownerId) && result.failed === 0, result })
+      const ok = Boolean(ownerId) && result.failed === 0 && result.retryAt === undefined
+      replyPort?.postMessage({ ok, result })
     } catch (error) {
       const message =
         error instanceof Error || error instanceof DOMException ? error.message : 'Unknown error'

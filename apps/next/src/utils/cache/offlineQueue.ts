@@ -88,6 +88,11 @@ export async function addOfflineAction(
   return id
 }
 
+function activeLeaseExpiry(action: OfflineAction, now: number): number | undefined {
+  const expiry = action.leaseExpiresAt
+  return typeof expiry === 'number' && Number.isFinite(expiry) && expiry > now ? expiry : undefined
+}
+
 export async function getPendingActions(
   ownerId: string,
   now = Date.now()
@@ -99,14 +104,17 @@ export async function getPendingActions(
       action.retryCount < MAX_RETRY &&
       (action.status === 'pending' ||
         action.status === 'failed' ||
-        (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now)))
+        (action.status === 'syncing' && activeLeaseExpiry(action, now) === undefined))
   )
 }
 
 export async function claimNextOfflineAction(
   ownerId: string,
-  options: { now?: number; excludeIds?: ReadonlySet<string> } = {}
+  options: {
+    now?: number
+    excludeIds?: ReadonlySet<string>
+    onActiveLease?: (expiresAt: number) => void
+  } = {}
 ): Promise<OfflineAction | undefined> {
   if (!ownerId.trim()) return undefined
 
@@ -127,13 +135,14 @@ export async function claimNextOfflineAction(
         blockedFavoritePosts.add(postKey)
       }
 
-      return (
-        !excludedIds.has(action.id) &&
-        (action.status === 'pending' ||
-          action.status === 'failed' ||
-          (action.status === 'syncing' &&
-            (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now)))
-      )
+      if (excludedIds.has(action.id)) return false
+      if (action.status !== 'syncing') {
+        return action.status === 'pending' || action.status === 'failed'
+      }
+      const expiry = activeLeaseExpiry(action, now)
+      if (expiry === undefined) return true
+      options.onActiveLease?.(expiry)
+      return false
     },
     (action) => ({
       ...action,
