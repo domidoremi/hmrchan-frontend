@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   author: vi.fn(),
   posts: vi.fn(),
   snapshot: vi.fn(),
+  deleteAuthor: vi.fn(),
+  deleteSnapshot: vi.fn(),
   routerPush: vi.fn(),
 }))
 
@@ -50,7 +52,12 @@ vi.mock('vue-router', () => ({
   RouterLink: { template: '<a><slot /></a>' },
 }))
 vi.mock('@/utils/cache', () => ({
-  authorCache: { getAuthor: async () => undefined, setAuthor: async () => undefined },
+  authorCache: {
+    getAuthor: async () => undefined,
+    setAuthor: async () => undefined,
+    deleteAuthor: mocks.deleteAuthor,
+  },
+  deletePublicSnapshot: mocks.deleteSnapshot,
   getPublicSnapshot: mocks.snapshot,
   setPublicSnapshot: async () => undefined,
 }))
@@ -89,6 +96,8 @@ beforeEach(() => {
   })
   mocks.posts.mockReset().mockResolvedValue(firstPage)
   mocks.snapshot.mockReset().mockResolvedValue(undefined)
+  mocks.deleteAuthor.mockReset().mockResolvedValue(undefined)
+  mocks.deleteSnapshot.mockReset().mockResolvedValue(undefined)
   mocks.routerPush.mockReset()
 })
 
@@ -240,6 +249,35 @@ describe('AuthorDetailPage pagination focus', () => {
       expect(wrapper.find('h1').exists()).toBe(false)
       expect(wrapper.find('.test-post').exists()).toBe(false)
       expect(document.activeElement).toBe(wrapper.get('.state-indicator--error button').element)
+      expect(mocks.deleteAuthor).toHaveBeenCalledExactlyOnceWith('author-one')
+      expect(mocks.deleteSnapshot).toHaveBeenCalledExactlyOnceWith('author/detail', {
+        id: 'author-one',
+      })
+    }
+  )
+
+  it.each(['author', 'posts'] as const)(
+    'does not restore an author after a 403 from %s followed by an offline retry',
+    async (request) => {
+      mocks.snapshot.mockResolvedValue({
+        author: { id: 'author-one', display_name: 'Old author' },
+        posts: [{ id: 'old', title: 'Old post' }],
+        has_more: false,
+      })
+      mocks.deleteSnapshot.mockImplementationOnce(async () => {
+        mocks.snapshot.mockResolvedValue(undefined)
+      })
+      mocks[request].mockRejectedValueOnce(new ApiError(customMessage, 403))
+      const wrapper = render()
+      await flushPromises()
+      mocks.author.mockRejectedValueOnce(await requestFailure('transport'))
+      await wrapper.get('.state-indicator--error button').trigger('click')
+      await flushPromises()
+
+      expect(mocks.snapshot).toHaveBeenCalledExactlyOnceWith('author/detail', { id: 'author-one' })
+      expect(wrapper.find('h1').exists()).toBe(false)
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(true)
     }
   )
 

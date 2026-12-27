@@ -1,8 +1,14 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import {
+  authorCache,
+  deletePublicSnapshot,
+  getPublicSnapshot,
+  setPublicSnapshot,
+} from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
@@ -22,12 +28,17 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }),
 }))
-vi.mock('@/api', () => ({
+vi.mock('@/api', async () => ({
   authorService: { getAuthor: mocks.author, listAuthorPosts: mocks.posts },
-  ApiError: class extends Error {},
+  ApiError: (await import('@/api/client/error-mapping')).ApiError,
 }))
 vi.mock('@/utils/cache', () => ({
-  authorCache: { getAuthor: vi.fn(), setAuthor: vi.fn() },
+  authorCache: {
+    getAuthor: vi.fn(),
+    setAuthor: vi.fn(),
+    deleteAuthor: vi.fn(async () => undefined),
+  },
+  deletePublicSnapshot: vi.fn(async () => undefined),
   getPublicSnapshot: vi.fn(),
   setPublicSnapshot: vi.fn(),
 }))
@@ -183,6 +194,43 @@ it('ignores invalid cached metadata and uses the same trimmed live title on the 
     )
     expect(wrapper.get('h1').text()).toBe('Live author')
   } finally {
+    wrapper.unmount()
+  }
+})
+
+it('clears cached author metadata and allows retry without waiting for snapshot removal', async () => {
+  const id = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+  route.params.id = id.toUpperCase()
+  route.path = '/author/' + route.params.id
+  const deletion = Promise.withResolvers<void>()
+  const failure = new Error('Removal failed')
+  vi.mocked(authorCache.getAuthor).mockResolvedValueOnce({
+    id,
+    data: { display_name: 'Cached author' },
+    cached_at: Date.now(),
+  })
+  vi.mocked(authorCache.deleteAuthor).mockRejectedValueOnce(failure)
+  vi.mocked(deletePublicSnapshot).mockReturnValueOnce(deletion.promise)
+  mocks.author.mockRejectedValueOnce(new ApiError('Gone', 410))
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    expect(wrapper.get('state-indicator-stub').attributes('variant')).toBe('error')
+    expect(applyPageMeta).toHaveBeenLastCalledWith({ canonicalPath: route.path })
+    expect(authorCache.getAuthor).toHaveBeenCalledWith(id)
+    expect(authorCache.deleteAuthor).toHaveBeenCalledExactlyOnceWith(id)
+    expect(deletePublicSnapshot).toHaveBeenCalledExactlyOnceWith('author/detail', { id })
+    expect(reportClientError).toHaveBeenCalledWith('author.cache_delete_failed', failure, {
+      source: 'author',
+    })
+    mocks.author.mockResolvedValueOnce({ id, display_name: 'Current' })
+    wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+    await flushPromises()
+    expect(wrapper.get('h1').text()).toBe('Current')
+    expect(authorCache.setAuthor).toHaveBeenCalledWith(id, expect.objectContaining({ id }))
+    expect(setPublicSnapshot).toHaveBeenCalledWith('author/detail', { id }, expect.any(Object))
+  } finally {
+    deletion.resolve()
     wrapper.unmount()
   }
 })
@@ -692,8 +740,10 @@ describe('author detail pagination', () => {
         expect(wrapper.find('.test-post').exists()).toBe(false)
         next.resolve({ items: [], has_more: false })
         await flushPromises()
-        old.reject(new Error('Late retry failure'))
+        old.reject(new ApiError('Late retry failure', 403))
         await flushPromises()
+        expect(authorCache.deleteAuthor).not.toHaveBeenCalled()
+        expect(deletePublicSnapshot).not.toHaveBeenCalled()
         expect(wrapper.get('h1').text()).toBe('Current author')
         expect(wrapper.find('.test-post').exists()).toBe(false)
         expect(wrapper.find('.author-load-more').exists()).toBe(false)

@@ -108,7 +108,12 @@ import { authorService, type AuthorResponse, type PostListItem, ApiError } from 
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { usePaginationFocus } from '@/composables/usePaginationFocus'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
-import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import {
+  authorCache,
+  deletePublicSnapshot,
+  getPublicSnapshot,
+  setPublicSnapshot,
+} from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
 import { readFeedCursor } from '@/utils/feedCursor'
 import { mergeById } from '@/utils/mergeById'
@@ -292,7 +297,7 @@ function applyFirstPageCursor(cursor: unknown, hasMore: unknown) {
 
 async function loadCachedAuthorMeta(targetAuthorId: string, signal: AbortSignal) {
   try {
-    const cached = await authorCache.getAuthor(targetAuthorId)
+    const cached = await authorCache.getAuthor(publicIdKey(targetAuthorId))
     if (!signal.aborted && !liveAuthorId && isAuthorMeta(cached?.data)) {
       syncAuthorMeta(targetAuthorId, cached.data)
     }
@@ -308,7 +313,7 @@ async function readAuthorSnapshot(targetAuthorId: string) {
       posts: PostListItem[]
       next_cursor?: string | null
       has_more?: boolean
-    }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: targetAuthorId })
+    }>(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id: publicIdKey(targetAuthorId) })
     if (
       saved &&
       matchesPublicId(saved.author?.id, targetAuthorId) &&
@@ -322,6 +327,24 @@ async function readAuthorSnapshot(targetAuthorId: string) {
     // A failed read, unlike a cache miss, cannot rule out a usable offline page.
     return null
   }
+}
+
+function discardAuthorPage(targetAuthorId: string, error: ApiError) {
+  liveAuthorId = ''
+  author.value = null
+  posts.value = []
+  needsPostsRefresh.value = false
+  dataSource.value = 'live'
+  requestError.value = error.messageKey || error.message.trim() ? error : 'common.error'
+  if (targetAuthorId === authorId.value) applyPageMeta({ canonicalPath: route.path })
+
+  const id = publicIdKey(targetAuthorId)
+  void authorCache.deleteAuthor(id).catch((failure: unknown) => {
+    reportClientError('author.cache_delete_failed', failure, { source: 'author' })
+  })
+  void deletePublicSnapshot(AUTHOR_DETAIL_SNAPSHOT_SCOPE, { id }).catch((failure: unknown) => {
+    reportClientError('author.cache_delete_failed', failure, { source: 'snapshot' })
+  })
 }
 
 async function fetchAuthor(retryPosts = false) {
@@ -370,7 +393,7 @@ async function fetchAuthor(retryPosts = false) {
     isLoading.value = false
 
     try {
-      await authorCache.setAuthor(targetAuthorId, authorRes)
+      await authorCache.setAuthor(publicIdKey(targetAuthorId), authorRes)
     } catch (writeError) {
       reportClientError('author.cache_write_failed', writeError)
     }
@@ -385,7 +408,7 @@ async function fetchAuthor(retryPosts = false) {
     try {
       await setPublicSnapshot(
         AUTHOR_DETAIL_SNAPSHOT_SCOPE,
-        { id: targetAuthorId },
+        { id: publicIdKey(targetAuthorId) },
         {
           author: authorRes,
           posts: firstPagePosts,
@@ -398,14 +421,17 @@ async function fetchAuthor(retryPosts = false) {
     }
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
-    const accessLost = err instanceof ApiError && [401, 403, 404, 410].includes(err.status)
-    if (keepPage && !accessLost) {
+    if (err instanceof ApiError && [401, 403, 404, 410].includes(err.status)) {
+      discardAuthorPage(targetAuthorId, err)
+      return
+    }
+    if (keepPage) {
       postsRequestError.value = err instanceof ApiError ? err : 'common.error'
       return
     }
     liveAuthorId = ''
 
-    const serviceUnavailable = !accessLost && isServiceUnavailableError(err)
+    const serviceUnavailable = isServiceUnavailableError(err)
     if (serviceUnavailable || isNetworkTransportError(err)) {
       controller.abort()
       const cachedSnapshot = await readAuthorSnapshot(targetAuthorId)
