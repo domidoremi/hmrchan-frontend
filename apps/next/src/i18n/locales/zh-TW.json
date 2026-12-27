@@ -746,6 +746,7 @@
       "finished": "已載入全部評論。"
     },
     "threadOwner": "層主",
+    "unknownAuthor": "作者不詳",
     "replyingTo": "回覆",
     "pinned": "置頂",
     "featured": "精選",
@@ -798,6 +799,7 @@
       "fetchFailed": "載入評論失敗",
       "fetchRepliesFailed": "載入回覆失敗",
       "addFailed": "發布評論失敗",
+      "addUnconfirmed": "暫時無法確認評論是否已發布，已保留輸入內容。請先查看評論，避免重複發布。",
       "deleteFailed": "刪除評論失敗",
       "likeFailed": "按讚失敗",
       "unlikeFailed": "取消按讚失敗",

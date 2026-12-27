@@ -746,6 +746,7 @@
       "finished": "已加载全部评论。"
     },
     "threadOwner": "层主",
+    "unknownAuthor": "作者未知",
     "replyingTo": "回复",
     "pinned": "置顶",
     "featured": "精选",
@@ -798,6 +799,7 @@
       "fetchFailed": "加载评论失败",
       "fetchRepliesFailed": "加载回复失败",
       "addFailed": "发布评论失败",
+      "addUnconfirmed": "暂时无法确认评论是否已发布，已保留输入内容。请先查看评论，避免重复发布。",
       "deleteFailed": "删除评论失败",
       "likeFailed": "点赞失败",
       "unlikeFailed": "取消点赞失败",

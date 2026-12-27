@@ -746,6 +746,7 @@
       "finished": "すべてのコメントを読み込みました。"
     },
     "threadOwner": "スレ主",
+    "unknownAuthor": "投稿者不明",
     "replyingTo": "返信先",
     "pinned": "ピン留め",
     "featured": "注目",
@@ -798,6 +799,7 @@
       "fetchFailed": "コメントの読み込みに失敗",
       "fetchRepliesFailed": "返信の読み込みに失敗",
       "addFailed": "コメントの投稿に失敗",
+      "addUnconfirmed": "コメントの投稿を確認できませんでした。入力内容は残っています。重複を避けるため、再投稿する前にコメントを確認してください。",
       "deleteFailed": "コメントの削除に失敗",
       "likeFailed": "いいねに失敗",
       "unlikeFailed": "いいね解除に失敗",

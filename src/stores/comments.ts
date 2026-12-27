@@ -2,6 +2,7 @@ import { ref, shallowReactive, shallowRef, triggerRef, onScopeDispose } from 'vu
 import { defineStore } from 'pinia'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import type { Comment, CommentAttachment, CommentFormData } from '@/types'
+import { matchesPublicId } from '@/types/publicId'
 import { normalizeCommentText, validateComment, commentRateLimiter } from '@/utils/security'
 import { apiClient, commentService, type CommentListResponse, type RequestConfig } from '@/api'
 
@@ -495,6 +496,21 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
+  function matchesCommentReceipt(comment: Comment, postId: string, parentId: string | null) {
+    // Compact receipts can omit the target, but must not contradict the submitted thread.
+    return (
+      typeof comment?.id === 'string' &&
+      comment.id.trim().length > 0 &&
+      typeof comment.content === 'string' &&
+      comment.content.trim().length > 0 &&
+      (comment.post_id === undefined || matchesPublicId(comment.post_id, postId)) &&
+      (comment.parent_id === undefined ||
+        (parentId === null
+          ? comment.parent_id === null
+          : matchesPublicId(comment.parent_id, parentId)))
+    )
+  }
+
   async function addComment(postId: string, formData: CommentFormData) {
     if (!commentRateLimiter.canProceed()) {
       const remaining = Math.ceil(commentRateLimiter.getRemainingTime() / 1000)
@@ -511,6 +527,7 @@ export const useCommentsStore = defineStore('comments', () => {
     }
 
     const normalizedContent = normalizeCommentText(formData.content)
+    const parentId = formData.parent_id || null
     const sessionVersion = commentReadVersion.value
     const pendingCreate = { postId, deletedIds: new Set<string>() }
     pendingCommentCreates.add(pendingCreate)
@@ -523,11 +540,17 @@ export const useCommentsStore = defineStore('comments', () => {
         `/posts/${postId}/comments`,
         {
           content: normalizedContent,
-          parent_id: formData.parent_id || null,
+          parent_id: parentId,
           image_ids: formData.image_ids?.length ? formData.image_ids : undefined,
         },
         { skipErrorToast: true }
       )
+      if (!matchesCommentReceipt(newComment, postId, parentId)) {
+        if (sessionVersion === commentReadVersion.value) {
+          error.value = 'comment.error.addUnconfirmed'
+        }
+        return { success: false, error: 'comment.error.addUnconfirmed' }
+      }
       const hydratedImages =
         newComment.images && newComment.images.length > 0
           ? newComment.images
@@ -551,10 +574,9 @@ export const useCommentsStore = defineStore('comments', () => {
       }
 
       const postComments = comments.value.get(postId) || []
-      if (formData.parent_id) {
-        const parentIdStr = String(formData.parent_id)
+      if (parentId) {
         const read = activeFirstPageRead(postId)
-        const updated = changeCommentTree(postComments, parentIdStr, {
+        const updated = changeCommentTree(postComments, parentId, {
           type: 'update',
           apply(comment) {
             if (comment.replies?.some(({ id }) => id === normalizedNewComment.id)) return comment

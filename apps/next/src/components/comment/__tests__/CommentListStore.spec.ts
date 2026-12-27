@@ -5,8 +5,9 @@ import { createI18n } from 'vue-i18n'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import CommentList from '../CommentList.vue'
 
-const { success, remove, post, uploadImage } = vi.hoisted(() => ({
+const { success, error, remove, post, uploadImage } = vi.hoisted(() => ({
   success: vi.fn(),
+  error: vi.fn(),
   remove: vi.fn(),
   post: vi.fn(),
   uploadImage: vi.fn(),
@@ -15,7 +16,7 @@ const { success, remove, post, uploadImage } = vi.hoisted(() => ({
 vi.mock('@/stores', async () => ({
   useCommentsStore: (await import('@/stores/comments')).useCommentsStore,
   useAuthStore: () => ({ user: ref({ id: 'reader' }), isAuthenticated: ref(true) }),
-  useToastStore: () => ({ success }),
+  useToastStore: () => ({ success, error }),
 }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
@@ -118,7 +119,7 @@ it('protects separate reply drafts sharing a parent when sorting, but allows a t
   expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Top level')
 })
 
-it('preserves an image-only reply through a sort attempt until cancellation', async () => {
+async function mountImageReply() {
   vi.stubGlobal(
     'URL',
     class extends URL {
@@ -129,8 +130,6 @@ it('preserves an image-only reply through a sort attempt until cancellation', as
   onTestFinished(() => {
     vi.unstubAllGlobals()
   })
-  const pending = Promise.withResolvers<{ id: string; url: string }>()
-  uploadImage.mockReturnValueOnce(pending.promise)
   const wrapper = await mountThread()
   await wrapper.get('#comment-root .action-btn:not([aria-pressed])').trigger('click')
   await wrapper.get('#comment-root [aria-label="comment.toolbar.media"]').trigger('click')
@@ -140,6 +139,13 @@ it('preserves an image-only reply through a sort attempt until cancellation', as
   })
   await input.trigger('change')
   await flushPromises()
+  return { wrapper, input }
+}
+
+it('preserves an image-only reply through a sort attempt until cancellation', async () => {
+  const pending = Promise.withResolvers<{ id: string; url: string }>()
+  uploadImage.mockReturnValueOnce(pending.promise)
+  const { wrapper, input } = await mountImageReply()
   const newest = wrapper.get('.sort-btn')
   await newest.trigger('click')
   pending.resolve({ id: 'image', url: '/reply.png' })
@@ -151,6 +157,52 @@ it('preserves an image-only reply through a sort attempt until cancellation', as
   await wrapper.get('#comment-root .form-actions button[type=button]').trigger('click')
   await newest.trigger('click')
   expect(newest.attributes('aria-pressed')).toBe('true')
+})
+
+it.each([null, 'other'])('keeps the draft when a reply receipt names parent %s', async (parent) => {
+  uploadImage.mockResolvedValueOnce({ id: 'image', url: '/reply.png' })
+  const { wrapper } = await mountImageReply()
+  post.mockResolvedValueOnce({
+    id: 'wrong',
+    parent_id: parent,
+    content: 'Keep me',
+    user: { id: 'reader', username: 'Reader' },
+  })
+  await wrapper.get('#comment-root textarea').setValue('Keep me')
+  await wrapper.get('#comment-root form').trigger('submit')
+  await flushPromises()
+
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/posts/post/comments',
+    { content: 'Keep me', image_ids: ['image'], parent_id: 'root' },
+    expect.any(Object)
+  )
+  expect(error).toHaveBeenCalledExactlyOnceWith('comment.error.addUnconfirmed')
+  expect(success).not.toHaveBeenCalled()
+  expect(wrapper.get<HTMLTextAreaElement>('#comment-root textarea').element.value).toBe('Keep me')
+  expect(wrapper.find('[aria-label="common.remove: reply.png"]').exists()).toBe(true)
+  expect(wrapper.find('#comment-wrong').exists()).toBe(false)
+  expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
+  expect(wrapper.get('.sort-btn').attributes('aria-disabled')).toBe('true')
+})
+
+it('displays a compact reply receipt without inventing an author, mention or ownership', async () => {
+  const wrapper = await mountThread()
+  post.mockResolvedValueOnce({ id: 'sent', content: 'Delivered' })
+  await wrapper.get('#comment-root .action-btn:not([aria-pressed])').trigger('click')
+  await wrapper.get('#comment-root textarea').setValue('Delivered')
+  await wrapper.get('#comment-root form').trigger('submit')
+  await flushPromises()
+
+  const card = wrapper.get('#comment-sent')
+  expect(card.text()).toContain('Delivered')
+  expect(card.text()).toContain('comment.unknownAuthor')
+  expect(card.get('.action-btn[aria-pressed]').attributes('aria-pressed')).toBe('false')
+  await card.get('.menu-btn').trigger('click')
+  expect(card.find('.menu-item.danger').exists()).toBe(false)
+  await card.get('.action-btn:not([aria-pressed])').trigger('click')
+  await flushPromises()
+  expect(card.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
 })
 
 it('allows sorting after a pending reply is sent', async () => {

@@ -2,10 +2,10 @@
   <div :id="`comment-${comment.id}`" ref="commentAnchor" class="comment-card">
     <CommentItemShell
       class="comment-card__shell"
-      :author="getUserDisplayName(comment.user)"
+      :author="authorName"
       :time="formatTime(comment.created_at)"
       :avatar-src="avatarUrl"
-      :avatar-alt="getUserDisplayName(comment.user)"
+      :avatar-alt="authorName"
       :avatar-fallback="avatarFallbackLabel"
       :is-reply="isReply"
     >
@@ -15,7 +15,7 @@
         </Badge>
         <Badge
           v-if="userLevelBadge"
-          :variant="comment.user.level === 'admin' ? 'destructive' : 'secondary'"
+          :variant="comment.user?.level === 'admin' ? 'destructive' : 'secondary'"
           size="sm"
         >
           {{ userLevelBadge }}
@@ -110,7 +110,7 @@
           class="action-btn"
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? t('profile.unlike') : t('post.likes')"
-          :aria-pressed="comment.is_liked"
+          :aria-pressed="!!comment.is_liked"
           :disabled="!isAuthenticated || isLiking"
           @click="handleLike"
         >
@@ -137,7 +137,7 @@
               ref="replyFormRef"
               :post-id="postId"
               :reply-to="depth === 0 ? String(comment.id) : String(rootId || comment.id)"
-              :reply-to-username="comment.user.username"
+              :reply-to-username="authorUsername"
               @cancel="showReplyForm = false"
               @submitted="handleReplySubmitted"
             />
@@ -450,10 +450,16 @@ async function handleShowReplies() {
   await moveReplyFocus(focusId)
 }
 
-const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user.avatar_url))
-
+const authorUsername = computed(() => {
+  const username = props.comment.user?.username
+  return typeof username === 'string' ? username.trim() : ''
+})
+const authorName = computed(() =>
+  authorUsername.value ? getUserDisplayName(props.comment.user) : t('comment.unknownAuthor')
+)
+const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user?.avatar_url))
 const avatarFallbackLabel = computed(() =>
-  getAvatarFallbackLabel(props.comment.user.username, getUserDisplayName(props.comment.user))
+  getAvatarFallbackLabel(authorUsername.value, authorName.value)
 )
 
 const userLevelBadge = computed(() => {
@@ -462,7 +468,8 @@ const userLevelBadge = computed(() => {
     moderator: 'MOD',
     admin: 'ADMIN',
   }
-  return props.comment.user.level ? badges[props.comment.user.level] || null : null
+  const level = props.comment.user?.level
+  return level ? badges[level] || null : null
 })
 
 // Keep each image's fallback position when an interaction replaces the comment object.
@@ -499,7 +506,7 @@ const isAdmin = computed(() => {
 
 const canDelete = computed(() => {
   if (!isAuthenticated.value || !user.value) return false
-  return isAdmin.value || user.value.id === props.comment.user.id
+  return isAdmin.value || (!!user.value.id && user.value.id === props.comment.user?.id)
 })
 const showDeleteDialog = useSessionConfirmation(canDelete)
 
@@ -609,9 +616,8 @@ function handleReply() {
 
   showReplyForm.value = true
   nextTick(() => {
-    if (props.depth > 0 && replyFormRef.value) {
-      const mentionText = `@${props.comment.user.username} `
-      replyFormRef.value.setContent(mentionText)
+    if (props.depth > 0 && authorUsername.value) {
+      replyFormRef.value?.setContent(`@${authorUsername.value} `)
     }
     replyFormRef.value?.focus()
   })

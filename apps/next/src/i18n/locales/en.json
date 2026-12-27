@@ -746,6 +746,7 @@
       "finished": "All comments loaded."
     },
     "threadOwner": "OP",
+    "unknownAuthor": "Unknown author",
     "replyingTo": "Reply to",
     "pinned": "Pinned",
     "featured": "Featured",
@@ -798,6 +799,7 @@
       "fetchFailed": "Failed to load comments",
       "fetchRepliesFailed": "Failed to load replies",
       "addFailed": "Failed to post comment",
+      "addUnconfirmed": "We couldn’t confirm your comment was posted. Your draft is still here. Check the comments before posting again.",
       "deleteFailed": "Failed to delete comment",
       "likeFailed": "Failed to like comment",
       "unlikeFailed": "Failed to unlike comment",

@@ -107,6 +107,49 @@ describe('comments store', () => {
     expect(store.getCommentsByPostId('post-1')[0]?.content).toBe(content)
   })
 
+  it.each([
+    { reason: 'no receipt', receipt: null },
+    { reason: 'no id', receipt: { content: 'Draft' } },
+    { reason: 'blank id', receipt: { id: '  ', content: 'Draft' } },
+    { reason: 'numeric id', receipt: { id: 42, content: 'Draft' } },
+    { reason: 'no text', receipt: { id: 'new', content: null } },
+    { reason: 'empty text', receipt: { id: 'new', content: ' ' } },
+    { reason: 'another post', receipt: { id: 'new', content: 'Draft', post_id: 'post-2' } },
+    { reason: 'unexpected reply', receipt: { id: 'new', content: 'Draft', parent_id: 'root' } },
+  ])('does not confirm a comment with $reason', async ({ receipt }) => {
+    const store = useCommentsStore()
+    apiMocks.post.mockResolvedValueOnce(receipt)
+
+    await expect(store.addComment('post-1', { content: 'Draft' })).resolves.toEqual({
+      success: false,
+      error: 'comment.error.addUnconfirmed',
+    })
+
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(store.getCommentsByPostId('post-1')).toEqual([])
+    expect(store.error).toBe('comment.error.addUnconfirmed')
+    expect(store.isLoading).toBe(false)
+  })
+
+  it('accepts equivalent UUIDs on a reply without changing the requested thread', async () => {
+    const store = useCommentsStore()
+    const postId = '01944cc2-aa00-7000-8000-000000000001'
+    const parentId = '01944cc2-aa00-7000-8000-000000000002'
+    store.comments.set(postId, [commentFixture(parentId, 'Parent')])
+    const reply = commentFixture('reply', 'Reply', {
+      post_id: postId.toUpperCase(),
+      parent_id: parentId.toUpperCase(),
+    })
+    apiMocks.post.mockResolvedValueOnce(reply)
+
+    await expect(
+      store.addComment(postId, { content: 'Reply', parent_id: parentId })
+    ).resolves.toMatchObject({ success: true })
+    expect(store.getCommentsByPostId(postId)).toMatchObject([
+      { id: parentId, reply_count: 1, replies: [reply] },
+    ])
+  })
+
   it('preserves the first page order and normalizes nested comments', async () => {
     const store = useCommentsStore()
 
