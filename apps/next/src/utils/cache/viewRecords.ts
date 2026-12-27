@@ -1,3 +1,4 @@
+import { publicIdKey } from '@/types/publicId'
 import { idbDeleteMany, idbGet, idbGetAllKeys, idbSet, STORES } from './idb'
 
 const VIEW_RECORD_TTL = 7 * 24 * 60 * 60 * 1000
@@ -39,10 +40,14 @@ export function isViewRecordScopeCurrent(scope: ViewRecordScope): boolean {
   return (generations.get(scope.principalId) ?? 0) === scope.generation
 }
 
+function viewRecordKey(scope: ViewRecordScope, postId: string): string {
+  return `viewed:${scope.principalId}:${publicIdKey(postId)}`
+}
+
 export function hasViewedPost(scope: ViewRecordScope, postId: string): Promise<boolean> {
   return enqueue(scope.principalId, async () => {
     if (!isViewRecordScopeCurrent(scope)) return false
-    const record = await idbGet<ViewRecord>(STORES.META, `viewed:${scope.principalId}:${postId}`)
+    const record = await idbGet<ViewRecord>(STORES.META, viewRecordKey(scope, postId))
     return (
       isViewRecordScopeCurrent(scope) &&
       Boolean(record && Date.now() - record.viewedAt <= VIEW_RECORD_TTL)
@@ -58,7 +63,7 @@ export function markPostAsViewed(
   return enqueue(scope.principalId, async () => {
     if (!isViewRecordScopeCurrent(scope) || !isCurrent()) return
     const record: ViewRecord = {
-      key: `viewed:${scope.principalId}:${postId}`,
+      key: viewRecordKey(scope, postId),
       postId,
       viewedAt: Date.now(),
     }

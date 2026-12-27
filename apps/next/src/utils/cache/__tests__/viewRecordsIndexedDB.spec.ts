@@ -39,6 +39,20 @@ describe('view record cleanup with IndexedDB transactions', () => {
     database.close()
   })
 
+  it('shares UUID aliases within one owner while preserving case-sensitive post keys', async () => {
+    const scope = records.captureViewRecordScope('user-a')
+    const other = records.captureViewRecordScope('user-b')
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    await records.markPostAsViewed(scope, id.toUpperCase(), () => true)
+    expect(await records.hasViewedPost(scope, id)).toBe(true)
+    expect(await records.hasViewedPost(other, id)).toBe(false)
+    expect(await idb.idbGet<StoredViewRecord>(STORES.META, 'viewed:user-a:' + id)).toMatchObject({
+      postId: id.toUpperCase(),
+    })
+    await records.markPostAsViewed(scope, 'Post-1', () => true)
+    expect(await records.hasViewedPost(scope, 'post-1')).toBe(false)
+  })
+
   it('retains a marker refreshed after the cleanup snapshot while deleting expired markers', async () => {
     const expiredAt = Date.now() - 8 * 86400000
     const refreshedKey = 'viewed:user-a:post-1'

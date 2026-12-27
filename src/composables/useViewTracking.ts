@@ -5,6 +5,7 @@ import {
   isAuthSessionSnapshotCurrent,
 } from '@/services/authSessionScope'
 import { withHistoryViewTracking } from '@/services/historyViewTracking'
+import { publicIdKey } from '@/types/publicId'
 import {
   captureViewRecordScope,
   hasViewedPost,
@@ -27,7 +28,7 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
     if (!isAuthSessionSnapshotCurrent(session)) return
 
     const scope = captureViewRecordScope(principalId)
-    const inFlightKey = `${session.epoch}:${scope.generation}:${principalId}:${postId}`
+    const inFlightKey = `${session.epoch}:${scope.generation}:${principalId}:${publicIdKey(postId)}`
     if (inFlightViews.has(inFlightKey)) return
 
     const operation = createAuthSessionOperation(principalId)

@@ -214,6 +214,29 @@ describe('useViewTracking', () => {
     expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-1'])
   })
 
+  it('coalesces UUID aliases during an upload and on later visits without changing the request', async () => {
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const upload = Promise.withResolvers<void>()
+    viewMocks.recordBrowsing.mockReturnValueOnce(upload.promise)
+    const pending = trackPostView(id.toUpperCase(), true)
+    try {
+      await flushPromises()
+      await trackPostView(id, true)
+      expect(viewMocks.recordBrowsing).toHaveBeenCalledExactlyOnceWith(
+        'post',
+        id.toUpperCase(),
+        undefined,
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    } finally {
+      upload.resolve()
+      await pending
+    }
+    await trackPostView(id, true)
+    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
+    expect(viewMocks.set).toHaveBeenCalledTimes(1)
+  })
+
   it('coalesces visits while the marker read, upload, and marker write are pending', async () => {
     const read = Promise.withResolvers<StoredViewRecord | undefined>()
     const upload = Promise.withResolvers<void>()
