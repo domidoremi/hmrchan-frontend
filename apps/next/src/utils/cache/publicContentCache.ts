@@ -8,7 +8,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
-import { trackPostEntityRefresh } from './postEntityRefresh'
+import { isMissingPostDetail, trackPostEntityRefresh } from './postEntityRefresh'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -248,17 +248,23 @@ export async function getPublicPostDetail(
   const refreshToken = Symbol(postId)
   postDetailRefreshes.set(postId, refreshToken)
   const refresh = trackPostEntityRefresh(postId)
+  const canUpdate = () => postDetailRefreshes.get(postId) === refreshToken && refresh.isCurrent()
 
   const refreshAndCache = async () => {
     if (postDetailRefreshes.get(postId) === refreshToken) refresh.start()
     try {
-      const fresh = await fetcher(postId, requestConfig)
+      let fresh: PostDetailResponse
+      try {
+        fresh = await fetcher(postId, requestConfig)
+      } catch (error) {
+        assertCurrent()
+        if (isMissingPostDetail(error) && canUpdate()) {
+          void postCache.deletePostEntity(postId).catch(() => undefined)
+        }
+        throw error
+      }
       assertCurrent()
-      if (
-        postDetailRefreshes.get(postId) === refreshToken &&
-        refresh.isCurrent() &&
-        isCacheablePublicData(fresh)
-      ) {
+      if (canUpdate() && isCacheablePublicData(fresh)) {
         await postCache.setPostEntity(postId, fresh)
       }
       return fresh
@@ -284,7 +290,9 @@ export async function getPublicPostDetail(
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    const pendingRefresh = refreshAndCache().catch(() => undefined)
+    const pendingRefresh = refreshAndCache().catch((error: unknown) => {
+      if (waitForRefresh && isMissingPostDetail(error)) throw error
+    })
     if (waitForRefresh) await pendingRefresh
     return { data: cached, source: 'cache', stale: false, key }
   }

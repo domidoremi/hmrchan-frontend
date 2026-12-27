@@ -20,7 +20,7 @@ vi.mock('@/utils/cache', () => ({
     setPostEntity: vi.fn(() => Promise.resolve()),
     getPostEntities: vi.fn(),
     setPostEntities: vi.fn(),
-    deletePostEntity: vi.fn(),
+    deletePostEntity: vi.fn(() => Promise.resolve()),
     // Maintenance operations
     cleanup: vi.fn(),
     clearAll: vi.fn(),
@@ -396,6 +396,7 @@ describe('useCachedPosts', () => {
       const cachedPost = { id: '1', title: 'Cached Post' }
       const notFoundError = new ApiError('Post not found', 404, 'NOT_FOUND')
       const mockFetch = vi.fn().mockRejectedValue(notFoundError)
+      vi.mocked(postCache.deletePostEntity).mockRejectedValueOnce(new Error('Cache unavailable'))
 
       vi.mocked(postCache.getPostEntity).mockResolvedValue(cachedPost)
 
@@ -404,6 +405,7 @@ describe('useCachedPosts', () => {
       })
 
       await expect(load('1')).rejects.toBe(notFoundError)
+      expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
       expect(state.value.error).toBeInstanceOf(ApiError)
       expect(state.value.source).toBe('cache')
     })

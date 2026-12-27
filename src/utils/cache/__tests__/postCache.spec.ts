@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { ApiError } from '@/api/client/error-mapping'
 import { useCachedPost } from '@/composables/useCachedPosts'
 import type { PostDetailResponse } from '@/api/postService'
 import { memoryCache } from '../memoryCache'
@@ -620,6 +621,59 @@ describe('postCache', () => {
         expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
       }
     )
+
+    describe.each(['foreground', 'prefetch'] as const)('%s detail removal', (source) => {
+      const refresh = (fetcher: () => Promise<PostDetailResponse>, signal?: AbortSignal) => {
+        const config = signal ? { signal } : {}
+        return source === 'foreground'
+          ? useCachedPost(fetcher).load(cached.id, config)
+          : getPublicPostDetail(cached.id, fetcher, { ...config, waitForRefresh: true })
+      }
+
+      it.each([404, 410])('does not reuse a confirmed removal (%i) offline', async (status) => {
+        await postCache.setPostEntity(cached.id, cached)
+        const removed = new ApiError('Removed', status)
+        const unavailable = new ApiError('Unavailable', 503)
+        await expect
+          .soft(
+            refresh(async () => {
+              throw removed
+            })
+          )
+          .rejects.toBe(removed)
+        await flushPromises()
+        expect.soft(await postCache.getPostEntity(cached.id)).toBeUndefined()
+        memoryCache.clear()
+        await expect(
+          useCachedPost(async () => {
+            throw unavailable
+          }).load(cached.id)
+        ).rejects.toBe(unavailable)
+        expect(storage.records.has('posts/entity:' + cached.id)).toBe(false)
+      })
+
+      it.each(['superseded', 'aborted'])('ignores a late removal when %s', async (reason) => {
+        await postCache.setPostEntity(cached.id, cached)
+        const delayed = Promise.withResolvers<PostDetailResponse>()
+        const controller = new AbortController()
+        const pending = refresh(() => delayed.promise, controller.signal)
+        await flushPromises()
+        const newer = { ...cached, title: 'Updated' }
+        if (reason === 'aborted') controller.abort()
+        else if (source === 'foreground') {
+          await getPublicPostDetail(cached.id, async () => newer, { waitForRefresh: true })
+        } else {
+          await useCachedPost(async () => newer).load(cached.id)
+        }
+        delayed.reject(new ApiError('Old response', 404))
+        await Promise.allSettled([pending])
+        await flushPromises()
+        const expected = reason === 'aborted' ? cached : newer
+        expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
+        memoryCache.clear()
+        expect(await postCache.getPostEntity(cached.id)).toEqual(expected)
+      })
+    })
 
     it('keeps a newer prefetch cached when an older foreground request finishes', async () => {
       await postCache.setPostEntity(cached.id, cached)

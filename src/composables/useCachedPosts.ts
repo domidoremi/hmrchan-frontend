@@ -1,7 +1,6 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef, type ShallowRef } from 'vue'
-import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
-import { trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
+import { isMissingPostDetail, trackPostEntityRefresh } from '@/utils/cache/postEntityRefresh'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -308,6 +307,7 @@ export function useCachedPost<T>(
       }
     })
     const refresh = trackPostEntityRefresh(uuid)
+    const isCurrent = () => isCurrentRequest() && postLoad.isCurrent()
 
     try {
       return await loadWithCache(
@@ -318,7 +318,19 @@ export function useCachedPost<T>(
         },
         async (id, config) => {
           refresh.start()
-          return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
+          try {
+            return { data: config ? await fetchFn(id, config) : await fetchFn(id) }
+          } catch (error) {
+            if (
+              isMissingPostDetail(error) &&
+              isCurrent() &&
+              !config?.signal?.aborted &&
+              refresh.isCurrent()
+            ) {
+              void postCache.deletePostEntity(id).catch(() => undefined)
+            }
+            throw error
+          }
         },
         (id, detail) => {
           if (!refresh.isCurrent()) return
@@ -328,8 +340,8 @@ export function useCachedPost<T>(
         state,
         data as { value: T },
         null,
-        options,
-        () => isCurrentRequest() && postLoad.isCurrent(),
+        { shouldUseStaleOnError: shouldUseStalePostDetailOnError, ...options },
+        isCurrent,
         requestConfig
       )
     } finally {
@@ -352,5 +364,5 @@ export function useCachedPost<T>(
 }
 
 export function shouldUseStalePostDetailOnError(error: unknown): boolean {
-  return !(error instanceof ApiError && error.status === 404)
+  return !isMissingPostDetail(error)
 }

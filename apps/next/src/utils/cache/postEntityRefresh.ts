@@ -1,3 +1,9 @@
+import { ApiError } from '@/api/client/error-mapping'
+
+export function isMissingPostDetail(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 410)
+}
+
 interface PostEntityRefreshState {
   active: Set<symbol>
   current: symbol | null
