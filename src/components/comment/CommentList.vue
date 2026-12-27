@@ -129,6 +129,9 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useCommentsStore } from '@/stores'
 import { commentService } from '@/api/commentService'
+import { cancelPendingCommentScroll } from '@/router/commentAnchor'
+import { listenForScrollIntent } from '@/router/scrollIntent'
+import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useLinkedCommentPreview } from './shared/useLinkedCommentPreview'
 import type { Comment } from '@/types'
 import CommentCard from './CommentCard.vue'
@@ -181,7 +184,7 @@ const commentsCount = computed(() => {
 
 const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
-const { preview, unavailableId } = useLinkedCommentPreview({
+const { linkedId, inList, preview, unavailableId } = useLinkedCommentPreview({
   routeName: 'post-detail',
   resourceId: () => props.postId,
   viewerId: () => authStore.user?.id,
@@ -296,8 +299,21 @@ watch(
     const controller = new AbortController()
     const { signal } = controller
     readSignal = signal
-    onCleanup(() => controller.abort())
+    const retryId = isRetry ? linkedId.value : null
+    let scrollIntent = false
+    let changedLink = false
+    const stopListening = retryId ? listenForScrollIntent(() => (scrollIntent = true)) : undefined
+    const stopWatchingLink = retryId
+      ? watch(linkedId, () => (changedLink = true), { flush: 'sync' })
+      : undefined
+    onCleanup(() => {
+      controller.abort()
+      stopListening?.()
+      stopWatchingLink?.()
+    })
     const result = await commentsStore.fetchComments(postId, sort, { signal })
+    stopListening?.()
+    stopWatchingLink?.()
     if (signal.aborted) return
 
     if (!result.success) {
@@ -308,12 +324,27 @@ watch(
     const button = isRetry ? (retryControl.value?.$el as HTMLButtonElement | undefined) : undefined
     const doc = button?.ownerDocument
     const hadRetryFocus = doc && doc.activeElement === button
+    const restoreLink = retryId !== null && !changedLink && inList.value
+    if (restoreLink) cancelPendingCommentScroll()
     readState.value = 'ready'
-    if (!hadRetryFocus) return
+    if (!doc || (!hadRetryFocus && !restoreLink)) return
 
     // The retry button disappears on success; only replace focus lost to that removal.
     await nextTick()
     if (signal.aborted || doc.activeElement !== doc.body) return
+    if (retryId && (scrollIntent || changedLink || linkedId.value !== retryId)) return
+    if (restoreLink) {
+      const linked = doc.getElementById(`comment-${retryId}`)
+      if (linked && commentSection.value?.contains(linked)) {
+        if (hadRetryFocus) {
+          if (!linked.hasAttribute('tabindex')) linked.tabIndex = -1
+          linked.focus({ preventScroll: true })
+        }
+        linked.scrollIntoView({ behavior: getPreferredScrollBehavior() })
+        return
+      }
+    }
+    if (!hadRetryFocus) return
     const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-read-anchor')
     const target = anchor ?? readStatus.value
     target?.focus()
@@ -439,6 +470,7 @@ watch(
 .load-more-btn:focus-visible,
 .comment-read-status:focus,
 .comment-read-anchor:focus,
+:deep(.comment-card:focus),
 .comment-page-status:focus,
 .comment-page-anchor:focus {
   outline: 2px solid var(--color-text-primary);

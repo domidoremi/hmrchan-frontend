@@ -7,6 +7,7 @@ import vClickOutside from '@/directives/clickOutside'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
 import { trackPostView } from '@/composables/useViewTracking'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { cancelPendingCommentScroll, getCommentScrollPosition } from '@/router/commentAnchor'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
@@ -146,10 +147,11 @@ vi.mock('@/composables/useCachedPosts', () => ({
 }))
 
 vi.mock('@/utils/performance', async (importOriginal) => {
-  const { preconnect, preloadResource, prefersReducedMotion } =
+  const { preconnect, preloadResource, prefersReducedMotion, getPreferredScrollBehavior } =
     await importOriginal<typeof import('@/utils/performance')>()
   return {
     createLazyObserver: mocks.createLazyObserver,
+    getPreferredScrollBehavior,
     preconnect,
     preloadResource,
     prefersReducedMotion,
@@ -990,6 +992,64 @@ describe('PostDetailPage', () => {
 
     expect(wrapper.get('.comment-list-stub').text()).toContain(basePost.id)
   })
+
+  it.each(['retry', 'slow retry', 'manual scroll', 'leave page'])(
+    'handles the linked comment after an article load failure: %s',
+    async (action) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const hasComment = ref(false)
+      const scrollIntoView = vi.fn()
+      const unrelatedComment = document.createElement('div')
+      const retry = createDeferred<MockPostLoadResult>()
+      try {
+        mocks.mockedRoute.hash = '#comment-target'
+        mocks.loadCachedPostMock
+          .mockRejectedValueOnce(new Error('Offline'))
+          .mockReturnValueOnce(retry.promise)
+        const wrapper = mountDetailPage({
+          attachToBody: true,
+          commentList: {
+            setup: () => ({
+              hasComment,
+              bindAnchor: (el: unknown) => {
+                if (el instanceof HTMLElement) el.scrollIntoView = scrollIntoView
+              },
+            }),
+            template: '<div v-if="hasComment" id="comment-target" :ref="bindAnchor" />',
+          },
+        })
+        await flushPromises()
+        const initialScroll = getCommentScrollPosition('target', 'smooth')
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(await initialScroll).toBe(false)
+
+        await wrapper.get('[data-testid="state-indicator"]').trigger('click')
+        if (action === 'manual scroll') window.dispatchEvent(new Event('wheel'))
+        if (action === 'slow retry') await vi.advanceTimersByTimeAsync(9_000)
+        retry.resolve({ data: basePost, fromCache: false })
+        await flushPromises()
+        expect(wrapper.get('.post-title').exists()).toBe(true)
+        if (action === 'slow retry') await vi.advanceTimersByTimeAsync(2_000)
+        if (action === 'leave page') {
+          wrapper.unmount()
+          unrelatedComment.id = 'comment-target'
+          unrelatedComment.scrollIntoView = scrollIntoView
+          document.body.append(unrelatedComment)
+        } else {
+          hasComment.value = true
+        }
+        await flushPromises()
+
+        expect(scrollIntoView.mock.calls).toEqual(
+          action === 'retry' || action === 'slow retry' ? [[{ behavior: 'smooth' }]] : []
+        )
+      } finally {
+        cancelPendingCommentScroll()
+        unrelatedComment.remove()
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('loads linked comments when an empty comment anchor gains a target', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)

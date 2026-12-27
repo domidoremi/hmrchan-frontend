@@ -109,5 +109,5 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
     { immediate: true }
   )
 
-  return { preview, unavailableId }
+  return { linkedId, inList, preview, unavailableId }
 }

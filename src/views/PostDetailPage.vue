@@ -33,7 +33,7 @@
         v-if="error && !isUsingFallback"
         variant="error"
         :description="error.message ?? t('common.error')"
-        @action="fetchPost"
+        @action="retryPost"
       />
 
       <div v-else-if="isLoading" class="post-shell post-shell--skeleton">
@@ -385,6 +385,7 @@ import { storeToRefs } from 'pinia'
 import { useDocumentVisibility } from '@vueuse/core'
 import {
   createLazyObserver,
+  getPreferredScrollBehavior,
   preconnect,
   preloadResource,
   runWhenIdle,
@@ -393,7 +394,7 @@ import {
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { hasKnownRouterBackEntry } from '@/router/backEntry'
-import { getLinkedCommentId } from '@/router/commentAnchor'
+import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -1223,6 +1224,22 @@ function cancelPostRequest() {
   postLifetime?.abort()
   postLifetime = null
   isLoading.value = false
+}
+
+async function retryPost() {
+  const hash = route.hash
+  const commentId = getLinkedCommentId(hash)
+  const request = fetchPost()
+  if (!commentId || !postLifetime) return request
+
+  const { signal } = postLifetime
+  await nextTick()
+  if (route.hash !== hash) return request
+  void scrollToLinkedComment(commentId, getPreferredScrollBehavior(), {
+    signal,
+    timeoutAfter: request,
+  })
+  return request
 }
 
 async function fetchPost() {
