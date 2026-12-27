@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, defineComponent, h, KeepAlive, reactive, ref, type Ref } from 'vue'
+import { ApiError } from '@/api'
 import type { PostDetailResponse } from '@/api/postService'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -11,20 +12,10 @@ import PostDetailPage from '../PostDetailPage.vue'
 
 const mocks = vi.hoisted(() => {
   const DEFAULT_POST_ID = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
-  class MockApiError extends Error {
-    status: number
-
-    constructor(message: string, status: number) {
-      super(message)
-      this.name = 'ApiError'
-      this.status = status
-    }
-  }
 
   let lazyObserverCallback: (() => void) | null = null
 
   return {
-    MockApiError,
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     reportClientError: vi.fn(),
@@ -89,7 +80,8 @@ vi.mock('vue-router', async () => {
   }
 })
 
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) => {
       if (key === 'common.error') {
@@ -113,11 +105,11 @@ vi.mock('@/stores', () => ({
   }),
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api', async () => ({
   postService: {
     getPost: vi.fn(),
   },
-  ApiError: mocks.MockApiError,
+  ApiError: (await import('@/api/client/error-mapping')).ApiError,
 }))
 
 vi.mock('@/composables/useCachedPosts', () => ({
@@ -698,7 +690,7 @@ describe('PostDetailPage', () => {
     })
     const refresh = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
     mocks.loadCachedPostMock
-      .mockRejectedValueOnce(new mocks.MockApiError('Post not found', 404))
+      .mockRejectedValueOnce(new ApiError('Post not found', 404))
       .mockReturnValueOnce(refresh.promise)
     const tracking = capturePostViewTracking()
     const active = ref(true)
@@ -813,11 +805,18 @@ describe('PostDetailPage', () => {
     }
   )
 
-  it.each([false, true])(
-    'redirects to not-found when the detail request returns 404 (cached: %s)',
-    async (cached) => {
+  const missingPostCases = [
+    [404, false],
+    [404, true],
+    [410, false],
+    [410, true],
+  ] as const
+
+  it.each(missingPostCases)(
+    'redirects to not-found when the detail request returns %i (cached: %s)',
+    async (status, cached) => {
       mocks.getPostEntityMock.mockResolvedValue(cached ? basePost : null)
-      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+      mocks.loadCachedPostMock.mockRejectedValue(new ApiError('Post not found', status))
 
       const wrapper = mountDetailPage()
 
@@ -860,7 +859,7 @@ describe('PostDetailPage', () => {
       mocks.mockedRoute.name = 'user-public-profile'
       mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
       await flushPromises()
-      pending.reject(new mocks.MockApiError('Post not found', 404))
+      pending.reject(new ApiError('Post not found', 404))
       await flushPromises()
       expect(mocks.replaceSpy).not.toHaveBeenCalled()
       wrapper.unmount()
@@ -970,7 +969,7 @@ describe('PostDetailPage', () => {
     { label: 'padded', message: '  common.error  ' },
     { label: 'explicit-message-key', message: 'Request timed out', messageKey: 'error.timeout' },
   ])('preserves $label API error messages on locale changes', async ({ message, messageKey }) => {
-    const apiError = Object.assign(new mocks.MockApiError(message, 500), { messageKey })
+    const apiError = new ApiError(message, 500, undefined, undefined, messageKey)
     mocks.loadCachedPostMock.mockRejectedValue(apiError)
     const wrapper = mountDetailPage()
 
@@ -993,7 +992,7 @@ describe('PostDetailPage', () => {
   })
 
   it('keeps an empty API error message hidden on locale changes', async () => {
-    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('', 500))
+    mocks.loadCachedPostMock.mockRejectedValue(new ApiError('', 500))
     const wrapper = mountDetailPage()
 
     try {
@@ -1021,9 +1020,7 @@ describe('PostDetailPage', () => {
     async (source) => {
       const pending = createDeferred<{ data: typeof basePost; fromCache: boolean }>()
       const failure =
-        source === 'api'
-          ? new mocks.MockApiError('The post is unavailable', 500)
-          : new Error('Load failed')
+        source === 'api' ? new ApiError('The post is unavailable', 500) : new Error('Load failed')
       mocks.loadCachedPostMock.mockRejectedValueOnce(failure).mockReturnValueOnce(pending.promise)
       const wrapper = mountDetailPage()
 
@@ -1152,9 +1149,9 @@ describe('PostDetailPage', () => {
     expect(mocks.loadCachedPostMock).not.toHaveBeenCalled()
   })
 
-  it.each([false, true])(
-    'renders a synthesized fallback when the detail request returns 404 but navigation summary exists (cached: %s)',
-    async (cached) => {
+  it.each(missingPostCases)(
+    'renders a synthesized fallback when the detail request returns %i but navigation summary exists (cached: %s)',
+    async (status, cached) => {
       mocks.getPostEntityMock.mockResolvedValue(cached ? basePost : null)
       mocks.getPostNavigationSummaryMock.mockReturnValue({
         id: basePost.id,
@@ -1171,7 +1168,7 @@ describe('PostDetailPage', () => {
         published_at: '2026-04-14T00:00:00Z',
         created_at: '2026-04-14T00:00:00Z',
       })
-      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+      mocks.loadCachedPostMock.mockRejectedValue(new ApiError('Post not found', status))
 
       const wrapper = mountDetailPage({ attachToBody: true })
       await flushPromises()

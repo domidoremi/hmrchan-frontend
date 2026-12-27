@@ -251,7 +251,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
-import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
+import { postService, type PostDetailResponse, type PostListItem } from '@/api'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
@@ -261,6 +261,7 @@ import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { postCache } from '@/utils/cache'
+import { isMissingPostDetail } from '@/utils/cache/postEntityRefresh'
 import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 
 const PostActionStrip = defineAsyncComponent(
@@ -536,7 +537,7 @@ async function reload(event?: MouseEvent) {
     applyPostDetail(res.data, !res.fromCache)
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
-    if (e instanceof ApiError && e.status === 404) {
+    if (isMissingPostDetail(e)) {
       const fallbackPost = getInitialFallbackPost(id)
       if (fallbackPost) {
         applyPostDetail(fallbackPost, false)

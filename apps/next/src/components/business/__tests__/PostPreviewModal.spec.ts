@@ -3,30 +3,17 @@ import { defineComponent, nextTick, ref } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import PostPreviewModal from '../PostPreviewModal.vue'
-import type { PostDetailResponse, PostListItem } from '@/api'
+import { ApiError, type PostDetailResponse, type PostListItem } from '@/api'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { postCache } from '@/utils/cache'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 
-const previewModalMocks = vi.hoisted(() => {
-  class MockApiError extends Error {
-    status: number
-
-    constructor(message: string, status: number) {
-      super(message)
-      this.status = status
-      this.name = 'ApiError'
-    }
-  }
-
-  return {
-    loadMock: vi.fn(),
-    useCachedPostMock: vi.fn(),
-    shouldUseStalePostDetailOnErrorMock: vi.fn(),
-    MockApiError,
-  }
-})
+const previewModalMocks = vi.hoisted(() => ({
+  loadMock: vi.fn(),
+  useCachedPostMock: vi.fn(),
+  shouldUseStalePostDetailOnErrorMock: vi.fn(),
+}))
 
 vi.mock('@/composables/useCachedPosts', () => ({
   shouldUseStalePostDetailOnError: previewModalMocks.shouldUseStalePostDetailOnErrorMock,
@@ -46,14 +33,6 @@ vi.mock('@/utils/bodyScrollLock', async (importOriginal) => {
     ...actual,
     lockBodyScroll: vi.fn(actual.lockBodyScroll),
     unlockBodyScroll: vi.fn(actual.unlockBodyScroll),
-  }
-})
-
-vi.mock('@/api', async () => {
-  const actual = await vi.importActual<typeof import('@/api')>('@/api')
-  return {
-    ...actual,
-    ApiError: previewModalMocks.MockApiError,
   }
 })
 
@@ -963,15 +942,18 @@ describe('PostPreviewModal', () => {
     }
   )
 
-  it.each([false, true])(
-    'keeps rendering the initial summary when detail fetch returns 404 (cached: %s)',
-    async (cached) => {
+  it.each([
+    [404, false],
+    [404, true],
+    [410, false],
+    [410, true],
+  ] as const)(
+    'keeps rendering the initial summary when detail fetch returns %i (cached: %s)',
+    async (status, cached) => {
       vi.mocked(postCache.getPostEntity).mockResolvedValue(
         cached ? createDetailPost('post-1', 'cached', 3) : undefined
       )
-      previewModalMocks.loadMock.mockRejectedValueOnce(
-        new previewModalMocks.MockApiError('Post not found', 404)
-      )
+      previewModalMocks.loadMock.mockRejectedValueOnce(new ApiError('Post not found', status))
 
       const wrapper = createWrapper(createInitialPost(), 'post-1')
 

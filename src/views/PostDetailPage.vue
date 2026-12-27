@@ -383,6 +383,7 @@ import { getMediaThumbnailUrl, resolveMediaSources } from '@/utils/mediaOptimize
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import { postCache } from '@/utils/cache'
+import { isMissingPostDetail } from '@/utils/cache/postEntityRefresh'
 import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 import {
   getPostNavigationContext,
@@ -1091,7 +1092,7 @@ function resolveFallbackPostDetail(currentPostId: string, err: unknown): PostDet
   const recovery = resolvePostDetailFallbackRecoveryFromError({
     err,
     hasNavigationSummary: Boolean(navigationSummary),
-    isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+    isNotFoundError: isMissingPostDetail,
     isServiceUnavailableError,
   })
 
@@ -1193,7 +1194,7 @@ async function fetchPost() {
     }
     const fetchErrorOutcome = resolvePostDetailFetchErrorOutcome({
       err,
-      isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+      isNotFoundError: isMissingPostDetail,
       getApiErrorMessage: (error) => (error instanceof ApiError ? error.message : null),
     })
 
