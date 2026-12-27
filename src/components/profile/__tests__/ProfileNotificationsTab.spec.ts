@@ -308,6 +308,82 @@ describe('ProfileNotificationsTab navigation', () => {
     }
   )
 
+  it.each(['succeeded', 'failed', 'pending'] as const)(
+    'cancels a pending navigation when archiving the same notification (archive: %s)',
+    async (outcome) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const read = Promise.withResolvers<InboxMessageActionResponse>()
+      const archive = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(read.promise)
+      vi.mocked(inboxService.archiveInboxMessage).mockReturnValueOnce(archive.promise)
+      const { wrapper, router, store } = await renderTab({ items: [unread], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      await wrapper.get('.notification-item__open').trigger('click')
+      await wrapper.get('.notification-item__actions button:last-child').trigger('click')
+
+      if (outcome === 'succeeded') {
+        getInbox.mockResolvedValueOnce({ items: [], has_more: false })
+        archive.resolve({
+          message: { ...unread, archived_at: unread.updated_at },
+          summary: emptySummary,
+        })
+      } else if (outcome === 'failed') archive.reject(apiUnavailable)
+      await flushPromises()
+      expect(store.items).toEqual(outcome === 'succeeded' ? [] : [unread])
+
+      const confirmed = { ...unread, is_read: true }
+      if (outcome === 'failed') read.reject(apiUnavailable)
+      else read.resolve({ message: confirmed, summary: emptySummary })
+      await flushPromises()
+      if (outcome === 'pending') {
+        archive.reject(apiUnavailable)
+        await flushPromises()
+      }
+      const expected = { succeeded: [], failed: [unread], pending: [confirmed] }
+      expect(store.items).toEqual(expected[outcome])
+      expect(inboxService.markInboxRead).toHaveBeenCalledOnce()
+      expect(inboxService.archiveInboxMessage).toHaveBeenCalledOnce()
+      expect(navigate).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['another row', 'a later click on the same row'] as const)(
+    'keeps the pending open from %s when archiving',
+    async (selection) => {
+      const unread = { ...message('old', '/old'), is_read: false }
+      const other = message('other', '/other')
+      const read = Promise.withResolvers<InboxMessageActionResponse>()
+      const archive = Promise.withResolvers<InboxMessageActionResponse>()
+      vi.mocked(inboxService.markInboxRead).mockReturnValueOnce(read.promise)
+      vi.mocked(inboxService.archiveInboxMessage).mockReturnValueOnce(archive.promise)
+      const { wrapper, router } = await renderTab({ items: [unread, other], has_more: false })
+      const navigate = vi.spyOn(router, 'push')
+      const title = wrapper.get('[data-notification-id="old"] .notification-item__open')
+      const row = selection === 'another row' ? other : unread
+      const button = wrapper.get(
+        `[data-notification-id="${row.id}"] .notification-item__actions button:last-child`
+      )
+      await title.trigger('click')
+      await button.trigger('click')
+      if (row === unread) {
+        await title.trigger('click')
+        await button.trigger('click')
+      }
+      getInbox.mockResolvedValueOnce({
+        items: row === unread ? [other] : [unread],
+        has_more: false,
+      })
+      archive.resolve({ message: { ...row, archived_at: row.updated_at }, summary: emptySummary })
+      await flushPromises()
+      read.resolve({ message: { ...unread, is_read: true }, summary: emptySummary })
+      await flushPromises()
+
+      expect(inboxService.markInboxRead).toHaveBeenCalledOnce()
+      expect(inboxService.archiveInboxMessage).toHaveBeenCalledOnce()
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/old')
+    }
+  )
+
   it.each(['category', 'status'] as const)(
     'drops pending navigation after changing the %s filter',
     async (filter) => {

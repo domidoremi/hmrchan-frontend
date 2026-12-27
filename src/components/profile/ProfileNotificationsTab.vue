@@ -267,7 +267,7 @@ type ActionFocus = {
   session: AuthSessionSnapshot
 }
 let pendingActionFocus: ActionFocus | null = null
-let latestNavigation = 0
+let pendingNavigation: { messageId: string } | null = null
 let disposed = false
 
 onBeforeUnmount(() => {
@@ -277,7 +277,7 @@ onBeforeUnmount(() => {
 watch(
   [() => notifStore.status, () => notifStore.category],
   () => {
-    latestNavigation++
+    pendingNavigation = null
     pendingPage.value = null
     pendingActionFocus = null
   },
@@ -470,6 +470,7 @@ async function handleMarkAsRead(message: InboxMessage, event: MouseEvent) {
 
 async function handleArchive(messageId: string, event: MouseEvent) {
   if (notifStore.pendingArchiveIds.has(messageId)) return
+  if (pendingNavigation?.messageId === messageId) pendingNavigation = null
 
   const session = captureAuthSessionSnapshot()
   const source = captureActionFocus(messageId, event, session)
@@ -522,14 +523,16 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
   if (!target) return
-  const navigation = ++latestNavigation
+  const navigation = { messageId: message.id }
+  pendingNavigation = navigation
   const session = captureAuthSessionSnapshot()
 
   if (!message.is_read) {
     await notifStore.markAsRead(message.id)
   }
 
-  if (disposed || navigation !== latestNavigation || !isAuthSessionSnapshotCurrent(session)) return
+  if (disposed || navigation !== pendingNavigation || !isAuthSessionSnapshotCurrent(session)) return
+  pendingNavigation = null
   if (target.kind === 'internal') {
     await router.push(target.to)
     return
