@@ -147,6 +147,7 @@ import {
   watch,
 } from 'vue'
 import { routerKey } from 'vue-router'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -205,6 +206,12 @@ const removeLeaveGuard = inject(routerKey, null)?.beforeResolve((to, from) => {
 watch(hasDraft, (dirty) => {
   if (!dirty) settleLeave(true)
 })
+
+useEventListener(
+  () => (hasDraft.value ? defaultWindow : null),
+  'beforeunload',
+  (event) => event.preventDefault()
+)
 
 onScopeDispose(() => {
   removeLeaveGuard?.()

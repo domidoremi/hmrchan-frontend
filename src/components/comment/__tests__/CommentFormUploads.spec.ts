@@ -133,6 +133,22 @@ it('protects a failed attachment and its comment when switching posts', async ()
   expect(wrapper.find('.sketch-uploader__item').exists()).toBe(false)
 })
 
+it('warns before unloading a dirty comment and stops after it is sent', async () => {
+  const { wrapper } = await mountComposer(true)
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+
+  expect(canUnload()).toBe(false)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('textarea').element.value).toBe('')
+  expect(canUnload()).toBe(true)
+
+  await wrapper.get('textarea').setValue('Another draft')
+  expect(canUnload()).toBe(false)
+  wrapper.unmount()
+  expect(canUnload()).toBe(true)
+})
+
 it('counts queued and newly accepted images toward the 50 MB limit', async () => {
   const { wrapper, select, upload } = await mountComposer()
   await select(image('existing', 10))
