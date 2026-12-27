@@ -1743,6 +1743,7 @@
       "eventCount": "予定{count}件",
       "noneThisMonth": "今月の予定はありません",
       "partialLoad": "一部の予定を読み込めませんでした",
+      "removeUnavailable": "利用できなくなった予定を削除（{count}件）",
       "taipeiTime": "台北時間"
     },
     "community": {

@@ -2,6 +2,7 @@ import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScheduleResponse } from '@/api/scheduleService'
+import { ApiError } from '@/api/client'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalEvents } from '../useJournalEvents'
 import type { JournalEvent } from '../models'
@@ -549,6 +550,45 @@ describe('event dialog language', () => {
     expect(document.querySelector('[data-action="notifications"]')).toBeNull()
   })
 
+  it('lets users remove a missing saved event without dropping other saved events', async () => {
+    const missing = 'removed'
+    const stored = JSON.stringify([missing, id])
+    values = stored
+    mocks.getById.mockRejectedValueOnce(new ApiError('Not found', 404))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(values).toBe(stored)
+    expect(document.querySelector('[data-action="notifications"]')).toBeNull()
+    const remove = document.querySelector<HTMLButtonElement>('[data-remove-unavailable]')!
+    expect(remove.textContent).toBe(
+      i18n.global.t('journal.calendar.removeUnavailable', { count: 1 })
+    )
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(remove.textContent).toBe(
+      i18n.global.t('journal.calendar.removeUnavailable', { count: 1 })
+    )
+
+    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
+      throw new Error('denied')
+    })
+    remove.click()
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+    expect(values).toBe(stored)
+    expect(remove.isConnected).toBe(true)
+
+    remove.click()
+    expect(JSON.parse(values)).toEqual([id])
+    expect([...events.reminders.value]).toEqual([id])
+    expect(document.querySelector('[data-remove-unavailable]')).toBeNull()
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(mocks.getById.mock.calls.map(([requested]) => requested)).toEqual([missing, id])
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+  })
+
   it('keeps retry available only for entries still missing after a calendar update', async () => {
     const second = { ...item(), id: 'second', title: 'Other event' }
     values = JSON.stringify([second.id, id])
@@ -563,6 +603,7 @@ describe('event dialog language', () => {
     expect(document.querySelector('.notification-summary')?.textContent).toBe(
       i18n.global.t('journal.calendar.partialLoad')
     )
+    expect(document.querySelector('[data-remove-unavailable]')).toBeNull()
     expect(mocks.getById).toHaveBeenCalledTimes(2)
     mocks.getById.mockResolvedValueOnce(detailItem(second))
     document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
