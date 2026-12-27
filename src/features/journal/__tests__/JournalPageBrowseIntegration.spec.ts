@@ -1244,6 +1244,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
 
   describe('closing the discussion editor', () => {
     const key = 'momichan:discussion-draft:v1:reader'
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
     let runtime: JournalRuntime
     let dialog: HTMLDialogElement
     let close: HTMLButtonElement
@@ -1314,6 +1315,56 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
       await flushPromises()
       expect(dialog.open).toBe(false)
       expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ content: 'Recoverable draft' })
+    })
+
+    it('only stops unloading a saved draft if another tab replaced it and it was not cleared', async () => {
+      const { wrapper, i18n } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('Saved in this tab')
+      window.dispatchEvent(new Event('pagehide'))
+      await nextTick()
+      expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftSaved'))
+      expect(canUnload()).toBe(true)
+
+      const other = JSON.stringify({
+        content: 'Saved in another tab',
+        version: 1,
+        savedAt: Date.now(),
+      })
+      localStorage.setItem(key, other)
+      expect(canUnload()).toBe(false)
+      await nextTick()
+      expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+      expect(canUnload()).toBe(false)
+      expect(body.element.value).toBe('Saved in this tab')
+      expect(localStorage.getItem(key)).toBe(other)
+
+      await form.get('[data-draft-clear]').trigger('click')
+      expect(canUnload()).toBe(true)
+      expect(localStorage.getItem(key)).toBe(other)
+    })
+
+    it('stops unloading if the draft cannot be saved until the editor is unmounted', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('Only in the editor')
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      })
+      try {
+        expect(canUnload()).toBe(false)
+        expect(write).toHaveBeenCalledWith(key, expect.any(String))
+        expect(body.element.value).toBe('Only in the editor')
+
+        unmountPage(wrapper)
+        write.mockClear()
+        expect(canUnload()).toBe(true)
+        expect(write).not.toHaveBeenCalled()
+      } finally {
+        write.mockRestore()
+      }
     })
 
     it('rechecks a saved copy after a temporary read failure without rewriting it', async () => {
