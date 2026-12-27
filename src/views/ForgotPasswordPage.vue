@@ -12,6 +12,7 @@
           <div class="status-icon status-icon--success">
             <Mail :size="24" />
           </div>
+          <p class="auth-helper">{{ $t('email.resetEmailSentHint', { email: maskedEmail }) }}</p>
           <div class="action-group">
             <Button
               variant="ghost"
@@ -25,6 +26,15 @@
                   ? $t('email.resendCooldown', { seconds: resendCooldown })
                   : $t('email.resend')
               }}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              full-width
+              :disabled="isLoading"
+              @click="editEmail"
+            >
+              {{ $t('auth.changeEmail') }}
             </Button>
             <RouterLink to="/login" class="auth-link" @click="requests.cancel">
               {{ $t('email.backToLogin') }}
@@ -53,7 +63,7 @@
         </AuthTurnstileStatus>
       </div>
 
-      <form v-else class="auth-form" @submit.prevent="handleSubmit">
+      <form v-else ref="emailForm" class="auth-form" @submit.prevent="handleSubmit">
         <div class="auth-card auth-card--stack">
           <div class="form-group">
             <label for="email">{{ $t('auth.email') }}</label>
@@ -91,10 +101,14 @@
             <Button
               type="submit"
               :loading="isLoading || turnstileStatus === 'executing'"
-              :disabled="isTurnstileStatusBusy"
+              :disabled="isTurnstileStatusBusy || resendCooldown > 0"
               full-width
             >
-              {{ $t('email.sendResetLink') }}
+              {{
+                resendCooldown > 0
+                  ? $t('email.resendCooldown', { seconds: resendCooldown })
+                  : $t('email.sendResetLink')
+              }}
             </Button>
           </div>
         </div>
@@ -113,7 +127,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ForgotPasswordPage' })
 
-import { computed, onMounted, ref, watch, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, useTemplateRef } from 'vue'
 import { useRouter, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
@@ -137,10 +151,11 @@ const toastStore = useToastStore()
 const router = useRouter()
 
 const email = ref('')
+const emailForm = useTemplateRef<HTMLFormElement>('emailForm')
 const requests = useAuthEntryAttempt()
 const isLoading = requests.busy
 const emailSent = ref(false)
-const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
+const { resendCooldown, startCooldown } = useResendCooldown()
 
 const { turnstileSiteKey, turnstileEnabled } = useTurnstileConfig()
 const turnstileToken = ref<string | null>(null)
@@ -176,7 +191,6 @@ watch(
   email,
   () => {
     requests.cancel()
-    stopCooldown()
     emailSent.value = false
     turnstileToken.value = null
     turnstileStatus.value = 'idle'
@@ -184,6 +198,12 @@ watch(
   },
   { flush: 'sync' }
 )
+
+async function editEmail() {
+  emailSent.value = false
+  await nextTick()
+  emailForm.value?.querySelector<HTMLInputElement>('input[type="email"]')?.focus()
+}
 
 function handleBack() {
   requests.cancel()
