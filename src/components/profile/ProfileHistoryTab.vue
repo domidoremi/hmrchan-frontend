@@ -154,7 +154,10 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
-const paginationFocus = useProfilePaginationFocus(root, '.history-card')
+const paginationFocus = useProfilePaginationFocus(
+  root,
+  '.history-card, .state-indicator--error button'
+)
 const removalFocus = useProfileRemovalFocus(root, '.clear-history-btn')
 
 const history = ref<HistoryPreviewRecord[]>([])
@@ -254,6 +257,17 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
   return order.map((label) => ({ label, items: groups[label]! }))
 })
 
+function resetHistoryContent() {
+  cancelHistorySummary()
+  cancelClearRequest()
+  history.value = []
+  clearPagination()
+  total.value = null
+  paginationFailed.value = false
+  isClearing.value = false
+  showClearDialog.value = false
+}
+
 async function fetchHistory(reset = true): Promise<boolean> {
   const isCurrent = activeHistoryScope
   if (!isCurrent?.()) return false
@@ -303,7 +317,15 @@ async function fetchHistory(reset = true): Promise<boolean> {
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== historyRequestToken)
       return false
-    if (!reset) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      const restorePage = paginationFocus.prepareCompletion()
+      const restoreDialog = showClearDialog.value ? removalFocus.prepareRemoval() : null
+      resetHistoryContent()
+      errorSource.value = err.message ? err : 'common.error'
+      const stillCurrent = () => isCurrent() && requestToken === historyRequestToken
+      void restorePage?.(stillCurrent)
+      void restoreDialog?.(0, stillCurrent)
+    } else if (!reset) {
       paginationFailed.value = true
     } else if (history.value.length === 0) {
       errorSource.value = err instanceof ApiError ? err : 'common.error'
@@ -431,20 +453,13 @@ watch(
   () => {
     activeHistoryScope = null
     scopeVersion += 1
-    cancelHistorySummary()
+    resetHistoryContent()
     historyRequestToken += 1
     historyController?.abort()
     historyController = null
-    cancelClearRequest()
-    history.value = []
-    clearPagination()
-    total.value = null
     errorSource.value = null
     isLoading.value = false
     isLoadingMore.value = false
-    paginationFailed.value = false
-    isClearing.value = false
-    showClearDialog.value = false
     if (currentUserId.value) {
       activeHistoryScope = captureHistoryScope()
       void fetchHistory()

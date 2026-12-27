@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
 
@@ -21,7 +22,13 @@ vi.mock('@/stores', () => ({
   useToastStore: () => state.toast,
 }))
 vi.mock('@/api', () => ({
-  ApiError: class extends Error {},
+  ApiError: class extends Error {
+    status: number
+    constructor(message: string, status: number) {
+      super(message)
+      this.status = status
+    }
+  },
   historyService: {
     clearBrowsingHistory: state.clear,
     getBrowsingHistory: state.list,
@@ -47,6 +54,7 @@ async function flushFrame() {
 }
 
 beforeEach(() => {
+  pageSize.value = 20
   state.auth = reactive({ user: { id: 'reader' } })
   transitionAuthSessionScope('reader')
   state.clear.mockReset()
@@ -101,7 +109,7 @@ async function render(showHeader = false) {
   return wrapper
 }
 
-async function confirm(wrapper: VueWrapper) {
+async function openClearDialog(wrapper: VueWrapper) {
   const source = wrapper.get<HTMLButtonElement>('.profile-tab-header button')
   source.element.focus()
   await source.trigger('click')
@@ -110,6 +118,11 @@ async function confirm(wrapper: VueWrapper) {
   const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
   expect(dialog).not.toBeNull()
   expect(dialog.contains(document.activeElement)).toBe(true)
+  return { source, dialog }
+}
+
+async function confirm(wrapper: VueWrapper) {
+  const { source, dialog } = await openClearDialog(wrapper)
   const button = dialog.querySelectorAll<HTMLButtonElement>('.confirm-dialog__actions button')[1]!
   button.focus()
   button.click()
@@ -240,6 +253,76 @@ describe('Profile history clear focus', () => {
         boundary === 'session change' ? 2 : 0
       )
     })
+  })
+
+  it.each([
+    { status: 401, refresh: true },
+    { status: 403, refresh: false },
+  ])(
+    'withdraws history after a denied list request ($status) and retries from the start',
+    async ({ status, refresh }) => {
+      const summary = Promise.withResolvers<{ history: number }>()
+      state.summary.mockReturnValueOnce(summary.promise)
+      state.list.mockResolvedValueOnce({
+        items: [
+          {
+            id: '3',
+            content_uuid: 'post-3',
+            post_title: 'Previous visit',
+            viewed_at: '2026-12-18',
+          },
+        ],
+        has_more: true,
+        next_cursor: 'more',
+      })
+      const wrapper = await render(true)
+      expect(wrapper.findAll('.history-card')).toHaveLength(1)
+      state.list.mockRejectedValueOnce(new ApiError('History access denied', status))
+      if (refresh) {
+        await openClearDialog(wrapper)
+        pageSize.value = 30
+      } else {
+        const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        more.element.focus()
+        await more.trigger('click')
+      }
+      await flushPromises()
+      await flushFrame()
+      summary.resolve({ history: 99 })
+      await flushPromises()
+      expect(wrapper.findAll('.history-card')).toHaveLength(0)
+      expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
+      expect(wrapper.find('.clear-history-btn').exists()).toBe(false)
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+      expect(state.clear).not.toHaveBeenCalled()
+      expect(wrapper.get('.state-indicator--error').text()).toContain('History access denied')
+      const retry = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
+      expect(document.activeElement).toBe(
+        refresh ? wrapper.get('.state-indicator--error').element : retry.element
+      )
+      await retry.trigger('click')
+      await flushPromises()
+      expect(state.list.mock.lastCall?.[0]).toMatchObject({
+        cursor: null,
+        limit: refresh ? 30 : 20,
+      })
+      expect(wrapper.findAll('.history-card')).toHaveLength(2)
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+    }
+  )
+
+  it('ignores a late denial from the previous history page size', async () => {
+    const first = Promise.withResolvers<never>()
+    state.list.mockReturnValueOnce(first.promise)
+    const wrapper = await render()
+    pageSize.value = 30
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    first.reject(new ApiError('Access denied', 403))
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
   })
 
   it('keeps the initial history load error action available for retry', async () => {
