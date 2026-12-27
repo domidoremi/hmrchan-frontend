@@ -8,33 +8,30 @@ import { deviceService, type Device } from '@/api'
 import { useToastStore } from '@/stores/toast'
 import { useI18n } from 'vue-i18n'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
+
+function rememberDevice(index: Map<string, Device>, key: string, device: Device) {
+  const existing = index.get(key)
+  if (!existing || device.is_current) {
+    index.set(key, device)
+  } else if (!existing.is_current) {
+    const existingTime = existing.last_active_at ?? existing.last_used_at ?? ''
+    const deviceTime = device.last_active_at ?? device.last_used_at ?? ''
+    if (deviceTime > existingTime) index.set(key, device)
+  }
+}
 
 function deduplicateByDevice(devices: Device[]): Device[] {
+  // A device can appear with different ID casing and no fingerprint.
+  const byId = new Map<string, Device>()
+  for (const device of devices) rememberDevice(byId, publicIdKey(device.id), device)
+
   const byFingerprint = new Map<string, Device>()
   const noFingerprint: Device[] = []
 
-  for (const device of devices) {
-    const fp = device.fingerprint
-    if (!fp) {
-      noFingerprint.push(device)
-      continue
-    }
-
-    const existing = byFingerprint.get(fp)
-    if (!existing) {
-      byFingerprint.set(fp, device)
-      continue
-    }
-
-    if (device.is_current) {
-      byFingerprint.set(fp, device)
-    } else if (!existing.is_current) {
-      const existingTime = existing.last_active_at ?? existing.last_used_at ?? ''
-      const deviceTime = device.last_active_at ?? device.last_used_at ?? ''
-      if (deviceTime > existingTime) {
-        byFingerprint.set(fp, device)
-      }
-    }
+  for (const device of byId.values()) {
+    if (device.fingerprint) rememberDevice(byFingerprint, device.fingerprint, device)
+    else noFingerprint.push(device)
   }
 
   return [...byFingerprint.values(), ...noFingerprint]
@@ -52,8 +49,8 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
   const isLoading = ref(true)
   const fetchFailed = ref(false)
   const isRevoking = ref(false)
-  const pendingNameUpdates = new Set<Device['id']>()
-  const pendingDeviceActions = new Set<Device['id']>()
+  const pendingNameUpdates = new Set<string>()
+  const pendingDeviceActions = new Set<string>()
   let sessionsController: AbortController | null = null
   let sessionsCompletion: PromiseWithResolvers<void> | null = null
   let sessionsRequestToken = 0
@@ -129,9 +126,15 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
             !isCurrentSession(generation)
           )
             return
-          const currentIndex = devices.findIndex((device) => device.id === currentDevice.id)
+          const currentIndex = devices.findIndex((device) =>
+            matchesPublicId(device.id, currentDevice.id)
+          )
           if (currentIndex >= 0) {
-            devices[currentIndex] = { ...devices[currentIndex], ...currentDevice, is_current: true }
+            devices = devices.with(currentIndex, {
+              ...devices[currentIndex],
+              ...currentDevice,
+              is_current: true,
+            })
           } else {
             devices = [{ ...currentDevice, is_current: true }, ...devices]
           }
@@ -170,15 +173,17 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
 
   async function revokeSession(sessionId: Device['id']) {
     const generation = sessionGeneration
+    const key = publicIdKey(sessionId)
     if (
       !isCurrentSession(generation) ||
-      pendingDeviceActions.has(sessionId) ||
+      pendingDeviceActions.has(key) ||
+      sessions.value.some((device) => device.is_current && matchesPublicId(device.id, sessionId)) ||
       !confirm(t('devices.confirm.revoke'))
     )
       return
     if (!isCurrentSession(generation)) return
 
-    pendingDeviceActions.add(sessionId)
+    pendingDeviceActions.add(key)
     try {
       await deviceService.revokeDevice(sessionId)
       if (!isCurrentSession(generation)) return
@@ -188,7 +193,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
       if (!isCurrentSession(generation) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeFailed'))
     } finally {
-      if (generation === sessionGeneration) pendingDeviceActions.delete(sessionId)
+      if (generation === sessionGeneration) pendingDeviceActions.delete(key)
     }
   }
 
@@ -218,8 +223,9 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
 
   async function toggleTrust(session: Device) {
     const generation = sessionGeneration
-    if (!isCurrentSession(generation) || pendingDeviceActions.has(session.id)) return
-    pendingDeviceActions.add(session.id)
+    const key = publicIdKey(session.id)
+    if (!isCurrentSession(generation) || pendingDeviceActions.has(key)) return
+    pendingDeviceActions.add(key)
     try {
       if (!session.is_current) {
         toastStore.error(t('devices.error.trustCurrentOnly'))
@@ -242,19 +248,20 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
       if (!isCurrentSession(generation) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
     } finally {
-      if (generation === sessionGeneration) pendingDeviceActions.delete(session.id)
+      if (generation === sessionGeneration) pendingDeviceActions.delete(key)
     }
   }
 
   async function updateDeviceName(sessionId: Device['id'], deviceName: string) {
     const generation = sessionGeneration
-    if (!isCurrentSession(generation) || pendingNameUpdates.has(sessionId)) return false
+    const key = publicIdKey(sessionId)
+    if (!isCurrentSession(generation) || pendingNameUpdates.has(key)) return false
     if (!deviceName.trim()) {
       toastStore.error(t('devices.error.emptyName'))
       return false
     }
 
-    pendingNameUpdates.add(sessionId)
+    pendingNameUpdates.add(key)
     try {
       const response = await deviceService.updateDeviceName(sessionId, deviceName.trim())
       if (!isCurrentSession(generation)) return false
@@ -270,7 +277,7 @@ export function useSessionManagement(options: SessionManagementOptions = {}) {
       toastStore.error(t('devices.error.updateNameFailed'))
       return false
     } finally {
-      if (generation === sessionGeneration) pendingNameUpdates.delete(sessionId)
+      if (generation === sessionGeneration) pendingNameUpdates.delete(key)
     }
   }
 

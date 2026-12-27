@@ -141,7 +141,7 @@ async function submitDeviceAction(
   operation: Operation,
   name = 'First name'
 ) {
-  const card = wrapper.get(`[data-session-id="${operation.device.id}"]`)
+  const card = wrapper.get(`[data-session-id="${operation.device.id}" i]`)
   if (operation.kind === 'rename') {
     if (card.find('.btn-edit').exists()) await card.get('.btn-edit').trigger('click')
     await card.get('.device-name-input').setValue(name)
@@ -153,8 +153,38 @@ async function submitDeviceAction(
 }
 
 describe('Security-page device writes across profile refresh', () => {
-  it.each(operations)(
-    'keeps a pending $kind exclusive across child remounts',
+  const current = { ...currentDevice, id: assertUuidV7String(currentDevice.id.toUpperCase()) }
+  const alias = { ...otherDevice, id: currentDevice.id }
+
+  it.each([
+    { source: 'current lookup', items: [alias] },
+    { source: 'current first', items: [current, alias] },
+    { source: 'current last', items: [alias, current] },
+  ])('never offers to revoke a UUID alias of this device ($source)', async ({ items, source }) => {
+    mocks.devices.mockResolvedValue({ items })
+    mocks.currentDevice.mockResolvedValue(current)
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(mocks.currentDevice).toHaveBeenCalledTimes(source === 'current lookup' ? 1 : 0)
+    expect(wrapper.findAll('.device-card')).toHaveLength(1)
+    expect(wrapper.get('.device-card.is-current').text()).toContain(current.device_name)
+    expect(wrapper.find('.btn-revoke').exists()).toBe(false)
+    expect(
+      wrapper.get<HTMLButtonElement>('#devices .security-section-actions button').element.disabled
+    ).toBe(true)
+    await wrapper.get('.btn-trust').trigger('click')
+    expect(mocks.trust).toHaveBeenCalledExactlyOnceWith(current.id)
+    await flushPromises()
+  })
+
+  const refreshes = operations.flatMap((operation) => [
+    { ...operation, spelling: 'same' },
+    { ...operation, spelling: 'uppercase' },
+  ])
+
+  it.each(refreshes)(
+    'keeps a pending $kind exclusive across child remounts ($spelling ID)',
     async (operation) => {
       const pendingWrite = Promise.withResolvers<{ success: boolean }>()
       if (operation.kind === 'rename') mocks.rename.mockReturnValueOnce(pendingWrite.promise)
@@ -174,6 +204,17 @@ describe('Security-page device writes across profile refresh', () => {
 
       const pendingProfile = Promise.withResolvers<typeof profile>()
       mocks.profile.mockReturnValueOnce(pendingProfile.promise)
+      if (operation.spelling === 'uppercase') {
+        mocks.devices.mockResolvedValue({
+          items: [
+            current,
+            {
+              ...otherDevice,
+              id: assertUuidV7String(otherDevice.id.toUpperCase()),
+            },
+          ],
+        })
+      }
       await wrapper.get('header button').trigger('click')
       await flushPromises()
       expect(wrapper.findComponent(DeviceManagement).exists()).toBe(false)
@@ -200,6 +241,9 @@ describe('Security-page device writes across profile refresh', () => {
       )
       await submitDeviceAction(wrapper, operation, 'Newer name')
       expect(operation.request).toHaveBeenCalledTimes(2)
+      expect(operation.request.mock.calls[1]?.[0]).toBe(
+        operation.spelling === 'uppercase' ? operation.device.id.toUpperCase() : operation.device.id
+      )
       expect(mocks.devices).toHaveBeenCalledTimes(4)
       expect(mocks.toast.success).toHaveBeenCalledTimes(2)
       expect(mocks.toast.error).not.toHaveBeenCalled()

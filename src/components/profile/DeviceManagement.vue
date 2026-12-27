@@ -32,6 +32,7 @@ import { getDeviceIcon, formatRelativeTime } from '@/utils/deviceHelpers'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import type { Device } from '@/api'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 
 const props = withDefaults(
   defineProps<{
@@ -58,8 +59,8 @@ const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
 const deviceManagementRef = ref<HTMLElement | null>(null)
-const savingSessionIds = shallowReactive(new Set<Device['id']>())
-const pendingDeviceActions = shallowReactive(new Set<Device['id']>())
+const savingSessionIds = shallowReactive(new Set<string>())
+const pendingDeviceActions = shallowReactive(new Set<string>())
 let disposed = false
 let editRevision = 0
 let focusRevision = 0
@@ -105,7 +106,7 @@ onUpdated(() => {
 
 function getDeviceElement(sessionId: string, selector: string) {
   return deviceManagementRef.value?.querySelector<HTMLElement>(
-    `[data-session-id="${sessionId}"] ${selector}`
+    `[data-session-id="${publicIdKey(sessionId)}"] ${selector}`
   )
 }
 
@@ -180,9 +181,10 @@ function cancelDeviceNameEditing(restoreFocus?: boolean) {
 }
 
 async function saveDeviceName(sessionId: Device['id']) {
-  if (savingSessionIds.has(sessionId)) return
+  const key = publicIdKey(sessionId)
+  if (savingSessionIds.has(key)) return
 
-  savingSessionIds.add(sessionId)
+  savingSessionIds.add(key)
   const revision = editRevision
   const focus = focusRevision
   const previousFocus = focusDocument?.activeElement
@@ -207,19 +209,20 @@ async function saveDeviceName(sessionId: Device['id']) {
       cancelDeviceNameEditing(restoreFocus)
     }
   } finally {
-    savingSessionIds.delete(sessionId)
+    savingSessionIds.delete(key)
   }
 }
 
 async function handleDeviceAction(session: Device, action: 'trust' | 'revoke') {
-  if (disposed || pendingDeviceActions.has(session.id)) return
+  const key = publicIdKey(session.id)
+  if (disposed || pendingDeviceActions.has(key)) return
 
-  pendingDeviceActions.add(session.id)
+  pendingDeviceActions.add(key)
   try {
     if (action === 'trust') await toggleTrust(session)
     else await revokeSession(session.id)
   } finally {
-    pendingDeviceActions.delete(session.id)
+    pendingDeviceActions.delete(key)
   }
 }
 
@@ -294,10 +297,10 @@ function getLocationText(session: Device): string {
     <div v-if="sessions.length > 0 || (!isLoading && !fetchFailed)" class="device-list">
       <div
         v-for="session in sessions"
-        :key="session.id"
+        :key="publicIdKey(session.id)"
         class="device-card glass-surface--elevated"
         :class="{ 'is-current': session.is_current }"
-        :data-session-id="session.id"
+        :data-session-id="publicIdKey(session.id)"
       >
         <div class="device-icon">
           <AnimatedIcon
@@ -310,7 +313,7 @@ function getLocationText(session: Device): string {
         <div class="device-info">
           <div class="device-name-row">
             <div
-              v-if="editingSessionId === session.id"
+              v-if="matchesPublicId(editingSessionId, session.id)"
               class="device-name-edit"
               @focusout="handleEditorBlur"
             >
@@ -327,8 +330,8 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.save')"
-                :disabled="savingSessionIds.has(session.id)"
-                :aria-busy="savingSessionIds.has(session.id)"
+                :disabled="savingSessionIds.has(publicIdKey(session.id))"
+                :aria-busy="savingSessionIds.has(publicIdKey(session.id))"
                 @click="saveDeviceName(session.id)"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="Check" size="sm" />
@@ -417,8 +420,8 @@ function getLocationText(session: Device): string {
             type="button"
             class="btn-trust"
             :class="{ trusted: session.is_trusted }"
-            :disabled="pendingDeviceActions.has(session.id)"
-            :aria-busy="pendingDeviceActions.has(session.id)"
+            :disabled="pendingDeviceActions.has(publicIdKey(session.id))"
+            :aria-busy="pendingDeviceActions.has(publicIdKey(session.id))"
             @click="handleDeviceAction(session, 'trust')"
           >
             <AnimatedIcon
@@ -432,8 +435,8 @@ function getLocationText(session: Device): string {
             v-if="!session.is_current"
             type="button"
             class="btn-revoke"
-            :disabled="pendingDeviceActions.has(session.id)"
-            :aria-busy="pendingDeviceActions.has(session.id)"
+            :disabled="pendingDeviceActions.has(publicIdKey(session.id))"
+            :aria-busy="pendingDeviceActions.has(publicIdKey(session.id))"
             @click="handleDeviceAction(session, 'revoke')"
           >
             <AnimatedIcon name="sparkle" :fallback-icon="Trash2" size="md" />

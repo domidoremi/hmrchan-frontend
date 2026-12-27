@@ -823,6 +823,47 @@ describe('useSessionManagement', () => {
     }
   )
 
+  it('keeps the current device and latest other activity across repeated IDs and fingerprints', async () => {
+    const current = { ...currentDevice, fingerprint: 'current' }
+    const other = { ...otherDevice, fingerprint: 'phone', last_used_at: '2026-04-01' }
+    const latest = {
+      ...other,
+      id: assertUuidV7String(other.id.toUpperCase()),
+      last_active_at: '2026-04-03',
+    }
+    const previous = {
+      ...other,
+      id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a003'),
+      last_active_at: '2026-04-02',
+    }
+    sessionMocks.getDevices.mockResolvedValueOnce({
+      items: [
+        current,
+        {
+          ...previous,
+          id: assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a004'),
+          fingerprint: current.fingerprint,
+        },
+        other,
+        previous,
+        latest,
+      ],
+    })
+
+    await session.fetchSessions()
+
+    expect(session.sessions.value).toEqual([current, latest])
+    expect(session.otherSessionsCount.value).toBe(1)
+  })
+
+  it('does not request revocation of the known current device via a UUID alias', async () => {
+    await session.fetchSessions()
+    await session.revokeSession(assertUuidV7String(currentDevice.id.toUpperCase()))
+
+    expect(window.confirm).not.toHaveBeenCalled()
+    expect(sessionMocks.revokeDevice).not.toHaveBeenCalled()
+  })
+
   it('does not reserve a device action when revocation is not confirmed', async () => {
     vi.mocked(window.confirm).mockReturnValueOnce(false)
     await session.revokeSession(otherDevice.id)

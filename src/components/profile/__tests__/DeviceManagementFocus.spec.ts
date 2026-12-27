@@ -104,6 +104,35 @@ describe('DeviceManagement keyboard focus', () => {
     expect(document.activeElement).toBe(input.element)
   })
 
+  it('keeps the editor, focus and pending save through a UUID case change', async () => {
+    const write = Promise.withResolvers<{ success: boolean }>()
+    deviceMocks.updateDeviceName.mockReturnValueOnce(write.promise)
+    const input = await openEditor()
+    await input.setValue('First edit')
+    await input.trigger('keydown', { key: 'Enter' })
+    await input.setValue('New draft')
+    const refreshed = { ...currentDevice, id: assertUuidV7String(currentDevice.id.toUpperCase()) }
+    await wrapper.setProps({ sessions: [refreshed, otherDevice] })
+
+    expect(wrapper.get('.device-name-input').element).toBe(input.element)
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.get('button[aria-label="common.save"]').attributes('aria-busy')).toBe('true')
+    await input.trigger('keydown', { key: 'Enter' })
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledExactlyOnceWith(
+      currentDevice.id,
+      'First edit'
+    )
+    write.resolve({ success: true })
+    await flushPromises()
+
+    expect(input.element.value).toBe('New draft')
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.get('button[aria-label="common.save"]').attributes('aria-busy')).toBe('false')
+    await input.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(document.activeElement).toBe(getCard(0).get('.btn-edit').element)
+  })
+
   it.each([
     { action: 'cancel', index: 1 },
     { action: 'Escape', index: 0 },
