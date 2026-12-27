@@ -1384,6 +1384,7 @@
       "fetchFailed": "通知を読み込めませんでした。しばらくしてからもう一度お試しください",
       "summaryFailed": "通知件数を更新できませんでした",
       "preferencesFailed": "通知設定を保存できませんでした",
+      "preferencesUnconfirmed": "一部の通知設定が保存されたか確認できません。再読み込みしてから該当する設定を変更してください。",
       "streamFailed": "リアルタイム通知に接続できませんでした",
       "streamDisconnected": "リアルタイム通知の接続が切れました",
       "streamDegraded": "リアルタイム通知は現在停止しています"
