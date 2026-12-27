@@ -248,7 +248,7 @@ import {
   useTemplateRef,
   nextTick,
 } from 'vue'
-import { useEventListener } from '@vueuse/core'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -332,12 +332,24 @@ const compositionEvents = {
 function shouldKeepEditing() {
   return isComposing.value || (draft.hasDraft.value && draft.status.value === 'failed')
 }
+function shouldPreventClose() {
+  if (!isComposing.value) draft.flushBeforeClose()
+  return shouldKeepEditing()
+}
 useEventListener(
   () => journalTitle.value?.closest('dialog'),
   'journalbeforeclose',
   (event) => {
-    if (!isComposing.value) draft.flushBeforeClose()
-    if (shouldKeepEditing()) event.preventDefault()
+    if (shouldPreventClose()) event.preventDefault()
+  }
+)
+useEventListener(
+  () => (draft.hasDraft.value || isComposing.value ? defaultWindow : null),
+  'beforeunload',
+  (event) => {
+    if (!shouldPreventClose()) return
+    event.preventDefault()
+    event.returnValue = true
   }
 )
 
