@@ -869,6 +869,32 @@ describe('useNotificationsStore', () => {
     expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
   })
 
+  it('catches up on notifications created before a manual retry subscribes', async () => {
+    const store = useNotificationsStore()
+    const headers = Promise.withResolvers<Response>()
+    const missed = createMessage('before-subscription')
+    const inbox = vi.mocked(inboxService.getInbox)
+    mockLiveInbox()
+    vi.mocked(inboxService.openInboxStreamResponse).mockReturnValueOnce(headers.promise)
+
+    try {
+      await expect(store.retryStream()).resolves.toBe(true)
+      expect(inbox).toHaveBeenCalledOnce()
+      expect(store.items).toEqual([])
+      inbox.mockResolvedValueOnce({ items: [missed], has_more: false })
+      vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce(createSummary({ total: 1 }))
+      headers.resolve(new Response('subscribed'))
+      await flushPromises()
+
+      expect(store.items).toEqual([missed])
+      expect(store.unreadCount).toBe(1)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('aborts inbox row reads when the page stops while preserving shared summary reads', async () => {
     const notifications = Promise.withResolvers<InboxListResponse>()
     const summary = Promise.withResolvers<InboxSummary>()

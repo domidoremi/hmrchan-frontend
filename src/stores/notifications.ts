@@ -147,7 +147,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
-  let waitingForStreamData = false
+  let pendingStreamStart: 'initial' | 'retry' | null = null
   let writeSession = new AbortController()
   let sessionVersion = 0
   let summaryRevision = 0
@@ -595,7 +595,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
     reconnectAttempts += 1
 
-    streamReconnectTimer = setTimeout(() => void openStreamConnection(), delay)
+    streamReconnectTimer = setTimeout(() => void openStreamConnection(true), delay)
   }
 
   async function catchUpAfterDisconnect(signal: AbortSignal) {
@@ -615,7 +615,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  async function openStreamConnection(): Promise<void> {
+  async function openStreamConnection(catchUp: boolean): Promise<void> {
     if (!shouldKeepStreamAlive) return
 
     clearReconnectTimer()
@@ -652,7 +652,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
 
       opened = true
-      if (!recovering) streamState.value = 'live'
+      if (!catchUp) streamState.value = 'live'
       let receivedHeartbeat = false
 
       const consumption = consumeInboxStream(response, {
@@ -666,14 +666,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
               if (streamState.value === 'live') reconnectAttempts = 0
             }
             // A delayed opening snapshot predates the successful post-subscription read.
-            if (event.event !== 'snapshot' || !recovering || streamState.value !== 'live') {
+            if (event.event !== 'snapshot' || !catchUp || streamState.value !== 'live') {
               handleStreamEvent(event)
             }
           }
         },
       })
 
-      if (recovering) {
+      if (catchUp) {
         // The server acknowledges its subscription before sending headers. Recover missed rows
         // after that point, while the first-page merge also preserves incoming live events.
         const caughtUp = await Promise.race([
@@ -711,16 +711,17 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   // A filter change or retry can replace either request while initialization is pending.
   function startStreamWhenReady() {
-    if (!waitingForStreamData || isLoading.value || isSummaryLoading.value) return
+    if (!pendingStreamStart || isLoading.value || isSummaryLoading.value) return
     if (error.value || summaryError.value) {
       streamState.value = 'degraded'
       return
     }
-    waitingForStreamData = false
-    void openStreamConnection()
+    const catchUp = pendingStreamStart === 'retry'
+    pendingStreamStart = null
+    void openStreamConnection(catchUp)
   }
 
-  async function initialize(): Promise<boolean> {
+  async function startStream(start: 'initial' | 'retry'): Promise<boolean> {
     const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     clearReconnectTimer()
@@ -728,15 +729,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
     reconnectAttempts = 0
     streamError.value = null
     streamState.value = 'connecting'
-    waitingForStreamData = true
+    pendingStreamStart = start
 
     await Promise.all([fetchNotifications(true), fetchSummary(true)])
-    return lifecycleToken === streamLifecycleToken && !waitingForStreamData
+    return lifecycleToken === streamLifecycleToken && pendingStreamStart === null
+  }
+
+  function initialize(): Promise<boolean> {
+    return startStream('initial')
   }
 
   function stopStream() {
     shouldKeepStreamAlive = false
-    waitingForStreamData = false
+    pendingStreamStart = null
     streamLifecycleToken += 1
     clearReconnectTimer()
     abortFetchNotifications()
@@ -747,7 +752,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function retryStream(): Promise<boolean> {
-    return initialize()
+    return startStream('retry')
   }
 
   function cancelPendingRequests() {
