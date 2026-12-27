@@ -127,6 +127,11 @@ import {
   buildHistoryPostPreview,
   type HistoryPreviewRecord,
 } from '@/components/profile/postPreview'
+import {
+  clearHistoryReturnState,
+  saveHistoryReturnState,
+  takeHistoryReturnState,
+} from './historyReturnState'
 import { useHistoryPagination } from './useHistoryPagination'
 
 withDefaults(
@@ -157,6 +162,8 @@ const {
   hasMore,
   isEmpty,
   applyPage,
+  capture: captureHistory,
+  restore: restoreHistory,
   clear: clearHistory,
 } = useHistoryPagination((item: BrowsingHistoryItem) => ({ ...item, id: String(item.id) }))
 const history = computed(() =>
@@ -177,11 +184,13 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
 const isClearing = ref(false)
+const tabSession = captureAuthSessionSnapshot()
 let historyController: AbortController | null = null
 let historyRequestToken = 0
 let historySummaryController: AbortController | null = null
 let historySummaryRequestToken = 0
 let isUnmounted = false
+let loadedPageSize: number | undefined
 
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
 
@@ -252,9 +261,10 @@ async function fetchHistory(reset = true) {
       await Promise.allSettled([clearing.request])
       if (controller.signal.aborted || !isAuthSessionSnapshotCurrent(clearing.session)) return
     }
+    const limit = pageSize.value
     const res = await historyService.getBrowsingHistory(
       {
-        limit: pageSize.value,
+        limit,
         cursor: reset ? null : nextCursor.value,
         include_preview: true,
       },
@@ -267,6 +277,7 @@ async function fetchHistory(reset = true) {
 
     applyPage(res, reset)
     if (reset) {
+      loadedPageSize = limit
       void refreshHistorySummary()
     }
   } catch (err) {
@@ -324,6 +335,7 @@ async function refreshHistorySummary() {
 
 async function confirmClearHistory() {
   if (isClearing.value || isEmpty.value) return
+  clearHistoryReturnState()
   const session = captureAuthSessionSnapshot()
   isClearing.value = true
   try {
@@ -351,6 +363,16 @@ async function confirmClearHistory() {
 }
 
 function goToPreview(preview: HistoryPreviewRecord['preview']) {
+  if (
+    !isClearing.value &&
+    loadedPageSize === pageSize.value &&
+    isAuthSessionSnapshotCurrent(tabSession)
+  ) {
+    saveHistoryReturnState(preview.target, loadedPageSize, {
+      pagination: captureHistory(),
+      total: total.value,
+    })
+  }
   if ('postId' in preview) cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
   return navigate(preview.target)
 }
@@ -369,7 +391,15 @@ useEventListener(defaultWindow, ['focus', 'pageshow'], scheduleDayRollover)
 
 onMounted(() => {
   scheduleDayRollover()
-  void fetchHistory()
+  const snapshot = takeHistoryReturnState(pageSize.value)
+  if (snapshot) {
+    restoreHistory(snapshot.pagination)
+    total.value = snapshot.total
+    loadedPageSize = snapshot.pageSize
+    void refreshHistorySummary()
+  } else {
+    void fetchHistory()
+  }
 })
 
 watch(pageSize, () => {
