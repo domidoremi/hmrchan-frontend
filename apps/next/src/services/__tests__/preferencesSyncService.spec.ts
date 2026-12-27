@@ -197,33 +197,45 @@ describe('preferencesSyncService', () => {
     }
   )
 
-  it('preserves edits made while the initial load is pending and resaves them', async () => {
-    const response = Promise.withResolvers<UserPreferences>()
-    preferencesMocks.get.mockReturnValueOnce(response.promise)
-    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+  it.each([
+    { server: 'stale', remote: { posts_per_page: 20 }, saves: 1 },
+    { server: 'partial', remote: {}, saves: 1 },
+    { server: 'matching', remote: { posts_per_page: 60 }, saves: 0 },
+    { server: 'rounded', remote: { posts_per_page: 60.1 }, saves: 0 },
+  ])(
+    'keeps edits made during an initial load with a $server response',
+    async ({ remote, saves }) => {
+      const response = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(response.promise)
+      preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
 
-    const authStore = runtime.useAuthStore()
-    const settingsStore = runtime.useSettingsStore()
-    runtime.transitionAuthSessionScope('user-a')
-    authStore.$patch({ user: { id: 'user-a' } as never })
-    const sync = scope.run(runtime.usePreferencesSyncService)
-    if (!sync) throw new Error('Expected a preferences sync instance')
-    await nextTick()
+      const authStore = runtime.useAuthStore()
+      const settingsStore = runtime.useSettingsStore()
+      runtime.transitionAuthSessionScope('user-a')
+      authStore.$patch({ user: { id: 'user-a' } as never })
+      const sync = scope.run(runtime.usePreferencesSyncService)
+      if (!sync) throw new Error('Expected a preferences sync instance')
+      await nextTick()
 
-    settingsStore.updateSetting('postsPerPage', 60)
-    response.resolve({ posts_per_page: 20, show_hero_section: false })
-    await flushPromises()
+      settingsStore.updateSetting('postsPerPage', 60)
+      response.resolve({ show_hero_section: false, ...remote })
+      await flushPromises()
 
-    expect(settingsStore.settings.postsPerPage).toBe(60)
-    expect(settingsStore.settings.showHeroSection).toBe(false)
-    expect(preferencesMocks.update).not.toHaveBeenCalled()
+      expect(settingsStore.settings.postsPerPage).toBe(60)
+      expect(settingsStore.settings.showHeroSection).toBe(false)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+      expect(preferencesMocks.update).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(500)
-    expect(preferencesMocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({ posts_per_page: 60, show_hero_section: false }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-  })
+      await vi.advanceTimersByTimeAsync(500)
+      const request = [
+        expect.objectContaining({ posts_per_page: 60, show_hero_section: false }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      ]
+      expect(preferencesMocks.update.mock.calls).toEqual(saves ? [request] : [])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(saves)
+    }
+  )
 
   it('does not save again after a load with no local edits', async () => {
     preferencesMocks.get.mockResolvedValueOnce({ posts_per_page: 40 })
@@ -1047,8 +1059,8 @@ describe('preferencesSyncService', () => {
         posts_per_page: 40,
         show_hero_section: false,
         cookie_consent: remoteConsent,
-        analytics_enabled: false,
-        performance_cookies_enabled: false,
+        analytics_enabled: setting !== 'analyticsEnabled',
+        performance_cookies_enabled: setting !== 'performanceCookiesEnabled',
       })
       await flushPromises()
 
@@ -1100,7 +1112,10 @@ describe('preferencesSyncService', () => {
     }
   )
 
-  it('preserves consent revoked during loading instead of restarting either telemetry toggle', async () => {
+  it.each([
+    { reply: 'included', consent: { cookie_consent: true } },
+    { reply: 'omitted', consent: {} },
+  ])('preserves consent revoked during loading when consent is $reply', async ({ consent }) => {
     const { settingsStore, response, defaultPreferences } = await startLoadWithConsent()
     settingsStore.setAnalyticsEnabled(true)
     settingsStore.setPerformanceCookiesEnabled(true)
@@ -1108,9 +1123,9 @@ describe('preferencesSyncService', () => {
     response.resolve({
       posts_per_page: 40,
       show_hero_section: false,
-      cookie_consent: true,
       analytics_enabled: true,
       performance_cookies_enabled: true,
+      ...consent,
     })
     await flushPromises()
 

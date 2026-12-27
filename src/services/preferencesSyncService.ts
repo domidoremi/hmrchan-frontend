@@ -3,7 +3,7 @@ import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
-import type { AnimationIntensity } from '@/stores/settings'
+import type { Settings } from '@/stores/settings'
 import {
   captureAuthSessionSnapshot,
   createAuthSessionOperation,
@@ -40,8 +40,7 @@ function getLocalChanges<State extends object>(
 }
 
 let loadedUserId: string | null = null
-let initialLoad:
-  { userId: string; baseline: UserPreferences; animationIntensity: AnimationIntensity } | undefined
+let initialLoad: { userId: string; baseline: Settings } | undefined
 let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
@@ -221,8 +220,7 @@ export function usePreferencesSyncService() {
         ? initialLoad
         : {
             userId,
-            baseline: settingsStore.exportPreferences(),
-            animationIntensity: settingsStore.settings.animationIntensity,
+            baseline: { ...settingsStore.settings },
           }
     if (!hasLoadedPreferences.value) initialLoad = loadBaseline
 
@@ -231,11 +229,11 @@ export function usePreferencesSyncService() {
       if (!isOperationCurrent(userId, generation, operation)) return
       const localPreferences = settingsStore.exportPreferences()
       const localOverrides = getLocalChanges(
-        loadBaseline.baseline,
+        settingsStore.exportPreferences(loadBaseline.baseline),
         localPreferences,
         preferenceKeys
       )
-      if (settingsStore.settings.animationIntensity !== loadBaseline.animationIntensity) {
+      if (settingsStore.settings.animationIntensity !== loadBaseline.baseline.animationIntensity) {
         localOverrides.enable_animations = settingsStore.settings.enableAnimations
       }
       if (
@@ -245,13 +243,16 @@ export function usePreferencesSyncService() {
       ) {
         localOverrides.cookie_consent = true
       }
+      // Missing server keys must not acknowledge edits made during the request.
+      const remoteSnapshot = settingsStore.resolvePreferences(
+        remotePreferences,
+        loadBaseline.baseline
+      )
       suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
-      const hasLocalEdits = Object.keys(localOverrides).length > 0
-      if (hasLocalEdits) settingsStore.applyPreferences(localOverrides)
+      lastSyncedSnapshot = serializePreferences(remoteSnapshot)
+      settingsStore.applyPreferences({ ...remoteSnapshot, ...localOverrides })
       markPreferencesLoaded(userId)
-      if (hasLocalEdits) schedulePreferencesPush()
+      if (localSnapshot.value !== lastSyncedSnapshot) schedulePreferencesPush()
     } catch (error) {
       if (isOperationCurrent(userId, generation, operation)) {
         retryPreferencesOnReconnect = !(

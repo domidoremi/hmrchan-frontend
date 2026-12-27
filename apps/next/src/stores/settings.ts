@@ -248,7 +248,7 @@ export const useSettingsStore = defineStore(
       settings.value = nextSettings
     }
 
-    function applyPreferences(preferences: UserPreferences) {
+    function readPreferenceOverrides(preferences: UserPreferences): Partial<Settings> {
       const nextSettings: Partial<Settings> = {}
 
       if (typeof preferences.show_hero_section === 'boolean') {
@@ -290,20 +290,30 @@ export const useSettingsStore = defineStore(
         nextSettings.personalizedContent = preferences.personalized_content
       }
 
-      applySettings(nextSettings)
+      return nextSettings
     }
 
-    function exportPreferences(): UserPreferences {
+    function applyPreferences(preferences: UserPreferences) {
+      applySettings(readPreferenceOverrides(preferences))
+    }
+
+    function resolvePreferences(preferences: UserPreferences, baseline: Settings): UserPreferences {
+      const nextSettings = { ...baseline, ...readPreferenceOverrides(preferences) }
+      normalizePrivacySettings(nextSettings)
+      return exportPreferences(nextSettings)
+    }
+
+    function exportPreferences(source: Settings = settings.value): UserPreferences {
       return {
-        show_hero_section: settings.value.showHeroSection,
-        enable_animations: settings.value.enableAnimations,
-        posts_per_page: settings.value.postsPerPage,
-        cookie_consent: settings.value.cookieConsent,
-        analytics_enabled: settings.value.analyticsEnabled,
-        functional_cookies_enabled: settings.value.functionalCookiesEnabled,
-        performance_cookies_enabled: settings.value.performanceCookiesEnabled,
-        data_collection: settings.value.dataCollection,
-        personalized_content: settings.value.personalizedContent,
+        show_hero_section: source.showHeroSection,
+        enable_animations: source.enableAnimations,
+        posts_per_page: source.postsPerPage,
+        cookie_consent: source.cookieConsent,
+        analytics_enabled: source.analyticsEnabled,
+        functional_cookies_enabled: source.functionalCookiesEnabled,
+        performance_cookies_enabled: source.performanceCookiesEnabled,
+        data_collection: source.dataCollection,
+        personalized_content: source.personalizedContent,
       }
     }
 
@@ -328,6 +338,7 @@ export const useSettingsStore = defineStore(
       setHomeQuickNavSide,
       applySettings,
       applyPreferences,
+      resolvePreferences,
       exportPreferences,
       resetSettings,
     }
