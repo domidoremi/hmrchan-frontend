@@ -717,7 +717,7 @@ function startAutoPlay() {
     document.hidden ||
     isLoading.value ||
     isLightboxOpen.value ||
-    post.value?.id !== postId.value ||
+    !matchesPublicId(post.value?.id, postId.value) ||
     !hasMultipleMedia.value ||
     !isImageSequence.value ||
     isAutoPlayPaused.value
@@ -1038,7 +1038,7 @@ function schedulePostViewTracking(currentPostId: string, requestToken: number) {
     typeof window === 'undefined' ||
     !pageActive ||
     !isAuthenticated.value ||
-    post.value?.id !== currentPostId ||
+    !matchesPublicId(post.value?.id, currentPostId) ||
     isUsingFallback.value ||
     error.value
   )
@@ -1049,7 +1049,7 @@ function schedulePostViewTracking(currentPostId: string, requestToken: number) {
       !pageActive ||
       requestToken !== fetchPostToken ||
       postId.value !== currentPostId ||
-      post.value?.id !== currentPostId ||
+      !matchesPublicId(post.value?.id, currentPostId) ||
       isUsingFallback.value ||
       error.value
     )

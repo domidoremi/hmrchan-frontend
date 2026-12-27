@@ -627,6 +627,35 @@ describe('PostDetailPage', () => {
     }
   })
 
+  it.each([true, false])(
+    'plays and records a cached gallery with a differently cased UUID (stays cached: %s)',
+    async (fromCache) => {
+      vi.useFakeTimers()
+      const routeId = galleryPost.id.toUpperCase()
+      mocks.mockedRoute.params.id = routeId
+      mocks.mockedRoute.path = '/post/' + routeId
+      mocks.getPostEntityMock.mockResolvedValue(galleryPost)
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: fromCache ? galleryPost : { ...galleryPost, id: routeId },
+        fromCache,
+      })
+      const tracking = capturePostViewTracking()
+      const wrapper = mountDetailPage({ stubTransition: true })
+      try {
+        await flushPromises()
+        tracking.flush()
+        expect.soft(tracking.views).toEqual([{ postId: routeId, userId: 'viewer-a' }])
+        expect(wrapper.get('.thumbnail-btn[aria-label="1"]').classes()).toContain('active')
+        vi.advanceTimersByTime(4500)
+        await flushPromises()
+        expect(wrapper.get('.thumbnail-btn[aria-label="2"]').classes()).toContain('active')
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('records the loaded post when login is restored and when the authenticated user changes', async () => {
     mocks.authUserRef.value = null
     const tracking = capturePostViewTracking()
