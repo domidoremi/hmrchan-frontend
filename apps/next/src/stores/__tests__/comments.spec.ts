@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type CommentListResponse } from '@/api'
 import type { Comment } from '@/types'
+import { commentRateLimiter } from '@/utils/security'
 import { useCommentsStore } from '../comments'
 
 const apiMocks = vi.hoisted(() => ({
@@ -84,6 +85,7 @@ describe('comments store', () => {
     apiMocks.get.mockReset()
     apiMocks.post.mockReset()
     apiMocks.delete.mockReset()
+    vi.mocked(commentRateLimiter.record).mockClear()
     commentServiceMocks.favoriteComment.mockReset()
     commentServiceMocks.likeComment.mockReset()
     commentServiceMocks.reportComment.mockReset()
@@ -105,6 +107,34 @@ describe('comments store', () => {
       { skipErrorToast: true }
     )
     expect(store.getCommentsByPostId('post-1')[0]?.content).toBe(content)
+  })
+
+  it('keeps a confirmed comment when some image lookups return no data or fail', async () => {
+    const store = useCommentsStore()
+    const comment = commentFixture('new', 'Photos')
+    const image = { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001', url: '/photos/available.jpg' }
+    const imageIds = ['empty', 'missing', 'failed', 'mismatch', image.id.toUpperCase()]
+    apiMocks.post.mockResolvedValueOnce(comment)
+    apiMocks.get
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('Image unavailable'))
+      .mockResolvedValueOnce({ id: 'unrelated', url: '/photos/unrelated.jpg' })
+      .mockResolvedValueOnce(image)
+
+    const result = await store.addComment('post-1', {
+      content: comment.content,
+      image_ids: imageIds,
+    })
+
+    const expected = { id: comment.id, image_ids: imageIds, images: [image] }
+    expect(result).toMatchObject({ success: true, data: expected })
+    expect(apiMocks.get).toHaveBeenCalledWith('/comment-images/failed', { skipErrorToast: true })
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(commentRateLimiter.record).toHaveBeenCalledTimes(1)
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([expected])
+    expect(store.getCommentsCount('post-1')).toBe(1)
+    expect(store.error).toBeNull()
   })
 
   it.each([

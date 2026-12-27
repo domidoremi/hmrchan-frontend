@@ -230,13 +230,15 @@ export const useCommentsStore = defineStore('comments', () => {
   ): Promise<CommentAttachment[]> {
     if (!imageIds?.length) return []
 
-    const { commentService } = await import('@/api/commentService')
+    // Optional previews must not turn a confirmed post into a failed submission.
     const settled = await Promise.allSettled(
-      imageIds.map((imageId) => commentService.getImage(imageId))
+      imageIds.map((imageId) => commentService.getImage(imageId, { skipErrorToast: true }))
     )
 
-    return settled.flatMap((result) => {
-      if (result.status !== 'fulfilled') return []
+    return settled.flatMap((result, index) => {
+      const imageId = imageIds[index]
+      if (result.status !== 'fulfilled' || !imageId || !matchesPublicId(result.value?.id, imageId))
+        return []
 
       return [
         {

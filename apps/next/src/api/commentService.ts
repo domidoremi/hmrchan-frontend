@@ -122,8 +122,8 @@ export const commentService = {
     return response.images
   },
 
-  async getImage(imageId: string): Promise<CommentImage> {
-    return apiClient.get<CommentImage>(`/comment-images/${imageId}`)
+  async getImage(imageId: string, config?: RequestConfig): Promise<CommentImage> {
+    return apiClient.get<CommentImage>(`/comment-images/${imageId}`, config)
   },
 
   async deleteImage(imageId: string, config?: RequestConfig): Promise<void> {
