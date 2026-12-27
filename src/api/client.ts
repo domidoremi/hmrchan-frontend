@@ -40,14 +40,8 @@ export type { ApiResponse, CursorCollectionResponse, RequestConfig }
 const textEncoder = new TextEncoder()
 const inflightRequests = new Map<string, Promise<unknown>>()
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit,
-  timeout: number,
-  useTransportGuards = false
-): Promise<Response> {
+function startRequestTimeout(timeout: number, externalSignal?: AbortSignal | null) {
   const timeoutController = new AbortController()
-  const externalSignal = init.signal
   const timeoutId = setTimeout(() => timeoutController.abort(), timeout)
 
   const forwardAbort = () => {
@@ -62,20 +56,12 @@ async function fetchWithTimeout(
     }
   }
 
-  try {
-    const requestInit = {
-      ...init,
-      signal: timeoutController.signal,
-    }
-
-    return useTransportGuards
-      ? await fetchWithTransportGuards(url, requestInit)
-      : await fetch(url, requestInit)
-  } finally {
-    clearTimeout(timeoutId)
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', forwardAbort)
-    }
+  return {
+    signal: timeoutController.signal,
+    stopTimeout() {
+      clearTimeout(timeoutId)
+      externalSignal?.removeEventListener('abort', forwardAbort)
+    },
   }
 }
 
@@ -446,8 +432,30 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     credentials: 'include',
   }
 
+  const { signal, stopTimeout } = startRequestTimeout(timeout, requestInit.signal)
+  const handleRequestTransportError = (error: unknown): Promise<never> => {
+    if (error instanceof ApiError) {
+      throw error
+    }
+
+    reportClientEvent(
+      'client.request.transport_failed',
+      {
+        endpoint,
+        method,
+      },
+      {
+        category: 'security',
+        requestId,
+        requiresAnalyticsConsent: false,
+        severity: 'warn',
+      }
+    )
+    return handleTransportError(error, skipErrorToast)
+  }
+
   try {
-    const response = await fetchWithTimeout(url, requestInit, timeout, true)
+    const response = await fetchWithTransportGuards(url, { ...requestInit, signal })
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
@@ -460,6 +468,12 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     const errorMeta = response.ok ? null : await readErrorMeta(response)
+    const readSuccessBody = response.ok && response.status !== 204 && responseType !== 'response'
+    if (!readSuccessBody) {
+      stopTimeout()
+      // 错误正文的解析会吞掉中止异常；在重试或注销前检查请求是否已中止。
+      signal.throwIfAborted()
+    }
 
     if (!response.ok && errorMeta?.code === 'CLIENT_CONTRACT_MISMATCH') {
       triggerHardReloadGate()
@@ -558,26 +572,16 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     onResponseHeaders?.(response.headers)
-    return parseSuccessfulResponse<T>(response, responseType)
-  } catch (error) {
-    if (error instanceof ApiError) {
-      throw error
-    }
+    const result = parseSuccessfulResponse<T>(response, responseType)
+    if (!readSuccessBody) return result
 
-    reportClientEvent(
-      'client.request.transport_failed',
-      {
-        endpoint,
-        method,
-      },
-      {
-        category: 'security',
-        requestId,
-        requiresAnalyticsConsent: false,
-        severity: 'warn',
-      }
-    )
-    return handleTransportError(error, skipErrorToast)
+    return result.finally(stopTimeout).catch((error: unknown) => {
+      if (signal.aborted) return handleRequestTransportError(signal.reason)
+      throw error
+    })
+  } catch (error) {
+    stopTimeout()
+    return handleRequestTransportError(error)
   }
 }
 
