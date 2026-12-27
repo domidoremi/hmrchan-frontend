@@ -144,6 +144,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
+  let streamSessionToken = 0
   let writeSession = new AbortController()
   let summaryRevision = 0
   let liveSummaryRevision = 0
@@ -553,9 +554,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
     reconnectAttempts += 1
 
+    const sessionToken = streamSessionToken
     streamReconnectTimer = setTimeout(async () => {
       await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      if (!shouldKeepStreamAlive) return
+      if (sessionToken !== streamSessionToken) return
       void openStreamConnection()
     }, delay)
   }
@@ -618,37 +620,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function initialize(): Promise<boolean> {
+    const sessionToken = ++streamSessionToken
     shouldKeepStreamAlive = true
-    clearReconnectTimer()
-    reconnectAttempts = 0
-    streamError.value = null
-
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
-
-    if (notificationsOk && summaryOk) {
-      hasInitialized.value = true
-      void openStreamConnection()
-    } else {
-      streamState.value = 'idle'
-    }
-
-    return notificationsOk && summaryOk
-  }
-
-  function stopStream() {
-    shouldKeepStreamAlive = false
     clearReconnectTimer()
     abortStream()
-    streamState.value = 'idle'
-    streamError.value = null
-  }
-
-  async function retryStream(): Promise<boolean> {
-    shouldKeepStreamAlive = true
     reconnectAttempts = 0
+    streamState.value = 'connecting'
     streamError.value = null
 
     const [notificationsOk, summaryOk] = await Promise.all([
@@ -656,6 +633,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       fetchSummary(true),
     ])
 
+    if (sessionToken !== streamSessionToken) return false
     if (!notificationsOk || !summaryOk) {
       streamState.value = 'degraded'
       return false
@@ -663,6 +641,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
     void openStreamConnection()
     return true
+  }
+
+  function stopStream() {
+    streamSessionToken += 1
+    shouldKeepStreamAlive = false
+    clearReconnectTimer()
+    abortStream()
+    streamState.value = 'idle'
+    streamError.value = null
+  }
+
+  function retryStream(): Promise<boolean> {
+    return initialize()
   }
 
   function $reset() {

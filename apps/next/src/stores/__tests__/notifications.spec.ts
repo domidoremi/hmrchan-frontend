@@ -682,6 +682,111 @@ describe('useNotificationsStore', () => {
     }
   })
 
+  it.each(['list', 'summary'])(
+    'recovers realtime updates after the initial %s request fails',
+    async (request) => {
+      const failedRequest = request === 'list' ? apiMocks.getInbox : apiMocks.getInboxSummary
+      failedRequest.mockRejectedValueOnce(new Error('initial inbox request failed'))
+      const store = useNotificationsStore()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(false)
+        expect(store.streamState).toBe('degraded')
+        expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+
+        const message = createMessage('after-retry')
+        vi.mocked(inboxService.getInbox).mockResolvedValueOnce({
+          items: [message],
+          next_cursor: null,
+          has_more: false,
+        })
+        vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce(createSummary({ total: 1 }))
+        const ready = mockLiveInbox()
+
+        await expect(store.retryStream()).resolves.toBe(true)
+        await ready
+        expect(store.streamState).toBe('live')
+        expect(store.items).toEqual([message])
+        expect(store.unreadDisplayCount).toBe('1')
+        expect(store.error).toBeNull()
+        expect(store.summaryError).toBeNull()
+        expect(inboxService.getInbox).toHaveBeenCalledTimes(2)
+        expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(2)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each(['stop', 'reset'])(
+    'ignores a late manual retry failure after inbox %s',
+    async (action) => {
+      apiMocks.getInboxSummary.mockRejectedValueOnce(new Error('initial summary request failed'))
+      const store = useNotificationsStore()
+      await store.initialize()
+      const pending = Promise.withResolvers<InboxSummary>()
+      apiMocks.getInboxSummary.mockReturnValueOnce(pending.promise)
+      const retry = store.retryStream()
+
+      if (action === 'stop') store.stopStream()
+      else store.$reset()
+      pending.reject(new Error('late summary request failure'))
+
+      await expect(retry).resolves.toBe(false)
+      expect(store.streamState).toBe('idle')
+      expect(inboxService.openInboxStreamResponse).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the new stream live when an older inbox initialization fails after reopening', async () => {
+    const pending = Promise.withResolvers<InboxSummary>()
+    apiMocks.getInboxSummary.mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+    const previous = store.initialize()
+    store.stopStream()
+    const ready = mockLiveInbox()
+
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      pending.reject(new Error('late summary request failure'))
+
+      await expect(previous).resolves.toBe(false)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('does not reopen the stream after an older automatic retry completes after reopening', async () => {
+    vi.useFakeTimers()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('stream failed'))
+    const pending = Promise.withResolvers<InboxSummary>()
+    apiMocks.getInboxSummary
+      .mockResolvedValueOnce(createSummary())
+      .mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(2)
+      store.stopStream()
+      const ready = mockLiveInbox()
+      await store.initialize()
+      await ready
+
+      pending.resolve(createSummary())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('re-fetches list and summary before reconnecting the stream after a failure', async () => {
     vi.useFakeTimers()
     vi.mocked(inboxService.getInbox)
