@@ -816,6 +816,27 @@ describe('SearchBar keyboard options', () => {
     }
   )
 
+  it.each([50, 200])(
+    'resumes a ready suggestion on refocus after blurring for %i ms near the debounce deadline',
+    async (blurDuration) => {
+      const wrapper = mountBar()
+      const input = wrapper.get<HTMLInputElement>('input')
+      input.element.focus()
+      await input.setValue('nor')
+      await vi.advanceTimersByTimeAsync(250)
+      input.element.blur()
+      await vi.advanceTimersByTimeAsync(blurDuration)
+      expect(getSuggestions).not.toHaveBeenCalled()
+
+      input.element.focus()
+      await nextTick()
+      expect(getSuggestions).toHaveBeenCalledExactlyOnceWith('nor', expect.anything())
+      await vi.advanceTimersByTimeAsync(300)
+      expect(getSuggestions).toHaveBeenCalledTimes(1)
+      expect(wrapper.get('.item-text').text()).toBe(options[0]!.label)
+    }
+  )
+
   it('resumes a suggestion skipped while blurred only once on refocus', async () => {
     const pending = Promise.withResolvers<typeof options>()
     getSuggestions.mockReturnValueOnce(pending.promise)

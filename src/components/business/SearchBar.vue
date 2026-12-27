@@ -209,7 +209,6 @@ const searchHistory = ref<HistoryItem[]>([])
 const hasSearchText = computed(() => Boolean(query.value.trim()))
 const showDropdown = computed(
   () =>
-    isFocused.value &&
     isExpanded.value &&
     (hasSearchText.value
       ? isLoading.value || suggestions.value.length > 0
@@ -349,9 +348,11 @@ function handleFocus() {
 }
 
 function handleBlur() {
+  // Only delay closing the dropdown, not suspending new suggestion requests.
+  isFocused.value = false
   clearBlurTimer()
   blurTimer = setTimeout(() => {
-    isFocused.value = false
+    isExpanded.value = false
     selectedIndex.value = -1
     blurTimer = null
   }, 200)
@@ -409,7 +410,7 @@ function handleCompositionStart() {
 
 function handleInput(event: Event) {
   if (event instanceof InputEvent && event.isComposing) return
-  isExpanded.value = true
+  isExpanded.value = isFocused.value
   if (!query.value.trim()) {
     resetSuggestions()
     return
@@ -548,10 +549,9 @@ watch(
   () => route.query['q'],
   (q) => {
     const next = typeof q === 'string' ? q : ''
-    // During the dropdown's blur delay the input is no longer being edited.
-    if ((isFocused.value && blurTimer === null) || next === query.value) return
+    if (isFocused.value || next === query.value) return
     clearBlurTimer()
-    isFocused.value = false
+    isExpanded.value = false
     resetSuggestions()
     query.value = next
   }
