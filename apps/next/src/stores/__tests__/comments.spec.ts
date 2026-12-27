@@ -88,6 +88,36 @@ describe('comments store', () => {
     commentServiceMocks.unlikeComment.mockReset()
   })
 
+  it('keeps a confirmed comment when optional image lookups have invalid or missing data', async () => {
+    const store = useCommentsStore()
+    const comment = commentFixture('new', 'Photos')
+    const image = { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001', url: '/photos/available.jpg' }
+    const imageIds = ['empty', 'missing', 'failed', 'mismatch', 'blank-url', image.id.toUpperCase()]
+    apiMocks.post.mockResolvedValueOnce(comment)
+    apiMocks.get
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('Image unavailable'))
+      .mockResolvedValueOnce({ id: 'unrelated', url: '/photos/unrelated.jpg' })
+      .mockResolvedValueOnce({ id: 'blank-url', url: ' ' })
+      .mockResolvedValueOnce(image)
+
+    const result = await store.addComment('post-1', {
+      content: comment.content,
+      image_ids: imageIds,
+    })
+
+    const expected = { id: comment.id, image_ids: imageIds, images: [image] }
+    expect(result).toMatchObject({ success: true, data: expected })
+    expect(apiMocks.get.mock.calls).toEqual(
+      imageIds.map((id) => [`/comment-images/${id}`, { skipErrorToast: true }])
+    )
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([expected])
+    expect(store.getCommentsCount('post-1')).toBe(1)
+    expect(store.error).toBeNull()
+  })
+
   it('preserves the first page order and normalizes nested comments', async () => {
     const store = useCommentsStore()
 
