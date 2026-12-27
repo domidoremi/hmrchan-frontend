@@ -59,10 +59,11 @@
       :view="param('calendar', 'week')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
-      :loading="loading"
+      :ready="resourceStates.events === 'ready'"
       @change="change"
-      ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
-    ></JournalSchedule>
+    >
+      <template #state><JournalState :loading="loading" :error="error" @retry="load()" /></template>
+    </JournalSchedule>
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"

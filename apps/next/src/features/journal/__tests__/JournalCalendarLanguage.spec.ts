@@ -30,7 +30,7 @@ const props = {
   selectedDay: '14',
   reminders: new Set([event.id]),
   savedOnly: false,
-  loading: false,
+  ready: true,
   view: 'month',
 }
 afterEach(() => {
