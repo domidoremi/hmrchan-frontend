@@ -1090,6 +1090,10 @@ function startSeekDrag(event: MouseEvent | TouchEvent) {
 }
 
 function updateSeek(event: MouseEvent | TouchEvent) {
+  if ('buttons' in event && event.type === 'mousemove' && (event.buttons & 1) === 0) {
+    stopSeekDrag()
+    return
+  }
   const point = 'changedTouches' in event ? findChangedTouch(event, seekTouchId) : event
   if (!point) return
   event.preventDefault()
