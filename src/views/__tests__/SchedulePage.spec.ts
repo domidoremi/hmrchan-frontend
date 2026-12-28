@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import type { ScheduleCalendarItem, ScheduleResponse } from '@/api/scheduleService'
 import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
-import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
+import { getFallbackScheduleById, getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 
@@ -152,6 +152,7 @@ describe('SchedulePage', () => {
     toastStore.success.mockReset()
     toastStore.error.mockReset()
     vi.mocked(isServiceUnavailableError).mockReset()
+    vi.mocked(getFallbackScheduleById).mockReset()
     vi.mocked(getFallbackScheduleCalendar).mockReset().mockReturnValue([])
     vi.mocked(getPublicSnapshot).mockReset()
     vi.mocked(setPublicSnapshot).mockReset()
@@ -1359,6 +1360,7 @@ describe('SchedulePage', () => {
 
       older.reject(new ApiError('not found', 404, 'NOT_FOUND'))
       await flushPromises()
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
       expect(wrapper.find('.detail-loading').exists()).toBe(true)
       expect(wrapper.find('.schedule-detail-state').exists()).toBe(false)
 
@@ -1371,7 +1373,7 @@ describe('SchedulePage', () => {
     }
   })
 
-  it.each(['cache read', 'cache write'] as const)(
+  it.each(['cache read', 'cache write', '404 write'] as const)(
     'does not apply a detail after navigation while its %s was pending',
     async (operation) => {
       const pendingCache = Promise.withResolvers<ScheduleResponse>()
@@ -1387,14 +1389,17 @@ describe('SchedulePage', () => {
             await pendingCache.promise
           }
         })
-        scheduleApi.getById.mockResolvedValueOnce(older)
+        if (operation === '404 write')
+          scheduleApi.getById.mockRejectedValueOnce(new ApiError('not found', 404))
+        else scheduleApi.getById.mockResolvedValueOnce(older)
       }
       scheduleApi.getById.mockResolvedValueOnce(newer)
       const { wrapper, router } = await mountSchedule()
 
       try {
         const cacheOperation = operation === 'cache read' ? getPublicSnapshot : setPublicSnapshot
-        const expectedData = operation === 'cache read' ? [] : [older]
+        const expectedData =
+          operation === 'cache read' ? [] : [operation === '404 write' ? null : older]
         expect(cacheOperation).toHaveBeenCalledWith(
           'schedule/detail',
           { id: older.id },
@@ -1522,6 +1527,79 @@ describe('SchedulePage', () => {
     expect(wrapper.find('.calendar-cell--selected').text()).toContain('3')
     expect(wrapper.findAll('.calendar-cell[tabindex="0"]')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('does not revive a missing event on an outage, then recovers after a successful retry', async () => {
+    const original = raceDetail('event-1', 'Retired event', 18)
+    const replacement = raceDetail('event-1', 'Restored event', 20)
+    let saved: unknown = original
+    vi.mocked(setPublicSnapshot).mockImplementation(async (scope, params, value) => {
+      if (scope === 'schedule/detail' && params && 'id' in params && params.id === original.id)
+        saved = value
+    })
+    vi.mocked(getPublicSnapshot).mockImplementation(async <T>() => saved as T)
+    vi.mocked(getFallbackScheduleById).mockReturnValue(original)
+    vi.mocked(isServiceUnavailableError).mockImplementation(
+      (err) => err instanceof ApiError && err.status === 503
+    )
+    scheduleApi.getById
+      .mockRejectedValueOnce(new ApiError('not found', 404))
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockResolvedValueOnce(replacement)
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+    const { wrapper } = await mountSchedule()
+    expect(wrapper.getComponent({ name: 'StateIndicator' }).props('variant')).toBe('not-found')
+    wrapper.unmount()
+
+    const reopened = await mountSchedule()
+    expect(reopened.wrapper.find('.schedule-detail-article').exists()).toBe(false)
+    expect(reopened.wrapper.find('.schedule-detail-action').exists()).toBe(false)
+    const missing = reopened.wrapper.getComponent({ name: 'StateIndicator' })
+    expect(missing.props('variant')).toBe('not-found')
+    missing.vm.$emit('action')
+    await flushPromises()
+    expect(reopened.wrapper.get('.schedule-detail-article__title').text()).toBe(replacement.title)
+    reopened.wrapper.unmount()
+
+    const recovered = await mountSchedule()
+    expect(recovered.wrapper.get('.schedule-detail-article__title').text()).toBe(replacement.title)
+    expect(scheduleApi.getById).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['live', 'cached'] as const)(
+    'rejects a %s detail for another event without changing the date or link',
+    async (source) => {
+      const other = raceDetail('event-2', 'Another event', 20)
+      if (source === 'live') scheduleApi.getById.mockResolvedValueOnce(other)
+      else {
+        scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+        vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+        vi.mocked(getPublicSnapshot).mockResolvedValueOnce(other)
+      }
+      const { wrapper, router } = await mountSchedule(
+        '/schedule/event-1?month=2026-07&date=2026-07-15'
+      )
+      expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
+      expect(wrapper.find('.schedule-detail-action').exists()).toBe(false)
+      expect(router.currentRoute.value.query.date).toBe('2026-07-15')
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      const failure = wrapper.getComponent({ name: 'StateIndicator' })
+      expect(failure.props('variant')).toBe('error')
+      failure.vm.$emit('action')
+      await flushPromises()
+      expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Morning live')
+    }
+  )
+
+  it('can use the matching fallback if the cached event belongs to a different route', async () => {
+    const fallback = raceDetail('event-1', 'Right event', 19)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(raceDetail('event-2', 'Wrong event', 20))
+    vi.mocked(getFallbackScheduleById).mockReturnValueOnce(fallback)
+    scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+    const { wrapper } = await mountSchedule()
+    expect(wrapper.get('.schedule-detail-article__title').text()).toBe(fallback.title)
+    expect(setPublicSnapshot).not.toHaveBeenCalled()
   })
 
   it('keeps a stable detail shell and avoids toast noise for missing detail routes', async () => {
