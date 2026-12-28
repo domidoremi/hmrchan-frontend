@@ -1037,6 +1037,7 @@
     "settings": "个人设置",
     "avatar": "头像",
     "uploadAvatar": "上传头像",
+    "discardAvatarChange": "放弃更换头像",
     "avatarHint": "支持 JPG、PNG 格式，建议尺寸 200×200",
     "avatarUpdated": "头像更新成功",
     "basicInfo": "基本信息",

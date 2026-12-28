@@ -11,7 +11,9 @@ const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: string) => void) {
   const { t } = useI18n()
   const toastStore = useToastStore()
-  const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
+  const avatarUploaderRef = useTemplateRef<{ clear: () => void; focusPicker: () => void }>(
+    'avatarUploaderRef'
+  )
   const cropImageSrc = ref('')
   const isUploadingAvatar = ref(false)
   const failedAvatarFile = ref<File | null>(null)
@@ -54,6 +56,11 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
     if (failedAvatarFile.value) void uploadAvatar(failedAvatarFile.value)
   }
 
+  function discardFailedAvatar() {
+    failedAvatarFile.value = null
+    avatarUploaderRef.value?.focusPicker()
+  }
+
   async function uploadAvatar(file: File) {
     if (signal.aborted || isUploadingAvatar.value) return
     isUploadingAvatar.value = true
@@ -82,6 +89,7 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
   return {
     closeCropper,
     cropImageSrc,
+    discardFailedAvatar,
     failedAvatarFile,
     handleAvatarQueueSelected,
     handleCroppedImage,
