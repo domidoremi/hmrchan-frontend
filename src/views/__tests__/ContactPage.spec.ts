@@ -29,6 +29,7 @@ const setup = (i18n = createTestI18n()) =>
   mount(ContactPage, {
     global: globalOptions(i18n),
   })
+const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 function setupCached() {
   const visible = ref(true)
   const otherPage = defineComponent({ render: () => h('div', 'Other page') })
@@ -66,14 +67,18 @@ describe('ContactPage', () => {
       expect(getActiveUpdateBlockerIds()).toEqual([])
       await wrapper.get('input[value="bug"]').setValue(true)
       expect(getActiveUpdateBlockerIds()).toEqual([])
+      expect(canUnload()).toBe(true)
 
       const input = wrapper.get(`#contact-${field}`)
       await input.setValue('   ')
       expect(getActiveUpdateBlockerIds()).toEqual([])
+      expect(canUnload()).toBe(true)
       await input.setValue(field === 'email' ? 'reader@example.invalid' : 'Unsent draft')
       expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+      expect(canUnload()).toBe(false)
       await input.setValue('')
       expect(getActiveUpdateBlockerIds()).toEqual([])
+      expect(canUnload()).toBe(true)
     }
   )
 
@@ -86,6 +91,7 @@ describe('ContactPage', () => {
     await nextTick()
     expect(wrapper.text()).toBe('Other page')
     expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    expect(canUnload()).toBe(false)
 
     visible.value = true
     await nextTick()
@@ -95,6 +101,7 @@ describe('ContactPage', () => {
     await nextTick()
     wrapper.unmount()
     expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(canUnload()).toBe(true)
   })
 
   it('submits the selected category and message, then confirms success', async () => {
@@ -117,12 +124,14 @@ describe('ContactPage', () => {
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.get('input[value="bug"]').element).toHaveProperty('checked', true)
     expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(canUnload()).toBe(true)
 
     const message = wrapper.get('#contact-message')
     await message.setValue('A second message')
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(message.element).toHaveProperty('value', 'A second message')
     expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    expect(canUnload()).toBe(false)
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
@@ -139,6 +148,7 @@ describe('ContactPage', () => {
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(getActiveUpdateBlockerIds()).toEqual(['contact-form'])
+    expect(canUnload()).toBe(false)
 
     const topic = wrapper.get('input[value="feature"]')
     await topic.setValue(true)
@@ -240,8 +250,10 @@ describe('ContactPage', () => {
     await wrapper.get('form').trigger('submit')
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(canUnload()).toBe(false)
     finish?.({ success: true })
     await flushPromises()
+    expect(canUnload()).toBe(true)
     wrapper.unmount()
   })
 
