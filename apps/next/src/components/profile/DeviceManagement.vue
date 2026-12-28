@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, toRef } from 'vue'
+import { onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   MapPin,
@@ -40,6 +40,15 @@ const isLoading =
 const { revokeSession, toggleTrust, updateDeviceName } = sessionManagement
 
 const { editingSessionId, editingDeviceName, startEditing, cancelEditing } = useDeviceNameEditor()
+const savingDeviceIds = ref(new Set<Device['id']>())
+let editingRevision = 0
+watch(
+  [editingSessionId, editingDeviceName],
+  () => {
+    editingRevision += 1
+  },
+  { flush: 'sync' }
+)
 
 onMounted(() => {
   // Only fetch when the component owns the session state.
@@ -49,9 +58,14 @@ onMounted(() => {
 })
 
 async function saveDeviceName(sessionId: Device['id']) {
-  const success = await updateDeviceName(sessionId, editingDeviceName.value)
-  if (success) {
-    cancelEditing()
+  if (editingSessionId.value !== sessionId || savingDeviceIds.value.has(sessionId)) return
+  const revision = editingRevision
+  savingDeviceIds.value.add(sessionId)
+  try {
+    const success = await updateDeviceName(sessionId, editingDeviceName.value)
+    if (success && revision === editingRevision) cancelEditing()
+  } finally {
+    savingDeviceIds.value.delete(sessionId)
   }
 }
 
@@ -136,6 +150,8 @@ function getLocationText(session: Device): string {
                 type="button"
                 class="btn-icon"
                 :aria-label="t('common.save')"
+                :aria-busy="savingDeviceIds.has(session.id) || undefined"
+                :disabled="savingDeviceIds.has(session.id)"
                 @click="saveDeviceName(session.id)"
               >
                 <AnimatedIcon name="sparkle" :fallback-icon="Check" size="sm" />
@@ -437,9 +453,14 @@ function getLocationText(session: Device): string {
     border-color var(--duration-fast) var(--ease-smooth);
 }
 
-.btn-icon:hover {
+.btn-icon:hover:not(:disabled) {
   background: var(--glass-bg-light);
   border-color: var(--color-primary);
+}
+
+.btn-icon:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 /* Device Details & Meta */
