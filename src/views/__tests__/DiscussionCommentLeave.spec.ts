@@ -14,7 +14,7 @@ const author = { id: 'author', username: 'author' }
 const root = { id: '01900000-0000-7000-8000-000000000001', user: author, content: 'Root' }
 const child = { ...root, id: '01900000-0000-7000-8000-000000000002', content: 'Nested' }
 const discussions = reactive({
-  currentDiscussion: { id: 'one', author, title: 'Topic', tags: [] },
+  currentDiscussion: { id: 'one', author, title: 'Topic', tags: [], is_closed: false },
   fetchDiscussion(id: string) {
     this.currentDiscussion.id = id
   },
@@ -48,7 +48,7 @@ vi.mock('@/utils/security', () => ({
 const detail = '/community/discussions/one'
 const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 
-async function mountDiscussion() {
+async function mountThread() {
   const history = createMemoryHistory()
   const router = createRouter({
     history,
@@ -81,6 +81,11 @@ async function mountDiscussion() {
     },
   })
   await flushPromises()
+  return { wrapper, router, history }
+}
+
+async function mountDiscussion() {
+  const { wrapper, router, history } = await mountThread()
   const editor = wrapper.get<HTMLTextAreaElement>('.discussion-comment-form textarea')
   return { wrapper, router, editor, history }
 }
@@ -90,8 +95,87 @@ enableAutoUnmount(afterEach)
 describe('discussion comment navigation', () => {
   beforeEach(() => {
     auth.user.id = 'viewer'
+    auth.isAuthenticated = true
+    discussions.currentDiscussion.is_closed = false
     addComment.mockReset()
   })
+
+  it.each([true, false])(
+    'keeps a closed thread readable without offering a reply or sign-in form (signed in: %s)',
+    async (signedIn) => {
+      auth.isAuthenticated = signedIn
+      discussions.currentDiscussion.is_closed = true
+      const { wrapper, router } = await mountThread()
+      await router.push(detail + '#comment-' + child.id)
+      await flushPromises()
+      expect(wrapper.get('.discussion-closed[role="status"]').text()).toBe(
+        'journal.community.closed'
+      )
+      expect(wrapper.get('#comment-' + root.id).text()).toContain(root.content)
+      expect(wrapper.get('#comment-' + child.id).text()).toContain(child.content)
+      expect(wrapper.find('.discussion-comment-form').exists()).toBe(false)
+      expect(wrapper.find('.action-btn[aria-expanded]').exists()).toBe(false)
+      expect(wrapper.find('.action-btn[aria-label="post.likes"]').exists()).toBe(true)
+      expect(canUnload()).toBe(true)
+      expect(addComment).not.toHaveBeenCalled()
+    }
+  )
+
+  it('protects existing comment and reply drafts if the discussion closes and reopens', async () => {
+    const { wrapper, editor } = await mountDiscussion()
+    await editor.setValue('Pending comment')
+    await wrapper.get('#comment-' + root.id + ' .action-btn[aria-expanded]').trigger('click')
+    await wrapper.get('.reply-form-wrapper textarea').setValue('Pending reply')
+    discussions.currentDiscussion.is_closed = true
+    await flushPromises()
+    expect(
+      wrapper.findAll<HTMLTextAreaElement>('textarea[readonly]').map((field) => field.element.value)
+    ).toEqual(['Pending comment', 'Pending reply'])
+    expect(wrapper.find('.discussion-comment-form button[type="submit"]').exists()).toBe(false)
+    expect(canUnload()).toBe(false)
+    expect(addComment).not.toHaveBeenCalled()
+
+    discussions.currentDiscussion.is_closed = false
+    await flushPromises()
+    expect(
+      wrapper
+        .findAll<HTMLTextAreaElement>('.discussion-comment-form textarea:not([readonly])')
+        .map((field) => field.element.value)
+    ).toEqual(['Pending comment', 'Pending reply'])
+    expect(wrapper.find('.discussion-closed').exists()).toBe(false)
+    expect(wrapper.find('.action-btn[aria-expanded]').exists()).toBe(true)
+  })
+
+  it.each(['accepted', 'failed'])(
+    'settles a pending comment once when the discussion closes (%s)',
+    async (result) => {
+      const pending = Promise.withResolvers<typeof root>()
+      addComment.mockReturnValueOnce(pending.promise)
+      const { wrapper, editor } = await mountDiscussion()
+      await editor.setValue('Already sent')
+      await wrapper.get('.discussion-comment-form').trigger('submit')
+      discussions.currentDiscussion.is_closed = true
+      await flushPromises()
+      expect(canUnload()).toBe(false)
+      if (result === 'accepted')
+        pending.resolve({ ...root, id: 'accepted', content: 'Already sent' })
+      else pending.reject(new Error('closed'))
+      await flushPromises()
+
+      expect(addComment).toHaveBeenCalledOnce()
+      expect(wrapper.find('.discussion-comment-form').exists()).toBe(false)
+      const accepted = result === 'accepted'
+      expect(wrapper.findAll('#comment-accepted .comment-copy').map((item) => item.text())).toEqual(
+        accepted ? ['Already sent'] : []
+      )
+      expect(
+        wrapper
+          .findAll<HTMLTextAreaElement>('textarea')
+          .map(({ element }) => [element.readOnly, element.value])
+      ).toEqual(accepted ? [] : [[true, 'Already sent']])
+      expect(canUnload()).toBe(accepted)
+    }
+  )
 
   it('keeps a root draft on the same discussion and asks before switching discussions', async () => {
     const { wrapper, router, editor } = await mountDiscussion()

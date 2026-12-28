@@ -1,5 +1,12 @@
 <template>
+  <Textarea
+    v-if="thread?.closed && hasDraft"
+    :model-value="content"
+    :aria-label="props.parentId ? t('comment.reply') : t('comment.title')"
+    readonly
+  />
   <form
+    v-else-if="!thread?.closed"
     class="discussion-comment-form"
     data-testid="discussion-comment-composer"
     @submit.prevent="handleSubmit"
@@ -83,7 +90,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -102,6 +118,7 @@ import Textarea from '@/components/ui/Textarea.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import { CommentComposerShell } from '@/components/comment/shared'
+import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 
 interface Props {
   discussionId: string
@@ -110,6 +127,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const thread = inject(discussionCommentTreeContextKey, null)
 
 const emit = defineEmits<{
   cancel: []
@@ -155,7 +173,7 @@ const updateBlockerId = computed(
 )
 
 const canSubmit = computed(
-  () => isAuthenticated.value && isContentValid.value && !isSubmitting.value
+  () => !thread?.closed && isAuthenticated.value && isContentValid.value && !isSubmitting.value
 )
 
 useUpdateBlocker(updateBlockerId, hasDraft)

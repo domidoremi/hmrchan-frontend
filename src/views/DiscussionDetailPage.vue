@@ -95,6 +95,7 @@
           <DiscussionCommentList
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"
+            :closed="discussion.is_closed === true"
           />
         </section>
       </div>

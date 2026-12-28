@@ -6,6 +6,9 @@
   >
     <CommentThreadHeader :title="$t('comment.title')" :count="commentsCount" />
 
+    <p v-if="closed" class="discussion-closed" role="status">
+      {{ $t('journal.community.closed') }}
+    </p>
     <DiscussionCommentForm :discussion-id="discussionId" @submitted="handleCommentAdded" />
 
     <div v-if="isLoading" class="loading-state">
@@ -109,6 +112,7 @@ import { useLinkedCommentPreview } from '@/components/comment/shared/useLinkedCo
 interface Props {
   discussionId: string
   discussionAuthorId?: string
+  closed?: boolean
 }
 
 const props = defineProps<Props>()
@@ -422,6 +426,9 @@ function handleRepliesLoaded(payload: {
 }
 
 provide(discussionCommentTreeContextKey, {
+  get closed() {
+    return props.closed
+  },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
   onLikeUpdated: handleLikeUpdated,
@@ -478,6 +485,11 @@ onUnmounted(() => {
 
 .comment-section--guest {
   background: color-mix(in srgb, var(--surface-paper-bg) 84%, rgba(255, 255, 255, 0.3));
+}
+
+.discussion-closed {
+  margin: 0;
+  color: var(--color-text-secondary);
 }
 
 .loading-state {

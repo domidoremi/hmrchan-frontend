@@ -85,6 +85,7 @@
         </button>
 
         <button
+          v-if="!discussionCommentTreeContext?.closed"
           ref="replyButton"
           type="button"
           class="action-btn"
