@@ -196,6 +196,76 @@ describe('ProfileNotificationsTab', () => {
     expect(toastStore.toasts).toHaveLength(0)
   })
 
+  it('opens a notification without repeating its pending manual read', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const pending = Promise.withResolvers<InboxMessageActionResponse>()
+    markInboxRead.mockReturnValueOnce(pending.promise)
+    const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+
+    await wrapper.get('.notification-item__actions button').trigger('click')
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).toHaveBeenCalledOnce()
+
+    pending.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
+  it.each(['read', 'archive'] as const)(
+    'shows the pending %s after returning to the inbox and allows retry after failure',
+    async (action) => {
+      const unread = { ...message('unread'), is_read: false }
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(apiUnavailable)
+      const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      const button = () => wrapper.get<HTMLButtonElement>('.notification-item__actions ' + selector)
+
+      await button().trigger('click')
+      await router.push('/away')
+      await router.push('/')
+      await flushPromises()
+      expect(button().element.disabled).toBe(true)
+      expect(operation).toHaveBeenCalledOnce()
+
+      pending.reject(apiUnavailable)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(button().element.disabled).toBe(false)
+      await button().trigger('click')
+      await flushPromises()
+      expect(operation).toHaveBeenCalledTimes(2)
+      expect(toastStore.toasts).toHaveLength(1)
+    }
+  )
+
+  it('lets a new aggregate be read without inheriting the old request or its error', async () => {
+    const unread = { ...message('unread'), is_read: false }
+    const previous = Promise.withResolvers<InboxMessageActionResponse>()
+    const current = Promise.withResolvers<InboxMessageActionResponse>()
+    markInboxRead.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const { wrapper, store, toastStore } = await renderTab({ items: [unread], has_more: false })
+    const button = () => wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+    await button().trigger('click')
+    store.items = [{ ...unread, aggregate_count: 2 }]
+    await flushPromises()
+    expect(button().element.disabled).toBe(false)
+    await button().trigger('click')
+    expect(markInboxRead).toHaveBeenCalledTimes(2)
+
+    previous.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+    expect(button().element.disabled).toBe(true)
+    current.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(1)
+    expect(button().element.disabled).toBe(false)
+  })
+
   it('navigates without waiting for a mark-as-read summary refresh', async () => {
     const unread = { ...message('unread', '/target'), is_read: false }
     const summary: InboxSummary = {

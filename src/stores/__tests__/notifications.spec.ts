@@ -556,6 +556,34 @@ describe('useNotificationsStore', () => {
     expect(store.unreadCount).toBe(1)
   })
 
+  it.each(['read', 'archive'] as const)(
+    'shares the current %s after switching accounts even if the old request finishes late',
+    async (action) => {
+      const store = useNotificationsStore()
+      const row = createMessage('shared')
+      const first = Promise.withResolvers<InboxMessageActionResponse>()
+      const second = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? apiMocks.markInboxRead : apiMocks.archiveInboxMessage
+      operation.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const run = () =>
+        action === 'read' ? store.markAsRead(row.id) : store.archiveMessage(row.id)
+
+      store.items = [row]
+      const previous = run()
+      store.$reset()
+      store.items = [row]
+      const current = run()
+      expect(operation).toHaveBeenCalledTimes(2)
+      first.resolve({ message: { ...row, is_read: true }, summary: createSummary() })
+      await expect(previous).resolves.toBe(false)
+      const repeated = run()
+      expect(operation).toHaveBeenCalledTimes(2)
+      second.reject(new Error('offline'))
+      await expect(Promise.all([current, repeated])).resolves.toEqual([false, false])
+      expect(store.items).toEqual([row])
+    }
+  )
+
   it('normalizes preference payloads before saving', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences()
