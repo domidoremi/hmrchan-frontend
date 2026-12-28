@@ -178,7 +178,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
@@ -187,6 +196,10 @@ import { type InboxMessage } from '@/api/inboxService'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
 import { resolveAvatarSrc, getAvatarFallbackLabel } from '@/utils/avatarPresentation'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import Button from '@/components/ui/Button.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
@@ -225,6 +238,10 @@ const emptyDescription = computed(() => {
 
 const pendingReadId = ref<string | null>(null)
 const pendingArchiveId = ref<string | null>(null)
+let navigationRequest = 0
+onBeforeUnmount(() => {
+  navigationRequest += 1
+})
 
 watch(
   () => isLoading.value && !hasMore.value,
@@ -357,9 +374,20 @@ async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
   if (!target) return
 
+  const request = ++navigationRequest
+  const originRoute = router.currentRoute.value
+  const session = captureAuthSessionSnapshot()
+
   if (!message.is_read) {
     await notifStore.markAsRead(message.id)
   }
+
+  if (
+    request !== navigationRequest ||
+    router.currentRoute.value !== originRoute ||
+    !isAuthSessionSnapshotCurrent(session)
+  )
+    return
 
   if (target.kind === 'internal') {
     await router.push(target.to)
