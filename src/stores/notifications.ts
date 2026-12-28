@@ -2,6 +2,7 @@ import { computed, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import type { RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { publicIdKey } from '@/types/publicId'
 import {
   consumeInboxStream,
   inboxService,
@@ -214,19 +215,22 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function applyInboxRows(nextItems: InboxMessage[], source: InboxRowSource) {
-    const visible = new Map(items.value.map((item) => [item.id, item]))
+    const visible = new Map(items.value.map((item) => [publicIdKey(item.id), item]))
     const previousIds = source === 'continuation' ? new Set(visible.keys()) : undefined
     const merged = source === 'first-page' ? new Map<string, InboxMessage>() : visible
     for (const item of nextItems) {
-      const previous = merged.get(item.id) ?? visible.get(item.id)
-      const confirmed = confirmedMessages.get(item.id)
+      const key = publicIdKey(item.id)
+      const previous = merged.get(key) ?? visible.get(key)
+      const confirmed = confirmedMessages.get(key)
       const current = confirmed ? preferInboxMessage(previous, confirmed) : previous
-      const row = preferInboxMessage(current, item)
+      // Keep the existing DOM key and action target when another transport changes UUID casing.
+      const incoming = current && current.id !== item.id ? { ...item, id: current.id } : item
+      const row = preferInboxMessage(current, incoming)
       if (source === 'stream') {
-        if (row !== item) continue
+        if (row !== incoming) continue
         if (streamRowsDuringFirstPage) {
-          const previousEvent = streamRowsDuringFirstPage.get(row.id)
-          streamRowsDuringFirstPage.set(row.id, preferInboxMessage(previousEvent, row))
+          const previousEvent = streamRowsDuringFirstPage.get(key)
+          streamRowsDuringFirstPage.set(key, preferInboxMessage(previousEvent, row))
         }
       }
       if (
@@ -234,15 +238,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
         source === 'action' ||
         (source === 'stream' && (row.is_read || row.archived_at))
       ) {
-        confirmedMessages.set(row.id, row)
+        confirmedMessages.set(key, row)
       }
-      if (source !== 'action' || visible.has(row.id)) merged.set(row.id, row)
+      if (source !== 'action' || visible.has(key)) merged.set(key, row)
     }
 
     const nextVisible = sortInboxMessages([...merged.values()].filter(matchesCurrentFilters))
     items.value = nextVisible
     return (
-      previousIds && new Set(nextVisible.map(({ id }) => id).filter((id) => !previousIds.has(id)))
+      previousIds &&
+      new Set(nextVisible.map(({ id }) => id).filter((id) => !previousIds.has(publicIdKey(id))))
     )
   }
 
