@@ -119,10 +119,10 @@ const toString = (value: unknown) => {
   return String(value)
 }
 
-function createdId(value: unknown): string {
+function requiredId(value: unknown): string {
   if (typeof value === 'string' && value.trim()) return value.trim()
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
-  throw new Error('Expected an ID for the created discussion or comment')
+  throw new Error('Expected a discussion or comment ID')
 }
 
 function normalizeDiscussionAuthor(raw: unknown): DiscussionAuthor {
@@ -240,12 +240,16 @@ export const discussionService = {
 
   async get(discussionId: string, config?: RequestConfig): Promise<Discussion> {
     const data = await apiClient.get<Discussion>(`/discussions/${discussionId}`, config)
-    return normalizeDiscussion(data)
+    const discussion = normalizeDiscussion(data, requiredId)
+    if (discussion.id.toLowerCase() !== discussionId.trim().toLowerCase()) {
+      throw new Error('Unexpected discussion detail')
+    }
+    return discussion
   },
 
   async create(data: CreateDiscussionRequest, config?: RequestConfig): Promise<Discussion> {
     const response = await apiClient.post<unknown>('/discussions', data, config)
-    return normalizeDiscussion(response, createdId)
+    return normalizeDiscussion(response, requiredId)
   },
 
   async update(discussionId: string, data: UpdateDiscussionRequest): Promise<Discussion> {
@@ -292,7 +296,7 @@ export const discussionService = {
       data,
       config
     )
-    return normalizeDiscussionComment(response, createdId)
+    return normalizeDiscussionComment(response, requiredId)
   },
 
   async getCommentReplies(
