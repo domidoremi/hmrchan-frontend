@@ -1365,7 +1365,7 @@
     "notificationEmail": "メール",
     "notificationAggregated": "{count} 件の更新",
     "archiveAction": "アーカイブ",
-    "archiveRead": "既読をアーカイブ",
+    "archiveRead": "既読の通知をすべてアーカイブ",
     "archiveReadSuccess": "既読通知をアーカイブしました",
     "noArchivedNotifications": "アーカイブ済みの通知はありません",
     "noUnreadNotifications": "未読通知はありません",

@@ -1365,7 +1365,7 @@
     "notificationEmail": "電子郵件",
     "notificationAggregated": "{count} 則動態",
     "archiveAction": "封存",
-    "archiveRead": "封存已讀",
+    "archiveRead": "封存所有已讀通知",
     "archiveReadSuccess": "已封存已讀通知",
     "noArchivedNotifications": "暫無已封存通知",
     "noUnreadNotifications": "暫無未讀通知",

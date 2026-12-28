@@ -17,7 +17,7 @@
               size="sm"
               :disabled="isSessionInvalidated || activeBulkAction !== null"
               :loading="activeBulkAction === 'archiveRead'"
-              @click="handleArchiveRead"
+              @click="handleBulkAction('archiveRead')"
             >
               <Archive :size="14" />
               {{ $t('profile.archiveRead') }}
@@ -27,8 +27,8 @@
               variant="ghost"
               size="sm"
               :disabled="isSessionInvalidated || activeBulkAction !== null"
-              :loading="activeBulkAction === 'markAllRead'"
-              @click="handleMarkAllRead"
+              :loading="activeBulkAction === 'markAllAsRead'"
+              @click="handleBulkAction('markAllAsRead')"
             >
               <CheckCheck :size="14" />
               {{ $t('profile.markAllRead') }}
@@ -269,24 +269,23 @@ const notifStore = useNotificationsStore()
 const toastStore = useToastStore()
 
 const preferencesOpen = ref(false)
-const activeBulkAction = ref<'markAllRead' | 'archiveRead' | null>(null)
+const activeBulkAction = computed(() => notifStore.activeBulkAction)
 const isSessionInvalidated = ref(false)
 let isUnmounted = false
-let bulkActionToken = 0
-
-function invalidateBulkAction() {
-  bulkActionToken += 1
-  activeBulkAction.value = null
-}
 
 const unregisterSessionReset = registerPrivateSessionReset(() => {
   isSessionInvalidated.value = true
-  invalidateBulkAction()
 })
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
-const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
-const showArchiveReadAction = computed(() => notifStore.status !== 'archived')
+// Both endpoints apply across all categories, including messages outside the loaded page.
+const showMarkAllReadAction = computed(
+  () =>
+    notifStore.category === 'all' && notifStore.status !== 'archived' && notifStore.unreadCount > 0
+)
+const showArchiveReadAction = computed(
+  () => notifStore.category === 'all' && notifStore.status === 'all'
+)
 
 const streamLabelKey = computed(() => {
   switch (notifStore.streamState) {
@@ -412,7 +411,6 @@ onBeforeUnmount(() => {
   unregisterSessionReset()
   isUnmounted = true
   isSessionInvalidated.value = true
-  invalidateBulkAction()
   notifStore.stopStream()
 })
 
@@ -446,43 +444,16 @@ async function refreshPreferences() {
   await notifStore.fetchPreferences(true)
 }
 
-async function handleMarkAllRead() {
+async function handleBulkAction(action: 'markAllAsRead' | 'archiveRead') {
   if (isSessionInvalidated.value || activeBulkAction.value !== null) return
-  const actionToken = ++bulkActionToken
-  activeBulkAction.value = 'markAllRead'
-  try {
-    const ok = await notifStore.markAllAsRead()
-    if (isSessionInvalidated.value || actionToken !== bulkActionToken) return
-    if (activeBulkAction.value !== 'markAllRead') return
-    if (ok) {
-      toastStore.success(t('profile.allMarkedRead'))
-      return
-    }
+  const markRead = action === 'markAllAsRead'
+  if (!(markRead ? showMarkAllReadAction.value : showArchiveReadAction.value)) return
+  const ok = await notifStore[action]()
+  if (isSessionInvalidated.value) return
+  if (ok) {
+    toastStore.success(t(markRead ? 'profile.allMarkedRead' : 'profile.archiveReadSuccess'))
+  } else {
     toastStore.error(t('notification.error.fetchFailed'))
-  } finally {
-    if (actionToken === bulkActionToken) {
-      activeBulkAction.value = null
-    }
-  }
-}
-
-async function handleArchiveRead() {
-  if (isSessionInvalidated.value || activeBulkAction.value !== null) return
-  const actionToken = ++bulkActionToken
-  activeBulkAction.value = 'archiveRead'
-  try {
-    const ok = await notifStore.archiveRead()
-    if (isSessionInvalidated.value || actionToken !== bulkActionToken) return
-    if (activeBulkAction.value !== 'archiveRead') return
-    if (ok) {
-      toastStore.success(t('profile.archiveReadSuccess'))
-      return
-    }
-    toastStore.error(t('notification.error.fetchFailed'))
-  } finally {
-    if (actionToken === bulkActionToken) {
-      activeBulkAction.value = null
-    }
   }
 }
 
