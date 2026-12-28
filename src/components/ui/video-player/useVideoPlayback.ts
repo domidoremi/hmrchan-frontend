@@ -1,6 +1,6 @@
-import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
-const RETRY_TIMEOUT_MS = 30_000
+const PLAYBACK_TIMEOUT_MS = 30_000
 
 interface VideoPlaybackOptions {
   source: () => string
@@ -27,7 +27,8 @@ export function useVideoPlayback({
   playbackEvents,
 }: VideoPlaybackOptions) {
   const isPlaying = ref(false)
-  const isBuffering = ref(false)
+  const starting = ref(false)
+  const waitingForData = ref(false)
   const recovery = ref<'failed' | 'retrying' | null>(null)
   const currentTime = ref(0)
   const duration = ref(0)
@@ -50,23 +51,30 @@ export function useVideoPlayback({
     bufferedPercent.value = 0
   }
 
-  function onMediaError() {
+  function clearPlaybackWait() {
     playAttempt += 1
+    starting.value = false
+    waitingForData.value = false
+  }
+
+  function onMediaError() {
+    clearPlaybackWait()
     isPlaying.value = false
-    isBuffering.value = false
     resetView()
     recovery.value = 'failed'
   }
 
   async function startPlayback(element: HTMLVideoElement, reload = false) {
     const attempt = ++playAttempt
+    starting.value = !reload
     try {
       if (reload) element.load()
       await element.play()
+      if (attempt === playAttempt) starting.value = false
     } catch (error) {
       if (attempt !== playAttempt) return
       if (error instanceof DOMException && error.name === 'AbortError' && !reload) {
-        isBuffering.value = false
+        clearPlaybackWait()
         return
       }
       onMediaError()
@@ -77,7 +85,7 @@ export function useVideoPlayback({
     const element = video.value
     if (!element || recovery.value) return
     if (isPlaying.value) element.pause()
-    else void startPlayback(element)
+    else if (!starting.value) void startPlayback(element)
   }
 
   function retryPlayback() {
@@ -88,7 +96,7 @@ export function useVideoPlayback({
   }
 
   function onPlaying() {
-    isBuffering.value = false
+    clearPlaybackWait()
     if (recovery.value === 'retrying') recovery.value = null
   }
 
@@ -99,11 +107,14 @@ export function useVideoPlayback({
 
   function onPause() {
     isPlaying.value = false
+    // Reloading the element can pause the old stream before the retry starts.
+    if (recovery.value !== 'retrying') clearPlaybackWait()
     playbackEvents.pause()
   }
 
   function onEnded() {
     isPlaying.value = false
+    clearPlaybackWait()
     lastPlaybackTime = 0
     playbackEvents.ended()
   }
@@ -137,33 +148,33 @@ export function useVideoPlayback({
   }
 
   function onWaiting() {
-    isBuffering.value = true
+    waitingForData.value = true
   }
 
   function onCanPlay() {
-    isBuffering.value = false
+    waitingForData.value = false
     playbackEvents.canplay()
   }
 
   watch(source, () => {
-    playAttempt += 1
+    clearPlaybackWait()
     lastPlaybackTime = 0
     isPlaying.value = false
-    isBuffering.value = false
     recovery.value = null
     resetProgress()
     resetView()
   })
 
-  // A stalled stream may never settle play() or emit a media error.
+  // Keep one deadline across play() and repeated waiting events, excluding idle preloading.
   watch(
-    recovery,
-    (state, _, onCleanup) => {
-      if (state !== 'retrying') return
+    () =>
+      recovery.value === 'retrying' || starting.value || (isPlaying.value && waitingForData.value),
+    (stalled, _, onCleanup) => {
+      if (!stalled) return
       const timer = setTimeout(() => {
         onMediaError()
         video.value?.pause()
-      }, RETRY_TIMEOUT_MS)
+      }, PLAYBACK_TIMEOUT_MS)
       onCleanup(() => clearTimeout(timer))
     },
     { flush: 'sync' }
@@ -192,7 +203,7 @@ export function useVideoPlayback({
 
   return {
     isPlaying,
-    isBuffering,
+    isBuffering: computed(() => starting.value || waitingForData.value),
     recovery,
     currentTime,
     duration,

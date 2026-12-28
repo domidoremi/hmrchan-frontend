@@ -725,6 +725,146 @@ describe('VideoPlayer', () => {
       }
     })
 
+    it('offers one manual retry when the first play never settles, even without media events', async () => {
+      vi.useFakeTimers()
+      const wrapper = createWrapper({ src })
+      const stalled = pendingPlayback()
+      mockPlay.mockReturnValueOnce(stalled.promise)
+
+      try {
+        await wrapper.get('.vp__center-play').trigger('click')
+        expect(wrapper.find('.vp__loader').exists()).toBe(true)
+        await wrapper.get('.vp__btn[aria-label="Play"]').trigger('click')
+        expect(mockPlay).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPause).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(wrapper.get('[role="alert"]').text()).toBe('Media failed to load')
+        expect(mockPause).toHaveBeenCalledOnce()
+        expect(mockPlay).toHaveBeenCalledOnce()
+        expect(HTMLMediaElement.prototype.load).not.toHaveBeenCalled()
+
+        await wrapper.get('.vp__retry').trigger('click')
+        stalled.reject(new DOMException('Old playback failed', 'NotSupportedError'))
+        await wrapper.get('video').trigger('playing')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(HTMLMediaElement.prototype.load).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it('recovers from continuous buffering at the last settled playback position', async () => {
+      vi.useFakeTimers()
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+
+      try {
+        await video.trigger('play')
+        await video.trigger('playing')
+        video.element.currentTime = 31
+        await video.trigger('timeupdate')
+        await video.trigger('waiting')
+        await vi.advanceTimersByTimeAsync(25_000)
+        await video.trigger('waiting')
+        expect(wrapper.find('.vp__loader').exists()).toBe(true)
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(wrapper.find('.vp__loader').exists()).toBe(false)
+        expect(mockPause).toHaveBeenCalledOnce()
+        expect(mockPlay).not.toHaveBeenCalled()
+
+        video.element.currentTime = 0
+        await video.trigger('timeupdate')
+        await wrapper.get('.vp__retry').trigger('click')
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(31)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it.each(['pause', 'ended', 'playing', 'canplay'])(
+      'cancels a buffering timeout on %s without interrupting the video later',
+      async (event) => {
+        vi.useFakeTimers()
+        const wrapper = createWrapper({ src })
+        const video = wrapper.get('video')
+        try {
+          await video.trigger('play')
+          await video.trigger('waiting')
+          await vi.advanceTimersByTimeAsync(29_999)
+          await video.trigger(event)
+          expect(wrapper.find('.vp__loader').exists()).toBe(false)
+          await vi.advanceTimersByTimeAsync(30_000)
+          expect(wrapper.find('.vp__retry').exists()).toBe(false)
+          expect(mockPause).not.toHaveBeenCalled()
+        } finally {
+          wrapper.unmount()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it.each(['pause', 'playing'])(
+      'ignores a pending play request after %s even if its promise rejects late',
+      async (event) => {
+        vi.useFakeTimers()
+        const wrapper = createWrapper({ src })
+        const video = wrapper.get('video')
+        const pending = pendingPlayback()
+        mockPlay.mockReturnValueOnce(pending.promise)
+
+        try {
+          await wrapper.get('.vp__center-play').trigger('click')
+          await video.trigger('play')
+          await video.trigger('waiting')
+          await vi.advanceTimersByTimeAsync(29_999)
+          await video.trigger(event)
+          pending.reject(new DOMException('Old request failed', 'NotSupportedError'))
+          await vi.advanceTimersByTimeAsync(30_000)
+          expect(wrapper.find('.vp__loader').exists()).toBe(false)
+          expect(wrapper.find('.vp__retry').exists()).toBe(false)
+          expect(mockPause).not.toHaveBeenCalled()
+        } finally {
+          wrapper.unmount()
+          vi.useRealTimers()
+        }
+      }
+    )
+
+    it('does not time out preloading or keep an initial play timer across sources or unmount', async ({
+      onTestFinished,
+    }) => {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      mockPlay.mockImplementation(() => pendingPlayback().promise)
+      try {
+        await video.trigger('waiting')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        await video.trigger('canplay')
+        await wrapper.get('.vp__center-play').trigger('click')
+        await wrapper.setProps({ src: src + '?next=1' })
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(mockPause).not.toHaveBeenCalled()
+        await wrapper.get('.vp__center-play').trigger('click')
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('allows an explicit retry from the saved position when playback stalls', async () => {
       vi.useFakeTimers()
       const wrapper = createWrapper({ src }, document.body)
