@@ -173,6 +173,18 @@
                         <p v-if="isUploadingAvatar" class="avatar-hint" role="status">
                           {{ $t('uploader.status.uploading') }}
                         </p>
+                        <div v-else-if="failedAvatarFile" class="avatar-retry">
+                          <p class="avatar-hint">{{ $t('uploader.errors.uploadFailed') }}</p>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            :disabled="isProfileBusy"
+                            @click="!isProfileBusy && retryAvatarUpload()"
+                          >
+                            {{ $t('common.retry') }}
+                          </Button>
+                        </div>
                         <div class="avatar-meta">
                           <span>{{ $t('profile.avatarMetaHint') }}</span>
                           <span class="meta-dot" />
@@ -527,7 +539,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
@@ -547,7 +559,6 @@ import {
 } from '@lucide/vue'
 import { userService, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
-import type { UploadQueueItem } from '@/types'
 import { getUserAvatarPreviewUrl, refreshAvatarCache } from '@/composables/useUserAvatar'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
@@ -561,6 +572,7 @@ import { defineAsyncComponent } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import ProfileDraftLeaveGuard from './profile-settings/ProfileDraftLeaveGuard.vue'
+import { useProfileAvatarUpload } from './profile-settings/useProfileAvatarUpload'
 import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
@@ -595,12 +607,25 @@ const isDeletingAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 const pageController = new AbortController()
-const isUploadingAvatar = ref(false)
-const cropImageSrc = ref('')
+const {
+  closeCropper,
+  cropImageSrc,
+  failedAvatarFile,
+  handleAvatarQueueSelected,
+  handleCroppedImage,
+  isUploadingAvatar,
+  resetAvatarUpload,
+  retryAvatarUpload,
+  validateAvatarUpload,
+} = useProfileAvatarUpload(pageController.signal, (url) => {
+  if (profile.value) profile.value.avatar_url = url
+  if (authStore.user) authStore.user.avatar_url = url
+  refreshAvatarCache()
+  toastStore.success(t('profile.avatarUpdated'))
+})
 const isProfileBusy = computed(
   () => isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
 )
-const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
 let deletionStatusController: AbortController | null = null
@@ -612,12 +637,10 @@ function abortSessionRequests() {
   profileFetchController?.abort()
   deletionStatusController?.abort()
   dataSummaryController?.abort()
+  resetAvatarUpload()
 }
 
-const unregisterSessionReset = registerPrivateSessionReset(() => {
-  abortSessionRequests()
-  closeCropper()
-})
+const unregisterSessionReset = registerPrivateSessionReset(abortSessionRequests)
 const profileAvatarPreviewUrl = computed(() => getUserAvatarPreviewUrl(profile.value?.avatar_url))
 const showDeleteAccountDialog = ref(false)
 const deleteAccountReason = ref('')
@@ -921,62 +944,6 @@ async function confirmDeleteAccount() {
 
 function formatDateTime(value?: string | null) {
   return formatOptionalDateTime(value, '—')
-}
-
-const AVATAR_LIMITS = {
-  MAX_FILE_SIZE_MB: 5,
-  ALLOWED_TYPES: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
-}
-
-function validateAvatarUpload(file: File): string | null {
-  if (!AVATAR_LIMITS.ALLOWED_TYPES.includes(file.type)) {
-    return t('profile.avatarTypeError')
-  }
-
-  const sizeMB = file.size / (1024 * 1024)
-  if (sizeMB > AVATAR_LIMITS.MAX_FILE_SIZE_MB) {
-    return t('profile.avatarSizeError', { max: AVATAR_LIMITS.MAX_FILE_SIZE_MB })
-  }
-
-  return null
-}
-
-function handleAvatarQueueSelected(items: UploadQueueItem[]) {
-  const previewUrl = items[0]?.previewUrl
-  if (!previewUrl) {
-    avatarUploaderRef.value?.clear()
-    toastStore.error(t('common.imageLoadFailed'))
-    return
-  }
-  cropImageSrc.value = previewUrl
-}
-
-function closeCropper() {
-  cropImageSrc.value = ''
-  avatarUploaderRef.value?.clear()
-}
-
-async function handleCroppedImage(blob: Blob) {
-  const { signal } = pageController
-  if (!cropImageSrc.value || signal.aborted) return
-  isUploadingAvatar.value = true
-  closeCropper()
-
-  try {
-    const file = new File([blob], 'avatar.png', { type: 'image/png' })
-    const { url } = await userService.uploadAvatar(file, { signal, skipErrorToast: true })
-    if (signal.aborted) return
-
-    if (profile.value) profile.value.avatar_url = url
-    if (authStore.user) authStore.user.avatar_url = url
-    refreshAvatarCache()
-    toastStore.success(t('profile.avatarUpdated'))
-  } catch (err) {
-    if (signal.aborted) return
-    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
-  } finally {
-    isUploadingAvatar.value = false
-  }
 }
 
 onMounted(() => {
