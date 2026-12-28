@@ -1,3 +1,5 @@
+import { optionalLocalStorage } from '../optionalStorage'
+
 export type AppUpdateCoordinatorMessage =
   | {
       type: 'leader-heartbeat'
@@ -163,7 +165,11 @@ export class AppUpdateCoordinator {
   releaseLeadership(reason: string): void {
     const currentLease = this.readLeaderLease()
     if (currentLease?.tabId === this.tabId) {
-      localStorage.removeItem(this.leaderStorageKey)
+      try {
+        localStorage.removeItem(this.leaderStorageKey)
+      } catch {
+        // An unavailable lease expires without blocking local cleanup.
+      }
     }
 
     if (this.leadership) {
@@ -184,7 +190,7 @@ export class AppUpdateCoordinator {
     this.channel?.postMessage(message)
 
     this.lastMessageCounter += 1
-    localStorage.setItem(
+    optionalLocalStorage.setItem(
       this.messageStorageKey,
       JSON.stringify({
         id: `${this.tabId}:${this.lastMessageCounter}`,
@@ -268,7 +274,7 @@ export class AppUpdateCoordinator {
   }
 
   private writeLeaderLease(): void {
-    localStorage.setItem(
+    optionalLocalStorage.setItem(
       this.leaderStorageKey,
       JSON.stringify({
         tabId: this.tabId,

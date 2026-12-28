@@ -108,9 +108,12 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve()
 }
 
-async function prepareNativeActivation(controllerScriptUrl: string | null) {
+async function prepareNativeActivation(
+  controllerScriptUrl: string | null,
+  waitingWorker: MockWaitingWorker | null = null
+) {
   const registration: MockRegistration = {
-    waiting: null,
+    waiting: waitingWorker,
     update: vi.fn().mockResolvedValue(undefined),
     active: {} as ServiceWorker,
     installing: null,
@@ -148,6 +151,30 @@ describe('sw-update-checker', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('initializes and disposes update checking when localStorage access is denied', async () => {
+    const failure = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError')
+    })
+    try {
+      setRoute('/login', 'prompt')
+      const waitingWorker: MockWaitingWorker = {
+        scriptURL: 'https://momichan.com/sw-v2.js',
+        postMessage: vi.fn(),
+      }
+      const { serviceWorker } = await prepareNativeActivation(
+        'https://momichan.com/sw-v1.js',
+        waitingWorker
+      )
+      expect(serviceWorker.getRegistration).toHaveBeenCalled()
+      expect(mocks.toastStore.info).toHaveBeenCalledTimes(1)
+      expect(waitingWorker.postMessage).not.toHaveBeenCalled()
+      expect(() => swUpdateChecker.disposeSwUpdateChecker()).not.toThrow()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      failure.mockRestore()
+    }
   })
 
   it('shows a prompt toast on protected routes instead of auto activating', async () => {
