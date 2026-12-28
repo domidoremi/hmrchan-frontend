@@ -278,6 +278,7 @@
     />
     <JournalBrowsePagination
       v-if="loadMore"
+      :key="query"
       :has-more="hasMore"
       :state="readState"
       :posts="posts"

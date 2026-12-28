@@ -47,6 +47,7 @@ function mountBrowse(
   component: Component,
   options: {
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
     state?: JournalResourceState
     posts?: JournalPost[]
     allPosts?: JournalPost[]
@@ -71,7 +72,8 @@ function mountBrowse(
   })
   const host = defineComponent({
     setup() {
-      return () => h(component, { ...data, retry: options.retry }, options.slots)
+      return () =>
+        h(component, { ...data, retry: options.retry, loadMore: options.loadMore }, options.slots)
     },
   })
   const wrapper = mount(host, {
@@ -126,6 +128,52 @@ describe.each([
   ['editorial', EditorialBrowse],
   ['archive', ArchiveBrowse],
 ] as const)('%s Browse state ownership and focus', (edition, component) => {
+  it('lets a new search paginate before the previous continuation settles', async () => {
+    const previous = deferred()
+    const current = deferred()
+    const loadMore = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => previous.promise.then(() => false))
+      .mockImplementationOnce(() => current.promise.then(() => true))
+    const { wrapper, data } = mountBrowse(component, {
+      state: 'ready',
+      posts: [post('first')],
+      loadMore,
+    })
+    data.hasMore = true
+    await nextTick()
+    await wrapper.get('.load-more button').trigger('click')
+
+    const input = wrapper.get<HTMLInputElement>('#explore-input').element
+    input.focus()
+    data.query = 'new'
+    Object.assign(data, {
+      loading: true,
+      state: 'loading',
+      hasMore: false,
+      posts: [],
+      allPosts: [],
+    })
+    await nextTick()
+    const posts = [post('new')]
+    Object.assign(data, { loading: false, state: 'ready', hasMore: true, posts, allPosts: posts })
+    await nextTick()
+    expect(document.activeElement).toBe(input)
+    const button = wrapper.get('.load-more button')
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    await button.trigger('click')
+    expect(loadMore).toHaveBeenCalledTimes(2)
+
+    previous.resolve()
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBe('true')
+    await button.trigger('click')
+    expect(loadMore).toHaveBeenCalledTimes(2)
+    current.resolve()
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+  })
+
   it.each(['loading', 'error'] as const)(
     'keeps a known zero-match count during pagination %s',
     (state) => {
