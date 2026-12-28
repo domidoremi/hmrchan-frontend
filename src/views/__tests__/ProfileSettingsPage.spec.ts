@@ -1249,37 +1249,40 @@ describe('ProfileSettingsPage', () => {
     expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
-  it.each([null, undefined, {}, { ...baseProfile, bio: 42 }, { ...baseProfile, bio: undefined }])(
-    'keeps the form and allows retry when save returns %o',
-    async (invalidResponse) => {
-      profileMocks.updateProfile
-        .mockResolvedValueOnce(invalidResponse)
-        .mockResolvedValueOnce({ ...baseProfile, bio: 'Saved bio' })
-      const wrapper = createWrapper()
-      await flushPromises()
-      await wrapper.get('#bio').setValue('Draft bio')
-      await wrapper.get('form.settings-form').trigger('submit')
-      await flushPromises()
+  it.each([
+    null,
+    undefined,
+    {},
+    { ...baseProfile, bio: 42 },
+    ...[undefined, null, '', '  '].map((bio) => ({ ...baseProfile, bio })),
+  ])('keeps the form and allows retry when save returns %o', async (invalidResponse) => {
+    profileMocks.updateProfile
+      .mockResolvedValueOnce(invalidResponse)
+      .mockResolvedValueOnce({ ...baseProfile, bio: 'Saved bio' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Draft bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
 
-      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Draft bio')
-      expect(authStoreState.user.bio).toBe(baseProfile.bio)
-      expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
-      expect(toastStoreState.success).not.toHaveBeenCalled()
-      expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Draft bio')
+    expect(authStoreState.user.bio).toBe(baseProfile.bio)
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
 
-      await wrapper.get('form.settings-form').trigger('submit')
-      await flushPromises()
-      expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
-      expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
-        { bio: 'Draft bio' },
-        expect.anything()
-      )
-      expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Saved bio')
-      expect(authStoreState.user.bio).toBe('Saved bio')
-      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
-      expect(getActiveUpdateBlockerIds()).toEqual([])
-    }
-  )
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
+    expect(profileMocks.updateProfile).toHaveBeenLastCalledWith(
+      { bio: 'Draft bio' },
+      expect.anything()
+    )
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Saved bio')
+    expect(authStoreState.user.bio).toBe('Saved bio')
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+  })
 
   it('blocks updates while saving even after the submitted edit is reverted', async () => {
     const pending = Promise.withResolvers<typeof baseProfile>()
