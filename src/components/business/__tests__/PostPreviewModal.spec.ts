@@ -15,6 +15,7 @@ vi.mock('@/utils/cache', () => ({
   postCache: {
     getPostEntity: vi.fn(),
     setPostEntity: vi.fn(),
+    deletePostEntity: vi.fn().mockResolvedValue(undefined),
   },
 }))
 

@@ -1,6 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
+import { fetchPostDetailWithInvalidation } from '@/utils/cache/postDetailRequest'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -232,6 +233,10 @@ export function useCachedPost<T>(
   fetchFn: (uuid: string, config?: CachedLoadConfig) => Promise<T>,
   options: UseCachedPostsOptions = {}
 ) {
+  const cacheOptions = {
+    ...options,
+    shouldUseStaleOnError: options.shouldUseStaleOnError ?? shouldUseStalePostDetailOnError,
+  }
   const data = shallowRef<T | null>(null)
   const beginLoad = useCurrentLoad()
   const state = ref<FetchState>({
@@ -246,6 +251,7 @@ export function useCachedPost<T>(
     requestConfig?: CachedLoadConfig,
     onCached?: (post: T) => void
   ) {
+    const isCurrent = beginLoad()
     return loadWithCache(
       uuid,
       async (id) => {
@@ -253,14 +259,19 @@ export function useCachedPost<T>(
         return cached ? { data: cached as T } : null
       },
       async (id, config) => ({
-        data: config ? await fetchFn(id, config) : await fetchFn(id),
+        data: await fetchPostDetailWithInvalidation(
+          id,
+          () => (config ? fetchFn(id, config) : fetchFn(id)),
+          () => postCache.deletePostEntity(id),
+          () => isCurrent() && !config?.signal?.aborted
+        ),
       }),
       (id, d) => postCache.setPostEntity(id, d),
       state,
       data as { value: T },
       null,
-      options,
-      beginLoad(),
+      cacheOptions,
+      isCurrent,
       requestConfig,
       onCached
     )

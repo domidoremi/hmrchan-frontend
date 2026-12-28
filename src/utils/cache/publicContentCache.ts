@@ -6,6 +6,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
+import { fetchPostDetailWithInvalidation } from './postDetailRequest'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -231,7 +232,13 @@ export async function getPublicPostDetail(
   signal?.throwIfAborted()
 
   const refresh = refreshPublicDetail(
-    () => fetcher(postId, config),
+    () =>
+      fetchPostDetailWithInvalidation(
+        postId,
+        () => fetcher(postId, config),
+        () => postCache.deletePostEntity(postId),
+        () => !signal?.aborted
+      ),
     (fresh) => (isCacheablePublicData(fresh) ? postCache.setPostEntity(postId, fresh) : undefined),
     signal
   )
