@@ -979,6 +979,71 @@ describe('ProfileSettingsPage', () => {
     expect(toastStoreState.success).not.toHaveBeenCalled()
   })
 
+  it('cancels an outstanding export as soon as the settings page unmounts', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.exportData.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    await accountButton(wrapper, 'profile.exportDataAction').trigger('click')
+    const options = profileMocks.exportData.mock.calls[0]?.[0]
+    expect(options).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    expect(options.signal.aborted).toBe(false)
+    wrapper.unmount()
+    expect(options.signal.aborted).toBe(true)
+    pending.reject(new Error('late failure'))
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new export busy when a previous login for the same account finishes late', async () => {
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    profileMocks.exportData.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    await accountButton(wrapper, 'profile.exportDataAction').trigger('click')
+    transitionAuthSessionScope(null)
+    expect(profileMocks.exportData.mock.calls[0]?.[0]?.signal.aborted).toBe(true)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    const button = accountButton(wrapper, 'profile.exportDataAction')
+    await button.trigger('click')
+    old.resolve()
+    await flushPromises()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    await button.trigger('click')
+    expect(profileMocks.exportData).toHaveBeenCalledTimes(2)
+    expect(profileMocks.exportData.mock.calls[1]?.[0].signal.aborted).toBe(false)
+    current.resolve()
+    await flushPromises()
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.exportDataSuccess')
+  })
+
+  it('silently releases a cancelled export and reports the next failure once', async () => {
+    profileMocks.exportData
+      .mockRejectedValueOnce(new Error('cancelled'))
+      .mockRejectedValueOnce(new ApiError('export unavailable', 503))
+    profileMocks.isVerificationCancelledError.mockReturnValueOnce(true)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const button = accountButton(wrapper, 'profile.exportDataAction')
+    await button.trigger('click')
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(profileMocks.exportData).toHaveBeenLastCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('export unavailable')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)

@@ -364,7 +364,7 @@
                         type="button"
                         variant="ghost"
                         size="sm"
-                        :loading="isExportingData"
+                        :loading="!!exportController"
                         @click="exportAccountData"
                       >
                         <AnimatedIcon name="explore" :fallback-icon="Download" size="sm" />
@@ -540,7 +540,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, nextTick, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { useRouter } from 'vue-router'
@@ -574,7 +574,7 @@ import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, shallowRef } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -603,7 +603,7 @@ const profile = ref<UserProfile | null>(null)
 const isLoading = ref(false)
 const isSaving = ref(false)
 const error = ref<string | null>(null)
-const isExportingData = ref(false)
+const exportController = shallowRef<AbortController | null>(null)
 const isRestoringAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
@@ -848,21 +848,18 @@ async function openRestoreAccountFlow() {
 
 async function exportAccountData() {
   const session = settingsSession
-  if (isExportingData.value || !isCurrentSession(session)) return
+  if (exportController.value || !isCurrentSession(session)) return
 
-  isExportingData.value = true
+  const controller = new AbortController()
+  exportController.value = controller
   try {
-    await userService.exportData()
+    await userService.exportData({ signal: controller.signal, skipErrorToast: true })
     if (isCurrentSession(session)) toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
     if (!isCurrentSession(session) || isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    if (isCurrentSession(session)) isExportingData.value = false
+    if (exportController.value === controller) exportController.value = null
   }
 }
 
@@ -968,7 +965,8 @@ const stopSessionObservation = subscribeAuthSessionScope((session) => {
   resetAccountDeletion()
   cancelDataSummary()
   dataSummary.value = null
-  isExportingData.value = false
+  exportController.value?.abort()
+  exportController.value = null
   isRestoringAccount.value = false
   closeCropper()
   // The session changes before the auth store publishes its new user.
@@ -983,9 +981,10 @@ onMounted(() => {
   if (isCurrentSession(settingsSession)) void refreshSettingsData()
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   disposed = true
   stopSessionObservation()
+  exportController.value?.abort()
   cancelProfileFetch()
   cancelDataSummary()
   resetAccountDeletion()

@@ -222,6 +222,7 @@
       "defaultDescription": "Your current password confirms that this important action belongs to you.",
       "invalidPassword": "Password verification failed. Please try again.",
       "sessionExpired": "Your session has expired. Please sign in again.",
+      "inProgress": "Finish or cancel the current verification before trying this action again.",
       "reasons": {
         "updateSecuritySettings": "A password check accompanies changes to two-factor authentication and other security settings.",
         "revokeSessions": "A password check accompanies device and session removal.",

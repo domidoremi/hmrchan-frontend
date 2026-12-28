@@ -301,9 +301,13 @@ async function handleForbiddenResponse<T>(options: {
 
     if (verificationRequired && verificationAction && !skipVerificationRetry) {
       const { ensureVerificationToken } = await import('./verificationBridge')
+      config.signal?.throwIfAborted()
       const verificationToken = await ensureVerificationToken(verificationAction, {
+        forceRefresh: true,
+        ...(config.signal ? { signal: config.signal } : {}),
         ...(verificationResourceId === undefined ? {} : { resourceId: verificationResourceId }),
       })
+      config.signal?.throwIfAborted()
       const { body: retryBody, headers: retryHeaders } = withVerificationToken(
         method,
         body,
@@ -363,6 +367,7 @@ async function handleForbiddenResponse<T>(options: {
       throw new ApiError(errorMessage ?? 'Access temporarily restricted', 403, 'ACCESS_RESTRICTED')
     }
   } catch (error) {
+    config.signal?.throwIfAborted()
     if (error instanceof ApiError) {
       throw error
     }
@@ -447,6 +452,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
   try {
     const response = await fetchWithTimeout(url, requestInit, timeout, true)
+    config.signal?.throwIfAborted()
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
@@ -459,6 +465,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     const errorMeta = response.ok ? null : await readErrorMeta(response)
+    config.signal?.throwIfAborted()
 
     if (!response.ok && errorMeta?.code === 'CLIENT_CONTRACT_MISMATCH') {
       triggerHardReloadGate()
@@ -559,6 +566,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     onResponseHeaders?.(response.headers)
     return parseSuccessfulResponse<T>(response, responseType)
   } catch (error) {
+    config.signal?.throwIfAborted()
     if (error instanceof ApiError) {
       throw error
     }

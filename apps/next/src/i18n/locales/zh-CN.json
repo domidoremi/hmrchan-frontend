@@ -222,6 +222,7 @@
       "defaultDescription": "这项重要操作会使用当前密码确认账号归属。",
       "invalidPassword": "密码验证失败，请重新输入后再试。",
       "sessionExpired": "登录状态已失效，请重新登录后再试。",
+      "inProgress": "请先完成或取消当前身份验证，再重试此操作。",
       "reasons": {
         "updateSecuritySettings": "修改两步验证等安全设置时会进行密码确认。",
         "revokeSessions": "撤销设备或会话时会进行密码确认。",

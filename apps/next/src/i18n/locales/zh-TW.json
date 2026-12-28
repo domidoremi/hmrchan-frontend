@@ -233,6 +233,7 @@
       "defaultDescription": "這項重要操作會使用目前密碼確認帳號歸屬。",
       "invalidPassword": "密碼驗證失敗，請重新輸入後再試。",
       "sessionExpired": "登入狀態已失效，請重新登入後再試。",
+      "inProgress": "請先完成或取消目前的身分驗證，再重試此操作。",
       "reasons": {
         "updateSecuritySettings": "修改兩步驗證等安全設定時會進行密碼確認。",
         "revokeSessions": "撤銷裝置或工作階段時會進行密碼確認。",

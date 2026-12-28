@@ -69,6 +69,14 @@ export const PROFILE_LIMITS = {
   BIO_MAX_LENGTH: 500,
 }
 
+function verifyAccountAction(
+  action: 'delete_account' | 'export_data',
+  signal: RequestConfig['signal']
+) {
+  signal?.throwIfAborted()
+  return signal ? ensureVerificationToken(action, { signal }) : ensureVerificationToken(action)
+}
+
 export const userService = {
   async getProfile(config?: RequestConfig): Promise<UserProfile> {
     return apiClient.get<UserProfile>('/users/me/profile', config)
@@ -88,8 +96,7 @@ export const userService = {
     reason?: string,
     options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
   ): Promise<void> {
-    options.signal?.throwIfAborted()
-    const verificationToken = await ensureVerificationToken('delete_account')
+    const verificationToken = await verifyAccountAction('delete_account', options.signal)
     options.signal?.throwIfAborted()
     await apiClient.post(
       '/account/delete',
@@ -130,15 +137,18 @@ export const userService = {
     return apiClient.get('/account/data-summary', options)
   },
 
-  async exportData(): Promise<void> {
-    const verificationToken = await ensureVerificationToken('export_data')
+  async exportData(options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}): Promise<void> {
+    const verificationToken = await verifyAccountAction('export_data', options.signal)
+    options.signal?.throwIfAborted()
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
+      ...options,
       headers: {
         'X-Verification-Token': verificationToken,
       },
       verificationAction: 'export_data',
       responseType: 'blob',
     })
+    options.signal?.throwIfAborted()
     const downloadUrl = URL.createObjectURL(exportedFile)
     const downloadLink = document.createElement('a')
     downloadLink.href = downloadUrl

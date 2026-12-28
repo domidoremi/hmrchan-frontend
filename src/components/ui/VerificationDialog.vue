@@ -33,13 +33,13 @@
         </div>
       </div>
 
-      <p v-if="errorMessage" class="field-error">
+      <p v-if="errorMessage" class="field-error" role="alert">
         {{ errorMessage }}
       </p>
     </div>
 
     <template #footer>
-      <Button variant="ghost" size="sm" :disabled="isSubmitting" @click="handleCancel">
+      <Button variant="ghost" size="sm" @click="dismissVerification">
         {{ $t('common.cancel') }}
       </Button>
       <Button
@@ -57,7 +57,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'VerificationDialog' })
 
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -67,8 +67,8 @@ import { clearAuthRuntimeSession } from '@/api/client/auth-runtime'
 import {
   dismissVerification,
   isUnauthenticatedVerificationError,
+  normalizeVerificationResponse,
   resolveVerification,
-  type VerificationAction,
 } from '@/api/verificationBridge'
 import { verificationDialogState } from '@/api/verificationState'
 
@@ -76,7 +76,8 @@ const { t, te } = useI18n()
 
 const password = ref('')
 const showPassword = ref(false)
-const isSubmitting = ref(false)
+const submission = shallowRef<AbortController | null>(null)
+const isSubmitting = computed(() => submission.value !== null)
 const errorMessage = ref('')
 
 const isOpen = computed(() => verificationDialogState.isOpen.value)
@@ -119,62 +120,40 @@ const dialogDescription = computed(() => {
   return t('auth.stepUp.defaultDescription')
 })
 
-watch(
-  isOpen,
-  (open) => {
-    if (open) {
-      password.value = ''
-      showPassword.value = false
-      errorMessage.value = ''
-      return
-    }
+function resetDialog() {
+  submission.value?.abort()
+  submission.value = null
+  password.value = ''
+  showPassword.value = false
+  errorMessage.value = ''
+}
 
-    password.value = ''
-    showPassword.value = false
-    isSubmitting.value = false
-    errorMessage.value = ''
-  },
-  { immediate: true }
-)
+watch(currentRequest, resetDialog, { immediate: true, flush: 'sync' })
+onBeforeUnmount(resetDialog)
 
 async function submitVerification() {
   const request = currentRequest.value
   if (!request || isSubmitting.value || !password.value.trim()) return
 
-  isSubmitting.value = true
+  const controller = new AbortController()
+  submission.value = controller
   errorMessage.value = ''
 
   try {
     const response = await authService.verifyIdentity(
       password.value.trim(),
-      request.action as VerificationAction,
+      request.action,
       request.resourceId,
-      { skipErrorToast: true }
+      { skipErrorToast: true, signal: controller.signal }
     )
-
-    const verificationToken = response.verification_token?.trim()
-    if (!verificationToken || response.verified === false) {
-      errorMessage.value = t('auth.stepUp.invalidPassword')
-      return
-    }
-
-    resolveVerification({
-      verificationToken,
-      ...(response.expires_in === undefined ? {} : { expiresIn: response.expires_in }),
-      action: request.action,
-      ...(request.resourceId === undefined ? {} : { resourceId: request.resourceId }),
-      ...(response.step_up_required === undefined
-        ? {}
-        : { stepUpRequired: response.step_up_required }),
-      ...(response.current_device_trusted === undefined
-        ? {}
-        : { currentDeviceTrusted: response.current_device_trusted }),
-    })
+    if (controller.signal.aborted || currentRequest.value !== request) return
+    resolveVerification(normalizeVerificationResponse(response, request))
   } catch (error) {
+    if (controller.signal.aborted || currentRequest.value !== request) return
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
-        dispatchSessionRejected()
         errorMessage.value = t('auth.stepUp.sessionExpired')
+        dispatchSessionRejected()
       } else {
         errorMessage.value = t('auth.stepUp.invalidPassword')
       }
@@ -182,18 +161,13 @@ async function submitVerification() {
       errorMessage.value = error instanceof ApiError ? error.message : t('common.error')
     }
   } finally {
-    isSubmitting.value = false
+    if (submission.value === controller) submission.value = null
   }
-}
-
-function handleCancel() {
-  if (isSubmitting.value) return
-  dismissVerification()
 }
 
 function handleDialogToggle(nextOpen: boolean) {
   if (!nextOpen) {
-    handleCancel()
+    dismissVerification()
   }
 }
 </script>
