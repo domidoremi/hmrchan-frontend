@@ -19,7 +19,7 @@ vi.mock('@/utils/cache', () => ({
     setPostEntity: vi.fn(),
     getPostEntities: vi.fn(),
     setPostEntities: vi.fn(),
-    deletePostEntity: vi.fn(),
+    deletePostEntity: vi.fn().mockResolvedValue(undefined),
     // Maintenance operations
     cleanup: vi.fn(),
     clearAll: vi.fn(),
@@ -314,6 +314,79 @@ describe('useCachedPosts', () => {
       await expect(load('1')).rejects.toBe(notFoundError)
       expect(state.value.error).toBeInstanceOf(ApiError)
       expect(state.value.source).toBe('cache')
+      expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
+    })
+
+    it.each(['superseded', 'cancelled', 'disposed'])(
+      'does not invalidate a cached post for a %s request that later returns 404',
+      async (lifetime) => {
+        const response = Promise.withResolvers<{ id: string }>()
+        const fetchPost = vi.fn().mockReturnValueOnce(response.promise)
+        const scope = effectScope()
+        const { load } = scope.run(() =>
+          useCachedPost(fetchPost, {
+            shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+          })
+        )!
+        vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+        const controller = new AbortController()
+        const pending = load('1', { signal: controller.signal })
+        const rejected = vi.fn()
+        const observed = pending.catch(rejected)
+        await vi.waitFor(() => expect(fetchPost).toHaveBeenCalledOnce())
+
+        if (lifetime === 'cancelled') controller.abort()
+        else if (lifetime === 'disposed') scope.stop()
+        else {
+          fetchPost.mockResolvedValueOnce({ id: '1' })
+          await load('1')
+        }
+        response.reject(new ApiError('Post not found', 404, 'NOT_FOUND'))
+        await observed
+
+        expect(rejected).toHaveBeenCalledWith(expect.any(Error))
+        expect(postCache.deletePostEntity).not.toHaveBeenCalled()
+        scope.stop()
+      }
+    )
+
+    it.each([undefined, {}])(
+      'does not restore a missing post with default options (%j)',
+      async (options) => {
+        const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+        vi.mocked(postCache.getPostEntity).mockResolvedValue({ id: '1' })
+        const { load } = useCachedPost(vi.fn().mockRejectedValue(missing), options)
+
+        await expect(load('1')).rejects.toBe(missing)
+        expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
+      }
+    )
+
+    it('keeps the original 404 if cache invalidation fails', async () => {
+      const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+      vi.mocked(postCache.getPostEntity).mockResolvedValue({ id: '1' })
+      vi.mocked(postCache.deletePostEntity).mockRejectedValueOnce(new Error('Storage failed'))
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const { load } = useCachedPost(vi.fn().mockRejectedValue(missing), {
+        shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+      })
+
+      try {
+        await expect(load('1')).rejects.toBe(missing)
+        expect(warning).toHaveBeenCalledOnce()
+      } finally {
+        warning.mockRestore()
+      }
+    })
+
+    it('does not invalidate a fetched post when its cache write fails with 404', async () => {
+      const storageError = new ApiError('Cache write failed', 404, 'STORAGE_ERROR')
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      vi.mocked(postCache.setPostEntity).mockRejectedValueOnce(storageError)
+      const { load } = useCachedPost(async () => ({ id: '1' }))
+
+      await expect(load('1')).rejects.toBe(storageError)
+      expect(postCache.deletePostEntity).not.toHaveBeenCalled()
     })
 
     it('should invalidate post cache', async () => {

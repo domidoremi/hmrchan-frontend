@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import type { PostDetailResponse, PostListItem } from '@/api/postService'
 import {
@@ -26,6 +27,7 @@ vi.mock('../postCache', () => ({
   postCache: {
     getPostEntity: vi.fn(),
     setPostEntity: vi.fn(),
+    deletePostEntity: vi.fn().mockResolvedValue(undefined),
     getList: vi.fn(),
     setList: vi.fn(),
   },
@@ -286,8 +288,25 @@ describe('publicContentCache', () => {
       if (cancel) controller.abort()
       refresh.resolve(fresh)
       await refresh.promise
+      await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(cancel ? 0 : 1))
       expect(vi.mocked(write).mock.calls).toEqual(cancel ? [] : [[id, fresh]])
     })
+  })
+
+  it('does not invalidate a cached post if its background refresh is cancelled before a late 404', async () => {
+    vi.mocked(postCache.getPostEntity).mockResolvedValue(postDetail)
+    const refresh = Promise.withResolvers<PostDetailResponse>()
+    const controller = new AbortController()
+    await getPublicPostDetail(postDetail.id, () => refresh.promise, {
+      signal: controller.signal,
+    })
+
+    controller.abort()
+    refresh.reject(new ApiError('Post not found', 404, 'NOT_FOUND'))
+    await refresh.promise.catch(() => undefined)
+    await Promise.resolve()
+
+    expect(postCache.deletePostEntity).not.toHaveBeenCalled()
   })
 
   it('keeps non-cacheable post details out of the cache', async () => {

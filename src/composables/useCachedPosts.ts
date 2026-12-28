@@ -1,6 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
+import { fetchPostDetailWithCache } from '@/utils/cache/postDetailRequest'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -64,7 +65,8 @@ async function loadWithCache<T, P>(
     params: P,
     config?: CachedLoadConfig
   ) => Promise<{ data: T; total?: number; meta?: Record<string, unknown> }>,
-  setCache: (params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>,
+  setCache:
+    ((params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>) | null,
   state: { value: FetchState },
   dataRef: { value: T },
   totalRef: { value: number } | null,
@@ -117,7 +119,7 @@ async function loadWithCache<T, P>(
     const result = requestConfig ? await fetchFn(params, requestConfig) : await fetchFn(params)
     requestConfig?.signal?.throwIfAborted()
 
-    if (isCurrent()) await setCache(params, result.data, result.total, result.meta)
+    if (isCurrent()) await setCache?.(params, result.data, result.total, result.meta)
     requestConfig?.signal?.throwIfAborted()
 
     if (isCurrent()) {
@@ -232,6 +234,10 @@ export function useCachedPost<T>(
   fetchFn: (uuid: string, config?: CachedLoadConfig) => Promise<T>,
   options: UseCachedPostsOptions = {}
 ) {
+  const cacheOptions = {
+    ...options,
+    shouldUseStaleOnError: options.shouldUseStaleOnError ?? shouldUseStalePostDetailOnError,
+  }
   const data = shallowRef<T | null>(null)
   const beginLoad = useCurrentLoad()
   const state = ref<FetchState>({
@@ -246,6 +252,7 @@ export function useCachedPost<T>(
     requestConfig?: CachedLoadConfig,
     onCached?: (post: T) => void
   ) {
+    const isCurrent = beginLoad()
     return loadWithCache(
       uuid,
       async (id) => {
@@ -253,14 +260,20 @@ export function useCachedPost<T>(
         return cached ? { data: cached as T } : null
       },
       async (id, config) => ({
-        data: config ? await fetchFn(id, config) : await fetchFn(id),
+        data: await fetchPostDetailWithCache(
+          id,
+          () => (config ? fetchFn(id, config) : fetchFn(id)),
+          (fresh) => postCache.setPostEntity(id, fresh),
+          () => postCache.deletePostEntity(id),
+          () => isCurrent() && !config?.signal?.aborted
+        ),
       }),
-      (id, d) => postCache.setPostEntity(id, d),
+      null,
       state,
       data as { value: T },
       null,
-      options,
-      beginLoad(),
+      cacheOptions,
+      isCurrent,
       requestConfig,
       onCached
     )

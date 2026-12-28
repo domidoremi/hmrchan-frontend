@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useCachedPost, useCachedPostList } from '@/composables/useCachedPosts'
+import {
+  shouldUseStalePostDetailOnError,
+  useCachedPost,
+  useCachedPostList,
+} from '@/composables/useCachedPosts'
+import { ApiError } from '@/api/client'
+import { getPublicPostDetail } from '../publicContentCache'
 import { CACHE_TTL, generateCacheKey } from '../config'
 import { idbClear, idbDelete, idbGet, idbSet, STORES } from '../idb'
 import { memoryCache } from '../memoryCache'
@@ -156,6 +162,105 @@ describe('post cache entity isolation', () => {
       expect(await postCache.getPostEntity('p')).toBeUndefined()
       expect(await postCache.getList(params)).toBeUndefined()
     })
+
+    it('does not restore a gallery offline after its detail request confirms it is missing', async () => {
+      await postCache.setPostEntity('p', detail)
+      await postCache.setList(params, [summary], 1)
+      readFromDisk()
+      const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+      const unavailable = new ApiError('Service unavailable', 503, 'UNAVAILABLE')
+      const fetchPost = vi.fn().mockRejectedValueOnce(missing).mockRejectedValueOnce(unavailable)
+      const { load } = useCachedPost(fetchPost, {
+        shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+      })
+
+      await expect(load('p')).rejects.toBe(missing)
+      readFromDisk()
+      const onCached = vi.fn()
+      await expect(load('p', undefined, onCached)).rejects.toBe(unavailable)
+      expect(onCached).not.toHaveBeenCalled()
+      expect(await postCache.getPostEntity('p')).toBeUndefined()
+      expect(await postCache.getList(params)).toBeUndefined()
+    })
+
+    it('removes cached details and summaries when a background prefetch confirms a missing post', async () => {
+      await postCache.setPostEntity('p', detail)
+      await postCache.setList(params, [summary], 1)
+      readFromDisk()
+      const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+      const fetchPost = vi.fn().mockRejectedValue(missing)
+
+      await expect(getPublicPostDetail('p', fetchPost)).resolves.toMatchObject({
+        data: detail,
+        source: 'cache',
+      })
+      await vi.waitFor(() => expect(idbDelete).toHaveBeenCalledTimes(2))
+      readFromDisk()
+
+      expect(await postCache.getPostEntity('p')).toBeUndefined()
+      expect(await postCache.getList(params)).toBeUndefined()
+    })
+
+    it.each(['page', 'prefetch'])(
+      'keeps a newer successful detail after an older %s request returns 404',
+      async (source) => {
+        await postCache.setPostEntity('p', detail)
+        readFromDisk()
+        const response = Promise.withResolvers<typeof detail>()
+        const fetchPost = vi.fn().mockReturnValue(response.promise)
+        const older =
+          source === 'page'
+            ? useCachedPost(fetchPost, {
+                shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+              }).load('p')
+            : getPublicPostDetail('p', fetchPost)
+        const observed = older.catch(() => undefined)
+        await vi.waitFor(() => expect(fetchPost).toHaveBeenCalledOnce())
+        const fresh = { ...detail, title: 'Restored post' }
+        await useCachedPost(async () => fresh).load('p')
+
+        response.reject(new ApiError('Post not found', 404, 'NOT_FOUND'))
+        await observed
+        await vi.advanceTimersByTimeAsync(0)
+        readFromDisk()
+
+        expect(await postCache.getPostEntity('p')).toEqual(fresh)
+      }
+    )
+
+    it.each(['page', 'prefetch'])(
+      'does not restore a missing gallery when an older %s request succeeds late',
+      async (source) => {
+        await postCache.setPostEntity('p', detail)
+        readFromDisk()
+        const response = Promise.withResolvers<typeof detail>()
+        const fetchPost = vi.fn().mockReturnValue(response.promise)
+        const older =
+          source === 'page'
+            ? useCachedPost(fetchPost).load('p')
+            : getPublicPostDetail('p', fetchPost)
+        await vi.waitFor(() => expect(fetchPost).toHaveBeenCalledOnce())
+        const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+        await expect(
+          useCachedPost(async () => {
+            throw missing
+          }).load('p')
+        ).rejects.toBe(missing)
+
+        response.resolve(detail)
+        await older
+        await vi.advanceTimersByTimeAsync(0)
+        readFromDisk()
+
+        expect(await postCache.getPostEntity('p')).toBeUndefined()
+        const unavailable = new ApiError('Service unavailable', 503, 'UNAVAILABLE')
+        await expect(
+          useCachedPost(async () => {
+            throw unavailable
+          }).load('p')
+        ).rejects.toBe(unavailable)
+      }
+    )
   })
 
   it('clears persisted lists while preserving detail and summary entities', async () => {
