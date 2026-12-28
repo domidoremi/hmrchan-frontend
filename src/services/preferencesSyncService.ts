@@ -156,15 +156,30 @@ export function usePreferencesSyncService() {
       return
     }
     isLoadingPreferences.value = true
+    const localEdits: UserPreferences = {}
+    const stopTrackingEdits = watch(
+      () => settingsStore.exportPreferences(),
+      (preferences, previous) => {
+        for (const key of Object.keys(preferences)) {
+          if (preferences[key] !== previous[key]) localEdits[key] = preferences[key]
+        }
+      },
+      { flush: 'sync' }
+    )
 
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      stopTrackingEdits()
+      const hasLocalEdits = Object.keys(localEdits).length > 0
       suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      settingsStore.applyPreferences({ ...remotePreferences, ...localEdits })
+      lastSyncedSnapshot = hasLocalEdits
+        ? ''
+        : serializePreferences(settingsStore.exportPreferences())
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      if (hasLocalEdits) schedulePreferencesPush()
     } catch (error) {
       if (
         isOperationCurrent(userId, generation, operation) &&
@@ -174,6 +189,7 @@ export function usePreferencesSyncService() {
         toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
       }
     } finally {
+      stopTrackingEdits()
       if (generation === operationGeneration) {
         suspendRemoteSync = false
         isLoadingPreferences.value = false
