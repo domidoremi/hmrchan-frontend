@@ -568,7 +568,12 @@ async function saveFavoriteEditor() {
       return
     }
 
-    closeFavoriteEditor()
+    if (
+      favoriteForm.value.folderName.trim() === folderName &&
+      favoriteForm.value.notes.trim() === notes
+    ) {
+      closeFavoriteEditor()
+    }
     toastStore.success(t('favorites.updated'))
     await Promise.all([fetchFavoriteMetadata(), fetchFavorites(true)])
   } finally {
