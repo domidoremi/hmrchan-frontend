@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { ApiError } from '@/api'
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -86,7 +87,7 @@ vi.mock('@/api', () => {
   class MockApiError extends Error {
     status: number
 
-    constructor(status: number, message: string) {
+    constructor(message: string, status: number) {
       super(message)
       this.status = status
     }
@@ -312,6 +313,20 @@ async function submitCroppedAvatar(wrapper: ReturnType<typeof createWrapper>) {
   await vi.waitFor(() => expect(wrapper.findComponent(cropper).exists()).toBe(true))
   wrapper.getComponent(cropper).vm.$emit('crop', file)
   expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
+}
+
+function accountButton(wrapper: ReturnType<typeof createWrapper>, text: string) {
+  return wrapper.findAll('.account-actions button').find((button) => button.text().includes(text))!
+}
+
+async function openAccountDeletion(wrapper: ReturnType<typeof createWrapper>) {
+  await flushPromises()
+  await wrapper.get('#settings-tab-privacy').trigger('click')
+  await accountButton(wrapper, 'profile.deleteAccountAction').trigger('click')
+}
+
+async function confirmAccountDeletion(wrapper: ReturnType<typeof createWrapper>) {
+  await wrapper.get('[data-testid="dialog"] button:last-child').trigger('click')
 }
 
 enableAutoUnmount(afterEach)
@@ -757,6 +772,213 @@ describe('ProfileSettingsPage', () => {
     }
   })
 
+  it('hides deletion until a valid status is known and retries just that status', async () => {
+    const first = Promise.withResolvers<never>()
+    profileMocks.getDeletionStatus.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      is_deleted: 'false',
+      can_restore: true,
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('common.loading')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    first.reject(new Error('unavailable'))
+    await flushPromises()
+
+    for (let i = 0; i < 2; i++) {
+      expect(wrapper.get('.settings-overview').text()).toContain('profile.accountStatusUnavailable')
+      expect(card.text()).not.toContain('profile.accountActive')
+      expect(card.text()).not.toContain('profile.deleteAccountAction')
+      expect(card.text()).not.toContain('profile.restoreAccountAction')
+      await accountButton(wrapper, 'common.retry').trigger('click')
+      await flushPromises()
+    }
+    expect(card.text()).toContain('profile.deleteAccountAction')
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(3)
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+    expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+    expect(profileMocks.deleteAccount).not.toHaveBeenCalled()
+  })
+
+  it('only offers recovery when allowed and does not invent a deadline', async () => {
+    profileMocks.getDeletionStatus
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: false, days_remaining: 3 })
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.accountRestoreUnavailableHint')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).not.toContain('profile.restoreAccountAction')
+    expect(authStoreState.logout).not.toHaveBeenCalled()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.accountRestoreAvailableHint')
+    expect(card.text()).not.toContain('profile.accountDeletionPendingHint')
+    await accountButton(wrapper, 'profile.restoreAccountAction').trigger('click')
+    await flushPromises()
+    expect(authStoreState.logout).toHaveBeenCalledTimes(1)
+    expect(profileMocks.replace).toHaveBeenCalledWith({
+      name: 'login',
+      query: { mode: 'restore', identifier: 'domi@example.com' },
+    })
+  })
+
+  it('keeps the newest status and summary when the initial reads finish late', async () => {
+    const earlier = Promise.withResolvers<{ is_deleted: boolean; can_restore: boolean }>()
+    const summary = Promise.withResolvers<{ email: string }>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true, days_remaining: 2 })
+    profileMocks.getDataSummary.mockReturnValueOnce(summary.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    earlier.resolve({ is_deleted: false, can_restore: false })
+    summary.resolve({ email: 'outdated@example.com' })
+    await flushPromises()
+    expect(wrapper.get('.account-status-card').text()).toContain(
+      'profile.accountDeletionPendingHint'
+    )
+    expect(wrapper.text()).not.toContain('outdated@example.com')
+    expect(profileMocks.getDeletionStatus.mock.calls[0]?.[0].signal.aborted).toBe(true)
+    expect(profileMocks.getDataSummary.mock.calls[0]?.[0].signal.aborted).toBe(true)
+  })
+
+  it('keeps the submission receipt through a failed or lagging read without another delete', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    profileMocks.getDeletionStatus.mockRejectedValueOnce(new Error('offline'))
+    await confirmAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    pending.resolve()
+    await flushPromises()
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.deleteAccountSuccess')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).not.toContain('profile.accountActive')
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.restoreAccountAction')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('checks a lost deletion receipt without replay and requires a manual status refresh', async () => {
+    profileMocks.deleteAccount.mockRejectedValueOnce(new Error('connection lost'))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('false')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.accountDeletionUnconfirmedHint')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.deleteAccountAction')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the dialog and reason after verification is cancelled without submitting again', async () => {
+    profileMocks.isVerificationCancelledError.mockReturnValueOnce(true)
+    profileMocks.deleteAccount.mockRejectedValueOnce(new Error('cancelled'))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await wrapper.get('#delete_account_reason').setValue('a reason')
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    expect(wrapper.get<HTMLTextAreaElement>('#delete_account_reason').element.value).toBe(
+      'a reason'
+    )
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reason available for correction after an explicit rejection', async () => {
+    profileMocks.deleteAccount.mockRejectedValueOnce(new ApiError('invalid reason', 422))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await wrapper.get('#delete_account_reason').setValue('original reason')
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    expect(wrapper.get<HTMLTextAreaElement>('#delete_account_reason').element.value).toBe(
+      'original reason'
+    )
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('invalid reason')
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledOnce()
+    await wrapper.get('[data-testid="dialog"] button:first-of-type').trigger('click')
+    await confirmAccountDeletion(wrapper)
+    expect(profileMocks.deleteAccount).toHaveBeenCalledOnce()
+  })
+
+  it('ignores dismissal during submission and releases the request on unmount', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    wrapper.getComponent({ name: 'MockDialog' }).vm.$emit('update:isOpen', false)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    wrapper.unmount()
+    expect(profileMocks.deleteAccount.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    pending.resolve()
+    await flushPromises()
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledOnce()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('does not repeat logout or redirect a new session to recovery', async () => {
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    const logout = Promise.withResolvers<void>()
+    authStoreState.logout.mockReturnValueOnce(logout.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const restore = accountButton(wrapper, 'profile.restoreAccountAction')
+    await restore.trigger('click')
+    await restore.trigger('click')
+    expect(authStoreState.logout).toHaveBeenCalledOnce()
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    logout.resolve()
+    await flushPromises()
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('cancels outstanding deletion work when the same account signs in again', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    pending.resolve()
+    await flushPromises()
+    expect(profileMocks.deleteAccount.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.account-status-card').text()).toContain('profile.accountActive')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)
@@ -795,7 +1017,10 @@ describe('ProfileSettingsPage', () => {
     await dialogButtons.at(-1)!.trigger('click')
     await flushPromises()
 
-    expect(profileMocks.deleteAccount).toHaveBeenCalledWith('cleanup')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledWith('cleanup', {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
     expect(authStoreState.logout).not.toHaveBeenCalled()
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)

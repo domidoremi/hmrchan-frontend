@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../client', () => ({
   apiClient: {
+    get: vi.fn(),
     patch: vi.fn(),
     post: vi.fn(),
   },
@@ -22,6 +23,46 @@ it('forwards intentional profile clears and caller error handling without adding
     { bio: '' },
     { skipErrorToast: true }
   )
+})
+
+describe('account status and deletion', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('forwards cancellation and suppresses duplicate feedback for account reads', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.getDeletionStatus(options)
+    await userService.getDataSummary(options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/account/deletion-status', options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(2, '/account/data-summary', options)
+  })
+
+  it('stops before posting when the caller leaves during deletion verification', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    const deletion = userService.deleteAccount('cleanup', { signal: controller.signal })
+    controller.abort()
+    verification.resolve('verified')
+    await expect(deletion).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('passes the same cancellation and feedback options through a verified deletion', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('verified')
+    await userService.deleteAccount(undefined, options)
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/account/delete',
+      { confirm: true },
+      {
+        ...options,
+        headers: { 'X-Verification-Token': 'verified' },
+        verificationAction: 'delete_account',
+      }
+    )
+  })
 })
 
 describe('normalizeAvatarUrl', () => {

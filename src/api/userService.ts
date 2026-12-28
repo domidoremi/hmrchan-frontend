@@ -84,8 +84,13 @@ export const userService = {
     })
   },
 
-  async deleteAccount(reason?: string): Promise<void> {
+  async deleteAccount(
+    reason?: string,
+    options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
+  ): Promise<void> {
+    options.signal?.throwIfAborted()
     const verificationToken = await ensureVerificationToken('delete_account')
+    options.signal?.throwIfAborted()
     await apiClient.post(
       '/account/delete',
       {
@@ -93,6 +98,7 @@ export const userService = {
         ...(reason ? { reason } : {}),
       },
       {
+        ...options,
         headers: {
           'X-Verification-Token': verificationToken,
         },
@@ -108,18 +114,20 @@ export const userService = {
     await apiClient.post('/account/restore', data, options)
   },
 
-  async getDeletionStatus(): Promise<{
+  async getDeletionStatus(options?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>): Promise<{
     is_deleted: boolean
     can_restore: boolean
     deleted_at?: string
     permanent_delete_at?: string
     days_remaining?: number
   }> {
-    return apiClient.get('/account/deletion-status')
+    return apiClient.get('/account/deletion-status', options)
   },
 
-  async getDataSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get('/account/data-summary')
+  async getDataSummary(
+    options?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+  ): Promise<Record<string, unknown>> {
+    return apiClient.get('/account/data-summary', options)
   },
 
   async exportData(): Promise<void> {
