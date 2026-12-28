@@ -139,6 +139,7 @@ function getAbortSignalWithTimeout(ms: number): AbortSignal {
 }
 
 const NAVIGATION_NETWORK_TIMEOUT_MS = 5000
+const HTTP_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined
@@ -233,10 +234,12 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
   try {
     const preload = await withTimeout(event.preloadResponse, NAVIGATION_NETWORK_TIMEOUT_MS)
     const response = preload ?? (await fetchNavigationResponse(request))
-    // Preserve public HTTP client errors as well as non-5xx preload responses.
+    // A manual redirect has status 0 in browsers; pass it through so navigation can follow it.
     if (
       authRoute ||
       response.ok ||
+      response.type === 'opaqueredirect' ||
+      HTTP_REDIRECT_STATUSES.has(response.status) ||
       (response.status >= 400 && response.status < 500) ||
       (preload && response.status < 500)
     ) {
