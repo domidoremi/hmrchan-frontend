@@ -538,9 +538,13 @@
         </Button>
       </template>
     </Dialog>
-    <ProfileDraftLeaveGuard
+    <DraftLeaveGuard
+      route-name="profile-settings"
       :dirty="hasProfileDraft && !!authStore.user"
       :signal="pageController.signal"
+      :title="$t('profile.editProfile')"
+      :message="$t('spatial.draftFailed')"
+      :confirm-text="$t('spatial.clearDraft')"
     />
   </div>
 </template>
@@ -580,7 +584,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import { defineAsyncComponent } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
-import ProfileDraftLeaveGuard from './profile-settings/ProfileDraftLeaveGuard.vue'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 import { useProfileAvatarUpload } from './profile-settings/useProfileAvatarUpload'
 import Dialog from '@/components/ui/Dialog.vue'
 import SettingsPanel from '@/components/layout/SettingsPanel.vue'

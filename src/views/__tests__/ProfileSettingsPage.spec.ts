@@ -295,7 +295,7 @@ function createWrapper() {
   return mount(ProfileSettingsPage, {
     global: {
       ...global,
-      stubs: { ...global.stubs, ProfileDraftLeaveGuard: true },
+      stubs: { ...global.stubs, DraftLeaveGuard: true },
       provide: { [routerKey]: { push: profileMocks.push, replace: profileMocks.replace } },
     },
   })
