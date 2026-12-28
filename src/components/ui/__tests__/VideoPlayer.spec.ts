@@ -725,6 +725,78 @@ describe('VideoPlayer', () => {
       }
     })
 
+    it('allows an explicit retry from the saved position when playback stalls', async () => {
+      vi.useFakeTimers()
+      const wrapper = createWrapper({ src }, document.body)
+      const video = wrapper.get('video')
+      const stalled = pendingPlayback()
+      mockPlay.mockReturnValueOnce(stalled.promise)
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+
+      try {
+        video.element.currentTime = 31
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+        const retry = wrapper.get<HTMLButtonElement>('.vp__retry')
+        retry.element.focus()
+        await retry.trigger('click')
+        await video.trigger('play')
+        await video.trigger('waiting')
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(retry.attributes('aria-disabled')).toBe('true')
+        expect(mockPause).not.toHaveBeenCalled()
+
+        await vi.advanceTimersByTimeAsync(1)
+        expect(mockPause).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+        expect(wrapper.get('[role="alert"]').text()).toBe('Media failed to load')
+        expect(retry.text()).toBe('Retry')
+        expect(retry.attributes('aria-disabled')).toBeUndefined()
+        expect(document.activeElement).toBe(retry.element)
+
+        video.element.currentTime = 0
+        await video.trigger('timeupdate')
+        await retry.trigger('click')
+        stalled.reject(new DOMException('Old attempt failed', 'NotSupportedError'))
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(31)
+        expect(retry.text()).toBe('Loading...')
+        await video.trigger('playing')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPause).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it('cancels stalled retries on source change and unmount', async ({ onTestFinished }) => {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      mockPlay.mockImplementation(() => pendingPlayback().promise)
+
+      try {
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await wrapper.setProps({ src: src + '?next=1' })
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPause).not.toHaveBeenCalled()
+
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('returns keyboard focus to the player after recovery when retry held focus', async () => {
       const wrapper = createWrapper({ src }, document.body)
 

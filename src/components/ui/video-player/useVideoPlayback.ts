@@ -1,5 +1,7 @@
 import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
+const RETRY_TIMEOUT_MS = 30_000
+
 interface VideoPlaybackOptions {
   source: () => string
   video: Readonly<Ref<HTMLVideoElement | null>>
@@ -152,6 +154,20 @@ export function useVideoPlayback({
     resetProgress()
     resetView()
   })
+
+  // A stalled stream may never settle play() or emit a media error.
+  watch(
+    recovery,
+    (state, _, onCleanup) => {
+      if (state !== 'retrying') return
+      const timer = setTimeout(() => {
+        onMediaError()
+        video.value?.pause()
+      }, RETRY_TIMEOUT_MS)
+      onCleanup(() => clearTimeout(timer))
+    },
+    { flush: 'sync' }
+  )
 
   watch(recovery, async (state, previous) => {
     const active = document.activeElement
