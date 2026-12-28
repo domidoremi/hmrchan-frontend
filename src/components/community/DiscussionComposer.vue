@@ -282,7 +282,7 @@ const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const mentionStart = ref(-1)
-const isSubmitting = ref(false)
+const { isSubmitting } = draft
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
@@ -464,23 +464,7 @@ function removeTag(tag: string) {
   tags.value = tags.value.filter((t) => t !== tag)
 }
 
-async function handleSubmit() {
-  if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
-
-  const submittingOwner = authStore.user.id
-  const readForm = () =>
-    JSON.stringify([
-      title.value,
-      content.value,
-      tagInput.value,
-      tags.value,
-      selectedPosts.value,
-      category.value,
-    ])
-  const submittedForm = readForm()
-
-  isSubmitting.value = true
-
+function buildPayload() {
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
     content: content.value.trim(),
@@ -497,49 +481,49 @@ async function handleSubmit() {
   if (selectedPosts.value.length > 0) {
     payload.referenced_post_id = selectedPosts.value[0]!.id
   }
+  return payload
+}
 
+function isValidationError(err: unknown): err is Error & { details?: { detail?: string } } {
+  return err instanceof Error && 'status' in err && err.status === 422
+}
+
+async function createDiscussion(payload: CreateDiscussionRequest, isActive: () => boolean) {
   try {
-    const discussion = await discussionService.create(payload)
-
-    if (authStore.user?.id !== submittingOwner) return
-    if (readForm() === submittedForm) draft.discard()
-
-    toastStore.success(t('community.publishSuccess'))
-    emit('created', discussion)
+    return await discussionService.create(payload)
   } catch (err) {
-    if (authStore.user?.id !== submittingOwner) return
-    const status = err instanceof Error && 'status' in err ? (err as { status: number }).status : 0
-    const canRetry = status === 422 && (payload.tags?.length || payload.referenced_post_id)
-    if (canRetry) {
-      try {
-        const fallbackPayload: CreateDiscussionRequest = {
-          title: payload.title,
-          content: payload.content,
-          category: payload.category,
-        }
-        const discussion = await discussionService.create(fallbackPayload)
-
-        if (authStore.user?.id !== submittingOwner) return
-        if (readForm() === submittedForm) draft.discard()
-
-        toastStore.success(t('community.publishSuccess'))
-        emit('created', discussion)
-        return
-      } catch {
-        // fall through to error handling
-      }
-    }
-
-    if (status === 422) {
-      const apiErr = err as { details?: { detail?: string }; message?: string }
-      const errorMsg = apiErr.details?.detail || apiErr.message || t('error.validationError')
-      toastStore.error(errorMsg)
-    } else {
-      toastStore.error(t('community.publishFailed'))
-    }
-  } finally {
-    isSubmitting.value = false
+    if (
+      !isActive() ||
+      !isValidationError(err) ||
+      !(payload.tags?.length || payload.referenced_post_id)
+    )
+      throw err
+    const { title, content, category } = payload
+    return discussionService.create({ title, content, category })
   }
+}
+
+async function handleSubmit() {
+  if (!canSubmit.value) return
+  const submission = draft.beginSubmission()
+  if (!submission) return
+
+  let discussion: Discussion
+  try {
+    discussion = await createDiscussion(buildPayload(), submission.isActive)
+  } catch (err) {
+    if (!submission.finish(false)) return
+    toastStore.error(
+      isValidationError(err)
+        ? err.details?.detail || err.message || t('error.validationError')
+        : t('community.publishFailed')
+    )
+    return
+  }
+
+  if (!submission.finish(true)) return
+  toastStore.success(t('community.publishSuccess'))
+  emit('created', discussion)
 }
 
 watch(searchResults, () => {
