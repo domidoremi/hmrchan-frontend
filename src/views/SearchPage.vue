@@ -217,14 +217,17 @@
             @action="fetchSearchInsights"
           />
 
-          <div v-else class="search-history-layout">
+          <div v-if="!historyError || searchHistory.length > 0" class="search-history-layout">
             <section class="search-history-panel page-list-card">
               <div class="search-history-panel__header">
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" />
                 <h3>{{ $t('search.recentSearches') }}</h3>
               </div>
 
-              <div v-if="isHistoryLoading" class="search-history-list search-history-list--loading">
+              <div
+                v-if="isHistoryLoading && searchHistory.length === 0"
+                class="search-history-list search-history-list--loading"
+              >
                 <div
                   v-for="item in 4"
                   :key="`history-skeleton-${item}`"

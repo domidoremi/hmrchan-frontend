@@ -1415,6 +1415,42 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('keeps remaining history after a deletion refresh fails without carrying it to another account', async () => {
+    routeState.query = {}
+    authState.value = true
+    const first = { id: 'h1', query: 'cats' }
+    const second = { id: 'h2', query: 'dogs' }
+    const refreshed = { id: 'h3', query: 'birds' }
+    mocks.getSearchHistory
+      .mockResolvedValueOnce({ items: [first, second] })
+      .mockRejectedValueOnce(new Error('refresh failed'))
+      .mockResolvedValueOnce({ items: [second, refreshed] })
+      .mockRejectedValueOnce(new Error('new account load failed'))
+    mocks.getStats.mockResolvedValue({ top_searches: [{ query: 'cats', count: 1 }] })
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      await state.deleteSearchHistoryItem(first.id)
+      await flushAsync()
+
+      expect(state.historyError.value).toBe('search.historyLoadFailed')
+      expect(state.searchHistory.value).toEqual([second])
+      expect(state.searchStats.value).toBeNull()
+      expect(state.topSearchQueries.value).toEqual([{ query: 'dogs', count: 0 }])
+
+      await state.fetchSearchInsights()
+      expect(state.historyError.value).toBeNull()
+      expect(state.searchHistory.value).toEqual([second, refreshed])
+
+      accountId.value = 'account-b'
+      await flushAsync()
+      expect(state.historyError.value).toBe('search.historyLoadFailed')
+      expect(state.searchHistory.value).toEqual([])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['clear', 'delete'] as const)(
     'drops a pending %s after an account change without disturbing a newer mutation',
     async (action) => {
