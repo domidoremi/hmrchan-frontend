@@ -245,7 +245,7 @@ async function handleDeleteDiscussion() {
       skipErrorToast: true,
     })
     // A confirmed delete still applies if the user has since opened another route.
-    void discStore.invalidateDiscussionDetail(id)
+    void discStore.invalidateDeletedDiscussion(id)
     if (controller.signal.aborted) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')

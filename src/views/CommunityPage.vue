@@ -202,7 +202,7 @@
             </div>
           </div>
 
-          <div v-if="isLoading && discussions.length === 0" class="loading-state">
+          <div v-if="isLoading && discussions.length === 0 && !hasMore" class="loading-state">
             <div class="spinner" />
           </div>
           <StateIndicator
@@ -213,7 +213,7 @@
             @action="fetchDiscussions"
           />
           <StateIndicator
-            v-else-if="discussions.length === 0"
+            v-else-if="discussions.length === 0 && !hasMore"
             variant="empty"
             title-tag="h2"
             :description="$t('common.noResults')"
@@ -297,11 +297,10 @@
             </article>
 
             <LoadMoreSection
-              v-if="discussions.length > 0"
               :count="discussions.length"
               :total="total ?? undefined"
               :has-more="hasMore"
-              :loading="isLoadingMore"
+              :loading="isLoading"
               :sentinel-ref="setSentinelRef"
               @load-more="loadMore"
             />
@@ -434,7 +433,6 @@ const isLoading = computed(() => discStore.isLoading)
 const error = computed(() => (discStore.error ? t(discStore.error) : null))
 const total = computed(() => discStore.total)
 const hasMore = computed(() => discStore.hasMore)
-const isLoadingMore = computed(() => discStore.isLoading && discStore.items.length > 0)
 
 // Discussion search (local state - not in store)
 const searchQuery = ref('')
@@ -821,12 +819,11 @@ useInfiniteScroll(sentinelRef, loadMore, {
       (!normalizedSearchQuery.value &&
         activeTab.value === 'recent' &&
         hasMore.value &&
-        !isLoading.value &&
-        !isLoadingMore.value)),
+        !isLoading.value)),
 })
 
 onMounted(() => {
-  if (discStore.items.length === 0) {
+  if (discussions.value.length === 0 && !hasMore.value) {
     void discStore.fetchDiscussions(true)
   }
   if (hotTopics.value.length === 0) {
@@ -839,7 +836,7 @@ onActivated(() => {
   if (resumeSearchOnActivation && normalizedSearchQuery.value) {
     void searchDiscussions(normalizedSearchQuery.value)
   }
-  if (activeTab.value === 'recent' && discStore.items.length === 0) {
+  if (activeTab.value === 'recent' && discussions.value.length === 0 && !hasMore.value) {
     void discStore.fetchDiscussions(true)
   }
   if (hotTopics.value.length === 0) {

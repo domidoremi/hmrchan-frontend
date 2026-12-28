@@ -393,7 +393,7 @@ describe('public discussion counts', () => {
       await store.fetchDiscussion(target.toUpperCase())
       expect(store.currentDiscussion?.id).toBe(target)
       if (reason === 'deleted') {
-        await store.invalidateDiscussionDetail(target)
+        await store.invalidateDeletedDiscussion(target)
       } else {
         mocks.get.mockRejectedValueOnce(new ApiError('Discussion not found', 404))
         await store.fetchDiscussion(target)
@@ -420,7 +420,7 @@ describe('public discussion counts', () => {
       const store = useDiscussionsStore()
       const controller = new AbortController()
       const pending = store.fetchDiscussion(id, { signal: controller.signal })
-      await store.invalidateDiscussionDetail('deleted')
+      await store.invalidateDeletedDiscussion('deleted')
       response.resolve(discussion(id))
       await pending
 
@@ -464,6 +464,58 @@ describe('public discussion counts', () => {
     await store.fetchDiscussions(true)
     expect(store.total).toBe(0)
     expect(mocks.getSummary).not.toHaveBeenCalled()
+  })
+
+  it('removes a confirmed deletion without dropping the pending next page', async () => {
+    const response = Promise.withResolvers<{
+      items: Discussion[]
+      next_cursor: string
+      has_more: boolean
+    }>()
+    mocks.list
+      .mockResolvedValueOnce({
+        items: [discussion('deleted'), discussion('kept')],
+        next_cursor: 'second',
+        has_more: true,
+      })
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce({ items: [discussion('last')], has_more: false })
+    const store = useDiscussionsStore()
+    await store.fetchDiscussions(true)
+    const nextPage = store.loadMore()
+
+    await store.invalidateDeletedDiscussion('DELETED')
+    expect(store.items.map(({ id }) => id)).toEqual(['kept'])
+    expect(store.total).toBeNull()
+    response.resolve({
+      items: [discussion('deleted'), discussion('late')],
+      next_cursor: 'third',
+      has_more: true,
+    })
+    await expect(nextPage).resolves.toBe(true)
+    expect(store.items.map(({ id }) => id)).toEqual(['kept', 'late'])
+
+    await expect(store.loadMore()).resolves.toBe(true)
+    expect(mocks.list).toHaveBeenLastCalledWith({ limit: 20, cursor: 'third' }, expect.any(Object))
+    expect(store.items.map(({ id }) => id)).toEqual(['kept', 'late', 'last'])
+    expect(store.total).toBe(3)
+  })
+
+  it('keeps a confirmed deletion out of an older offline snapshot', async () => {
+    const cachedPage = { items: [discussion('deleted'), discussion('kept')], has_more: false }
+    mocks.list.mockResolvedValueOnce(cachedPage).mockRejectedValueOnce(new ApiError('Offline', 503))
+    mocks.snapshot.mockResolvedValueOnce(cachedPage)
+    const store = useDiscussionsStore()
+    await store.fetchDiscussions(true)
+
+    await store.invalidateDeletedDiscussion('deleted')
+    expect(store.total).toBe(1)
+    store.$reset()
+    await expect(store.fetchDiscussions(true)).resolves.toBe(true)
+
+    expect(store.items.map(({ id }) => id)).toEqual(['kept'])
+    expect(store.total).toBe(1)
+    expect(store.source).toBe('cached')
   })
 
   it('does not apply a stale list snapshot after a newer request completes', async () => {

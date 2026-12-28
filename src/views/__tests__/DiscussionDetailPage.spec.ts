@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
   backSpy: vi.fn(),
   replaceSpy: vi.fn(),
   fetchDiscussion: vi.fn(),
-  invalidateDiscussionDetail: vi.fn(),
+  invalidateDeletedDiscussion: vi.fn(),
   updateDiscussionLocally: vi.fn(),
   authStore: {
     ensureAuthInitialized: vi.fn().mockResolvedValue(undefined),
@@ -73,7 +73,7 @@ vi.mock('@/stores', () => {
   state.discussionStore = reactive(state.discussionStore)
   const discussionStore = Object.assign(reactive(state.discussionStore), {
     fetchDiscussion: state.fetchDiscussion,
-    invalidateDiscussionDetail: state.invalidateDiscussionDetail,
+    invalidateDeletedDiscussion: state.invalidateDeletedDiscussion,
     updateDiscussionLocally: state.updateDiscussionLocally,
   })
   return {
@@ -229,7 +229,7 @@ describe('DiscussionDetailPage', () => {
     state.discussionStore.discussionError = null
     state.authStore.ensureAuthInitialized.mockReset().mockResolvedValue(undefined)
     state.fetchDiscussion.mockReset()
-    state.invalidateDiscussionDetail.mockReset()
+    state.invalidateDeletedDiscussion.mockReset()
     state.updateDiscussionLocally.mockReset()
     vi.mocked(discussionService.delete).mockReset().mockResolvedValue(undefined)
     state.route.params.id = 'discussion-1'
@@ -748,11 +748,11 @@ describe('DiscussionDetailPage', () => {
         signal: expect.any(AbortSignal),
         skipErrorToast: true,
       })
-      expect(state.invalidateDiscussionDetail).not.toHaveBeenCalled()
+      expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
 
       pending.resolve()
       await flushPromises()
-      expect(state.invalidateDiscussionDetail).toHaveBeenCalledExactlyOnceWith('discussion-1')
+      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
       expect(state.toastStore.success).toHaveBeenCalledWith('community.deleteSuccess')
       expect(state.replaceSpy).toHaveBeenCalledWith('/community')
     } finally {
@@ -792,7 +792,7 @@ describe('DiscussionDetailPage', () => {
   it('shows a missing discussion when a confirmed deletion invalidates a reopened detail', async () => {
     const pending = Promise.withResolvers<void>()
     vi.mocked(discussionService.delete).mockReturnValueOnce(pending.promise)
-    state.invalidateDiscussionDetail.mockImplementationOnce(() => {
+    state.invalidateDeletedDiscussion.mockImplementationOnce(() => {
       state.discussionStore.currentDiscussion = null
       state.discussionStore.discussionError = 'common.notFound'
     })
@@ -847,7 +847,7 @@ describe('DiscussionDetailPage', () => {
       await wrapper.get(confirmDelete).trigger('click')
       oldRequest.resolve()
       await flushPromises()
-      expect(state.invalidateDiscussionDetail).toHaveBeenCalledExactlyOnceWith('discussion-1')
+      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
       expect(wrapper.get('.action-danger').attributes('aria-disabled')).toBe('true')
       expect(state.replaceSpy).not.toHaveBeenCalled()
       currentRequest.resolve()
@@ -883,7 +883,7 @@ describe('DiscussionDetailPage', () => {
       await wrapper.get(confirmDelete).trigger('click')
       await flushPromises()
       expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
-      expect(state.invalidateDiscussionDetail).not.toHaveBeenCalled()
+      expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
       const action = wrapper.get('.action-danger')
       expect(action.attributes('aria-busy')).toBeUndefined()
       expect(action.attributes('aria-disabled')).toBeUndefined()
