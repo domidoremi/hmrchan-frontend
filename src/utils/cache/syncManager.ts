@@ -38,21 +38,24 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
   if (!ownerId) return results
 
   const operation = createAuthSessionOperation(ownerId)
+  const canReplay = () => operation.isCurrent() && navigator.onLine !== false
   try {
     const attemptedIds = new Set<string>()
-    while (operation.isCurrent()) {
+    let scanFinished = false
+    while (canReplay()) {
       const action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
-      if (!action) break
-      if (!operation.isCurrent()) {
-        if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
+      if (!canReplay()) {
+        if (action?.leaseId) await releaseClaimedAction(action.id, action.leaseId)
+        break
+      }
+      if (!action) {
+        scanFinished = true
         break
       }
       attemptedIds.add(action.id)
+      const leaseId = action.leaseId
+      if (!leaseId) throw new Error('Offline action claim is missing its lease')
       try {
-        const leaseId = action.leaseId
-        if (!leaseId) throw new Error('Offline action claim is missing its lease')
-        let handledAsFailure = false
-
         switch (action.type) {
           case 'like': {
             await postService.likePost(action.resourceId, { signal: operation.signal })
@@ -75,69 +78,64 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
               { signal: operation.signal }
             )
             break
-          case 'comment':
-            {
-              const rawContent = action.data?.['content']
-              const content = typeof rawContent === 'string' ? rawContent.trim() : ''
-              if (!content) {
-                await failClaimedAction(action.id, leaseId)
-                handledAsFailure = true
-                results.failed++
-                results.errors.push({
-                  id: action.id,
-                  error: '[comment] Missing content',
-                })
-                break
-              }
-              await commentService.createComment(
-                action.resourceId,
-                { content },
-                { idempotencyKey: action.idempotencyKey, signal: operation.signal }
-              )
-            }
-            break
-        }
-
-        if (!handledAsFailure) {
-          if (!operation.isCurrent()) {
-            await releaseClaimedAction(action.id, leaseId)
+          case 'comment': {
+            const rawContent = action.data?.['content']
+            const content = typeof rawContent === 'string' ? rawContent.trim() : ''
+            if (!content) throw new Error('[comment] Missing content')
+            await commentService.createComment(
+              action.resourceId,
+              { content },
+              { idempotencyKey: action.idempotencyKey, signal: operation.signal }
+            )
             break
           }
-          const completed = await completeClaimedAction(action.id, leaseId)
-          if (!completed) throw new Error('Offline action lease was lost before completion')
-          if (
-            operation.isCurrent() &&
-            (action.type === 'favorite' || action.type === 'unfavorite')
-          ) {
-            const saved = action.type === 'favorite'
-            useFavoritesStore().setKnownFavoriteStatus(action.resourceId, saved)
-            notifyFavoriteChange(action.resourceId, saved)
-          }
-          results.success++
         }
       } catch (error) {
-        if (!operation.isCurrent()) {
-          if (action.leaseId) await releaseClaimedAction(action.id, action.leaseId)
+        if (!canReplay()) {
+          await releaseClaimedAction(action.id, leaseId)
           break
         }
 
-        if (action.leaseId) {
-          await failClaimedAction(action.id, action.leaseId)
-        }
+        await failClaimedAction(action.id, leaseId)
         results.failed++
         results.errors.push({
           id: action.id,
           error: error instanceof Error ? error.message : 'Unknown error',
         })
+        continue
       }
+
+      // A confirmed write must still be committed locally if the network drops.
+      if (!operation.isCurrent()) {
+        await releaseClaimedAction(action.id, leaseId)
+        break
+      }
+      const completed = await completeClaimedAction(action.id, leaseId)
+      if (!completed) {
+        results.failed++
+        results.errors.push({
+          id: action.id,
+          error: 'Offline action lease was lost before completion',
+        })
+        continue
+      }
+      if (operation.isCurrent() && (action.type === 'favorite' || action.type === 'unfavorite')) {
+        const saved = action.type === 'favorite'
+        useFavoritesStore().setKnownFavoriteStatus(action.resourceId, saved)
+        notifyFavoriteChange(action.resourceId, saved)
+      }
+      results.success++
     }
 
-    if (operation.isCurrent()) {
+    if (scanFinished) {
       await cleanupFailedActions(ownerId)
     }
     if (!operation.isCurrent()) {
       results.failed++
       results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
+    } else if (!scanFinished) {
+      results.failed++
+      results.errors.push({ id: 'network', error: 'Network unavailable during sync' })
     }
 
     return results
