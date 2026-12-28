@@ -331,6 +331,13 @@
           <div class="discover-header">
             <div>
               <h2 class="discover-title">{{ $t('search.discoverTitle') }}</h2>
+              <p
+                v-if="discoverError && discoverPosts.length"
+                class="discover-subtitle"
+                role="status"
+              >
+                {{ $t('common.loadingFailed') }}
+              </p>
             </div>
             <ControlButton
               class="discover-refresh"
@@ -344,12 +351,12 @@
             </ControlButton>
           </div>
 
-          <div v-if="isDiscoverLoading" class="results-loading">
+          <div v-if="isDiscoverLoading && !discoverPosts.length" class="results-loading">
             <PostCardSkeleton v-for="i in 6" :key="`discover-skeleton-${i}`" />
           </div>
 
           <StateIndicator
-            v-else-if="discoverError"
+            v-else-if="discoverError && !discoverPosts.length"
             variant="error"
             :description="discoverError"
             @action="fetchDiscoverPosts"

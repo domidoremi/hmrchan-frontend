@@ -169,6 +169,57 @@ it('cancels a manual discovery refresh when a search starts', async () => {
   }
 })
 
+it('keeps discovery posts visible during refresh and lets users recover from a failed refresh', async () => {
+  const refresh = Promise.withResolvers<unknown>()
+  get
+    .mockReset()
+    .mockResolvedValueOnce({ items: [{ id: 'post-1', title: 'Available post' }] })
+    .mockReturnValueOnce(refresh.promise)
+    .mockResolvedValueOnce({ items: [{ id: 'post-2', title: 'New post' }] })
+    .mockResolvedValueOnce({ items: [] })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: { common: { loadingFailed: 'Could not refresh' } } },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search')
+  const wrapper = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+  try {
+    await flushPromises()
+    const button = wrapper.get('.discover-refresh')
+    expect(wrapper.get('.discover-masonry').text()).toBe('Available post')
+
+    await button.trigger('click')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.discover-masonry').text()).toBe('Available post')
+
+    refresh.reject(new Error('Offline'))
+    await flushPromises()
+    expect(wrapper.get('.discover-section [role="status"]').text()).toBe('Could not refresh')
+    expect(wrapper.get('.discover-masonry').text()).toBe('Available post')
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.discover-section [role="status"]').exists()).toBe(false)
+    expect(wrapper.get('.discover-masonry').text()).toBe('New post')
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.discover-masonry').exists()).toBe(false)
+    expect(wrapper.find('.discover-section .state-indicator--empty').exists()).toBe(true)
+  } finally {
+    refresh.resolve({ items: [] })
+    wrapper.unmount()
+  }
+})
+
 it('cancels searches while cached and resumes once with the returning route query', async () => {
   const firstSearch = Promise.withResolvers<unknown>()
   const secondSearches: string[] = []

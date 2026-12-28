@@ -8,6 +8,7 @@ import {
   readPublicVisibilityHeaders,
 } from '@/api/publicVisibility'
 import { searchService } from '@/api/searchService'
+import { ApiError } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
@@ -210,7 +211,7 @@ export function useSearchPageState() {
         {
           limit: discoverPageSize.value,
         },
-        requestSignal ? { signal: requestSignal } : undefined
+        { ...(requestSignal ? { signal: requestSignal } : {}), skipErrorToast: true }
       )
       if (requestSignal?.aborted || requestToken !== discoverRequestToken) return
       discoverPosts.value = mergeById([], res.items)
@@ -219,7 +220,9 @@ export function useSearchPageState() {
         return
       }
       discoverFailed.value = true
-      discoverPosts.value = []
+      if (err instanceof ApiError && [401, 403].includes(err.status)) {
+        discoverPosts.value = []
+      }
     } finally {
       if (requestToken === discoverRequestToken) {
         isDiscoverLoading.value = false
@@ -609,11 +612,17 @@ export function useSearchPageState() {
       searchHistory.value = []
       searchStats.value = null
       historyFailed.value = false
+      discoverRequestToken += 1
+      abortDiscoverRequest()
+      discoverPosts.value = []
+      discoverFailed.value = false
+      isDiscoverLoading.value = false
 
       if (activeQuery.value) {
         resumeQuerySearch()
-      } else if (accountId && activeQuery.value === '') {
-        void fetchSearchInsights()
+      } else if (activeQuery.value === '') {
+        void fetchDiscoverPosts()
+        if (accountId) void fetchSearchInsights()
       }
     },
     { flush: 'sync' }
