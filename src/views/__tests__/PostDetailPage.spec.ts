@@ -1517,6 +1517,70 @@ describe('PostDetailPage', () => {
   })
 
   it.each([
+    { scenario: 'same post', isSamePost: true, selectsCachedMedia: false, selected: 'second' },
+    { scenario: 'different post', isSamePost: false, selectsCachedMedia: false, selected: 'first' },
+    {
+      scenario: 'reader picks another image',
+      isSamePost: true,
+      selectsCachedMedia: true,
+      selected: 'third',
+    },
+  ])(
+    'restores gallery selection when appropriate ($scenario)',
+    async ({ isSamePost, selectsCachedMedia, selected }) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const gallery: MockPost = {
+        ...basePost,
+        media_count: 3,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'second', file_type: 'image' },
+          { id: 'third', file_type: 'image' },
+        ],
+      }
+      mocks.loadCachedPostMock.mockResolvedValueOnce({ data: gallery, fromCache: false })
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await wrapper.get('.media-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/second/large.jpg')
+
+      await wrapper.get('.author-link').trigger('click')
+      expect(mocks.pushSpy).toHaveBeenCalledWith('/author/author-1')
+      mocks.mockedRoute.name = 'author-detail'
+      await flushPromises()
+
+      const returnId = isSamePost ? basePost.id : nextPostId
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(
+        {
+          ...gallery,
+          id: returnId,
+          media_files: gallery.media_files?.filter(({ id }) => id !== 'second') ?? [],
+        },
+        () => refresh.promise
+      )
+      mocks.mockedRoute.params.id = returnId
+      mocks.mockedRoute.name = 'post-detail'
+      await flushPromises()
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/first/large.jpg')
+
+      if (selectsCachedMedia) await wrapper.get('.media-nav.next').trigger('click')
+
+      refresh.resolve({ data: { ...gallery, id: returnId }, fromCache: false })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        `/media/${selected}/large.jpg`
+      )
+      expect(
+        wrapper.findAll('.thumbnail-btn').map((button) => button.attributes('aria-pressed'))
+      ).toEqual(['first', 'second', 'third'].map((id) => String(selected === id)))
+    }
+  )
+
+  it.each([
     { change: 'reorder', ids: ['second', 'first'], expected: 'second', loaded: true },
     { change: 'remove', ids: ['first'], expected: 'first', loaded: false },
     { change: 'replace', ids: ['first', 'third'], expected: 'third', loaded: false },
