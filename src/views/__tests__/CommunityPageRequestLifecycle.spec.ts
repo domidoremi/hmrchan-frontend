@@ -291,6 +291,27 @@ describe('community whitespace searches', () => {
 })
 
 describe('community request lifecycle', () => {
+  it('continues from the previous cursor when the last visible discussion was removed', async () => {
+    const discussionState = reactive(mocks.discussionState)
+    discussionState.items = [discussion('deleted')]
+    discussionState.hasMore = true
+    const { wrapper, setActive } = setupKeptAlive()
+    try {
+      await setActive(false)
+      discussionState.items = []
+      await setActive(true)
+
+      const pagination = wrapper.getComponent({ name: 'LoadMoreSection' })
+      expect(pagination.props('hasMore')).toBe(true)
+      pagination.vm.$emit('load-more')
+      await flushPromises()
+      expect(discussionState.fetchDiscussions).not.toHaveBeenCalled()
+      expect(discussionState.loadMore).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows a fallback pagination error and retries the recent feed from its first page', async () => {
     const discussionState = reactive(mocks.discussionState)
     discussionState.items = [discussion('fallback-discussion')]

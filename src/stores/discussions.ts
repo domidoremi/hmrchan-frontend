@@ -56,6 +56,8 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   let fetchDiscussionsController: AbortController | null = null
   let fetchDiscussionsToken = 0
   const seenCursors = new Set<string>()
+  // Confirmed public deletions also apply to older snapshots after an account switch.
+  const deletedDiscussionKeys = new Set<string>()
   let fetchCommentsController: AbortController | null = null
   let fetchCommentsToken = 0
   const seenCommentCursors = new Set<string>()
@@ -79,8 +81,11 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     detailRead = null
   }
 
-  function invalidateDiscussionDetail(id: string) {
+  function invalidateDeletedDiscussion(id: string) {
     const key = detailKey(id)
+    deletedDiscussionKeys.add(key)
+    items.value = items.value.filter((item) => detailKey(item.id) !== key)
+    if (total.value !== null) total.value = items.value.length
     const displayed = currentDiscussion.value && detailKey(currentDiscussion.value.id) === key
     if (detailRead?.id === key || (!detailRead && displayed)) {
       abortFetchDiscussion()
@@ -135,7 +140,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       if (controller.signal.aborted || requestToken !== fetchDiscussionsToken) return false
 
       const next = readFeedCursor(res, reset ? undefined : seenCursors)
-      items.value = mergeById(reset ? [] : items.value, res.items)
+      const visibleItems = deletedDiscussionKeys.size
+        ? res.items.filter((item) => !deletedDiscussionKeys.has(detailKey(item.id)))
+        : res.items
+      items.value = mergeById(reset ? [] : items.value, visibleItems)
       if (reset || !next) seenCursors.clear()
       if (next) seenCursors.add(next)
       nextCursor.value = next
@@ -143,7 +151,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       total.value = hasMoreState.value ? null : items.value.length
       source.value = responseSource
       if (responseSource === 'live') {
-        await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, res)
+        await setPublicSnapshot(DISCUSSIONS_LIST_SNAPSHOT_SCOPE, params, {
+          ...res,
+          items: visibleItems,
+        })
       }
       return true
     } catch {
@@ -413,7 +424,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     fetchDiscussions,
     loadMore,
     fetchDiscussion,
-    invalidateDiscussionDetail,
+    invalidateDeletedDiscussion,
     fetchComments,
     loadMoreComments,
     likeDiscussion,
