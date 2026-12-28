@@ -1,5 +1,6 @@
 export interface JournalToastAction {
   label: string
+  favoritePostId?: string
   run(): void | Promise<void>
 }
 
