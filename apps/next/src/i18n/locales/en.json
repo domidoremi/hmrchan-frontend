@@ -649,6 +649,8 @@
     "share": "Share",
     "favorite": "Add to Favorites",
     "unfavorite": "Remove from Favorites",
+    "checkingFavorite": "Checking favorites…",
+    "retryFavoriteCheck": "Retry favorite check",
     "favoriteServerError": "Failed to update favorites",
     "relatedPosts": "Related Posts",
     "preview": "Post preview",

@@ -649,6 +649,8 @@
     "share": "共有",
     "favorite": "お気に入りに追加",
     "unfavorite": "お気に入りから削除",
+    "checkingFavorite": "お気に入りを確認中…",
+    "retryFavoriteCheck": "お気に入りを再確認",
     "favoriteServerError": "お気に入りの更新に失敗しました",
     "relatedPosts": "関連投稿",
     "preview": "プレビュー",
