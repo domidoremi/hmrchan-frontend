@@ -379,6 +379,16 @@ describe('useCachedPosts', () => {
       }
     })
 
+    it('does not invalidate a fetched post when its cache write fails with 404', async () => {
+      const storageError = new ApiError('Cache write failed', 404, 'STORAGE_ERROR')
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+      vi.mocked(postCache.setPostEntity).mockRejectedValueOnce(storageError)
+      const { load } = useCachedPost(async () => ({ id: '1' }))
+
+      await expect(load('1')).rejects.toBe(storageError)
+      expect(postCache.deletePostEntity).not.toHaveBeenCalled()
+    })
+
     it('should invalidate post cache', async () => {
       const mockFetch = vi.fn()
       const { invalidate } = useCachedPost(mockFetch)

@@ -2,29 +2,31 @@ import { ApiError } from '@/api/client'
 
 const latestRequests = new Map<string, symbol>()
 
-export async function fetchPostDetailWithInvalidation<T>(
+export async function fetchPostDetailWithCache<T>(
   postId: string,
   fetcher: () => Promise<T>,
+  save: (data: T) => Promise<void> | undefined,
   invalidate: () => Promise<void>,
-  canInvalidate: () => boolean
+  canUpdate: () => boolean
 ): Promise<T> {
   const request = Symbol()
   latestRequests.set(postId, request)
+  const isCurrent = () => latestRequests.get(postId) === request && canUpdate()
 
   try {
-    return await fetcher()
-  } catch (error) {
-    if (
-      error instanceof ApiError &&
-      error.status === 404 &&
-      latestRequests.get(postId) === request &&
-      canInvalidate()
-    ) {
-      await invalidate().catch((cacheError: unknown) => {
-        console.warn('[postCache] Failed to remove a missing post from cache:', cacheError)
-      })
+    let data: T
+    try {
+      data = await fetcher()
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404 && isCurrent()) {
+        await invalidate().catch((cacheError: unknown) => {
+          console.warn('[postCache] Failed to remove a missing post from cache:', cacheError)
+        })
+      }
+      throw error
     }
-    throw error
+    if (isCurrent()) await save(data)
+    return data
   } finally {
     if (latestRequests.get(postId) === request) latestRequests.delete(postId)
   }

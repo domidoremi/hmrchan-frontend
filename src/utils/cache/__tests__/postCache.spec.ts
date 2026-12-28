@@ -227,6 +227,40 @@ describe('post cache entity isolation', () => {
         expect(await postCache.getPostEntity('p')).toEqual(fresh)
       }
     )
+
+    it.each(['page', 'prefetch'])(
+      'does not restore a missing gallery when an older %s request succeeds late',
+      async (source) => {
+        await postCache.setPostEntity('p', detail)
+        readFromDisk()
+        const response = Promise.withResolvers<typeof detail>()
+        const fetchPost = vi.fn().mockReturnValue(response.promise)
+        const older =
+          source === 'page'
+            ? useCachedPost(fetchPost).load('p')
+            : getPublicPostDetail('p', fetchPost)
+        await vi.waitFor(() => expect(fetchPost).toHaveBeenCalledOnce())
+        const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
+        await expect(
+          useCachedPost(async () => {
+            throw missing
+          }).load('p')
+        ).rejects.toBe(missing)
+
+        response.resolve(detail)
+        await older
+        await vi.advanceTimersByTimeAsync(0)
+        readFromDisk()
+
+        expect(await postCache.getPostEntity('p')).toBeUndefined()
+        const unavailable = new ApiError('Service unavailable', 503, 'UNAVAILABLE')
+        await expect(
+          useCachedPost(async () => {
+            throw unavailable
+          }).load('p')
+        ).rejects.toBe(unavailable)
+      }
+    )
   })
 
   it('clears persisted lists while preserving detail and summary entities', async () => {

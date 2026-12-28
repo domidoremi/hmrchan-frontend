@@ -6,7 +6,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
-import { fetchPostDetailWithInvalidation } from './postDetailRequest'
+import { fetchPostDetailWithCache } from './postDetailRequest'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -205,7 +205,7 @@ export async function getPublicPostList(
 
 async function refreshPublicDetail<T>(
   fetcher: () => Promise<T>,
-  save: (fresh: T) => Promise<void> | undefined,
+  save: ((fresh: T) => Promise<void> | undefined) | null,
   signal?: AbortSignal
 ): Promise<T> {
   let fresh: T
@@ -216,7 +216,7 @@ async function refreshPublicDetail<T>(
     throw error
   }
   signal?.throwIfAborted()
-  await save(fresh)
+  await save?.(fresh)
   return fresh
 }
 
@@ -233,13 +233,15 @@ export async function getPublicPostDetail(
 
   const refresh = refreshPublicDetail(
     () =>
-      fetchPostDetailWithInvalidation(
+      fetchPostDetailWithCache(
         postId,
         () => fetcher(postId, config),
+        (fresh) =>
+          isCacheablePublicData(fresh) ? postCache.setPostEntity(postId, fresh) : undefined,
         () => postCache.deletePostEntity(postId),
         () => !signal?.aborted
       ),
-    (fresh) => (isCacheablePublicData(fresh) ? postCache.setPostEntity(postId, fresh) : undefined),
+    null,
     signal
   )
   if (cached) {
