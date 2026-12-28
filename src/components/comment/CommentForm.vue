@@ -128,6 +128,7 @@ import {
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
+import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -161,6 +162,7 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
+const replyPrefill = ref('')
 const pendingSubmission = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => pendingSubmission.value !== null)
 const showUploader = ref(false)
@@ -199,14 +201,12 @@ const isUploadingImages = computed(() =>
 const hasIncompleteUploads = computed(
   () => successfulImageIds.value.length !== attachmentItems.value.length
 )
-const shouldBlockUpdate = computed(() => {
-  return (
+const hasDraft = computed(
+  () =>
     isSubmitting.value ||
-    content.value.trim().length > 0 ||
     attachmentItems.value.length > 0 ||
-    isUploadingImages.value
-  )
-})
+    (content.value !== replyPrefill.value && content.value.trim().length > 0)
+)
 const updateBlockerId = computed(() => `comment-form:${props.postId}:${props.replyTo ?? 'root'}`)
 
 const uploadHint = computed(() => t('comment.image.tooManyImages'))
@@ -221,9 +221,11 @@ const canSubmit = computed(() => {
   )
 })
 
-useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+useUpdateBlocker(updateBlockerId, hasDraft)
+useCommentDraft(hasDraft)
 
 function clearDraft() {
+  replyPrefill.value = ''
   content.value = ''
   uploaderRef.value?.clear()
   attachmentItems.value = []
@@ -349,6 +351,7 @@ async function handleSubmit() {
 
   const request = new AbortController()
   pendingSubmission.value = request
+  replyPrefill.value = ''
 
   try {
     const result = await commentsStore.addComment(
@@ -389,6 +392,7 @@ function focus() {
 }
 
 function setContent(text: string) {
+  replyPrefill.value = props.replyTo && text === `@${props.replyToUsername} ` ? text : ''
   content.value = text
   autoResize()
 }

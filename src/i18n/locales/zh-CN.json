@@ -738,6 +738,7 @@
     "submitSuccess": "评论发布成功",
     "discardTitle": "放弃未发送的评论？",
     "discardMessage": "离开后，尚未发送的评论和回复将丢失。",
+    "discardPostMessage": "离开后，尚未发送的评论、回复和附图将丢失。",
     "discardAndLeave": "放弃并离开",
     "deleteSuccess": "评论已删除",
     "favoriteSuccess": "评论已收藏",

@@ -108,7 +108,10 @@ function mountList(
   return mount(CommentList, {
     props: { postId },
     attachTo: document.body,
-    global: { provide: { [routeLocationKey as symbol]: route } },
+    global: {
+      provide: { [routeLocationKey as symbol]: route },
+      stubs: { DraftLeaveGuard: true },
+    },
   })
 }
 

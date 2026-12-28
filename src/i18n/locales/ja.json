@@ -738,6 +738,7 @@
     "submitSuccess": "コメントを投稿しました",
     "discardTitle": "投稿せずに移動しますか？",
     "discardMessage": "未送信のコメントと返信は失われます。",
+    "discardPostMessage": "未送信のコメント、返信、添付画像は失われます。",
     "discardAndLeave": "破棄して移動",
     "deleteSuccess": "コメントを削除しました",
     "favoriteSuccess": "コメントを保存しました",

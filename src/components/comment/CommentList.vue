@@ -126,6 +126,13 @@
         {{ pageStatusKey ? t(pageStatusKey) : '' }}
       </p>
     </div>
+    <DraftLeaveGuard
+      route-name="post-detail"
+      :dirty="hasCommentDrafts"
+      :title="t('comment.discardTitle')"
+      :message="t('comment.discardPostMessage')"
+      :confirm-text="t('comment.discardAndLeave')"
+    />
   </section>
 </template>
 
@@ -140,6 +147,7 @@ import { cancelPendingCommentScroll } from '@/router/commentAnchor'
 import { listenForScrollIntent } from '@/router/scrollIntent'
 import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useLinkedCommentPreview } from './shared/useLinkedCommentPreview'
+import { provideCommentDrafts } from './shared/useCommentDrafts'
 import type { Comment } from '@/types'
 import CommentCard from './CommentCard.vue'
 import CommentForm from './CommentForm.vue'
@@ -148,6 +156,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ControlGroup from '@/components/appearance/ControlGroup.vue'
 import CommentThreadHeader from '@/components/comment/shared/CommentThreadHeader.vue'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 
 interface Props {
   postId: string
@@ -159,6 +168,7 @@ const commentsStore = useCommentsStore()
 const authStore = useAuthStore()
 const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
+const hasCommentDrafts = provideCommentDrafts()
 
 const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')

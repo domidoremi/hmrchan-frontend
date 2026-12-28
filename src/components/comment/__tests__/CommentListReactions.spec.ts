@@ -57,7 +57,13 @@ async function renderThread() {
     global: {
       plugins: [pinia],
       directives: { clickOutside: {} },
-      stubs: { AnimatedIcon: true, CommentForm: true, teleport: true, Dialog: true },
+      stubs: {
+        AnimatedIcon: true,
+        CommentForm: true,
+        teleport: true,
+        Dialog: true,
+        DraftLeaveGuard: true,
+      },
     },
   })
   await flushPromises()

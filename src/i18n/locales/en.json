@@ -738,6 +738,7 @@
     "submitSuccess": "Comment posted successfully",
     "discardTitle": "Leave without posting?",
     "discardMessage": "You’ll lose any unsent comments and replies.",
+    "discardPostMessage": "You’ll lose any unsent comments, replies and attached images.",
     "discardAndLeave": "Discard and leave",
     "deleteSuccess": "Comment deleted",
     "favoriteSuccess": "Comment saved",
