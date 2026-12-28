@@ -92,6 +92,7 @@
 import { computed, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ArrowUpRight, Check } from '@lucide/vue'
 import { contactService } from '@/api/contactService'
 import { PageHeroShell } from '@/components/appearance'
@@ -110,9 +111,14 @@ const topics = computed(() => [
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false)
 const submissionResult = ref<'success' | 'error' | null>(null)
-useUpdateBlocker(
-  'contact-form',
-  computed(() => isSubmitting.value || Object.values(form).some((value) => value.trim()))
+const needsProtection = computed(
+  () => isSubmitting.value || Object.values(form).some((value) => value.trim())
+)
+useUpdateBlocker('contact-form', needsProtection)
+useEventListener(
+  () => (needsProtection.value ? defaultWindow : null),
+  'beforeunload',
+  (event) => event.preventDefault()
 )
 let submissionController: AbortController | null = null
 function cancelSubmission() {
