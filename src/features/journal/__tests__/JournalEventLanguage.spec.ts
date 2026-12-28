@@ -468,22 +468,31 @@ describe('event dialog language', () => {
     }
   )
 
-  it('updates visible saved rows while other missing details are still loading', async () => {
+  it('shows calendar-supplied saved rows while other details are still loading', async () => {
     const second = { ...item(), id: 'second' }
-    const third = { ...item(), id: 'third' }
+    const third = { ...item(), id: 'third', title: 'Calendar-supplied event' }
     const pending = Promise.withResolvers<ScheduleResponse>()
-    values = JSON.stringify([id, second.id, third.id])
+    const savedOrder = [second.id, third.id, id]
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll('.search-result'), (row) =>
+        row.getAttribute('data-event')
+      )
+    values = JSON.stringify(savedOrder)
     events.remember([item()])
     mocks.getById.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(detailItem(third))
     document.dispatchEvent(new Event('journalnotifications'))
     const row = document.querySelector<HTMLButtonElement>('.search-result')!
+    row.focus()
     events.remember([{ ...item(), time: '21:30' }, third])
+    expect(visibleIds()).toEqual([third.id, id])
+    expect(document.querySelector('.search-result')?.textContent).toContain(third.title)
+    expect(document.activeElement).toBe(row)
     expect(row.querySelector('.notification-time')?.textContent).toBe('21:30')
     expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(false)
     pending.resolve(detailItem(second))
     await flushPromises()
-    expect(document.querySelectorAll('.search-result')).toHaveLength(3)
-    expect(document.querySelector('.notification-time')?.textContent).toBe('21:30')
+    expect(visibleIds()).toEqual(savedOrder)
+    expect(document.activeElement?.querySelector('.notification-time')?.textContent).toBe('21:30')
     expect(mocks.getById).toHaveBeenCalledTimes(2)
   })
 

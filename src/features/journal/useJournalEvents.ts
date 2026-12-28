@@ -131,13 +131,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       renderNotifications()
       return
     }
-    for (const row of dialog.querySelectorAll<HTMLElement>('[data-event]')) {
-      const id = row.dataset['event']
-      const item = id && snapshot.get(id)
-      if (!item) continue
-      const label = row.querySelector(':scope > span')
-      if (label) label.innerHTML = notificationLabel(item)
-    }
+    updateNotificationRows(dialog, snapshot)
   }
   function findEvent(id: string) {
     return pageEvents?.get(id) ?? savedEvents.get(id) ?? recentEvents.get(id)
@@ -197,6 +191,32 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const esc = ui().escape
     return `${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small>`
   }
+  function notificationRow(item: JournalEvent) {
+    return `<button class="search-result" data-event="${ui().escape(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`
+  }
+  function updateNotificationRows(dialog: Element, snapshot: Map<string, JournalEvent>) {
+    let anchor = dialog.querySelector('.dialog-actions')
+    if (!anchor) return
+    const rows = new Map(
+      Array.from(
+        dialog.querySelectorAll<HTMLButtonElement>('.search-result[data-event]'),
+        (row) => [row.dataset['event'], row]
+      )
+    )
+    // Insert in saved order without detaching focused buttons or restarting detail requests.
+    for (const id of [...reminders.value].reverse()) {
+      const row = rows.get(id)
+      const item = snapshot.get(id)
+      if (row) {
+        const label = item && row.querySelector(':scope > span')
+        if (label) label.innerHTML = notificationLabel(item)
+        anchor = row
+      } else if (item) {
+        anchor.insertAdjacentHTML('beforebegin', notificationRow(item))
+        anchor = anchor.previousElementSibling!
+      }
+    }
+  }
   function renderNotifications(loading = false) {
     const list = Array.from(reminders.value, findEvent).filter((item) => item !== undefined)
     const unavailableCount = loading
@@ -209,7 +229,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       ? `<button class="button button-outline" data-remove-unavailable>${esc(t('journal.calendar.removeUnavailable', { count: unavailableCount }))}</button>`
       : ''
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map((item) => `<button class="search-result" data-event="${esc(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`).join('')}<div class="dialog-actions">${remove}${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map(notificationRow).join('')}<div class="dialog-actions">${remove}${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
       'notifications-dialog',
       {
         key: 'notifications',

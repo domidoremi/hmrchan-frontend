@@ -277,6 +277,43 @@ function result(ids: string[], cursor: string | null = null) {
 }
 
 describe('explore editorial image resolution', () => {
+  it('uses the current cover when a refreshed lead story returns to an earlier thumbnail', async () => {
+    mocks.layout = 'wall'
+    const first = '123e4567-e89b-12d3-a456-426614174000'
+    const second = '123e4567-e89b-12d3-a456-426614174001'
+    const withCover = (mediaId: string) => ({
+      ...result(['lead']),
+      data: [
+        {
+          ...post('lead'),
+          media_type: 'image',
+          thumbnail_url: `/api/v1/media/${mediaId}/thumbnail?size=small`,
+        },
+      ],
+    })
+    mocks.getPublicPostList
+      .mockResolvedValueOnce(withCover(first))
+      .mockResolvedValueOnce(withCover(second))
+      .mockResolvedValueOnce(withCover(first))
+      .mockResolvedValueOnce(result(['lead']))
+    const wrapper = await render()
+    const leadImage = () => wrapper.get('.explore-story--lead img').attributes('src')
+    await flushPromises()
+    expect(leadImage()).toBe(`/api/v1/media/${first}/stream`)
+
+    pageSize.value = 20
+    await flushPromises()
+    expect(leadImage()).toBe(`/api/v1/media/${second}/stream`)
+
+    pageSize.value = 16
+    await flushPromises()
+    expect(leadImage()).toBe(`/api/v1/media/${first}/stream`)
+
+    pageSize.value = 12
+    await flushPromises()
+    expect(leadImage()).toMatch(/^\/snapshot-media\/home\//)
+  })
+
   it('retries an image discarded while a smaller page temporarily removes its post', async () => {
     mocks.layout = 'wall'
     mocks.query = 'late-photo'

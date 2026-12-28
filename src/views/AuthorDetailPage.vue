@@ -3,15 +3,25 @@
     <div class="container">
       <RouterLink class="author-back-link" to="/authors">← {{ $t('nav.authors') }}</RouterLink>
       <StateIndicator
-        v-if="error && !isUsingFallback"
+        v-if="error"
         variant="error"
         :description="error.message ?? $t('common.error')"
-        @action="fetchAuthor"
+        @action="fetchAuthor()"
       />
 
       <template v-else>
+        <div v-if="showingOffline" class="author-offline-retry">
+          <p role="status">{{ $t('error.serviceUnavailable') }}</p>
+          <Button
+            :aria-disabled="isLoading || isLoadingMore || undefined"
+            :aria-busy="isLoading || undefined"
+            @click="retryAuthor"
+          >
+            {{ $t(isLoading ? 'common.loading' : 'common.retry') }}
+          </Button>
+        </div>
         <div class="author-header empty-surface">
-          <template v-if="isLoading">
+          <template v-if="showSkeleton">
             <Skeleton variant="avatar" width="80px" height="80px" />
             <div class="author-info">
               <Skeleton width="12.5rem" height="1.75rem" />
@@ -30,7 +40,7 @@
             />
 
             <div class="author-info">
-              <h1 class="author-name">
+              <h1 ref="authorHeading" class="author-name" tabindex="-1">
                 {{ author.display_name || author.name || author.username }}
               </h1>
               <p class="author-username">@{{ author.username }}</p>
@@ -45,8 +55,8 @@
         </div>
 
         <h2 class="author-section-title">{{ $t('author.posts') }}</h2>
-        <div v-if="isLoading || posts.length" ref="postsGrid" class="posts-grid">
-          <template v-if="isLoading">
+        <div v-if="showSkeleton || posts.length" ref="postsGrid" class="posts-grid">
+          <template v-if="showSkeleton">
             <div v-for="i in 6" :key="i" class="post-card page-list-card">
               <Skeleton variant="image" width="100%" />
             </div>
@@ -81,7 +91,7 @@
         <div v-if="postsCursor || isLoadingMore" class="author-load-more">
           <p v-if="postsError" role="alert">{{ postsError.message ?? $t('common.error') }}</p>
           <Button
-            :aria-disabled="isLoadingMore || undefined"
+            :aria-disabled="isLoading || isLoadingMore || undefined"
             :aria-busy="isLoadingMore || undefined"
             @click="loadMorePosts"
           >
@@ -137,6 +147,7 @@ const authorId = computed(() =>
 const navigate = useNavigationFeedback(() => t('author.posts'), [authorId, () => route.fullPath])
 
 const author = ref<AuthorResponse | null>(null)
+const authorHeading = useTemplateRef<HTMLHeadingElement>('authorHeading')
 const posts = ref<PostListItem[]>([])
 const postsGrid = useTemplateRef<HTMLDivElement>('postsGrid')
 const postsStatus = useTemplateRef<HTMLDivElement>('postsStatus')
@@ -147,10 +158,13 @@ const isLoadingMore = ref(false)
 const postsError = ref<{ message: string | null } | null>(null)
 let paginationController: AbortController | null = null
 const isLoading = ref(false)
-const showEmptyPosts = computed(() => !isLoading.value && !postsCursor.value && !posts.value.length)
 const error = ref<{ message: string | null } | null>(null)
 const dataSource = ref<PublicPageDataSource>('live')
-const isUsingFallback = computed(() => dataSource.value === 'fallback')
+const showingOffline = computed(() => dataSource.value !== 'live')
+const showSkeleton = computed(() => isLoading.value && !showingOffline.value)
+const showEmptyPosts = computed(
+  () => !showSkeleton.value && !postsCursor.value && !posts.value.length
+)
 let authorController: AbortController | null = null
 let loadedAuthorId: string | null = null
 const AUTHOR_DETAIL_SNAPSHOT_SCOPE = 'author/detail'
@@ -209,7 +223,7 @@ function setPostsCursor(next: string | null) {
 
 async function loadMorePosts(event: MouseEvent) {
   const targetId = authorId.value
-  if (!targetId || isLoadingMore.value || !postsCursor.value) return
+  if (!targetId || isLoading.value || isLoadingMore.value || !postsCursor.value) return
   const trigger = event.currentTarget
   const known = new Set(posts.value.map(({ id }) => id))
   const controller = new AbortController()
@@ -255,8 +269,14 @@ async function loadMorePosts(event: MouseEvent) {
   }
 }
 
-async function fetchAuthor() {
+async function retryAuthor(event: MouseEvent) {
+  if (isLoading.value || isLoadingMore.value) return
+  if (event.currentTarget instanceof HTMLButtonElement) await fetchAuthor(event.currentTarget)
+}
+
+async function fetchAuthor(retryTrigger?: HTMLButtonElement) {
   const targetAuthorId = authorId.value
+  const keepOffline = Boolean(retryTrigger && showingOffline.value)
   abortAuthorRequest()
   if (!targetAuthorId) return
   if (loadedAuthorId === targetAuthorId) {
@@ -269,14 +289,16 @@ async function fetchAuthor() {
 
   isLoading.value = true
   error.value = null
-  postsError.value = null
-  postsFinished.value = false
-  dataSource.value = 'live'
-  if (author.value?.id !== targetAuthorId) {
-    author.value = null
-    posts.value = []
+  if (!keepOffline) {
+    postsError.value = null
+    postsFinished.value = false
+    dataSource.value = 'live'
+    if (author.value?.id !== targetAuthorId) {
+      author.value = null
+      posts.value = []
+    }
+    setPostsCursor(null)
   }
-  setPostsCursor(null)
 
   try {
     const config = { signal: controller.signal, skipErrorToast: true }
@@ -284,15 +306,17 @@ async function fetchAuthor() {
       authorService.getAuthor(targetAuthorId, config),
       authorService.listAuthorPosts(targetAuthorId, { cursor: null, limit: 24 }, config),
     ])
-    const cached = await Promise.race([
-      authorCache.getAuthor(targetAuthorId),
-      live.then(() => undefined),
-    ])
-    if (authorController !== controller) return
+    if (!keepOffline) {
+      const cached = await Promise.race([
+        authorCache.getAuthor(targetAuthorId),
+        live.then(() => undefined),
+      ])
+      if (authorController !== controller) return
 
-    if (cached) {
-      author.value = cached.data as AuthorResponse
-      syncAuthorMeta(author.value)
+      if (cached) {
+        author.value = cached.data as AuthorResponse
+        syncAuthorMeta(author.value)
+      }
     }
 
     const [authorRes, postsRes] = await live
@@ -302,7 +326,6 @@ async function fetchAuthor() {
     const firstPosts = mergeById([], postsRes.items)
     author.value = authorRes
     posts.value = firstPosts
-    dataSource.value = 'live'
     syncAuthorMeta(authorRes)
 
     await authorCache.setAuthor(targetAuthorId, authorRes)
@@ -317,14 +340,30 @@ async function fetchAuthor() {
       }
     )
     if (authorController !== controller) return
+    postsError.value = null
+    postsFinished.value = false
+    seenPostCursors.clear()
     setPostsCursor(next)
     loadedAuthorId = targetAuthorId
+
+    dataSource.value = 'live'
+    if (retryTrigger && retryTrigger.ownerDocument.activeElement === retryTrigger) {
+      isLoading.value = false
+      await nextTick()
+      if (
+        authorController === controller &&
+        retryTrigger.ownerDocument.activeElement === retryTrigger.ownerDocument.body
+      ) {
+        authorHeading.value?.focus()
+      }
+    }
   } catch (err) {
     if (authorController !== controller) return
     controller.abort()
     if (isAbortError(err)) return
 
     if (isServiceUnavailableError(err)) {
+      if (keepOffline) return
       const cachedSnapshot = await getPublicSnapshot<{
         author: AuthorResponse
         posts: PostListItem[]
@@ -373,7 +412,7 @@ function goToPost(postId: string, thumbnailSrc: string | null) {
   return navigate(`/post/${postId}`)
 }
 
-watch(authorId, fetchAuthor, { immediate: true })
+watch(authorId, () => fetchAuthor(), { immediate: true })
 onBeforeUnmount(abortAuthorRequest)
 </script>
 
@@ -387,29 +426,17 @@ onBeforeUnmount(abortAuthorRequest)
   gap: var(--spacing-4);
 }
 
-.fallback-preview {
-  display: grid;
-  gap: var(--spacing-2);
+.author-offline-retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-3);
 }
 
-.fallback-preview__label {
-  font-size: var(--text-xs);
-  font-weight: var(--font-semibold);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--color-text-tertiary);
-}
-
-.fallback-preview p {
+.author-offline-retry p {
   margin: 0;
-  max-width: 52ch;
   font-size: var(--text-sm);
   color: var(--color-text-secondary);
-}
-
-.fallback-preview__detail {
-  font-size: var(--text-xs);
-  color: var(--color-text-tertiary);
 }
 
 .author-header {
@@ -454,7 +481,8 @@ onBeforeUnmount(abortAuthorRequest)
   outline-offset: 0.25rem;
 }
 
-.author-load-more button[aria-disabled='true'] {
+.author-load-more button[aria-disabled='true'],
+.author-offline-retry button[aria-disabled='true'] {
   cursor: wait;
 }
 

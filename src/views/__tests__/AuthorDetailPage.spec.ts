@@ -98,7 +98,7 @@ beforeEach(() => {
   route.name = 'author-detail'
   route.params.id = 'author-one'
   route.path = '/author/author-one'
-  mocks.author.mockResolvedValue({
+  mocks.author.mockReset().mockResolvedValue({
     id: 'author-one',
     username: 'reader',
     display_name: 'Author',
@@ -447,6 +447,77 @@ it.each(['author', 'posts'])(
       expect(wrapper.find('.author-load-more').exists()).toBe(false)
     } finally {
       pending.resolve(undefined)
+      wrapper.unmount()
+    }
+  }
+)
+
+it.each(['cached', 'bundled'] as const)(
+  'retries from %s author content without hiding it while the service is unavailable',
+  async (source) => {
+    const offlineAuthor = { id: 'author-one', username: 'cached', display_name: 'Offline author' }
+    const offlinePosts = [{ id: 'post-cached', title: 'Offline post' }]
+    if (source === 'cached') {
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+        author: offlineAuthor,
+        posts: offlinePosts,
+        next_cursor: 'offline-cursor',
+      })
+    } else {
+      mocks.fallbackAuthor.mockReturnValue(offlineAuthor)
+      mocks.fallbackPosts.mockReturnValue({ items: offlinePosts, has_more: false })
+    }
+    const pending = Promise.withResolvers<typeof offlineAuthor>()
+    mocks.author
+      .mockRejectedValueOnce(new Error('Service Unavailable'))
+      .mockReturnValueOnce(pending.promise)
+    mocks.posts.mockReset().mockResolvedValue({
+      items: [{ id: 'post-live', title: 'Live post' }],
+      next_cursor: 'live-cursor',
+      has_more: true,
+    })
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Offline author')
+      expect(wrapper.get('.test-post').text()).toBe('Offline post')
+
+      const retry = wrapper.get<HTMLButtonElement>('.author-offline-retry button')
+      retry.element.focus()
+      await retry.trigger('click')
+      expect(retry.attributes('aria-disabled')).toBe('true')
+      await retry.trigger('click')
+      const more = wrapper.find('.author-load-more button')
+      expect(more.exists() ? more.attributes('aria-disabled') : null).toBe(
+        source === 'cached' ? 'true' : null
+      )
+      if (more.exists()) await more.trigger('click')
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.test-post').text()).toBe('Offline post')
+
+      pending.reject(new Error('Service Unavailable'))
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('Offline post')
+      expect(retry.attributes('aria-disabled')).toBeUndefined()
+      expect(document.activeElement).toBe(retry.element)
+
+      await retry.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      expect(wrapper.get('.test-post').text()).toBe('Live post')
+      expect(wrapper.find('.author-offline-retry').exists()).toBe(false)
+      expect(document.activeElement).toBe(wrapper.get('h1').element)
+      await wrapper.get('.author-load-more button').trigger('click')
+      expect(mocks.posts.mock.calls.map(([, query]) => query.cursor)).toEqual([
+        null,
+        null,
+        null,
+        'live-cursor',
+      ])
+      await flushPromises()
+    } finally {
+      pending.resolve(offlineAuthor)
       wrapper.unmount()
     }
   }
