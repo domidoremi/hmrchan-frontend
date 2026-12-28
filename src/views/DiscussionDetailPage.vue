@@ -150,7 +150,7 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const discStore = useDiscussionsStore()
 const { user } = storeToRefs(authStore)
-const hasCommentDrafts = provideCommentDrafts()
+const { hasCommentDrafts } = provideCommentDrafts()
 
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)

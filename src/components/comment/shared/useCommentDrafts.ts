@@ -8,22 +8,31 @@ import {
   type Ref,
 } from 'vue'
 
-const draftsKey: InjectionKey<Set<symbol>> = Symbol('comment-drafts')
+type DraftKind = 'comment' | 'reply' | 'sendingReply'
+const draftsKey: InjectionKey<Map<symbol, DraftKind>> = Symbol('comment-drafts')
 
 export function provideCommentDrafts() {
-  const drafts = shallowReactive(new Set<symbol>())
+  const drafts = shallowReactive(new Map<symbol, DraftKind>())
   provide(draftsKey, drafts)
-  return computed(() => drafts.size > 0)
+  return {
+    hasCommentDrafts: computed(() => drafts.size > 0),
+    hasReplyDrafts: computed(() => [...drafts.values()].includes('reply')),
+    isSendingReply: computed(() => [...drafts.values()].includes('sendingReply')),
+  }
 }
 
-export function useCommentDraft(dirty: Ref<boolean>) {
+export function useCommentDraft(
+  dirty: Ref<boolean>,
+  parentId: () => string | undefined,
+  submitting: Ref<boolean>
+) {
   const drafts = inject(draftsKey, null)
   if (!drafts) return
   // Several editors can reply to the same root, so track each mounted form independently.
   const editor = Symbol()
   watchEffect((onCleanup) => {
     if (!dirty.value) return
-    drafts.add(editor)
+    drafts.set(editor, !parentId() ? 'comment' : submitting.value ? 'sendingReply' : 'reply')
     onCleanup(() => drafts.delete(editor))
   })
 }
