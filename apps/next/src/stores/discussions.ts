@@ -18,11 +18,25 @@ import {
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
-import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { isUuidV7String } from '@/types/publicId'
+import { reportClientError } from '@/utils/clientReporter'
+import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 
 const DISCUSSIONS_LIST_SNAPSHOT_SCOPE = 'community/discussions'
 const DISCUSSION_DETAIL_SNAPSHOT_SCOPE = 'community/discussion'
 const DISCUSSION_COMMENTS_SNAPSHOT_SCOPE = 'community/discussion-comments'
+
+function discussionKey(id: string) {
+  return isUuidV7String(id) ? id.toLowerCase() : id
+}
+
+async function removeDetailSnapshot(id: string) {
+  try {
+    await deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id })
+  } catch (error) {
+    reportClientError('discussion_detail_snapshot_delete', error)
+  }
+}
 
 export const useDiscussionsStore = defineStore('discussions', () => {
   const items = ref<Discussion[]>([])
@@ -41,6 +55,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const hasMoreCommentsState = ref(false)
   let fetchDiscussionController: AbortController | null = null
   let fetchDiscussionToken = 0
+  const deletedThrough = new Map<string, number>()
   let fetchDiscussionsController: AbortController | null = null
   let fetchDiscussionsToken = 0
   let fetchCommentsController: AbortController | null = null
@@ -159,6 +174,18 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     return fetchDiscussions(false)
   }
 
+  async function invalidateDeletedDiscussion(id: string, routeId = id) {
+    const key = discussionKey(id)
+    deletedThrough.set(key, fetchDiscussionToken)
+    if (currentDiscussion.value && discussionKey(currentDiscussion.value.id) === key) {
+      currentDiscussion.value = null
+    }
+    // Older versions used the original route casing as the snapshot key.
+    const keys = new Set([key, id])
+    if (discussionKey(routeId) === key) keys.add(routeId)
+    await Promise.all([...keys].map(removeDetailSnapshot))
+  }
+
   async function fetchDiscussion(id: string, config?: RequestConfig) {
     const externalSignal = config?.signal
     if (!externalSignal) {
@@ -170,6 +197,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     }
     const signal = externalSignal ?? controller?.signal
     const requestToken = ++fetchDiscussionToken
+    const key = discussionKey(id)
+    const wasDeleted = () => requestToken <= (deletedThrough.get(key) ?? 0)
+    const isCurrent = () =>
+      !signal?.aborted && requestToken === fetchDiscussionToken && !wasDeleted()
 
     try {
       const discussion = await discussionService.get(id, {
@@ -177,23 +208,22 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         ...(signal ? { signal } : {}),
         skipErrorToast: true,
       })
-      if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
+      if (!isCurrent()) return null
+      deletedThrough.delete(key)
       currentDiscussion.value = discussion
       error.value = null
       source.value = 'live'
-      await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id }, discussion)
-      return currentDiscussion.value
+      await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id: key }, discussion)
+      return isCurrent() ? currentDiscussion.value : null
     } catch (err) {
-      if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return null
+      if (!isCurrent() || isAbortError(err)) return null
 
-      if (isServiceUnavailableError(err)) {
+      if (isServiceUnavailableError(err) && !deletedThrough.has(key)) {
         const cachedDiscussion = await getPublicSnapshot<Discussion>(
           DISCUSSION_DETAIL_SNAPSHOT_SCOPE,
-          {
-            id,
-          }
+          { id: key }
         )
-        if (signal?.aborted || requestToken !== fetchDiscussionToken) return null
+        if (!isCurrent()) return null
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion
@@ -211,6 +241,8 @@ export const useDiscussionsStore = defineStore('discussions', () => {
           : 'community.error.fetchFailed'
       return null
     } finally {
+      // A pending read can refill memory, and a pending write can refill IndexedDB.
+      if (wasDeleted()) await removeDetailSnapshot(key)
       if (
         controller &&
         fetchDiscussionController === controller &&
@@ -436,6 +468,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     fetchDiscussions,
     loadMore,
     fetchDiscussion,
+    invalidateDeletedDiscussion,
     fetchComments,
     loadMoreComments,
     likeDiscussion,

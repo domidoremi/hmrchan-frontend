@@ -10,11 +10,16 @@ const mocks = vi.hoisted(() => ({
   getComments: vi.fn(),
   getSummary: vi.fn(),
   snapshot: vi.fn(),
+  writeSnapshot: vi.fn(),
+  deleteSnapshot: vi.fn(),
+  reportError: vi.fn(),
 }))
+vi.mock('@/utils/clientReporter', () => ({ reportClientError: mocks.reportError }))
 vi.mock('@/api/discussionService', () => ({ discussionService: mocks }))
 vi.mock('@/utils/cache', () => ({
   getPublicSnapshot: mocks.snapshot,
-  setPublicSnapshot: vi.fn().mockResolvedValue(undefined),
+  setPublicSnapshot: mocks.writeSnapshot,
+  deletePublicSnapshot: mocks.deleteSnapshot,
 }))
 
 const discussion = (id: string): Discussion => ({
@@ -64,6 +69,8 @@ describe('public discussions', () => {
     mocks.get.mockReset()
     mocks.getComments.mockReset()
     mocks.snapshot.mockReset()
+    mocks.writeSnapshot.mockReset().mockResolvedValue(undefined)
+    mocks.deleteSnapshot.mockReset().mockResolvedValue(undefined)
   })
 
   it('counts the completed public cursor feed without requesting private account totals', async () => {
@@ -117,6 +124,100 @@ describe('public discussions', () => {
     expect(store.currentDiscussion).toBeNull()
     expect(store.source).toBe('live')
     expect(store.error).toBe('common.notFound')
+  })
+
+  it('evicts only the deleted detail and its UUID route alias before offline recovery', async () => {
+    const id = '019b67af-19cf-7890-abcd-111111111111'
+    const alias = id.toUpperCase()
+    const snapshots = new Map([
+      [alias, discussion(id)],
+      ['other', discussion('other')],
+    ])
+    mocks.writeSnapshot.mockImplementation((_scope, params, value) =>
+      snapshots.set(params.id, value)
+    )
+    mocks.deleteSnapshot.mockImplementation((_scope, params) => snapshots.delete(params.id))
+    mocks.snapshot.mockImplementation((_scope, params) => snapshots.get(params.id))
+    mocks.get.mockResolvedValueOnce(discussion(id)).mockRejectedValue(new ApiError('Offline', 503))
+    const store = useDiscussionsStore()
+    await store.fetchDiscussion(alias)
+    expect(store.currentDiscussion?.id).toBe(id)
+    await store.invalidateDeletedDiscussion(id, alias)
+    expect(store.currentDiscussion).toBeNull()
+    expect([...snapshots.keys()]).toEqual(['other'])
+    expect(mocks.deleteSnapshot).toHaveBeenCalledWith('community/discussion', { id })
+    expect(mocks.deleteSnapshot).toHaveBeenCalledWith('community/discussion', { id: alias })
+    setActivePinia(createPinia())
+    const reopened = useDiscussionsStore()
+    expect(await reopened.fetchDiscussion(alias)).toBeNull()
+    expect(await reopened.fetchDiscussion(id)).toBeNull()
+    expect((await reopened.fetchDiscussion('other'))?.id).toBe('other')
+  })
+
+  it('discards an in-flight live detail even when its signal belongs to the page', async () => {
+    const response = Promise.withResolvers<Discussion>()
+    mocks.get.mockReturnValueOnce(response.promise)
+    const store = useDiscussionsStore()
+    const read = store.fetchDiscussion('one', { signal: new AbortController().signal })
+    await store.invalidateDeletedDiscussion('one')
+    response.resolve(discussion('one'))
+    expect(await read).toBeNull()
+    expect(store.currentDiscussion).toBeNull()
+    expect(mocks.writeSnapshot).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'write'])(
+    'evicts a late snapshot %s without interrupting another detail',
+    async (stage) => {
+      const pending = Promise.withResolvers<void>()
+      const started = Promise.withResolvers<void>()
+      const completeLate = async () => {
+        started.resolve()
+        await pending.promise
+        snapshots.set('one', discussion('one'))
+        return discussion('one')
+      }
+      const snapshots = new Map<string, Discussion>()
+      mocks.deleteSnapshot.mockImplementation((_scope, params) => snapshots.delete(params.id))
+      if (stage === 'read') {
+        mocks.get.mockRejectedValueOnce(new ApiError('Offline', 503))
+        mocks.snapshot.mockImplementationOnce(completeLate)
+      } else {
+        mocks.get.mockResolvedValueOnce(discussion('one'))
+        mocks.writeSnapshot.mockImplementationOnce(completeLate)
+      }
+      const store = useDiscussionsStore()
+      const oldRead = store.fetchDiscussion('one')
+      await started.promise
+      const current = Promise.withResolvers<Discussion>()
+      mocks.get.mockReturnValueOnce(current.promise)
+      const currentRead = store.fetchDiscussion('two')
+      await store.invalidateDeletedDiscussion('one')
+      current.resolve(discussion('two'))
+      expect((await currentRead)?.id).toBe('two')
+      pending.resolve()
+      expect(await oldRead).toBeNull()
+      expect(store.currentDiscussion?.id).toBe('two')
+      expect(snapshots.has('one')).toBe(false)
+    }
+  )
+
+  it('does not revive a deleted detail when cache cleanup fails', async () => {
+    const storageError = new Error('Storage unavailable')
+    mocks.deleteSnapshot.mockRejectedValueOnce(storageError)
+    mocks.get
+      .mockResolvedValueOnce(discussion('one'))
+      .mockRejectedValueOnce(new ApiError('Offline', 503))
+    mocks.snapshot.mockResolvedValue(discussion('one'))
+    const store = useDiscussionsStore()
+    await store.fetchDiscussion('one')
+    await store.invalidateDeletedDiscussion('one')
+    expect(mocks.reportError).toHaveBeenCalledWith(
+      'discussion_detail_snapshot_delete',
+      storageError
+    )
+    expect(await store.fetchDiscussion('one')).toBeNull()
+    expect(store.currentDiscussion).toBeNull()
   })
 
   it('keeps the total unknown for an incomplete cached feed', async () => {

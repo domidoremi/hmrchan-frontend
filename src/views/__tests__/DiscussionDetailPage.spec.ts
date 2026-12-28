@@ -1,13 +1,18 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   pushSpy: vi.fn(),
   backSpy: vi.fn(),
   replaceSpy: vi.fn(),
   fetchDiscussion: vi.fn(),
+  deleteDiscussion: vi.fn(),
+  invalidateDeletedDiscussion: vi.fn(),
   updateDiscussionLocally: vi.fn(),
   authStore: {
     ensureAuthInitialized: vi.fn().mockResolvedValue(undefined),
@@ -33,6 +38,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  state.route = reactive(state.route)
   return {
     ...actual,
     useRouter: () => ({
@@ -59,6 +65,7 @@ vi.mock('@/stores', () => {
   state.discussionStore = reactive(state.discussionStore)
   const discussionStore = Object.assign(reactive(state.discussionStore), {
     fetchDiscussion: state.fetchDiscussion,
+    invalidateDeletedDiscussion: state.invalidateDeletedDiscussion,
     updateDiscussionLocally: state.updateDiscussionLocally,
   })
   return {
@@ -70,11 +77,15 @@ vi.mock('@/stores', () => {
 
 vi.mock('@/api', () => ({
   discussionService: {
-    delete: vi.fn(),
+    delete: state.deleteDiscussion,
     pin: vi.fn(),
     unpin: vi.fn(),
   },
   ApiError: class MockApiError extends Error {},
+}))
+
+vi.mock('@/api/verificationBridge', () => ({
+  isVerificationCancelledError: (error: unknown) => error === 'cancelled',
 }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
@@ -117,7 +128,12 @@ vi.mock('@/components/community/ReferencedPostPreview.vue', () => ({
   default: { template: '<div class="referenced-post-preview-stub" />' },
 }))
 vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
-  default: { template: '<div class="confirm-dialog-stub" />' },
+  default: {
+    props: ['isOpen', 'loading'],
+    emits: ['confirm', 'update:isOpen'],
+    template: `<button v-if="isOpen" class="confirm-dialog-stub" :disabled="loading"
+      @click="$emit('confirm'); $emit('update:isOpen', false)">confirm</button>`,
+  },
 }))
 
 const DiscussionCommentListHarness = defineComponent({
@@ -217,7 +233,138 @@ describe('DiscussionDetailPage', () => {
     state.discussionStore.error = null
     state.authStore.ensureAuthInitialized.mockReset().mockResolvedValue(undefined)
     state.fetchDiscussion.mockReset()
+    state.deleteDiscussion.mockReset()
+    state.invalidateDeletedDiscussion.mockReset()
+    state.route.params.id = 'discussion-1'
     state.updateDiscussionLocally.mockReset()
+  })
+
+  describe('deleting a discussion', () => {
+    async function mountOwnDiscussion() {
+      state.fetchDiscussion.mockImplementation(async (id: string) => {
+        state.discussionStore.currentDiscussion = {
+          id: id.toLowerCase(),
+          title: id,
+          content: 'Public topic',
+          tags: [],
+          category: 'general',
+          author: { id: 'viewer-1', username: 'viewer' },
+        }
+      })
+      const wrapper = mount(DiscussionDetailPage, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+      await flushPromises()
+      await wrapper.get('.action-danger').trigger('click')
+      return wrapper
+    }
+
+    it('invalidates the confirmed target and its route key only after success', async () => {
+      const id = '019b67af-19cf-7890-abcd-111111111111'
+      state.route.params.id = id.toUpperCase()
+      state.deleteDiscussion
+        .mockRejectedValueOnce(new Error('Failed'))
+        .mockResolvedValueOnce(undefined)
+      const wrapper = await mountOwnDiscussion()
+      try {
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        await flushPromises()
+        expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
+        expect(state.replaceSpy).not.toHaveBeenCalled()
+        expect(wrapper.get('.discussion-title').text()).toBe(id.toUpperCase())
+        await wrapper.get('.action-danger').trigger('click')
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        await flushPromises()
+        expect(state.deleteDiscussion).toHaveBeenLastCalledWith(id)
+        expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+          id,
+          id.toUpperCase()
+        )
+        expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+        expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('closes the old confirmation when navigating to another discussion', async () => {
+      const wrapper = await mountOwnDiscussion()
+      try {
+        expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(true)
+        state.route.params.id = 'discussion-2'
+        await flushPromises()
+        expect(wrapper.get('.discussion-title').text()).toBe('discussion-2')
+        expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+        expect(state.deleteDiscussion).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not leave the previous comment form active while navigating', async () => {
+      const wrapper = await mountOwnDiscussion()
+      const next = Promise.withResolvers<void>()
+      state.fetchDiscussion.mockReturnValueOnce(next.promise)
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+      expect(wrapper.find('.discussion-comment-list-stub').exists()).toBe(false)
+      expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+      next.resolve()
+      await flushPromises()
+      expect(wrapper.find('.action-danger').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+    })
+
+    it('closes the old confirmation and reloads after the same account signs in again', async () => {
+      const wrapper = await mountOwnDiscussion()
+      state.discussionStore.currentDiscussion = null
+      resetPrivateSessionState()
+      await flushPromises()
+      expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+      expect(state.fetchDiscussion).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.discussion-title').text()).toBe('discussion-1')
+      expect(state.deleteDiscussion).not.toHaveBeenCalled()
+    })
+
+    it('keeps the discussion and shows no failure when the user cancels verification', async () => {
+      state.deleteDiscussion.mockRejectedValueOnce('cancelled')
+      const wrapper = await mountOwnDiscussion()
+      await wrapper.get('.confirm-dialog-stub').trigger('click')
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
+      expect(wrapper.get('.discussion-title').text()).toBe('discussion-1')
+    })
+
+    it.each(['navigation', 'unmount', 'another session'])(
+      'evicts the original detail without navigating after %s',
+      async (change) => {
+        const pending = Promise.withResolvers<void>()
+        state.deleteDiscussion.mockReturnValueOnce(pending.promise)
+        const wrapper = await mountOwnDiscussion()
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        expect(state.deleteDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
+        if (change === 'unmount') wrapper.unmount()
+        else if (change === 'another session') resetPrivateSessionState()
+        else state.route.params.id = 'discussion-2'
+        await flushPromises()
+        pending.resolve()
+        await flushPromises()
+        try {
+          expect(state.replaceSpy).not.toHaveBeenCalled()
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+          expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+            'discussion-1',
+            'discussion-1'
+          )
+          const title = wrapper.exists() ? wrapper.get('.discussion-title').text() : null
+          const expectedTitle = change === 'navigation' ? 'discussion-2' : 'discussion-1'
+          expect(title).toBe(change === 'unmount' ? null : expectedTitle)
+        } finally {
+          if (change === 'navigation') wrapper.unmount()
+        }
+      }
+    )
   })
 
   it('loads the discussion after session restoration clears private state', async () => {
