@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -9,7 +9,6 @@ const profileMocks = vi.hoisted(() => ({
   getProfile: vi.fn(),
   getDeletionStatus: vi.fn(),
   getDataSummary: vi.fn(),
-  validateUsername: vi.fn(),
   updateProfile: vi.fn(),
   exportData: vi.fn(),
   deleteAccount: vi.fn(),
@@ -100,7 +99,6 @@ vi.mock('@/api', () => {
       getProfile: profileMocks.getProfile,
       getDeletionStatus: profileMocks.getDeletionStatus,
       getDataSummary: profileMocks.getDataSummary,
-      validateUsername: profileMocks.validateUsername,
       updateProfile: profileMocks.updateProfile,
       exportData: profileMocks.exportData,
       deleteAccount: profileMocks.deleteAccount,
@@ -316,7 +314,10 @@ async function submitCroppedAvatar(wrapper: ReturnType<typeof createWrapper>) {
   expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
 }
 
+enableAutoUnmount(afterEach)
+
 const baseProfile = {
+  id: 'user-a',
   username: 'domidoremi',
   full_name: 'Domi',
   bio: 'Hello world',
@@ -335,7 +336,6 @@ describe('ProfileSettingsPage', () => {
     profileMocks.getProfile.mockReset()
     profileMocks.getDeletionStatus.mockReset()
     profileMocks.getDataSummary.mockReset()
-    profileMocks.validateUsername.mockReset()
     profileMocks.updateProfile.mockReset()
     profileMocks.exportData.mockReset()
     profileMocks.deleteAccount.mockReset()
@@ -419,7 +419,6 @@ describe('ProfileSettingsPage', () => {
         comments: 3,
       },
     })
-    profileMocks.validateUsername.mockReturnValue({ valid: true })
     profileMocks.updateProfile.mockResolvedValue({
       ...baseProfile,
       full_name: 'Updated Domi',
@@ -468,6 +467,195 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
   })
 
+  it('refreshes clean fields without losing edits made before the refresh or in another tab', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Local draft')
+    await wrapper.get('#settings-tab-appearance').trigger('click')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: 'Server name',
+      bio: 'Server bio',
+    })
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('#settings-tab-appearance').attributes('aria-selected')).toBe('true')
+    await wrapper.get('#settings-tab-account').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Server name')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Local draft')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the form editable after a failed refresh and retries without resetting cleared fields', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#full_name').setValue('')
+    profileMocks.getProfile.mockRejectedValueOnce(new Error('Unavailable'))
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.error')
+    await wrapper.get('#bio').setValue('')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(3)
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile.mock.calls[0]?.[0]).toMatchObject({ full_name: '', bio: '' })
+  })
+
+  it('resets existing drafts only on request and keeps typing during the reset', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const reset = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.getProfile.mockReturnValueOnce(reset.promise)
+    await wrapper.get('#full_name').setValue('Discard me')
+    await wrapper.get('#bio').setValue('First draft')
+    const input = wrapper.get<HTMLTextAreaElement>('#bio')
+    await wrapper.get('.form-actions button[type="button"]').trigger('click')
+    expect(wrapper.get('#bio').element).toBe(input.element)
+    await input.setValue('Typed later')
+    reset.resolve({ ...baseProfile, full_name: 'Reset name', bio: 'Reset bio' })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Reset name')
+    expect(input.element.value).toBe('Typed later')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it('prioritizes a save over an older refresh and merges only unchanged fields from the receipt', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const refresh = Promise.withResolvers<typeof baseProfile>()
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.getProfile.mockReturnValueOnce(refresh.promise)
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    await wrapper.get('#full_name').setValue(' Submitted ')
+    await wrapper.get('header button').trigger('click')
+    await wrapper.get('#bio').setValue('Submitted bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.getProfile.mock.calls[1]?.[0].signal.aborted).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('header button').element.disabled).toBe(true)
+    await wrapper.get('#bio').setValue('Still editing')
+    await wrapper.get('form.settings-form').trigger('submit')
+    save.resolve({ ...baseProfile, full_name: 'Submitted', bio: 'Submitted bio' })
+    await flushPromises()
+    refresh.resolve({ ...baseProfile, full_name: 'Outdated' })
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.settings-overview__title').text()).toBe('Submitted')
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Submitted')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Still editing')
+    expect(authStoreState.user).toMatchObject({ full_name: 'Submitted', bio: 'Submitted bio' })
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+  })
+
+  it('discards old drafts on a session change and ignores late saves even for a new login with the same id', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const previous = Promise.withResolvers<typeof baseProfile>()
+    const next = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(next.promise)
+    await wrapper.get('#bio').setValue('Previous session')
+    await wrapper.get('form.settings-form').trigger('submit')
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, bio: 'New session' })
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('New session')
+    await wrapper.get('#bio').setValue('New draft')
+    await wrapper.get('form.settings-form').trigger('submit')
+    previous.resolve({ ...baseProfile, bio: 'Previous session' })
+    await flushPromises()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('New draft')
+    next.resolve({ ...baseProfile, bio: 'New draft' })
+    await flushPromises()
+    expect(toastStoreState.success).toHaveBeenCalledOnce()
+  })
+
+  it('does not report a late save error after leaving the page', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const save = Promise.withResolvers<never>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    await wrapper.get('#bio').setValue('Draft')
+    await wrapper.get('form.settings-form').trigger('submit')
+    wrapper.unmount()
+    save.reject(new Error('Request failed'))
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('recovers from a failed initial read and keeps just the edited patch for a manual save retry', async () => {
+    profileMocks.getProfile.mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = createWrapper()
+    await flushPromises()
+    expect(wrapper.find('form.settings-form').exists()).toBe(false)
+    wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+    await flushPromises()
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+    await wrapper.get('#bio').setValue('')
+    profileMocks.updateProfile
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce({ ...baseProfile, bio: null })
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { bio: '' },
+      { skipErrorToast: true }
+    )
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+  })
+
+  it('keeps drafts and delayed account details out of the next account', async () => {
+    const summary = Promise.withResolvers<{ email: string }>()
+    const deletion = Promise.withResolvers<{ is_deleted: boolean }>()
+    profileMocks.getDataSummary.mockReturnValueOnce(summary.promise)
+    profileMocks.getDeletionStatus.mockReturnValueOnce(deletion.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Draft for A')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      id: 'user-b',
+      email: 'b@example.com',
+      bio: 'Bio for B',
+    })
+    profileMocks.getDataSummary.mockResolvedValueOnce({ email: 'b@example.com' })
+    transitionAuthSessionScope('user-b')
+    authStoreState.user = { id: 'user-b', identity_provider: 'local', avatar_url: '' }
+    await flushPromises()
+    summary.resolve({ email: 'a@example.com' })
+    deletion.resolve({ is_deleted: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Bio for B')
+    expect(wrapper.text()).toContain('b@example.com')
+    expect(wrapper.text()).not.toContain('a@example.com')
+    expect(wrapper.text()).not.toContain('profile.accountDeletionPending')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
   it('saves profile updates without keeping security workflows on the settings page', async () => {
     const wrapper = createWrapper()
     await flushPromises()
@@ -477,15 +665,31 @@ describe('ProfileSettingsPage', () => {
     await wrapper.get('form.settings-form').trigger('submit')
     await flushPromises()
 
-    expect(profileMocks.updateProfile).toHaveBeenCalledWith({
-      username: undefined,
-      full_name: 'Updated Domi',
-      bio: 'Updated bio',
-    })
+    expect(profileMocks.updateProfile).toHaveBeenCalledWith(
+      { full_name: 'Updated Domi', bio: 'Updated bio' },
+      { skipErrorToast: true }
+    )
     expect(toastStoreState.success).toHaveBeenCalledWith('profile.updateSuccess')
     expect(wrapper.text()).not.toContain('email.changeEmailTitle')
     expect(wrapper.text()).not.toContain('profile.changePassword')
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
+  })
+
+  it('keeps a newer avatar when the pending profile save returns the old URL', async () => {
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/users/new.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Edited bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.updateProfile).toHaveBeenCalledOnce()
+    await submitCroppedAvatar(wrapper)
+    await flushPromises()
+    save.resolve({ ...baseProfile, bio: 'Edited bio' })
+    await flushPromises()
+    expect(wrapper.get('img.avatar-preview').attributes('src')).toBe('/users/new.png')
+    expect(authStoreState.user).toMatchObject({ avatar_url: '/users/new.png', bio: 'Edited bio' })
   })
 
   it('does not apply the previous account avatar after leaving settings and signing in again', async () => {

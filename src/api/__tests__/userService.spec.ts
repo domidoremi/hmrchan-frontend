@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../client', () => ({
   apiClient: {
+    patch: vi.fn(),
     post: vi.fn(),
   },
 }))
@@ -13,6 +14,15 @@ vi.mock('../verificationBridge', () => ({
 import { apiClient } from '../client'
 import { ensureVerificationToken } from '../verificationBridge'
 import { normalizeAvatarUrl, userService } from '../userService'
+
+it('forwards intentional profile clears and caller error handling without adding untouched fields', async () => {
+  await userService.updateProfile({ bio: '' }, { skipErrorToast: true })
+  expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith(
+    '/users/me/profile',
+    { bio: '' },
+    { skipErrorToast: true }
+  )
+})
 
 describe('normalizeAvatarUrl', () => {
   beforeEach(() => {
