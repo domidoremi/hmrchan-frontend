@@ -190,6 +190,44 @@ describe('PostPreviewModal', () => {
     }
   })
 
+  it('keeps the selected media when live detail reorders the cached preview', async () => {
+    const pending = Promise.withResolvers<PostDetailResponse>()
+    getPost.mockReturnValueOnce(pending.promise)
+    const firstId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const selectedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    const mediaFiles = [firstId, selectedId].map((id) => ({
+      id,
+      file_type: 'image' as const,
+      file_path: id + '.jpg',
+      is_downloaded: true,
+      created_at: '',
+    }))
+    vi.mocked(postCache.getPostEntity).mockResolvedValueOnce(
+      createDetail({ media_count: 2, media_files: mediaFiles })
+    )
+    const wrapper = createWrapper(createInitialPost(), 'post-1')
+
+    try {
+      await flushPromises()
+      await wrapper.get('.post-preview-thumb:nth-child(2)').trigger('click')
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(selectedId)
+
+      pending.resolve(createDetail({ media_count: 2, media_files: [...mediaFiles].reverse() }))
+      await flushPromises()
+
+      expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(selectedId)
+      expect(wrapper.get('.post-preview-thumb:nth-child(1)').attributes('aria-pressed')).toBe(
+        'true'
+      )
+      expect(wrapper.get('.post-preview-thumb:nth-child(2)').attributes('aria-pressed')).toBe(
+        'false'
+      )
+    } finally {
+      wrapper.unmount()
+      pending.resolve(createDetail())
+    }
+  })
+
   it('does not show delayed loading for a cached post without body text', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const pending = Promise.withResolvers<PostDetailResponse>()
