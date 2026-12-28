@@ -1,5 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const testState = vi.hoisted(() => ({
   store: {
@@ -64,9 +65,9 @@ vi.mock('vue-i18n', async () => {
 
 vi.mock('@/stores', async () => {
   const { reactive } = await vi.importActual<typeof import('vue')>('vue')
-  const store = reactive(testState.store)
+  testState.store = reactive(testState.store)
   return {
-    useNotificationsStore: () => store,
+    useNotificationsStore: () => testState.store,
     useToastStore: () => testState.toastStore,
   }
 })
@@ -99,22 +100,6 @@ vi.mock('@/components/ui/Button.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/Switch.vue', () => ({
-  default: {
-    props: ['modelValue'],
-    emits: ['update:modelValue'],
-    template: `
-      <button
-        type="button"
-        class="switch-stub"
-        @click="$emit('update:modelValue', !modelValue)"
-      >
-        {{ modelValue }}
-      </button>
-    `,
-  },
-}))
-
 import ProfileNotificationsPage from '../ProfileNotificationsPage.vue'
 
 const globalConfig = {
@@ -128,8 +113,11 @@ const globalConfig = {
   },
 }
 
+enableAutoUnmount(afterEach)
+
 describe('ProfileNotificationsPage', () => {
   beforeEach(() => {
+    transitionAuthSessionScope('viewer')
     testState.store.status = 'all'
     testState.store.category = 'all'
     testState.store.unreadCount = 99
@@ -143,6 +131,8 @@ describe('ProfileNotificationsPage', () => {
       },
     }
     testState.store.preferencesLoaded = false
+    testState.store.isPreferencesLoading = false
+    testState.store.savingPreferences = { interaction: false, security: false, system: false }
     testState.store.preferencesError = null
     testState.store.streamError = null
     testState.store.streamState = 'live'
@@ -150,10 +140,14 @@ describe('ProfileNotificationsPage', () => {
     testState.store.initialize.mockClear()
     testState.store.stopStream.mockClear()
     testState.store.retryStream.mockClear()
-    testState.store.fetchPreferences.mockClear()
+    testState.store.fetchPreferences.mockReset().mockImplementation(async () => {
+      testState.store.preferencesLoaded = true
+      testState.store.preferencesError = null
+      return true
+    })
     testState.store.markAllAsRead.mockClear()
     testState.store.archiveRead.mockClear()
-    testState.store.savePreferences.mockClear()
+    testState.store.savePreferences.mockReset().mockResolvedValue(true)
     testState.store.setStatus.mockClear()
     testState.store.setCategory.mockClear()
     testState.toastStore.success.mockClear()
@@ -161,6 +155,7 @@ describe('ProfileNotificationsPage', () => {
   })
 
   afterEach(() => {
+    transitionAuthSessionScope(null)
     vi.restoreAllMocks()
   })
 
@@ -199,6 +194,79 @@ describe('ProfileNotificationsPage', () => {
     expect(wrapper.text()).toContain('profile.notificationInApp')
     expect(wrapper.text()).toContain('profile.notificationEmail')
   })
+
+  it('hides unconfirmed defaults and requires a successful refresh before editing failed preferences', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const store = testState.store
+    store.fetchPreferences.mockImplementationOnce(async () => {
+      store.isPreferencesLoading = true
+      await first.promise
+      store.preferencesError = 'common.loadingFailed'
+      store.isPreferencesLoading = false
+      return false
+    })
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-header-actions button').trigger('click')
+    expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+    first.resolve(false)
+    await flushPromises()
+    expect(wrapper.find('[role="switch"]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.loadingFailed')
+    await wrapper.get('.notifications-preferences__header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[role="switch"]')).toHaveLength(6)
+    expect(store.fetchPreferences).toHaveBeenLastCalledWith(true)
+    store.preferencesError = 'notification.error.preferencesFailed'
+    await flushPromises()
+    expect(wrapper.get('[role="switch"]').attributes('disabled')).toBe('')
+    await wrapper.get('[role="switch"]').trigger('click')
+    expect(store.savePreferences).not.toHaveBeenCalled()
+    await wrapper.get('.notifications-preferences__header button').trigger('click')
+    await flushPromises()
+    await wrapper.get('[role="switch"]').trigger('click')
+    expect(store.savePreferences).toHaveBeenCalledExactlyOnceWith('interaction', {
+      inbox_enabled: false,
+    })
+  })
+
+  it('allows independent categories while saving but not a simultaneous manual refresh', async () => {
+    const store = testState.store
+    store.preferencesLoaded = true
+    store.savingPreferences.interaction = true
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    await wrapper.get('.notifications-header-actions button').trigger('click')
+    expect(wrapper.get('.notifications-preferences__header button').attributes('disabled')).toBe('')
+    const switches = wrapper.findAll('[role="switch"]')
+    expect(switches[0]?.attributes('disabled')).toBe('')
+    await wrapper
+      .get('[aria-label="profile.notificationCategories.security profile.notificationEmail"]')
+      .trigger('click')
+    expect(store.savePreferences).toHaveBeenCalledExactlyOnceWith('security', {
+      email_enabled: false,
+    })
+    store.savingPreferences.interaction = false
+    store.isPreferencesLoading = true
+    await flushPromises()
+    expect(switches.every((toggle) => toggle.attributes('disabled') === '')).toBe(true)
+  })
+
+  it.each(['unmount', 'session change'])(
+    'suppresses stale preference feedback after %s',
+    async (change) => {
+      const pending = Promise.withResolvers<boolean>()
+      testState.store.preferencesLoaded = true
+      testState.store.savePreferences.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      await wrapper.get('.notifications-header-actions button').trigger('click')
+      await wrapper.get('[role="switch"]').trigger('click')
+      expect(testState.store.savePreferences).toHaveBeenCalledTimes(1)
+      if (change === 'unmount') wrapper.unmount()
+      else transitionAuthSessionScope('viewer')
+      pending.resolve(false)
+      await flushPromises()
+      expect(testState.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
 
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'

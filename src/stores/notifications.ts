@@ -10,6 +10,7 @@ import {
   type InboxMessage,
   type InboxMessageActionResponse,
   type InboxPreference,
+  type InboxPreferencesResponse,
   type InboxStatus,
   type InboxStreamEvent,
   type InboxSummary,
@@ -49,6 +50,37 @@ function createDefaultPreferences(): InboxPreference[] {
     { category: 'security', inbox_enabled: true, email_enabled: true },
     { category: 'system', inbox_enabled: true, email_enabled: true },
   ]
+}
+
+function isUncertainWrite(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.status === 0 || error.status === 408 || (error.status >= 500 && error.status < 600))
+  )
+}
+
+// A sparse list may omit other categories; ambiguous or incomplete rows cannot confirm a save.
+function confirmedPreference(
+  response: InboxPreferencesResponse | undefined,
+  category: InboxCategory,
+  expected?: Pick<InboxPreference, 'inbox_enabled' | 'email_enabled'>
+) {
+  if (!Array.isArray(response?.items)) return null
+  const matches = response.items.filter((item) => item?.category === category)
+  if (!matches.length) return undefined
+  const row = matches[0]
+  if (
+    matches.length !== 1 ||
+    typeof row?.inbox_enabled !== 'boolean' ||
+    typeof row.email_enabled !== 'boolean' ||
+    (row.email_enabled && !row.inbox_enabled) ||
+    (expected &&
+      (row.inbox_enabled !== expected.inbox_enabled ||
+        row.email_enabled !== expected.email_enabled))
+  ) {
+    return null
+  }
+  return row
 }
 
 function compareInboxMessages(a: InboxMessage, b: InboxMessage): number {
@@ -138,6 +170,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let fetchSummaryToken = 0
   let fetchPreferencesController: AbortController | null = null
   let fetchPreferencesToken = 0
+  const unverifiedPreferences = new Set<InboxCategory>()
   let streamController: AbortController | null = null
   let streamConnectionToken = 0
   let streamReconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -374,7 +407,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function fetchPreferences(force = false): Promise<boolean> {
-    if (preferencesLoaded.value && !force) {
+    // A full refresh must not replace a category while its PATCH is settling.
+    if (Object.values(savingPreferences.value).some(Boolean)) return false
+    if (preferencesLoaded.value && !preferencesError.value && !force) {
       return true
     }
     if (isPreferencesLoading.value && !force) {
@@ -397,12 +432,22 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferences.value = response.items.length > 0 ? response.items : createDefaultPreferences()
+      const next = { ...preferencesByCategory.value }
+      for (const category of ['interaction', 'security', 'system'] as const) {
+        const row = confirmedPreference(response, category)
+        if (row) next[category] = row
+        else if (row === null || unverifiedPreferences.has(category)) {
+          preferencesError.value = 'common.loadingFailed'
+          return false
+        }
+      }
+      preferences.value = Object.values(next)
+      unverifiedPreferences.clear()
       preferencesLoaded.value = true
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferencesError.value = 'notification.error.preferencesFailed'
+      preferencesError.value = 'common.loadingFailed'
       return false
     } finally {
       if (requestToken === fetchPreferencesToken) {
@@ -421,45 +466,58 @@ export const useNotificationsStore = defineStore('notifications', () => {
       email_enabled?: boolean
     }
   ): Promise<boolean> {
+    if (
+      preferencesError.value ||
+      isPreferencesLoading.value ||
+      savingPreferences.value[inboxCategory]
+    ) {
+      return false
+    }
+    const { signal } = writeSession
     const current = preferencesByCategory.value[inboxCategory]
+    const inboxEnabled =
+      patch.inbox_enabled ?? (patch.email_enabled === true || current.inbox_enabled)
     const normalized = {
-      inbox_enabled: patch.inbox_enabled ?? current.inbox_enabled,
-      email_enabled: patch.email_enabled ?? current.email_enabled,
+      inbox_enabled: inboxEnabled,
+      email_enabled: inboxEnabled && (patch.email_enabled ?? current.email_enabled),
     }
-
-    if (patch.inbox_enabled === false || normalized.inbox_enabled === false) {
-      normalized.inbox_enabled = false
-      normalized.email_enabled = false
-    } else if (normalized.email_enabled) {
-      normalized.inbox_enabled = true
-    }
-
-    preferencesError.value = null
-    savingPreferences.value = {
-      ...savingPreferences.value,
-      [inboxCategory]: true,
-    }
+    let verifying = false
+    savingPreferences.value[inboxCategory] = true
 
     try {
-      await inboxService.patchInboxPreferences(
-        {
-          [inboxCategory]: normalized,
-        },
-        {
-          skipErrorToast: true,
-        }
-      )
+      const config = { signal, skipErrorToast: true }
+      const receipt = await inboxService
+        .patchInboxPreferences({ [inboxCategory]: normalized }, config)
+        .catch((error: unknown) => {
+          if (!isUncertainWrite(error)) throw error
+          return undefined
+        })
+      if (signal.aborted) return false
+      let confirmed = confirmedPreference(receipt, inboxCategory, normalized)
+      if (!confirmed) {
+        verifying = true
+        const verification = await inboxService.getInboxPreferences(config)
+        if (signal.aborted) return false
+        confirmed = confirmedPreference(verification, inboxCategory, normalized)
+        if (!confirmed) throw new Error('Unconfirmed notification preference after save')
+      }
 
-      await fetchPreferences(true)
+      // Other categories in the response may predate their own successful saves.
+      preferences.value = Object.values({
+        ...preferencesByCategory.value,
+        [inboxCategory]: confirmed,
+      })
       return true
     } catch {
-      preferencesError.value = 'notification.error.preferencesFailed'
+      if (!signal.aborted) {
+        if (verifying) unverifiedPreferences.add(inboxCategory)
+        preferencesError.value = unverifiedPreferences.size
+          ? 'notification.error.preferencesUnconfirmed'
+          : 'notification.error.preferencesFailed'
+      }
       return false
     } finally {
-      savingPreferences.value = {
-        ...savingPreferences.value,
-        [inboxCategory]: false,
-      }
+      if (!signal.aborted) savingPreferences.value[inboxCategory] = false
     }
   }
 
@@ -520,11 +578,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
       return !signal.aborted
     } catch (error) {
-      if (
-        !signal.aborted &&
-        error instanceof ApiError &&
-        (error.status === 0 || error.status === 408 || (error.status >= 500 && error.status < 600))
-      ) {
+      if (!signal.aborted && isUncertainWrite(error)) {
         // A snapshot can refresh the inbox, but it cannot acknowledge the original write.
         await Promise.all([
           fetchNotificationPage(true, { preserveOnError: true }),
@@ -683,6 +737,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     abortFetchNotifications()
     abortFetchSummary()
     abortFetchPreferences()
+    unverifiedPreferences.clear()
     stopStream()
     items.value = []
     nextCursor.value = null

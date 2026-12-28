@@ -1387,6 +1387,7 @@
       "fetchFailed": "加载通知失败，请稍后重试",
       "summaryFailed": "通知统计更新失败",
       "preferencesFailed": "保存通知偏好失败",
+      "preferencesUnconfirmed": "暂时无法确认通知偏好是否已保存，请刷新后再修改。",
       "streamFailed": "实时通知连接失败",
       "streamDisconnected": "实时通知连接已断开",
       "streamDegraded": "实时通知暂时暂停"
