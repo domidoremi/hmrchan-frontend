@@ -124,9 +124,10 @@ const letterbookStyles = readFileSync(
   'utf8'
 )
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, attachTo?: HTMLElement) {
   return mount(SettingsPanel, {
     props,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -283,6 +284,41 @@ describe('SettingsPanel', () => {
     expect(findButtonByText(wrapper, 'settings.categorySystem').classes()).toContain(
       'settings-category-switcher__item--active'
     )
+  })
+
+  it('moves focus and switches panels with category navigation keys', async () => {
+    const wrapper = createWrapper(
+      { allowedCategories: ['appearance', 'privacy', 'system'] },
+      document.body
+    )
+    const tablist = wrapper.get('[role="tablist"]')
+    const tabs = tablist.findAll<HTMLButtonElement>('[role="tab"]')
+    const appearance = tablist.get<HTMLButtonElement>('#settings-category-tab-appearance')
+    const privacy = tablist.get<HTMLButtonElement>('#settings-category-tab-privacy')
+    const system = tablist.get<HTMLButtonElement>('#settings-category-tab-system')
+    const steps = [
+      [appearance, 'ArrowRight', privacy],
+      [privacy, 'End', system],
+      [system, 'ArrowRight', appearance],
+      [appearance, 'ArrowLeft', system],
+      [system, 'Home', appearance],
+    ] as const
+    try {
+      appearance.element.focus()
+      for (const [from, key, to] of steps) {
+        await from.trigger('keydown', { key })
+        expect(document.activeElement).toBe(to.element)
+        expect(
+          tabs.filter((tab) => tab.attributes('tabindex') === '0').map((tab) => tab.element)
+        ).toEqual([to.element])
+        expect(
+          tabs.filter((tab) => tab.attributes('aria-selected') === 'true').map((tab) => tab.element)
+        ).toEqual([to.element])
+        expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(to.element.id)
+      }
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('exposes embedded privacy settings as named switches without an orphan tab panel', async () => {
