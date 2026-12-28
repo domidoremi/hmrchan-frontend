@@ -41,6 +41,8 @@ import {
 } from '@/api/inboxService'
 import { useNotificationsStore } from '../notifications'
 
+const messageId = '019A0B1C-2D3E-7F40-8567-89ABCDEF0123'
+
 function createMessage(
   id: string,
   overrides: Partial<{
@@ -186,6 +188,68 @@ describe('useNotificationsStore', () => {
     expect(store.items[0]?.aggregate_count).toBe(3)
     expect(store.nextCursor).toBeNull()
     expect(store.hasMore).toBe(false)
+  })
+
+  it.each(['all', 'unread'] as const)(
+    'reconciles a mixed-case UUIDv7 read event during refresh (%s)',
+    async (status) => {
+      const original = createMessage(messageId)
+      const read = { ...original, id: messageId.toLowerCase(), is_read: true }
+      const refresh = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [original], has_more: false })
+        .mockReturnValueOnce(refresh.promise)
+      vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce(createSummary({ total: 1 }))
+      const store = useNotificationsStore()
+      store.status = status
+      const ready = mockLiveInbox()
+      try {
+        await store.initialize()
+        const emit = await ready
+        const pending = store.fetchNotifications(true)
+        await emit({ event: 'message.updated', data: read })
+        await emit({ event: 'summary.updated', data: createSummary({ total: 0 }) })
+        const expected = status === 'all' ? [{ ...original, is_read: true }] : []
+        expect(store.unreadCount).toBe(0)
+        expect(store.items).toEqual(expected)
+
+        refresh.resolve({ items: [original], has_more: false })
+        await pending
+        await emit({ event: 'message.updated', data: original })
+        expect(store.items).toEqual(expected)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it('keeps the rendered UUIDv7 through read receipts and only reports new page rows', async () => {
+    const original = createMessage(messageId)
+    const alias = messageId.toLowerCase()
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({
+        items: [original, createMessage('A')],
+        next_cursor: '2',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [createMessage(alias, { aggregate_count: 2 }), createMessage('a')],
+        has_more: false,
+      })
+    apiMocks.markInboxRead.mockResolvedValueOnce({
+      message: { ...original, id: alias, is_read: true },
+      summary: createSummary({ total: 1 }),
+    })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.markAsRead(messageId)
+    expect(store.items).toContainEqual({ ...original, is_read: true })
+
+    await expect(store.loadMoreWithAddedIds()).resolves.toEqual(new Set(['a']))
+    expect(store.items).toHaveLength(3)
+    expect(store.items).toContainEqual(
+      expect.objectContaining({ id: messageId, aggregate_count: 2, is_read: false })
+    )
   })
 
   it.each([
