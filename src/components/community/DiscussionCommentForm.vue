@@ -92,6 +92,7 @@ import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
 import { sanitizeComment, commentRateLimiter } from '@/utils/security'
 import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
+import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -123,6 +124,7 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
+const replyPrefill = ref('')
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -144,9 +146,10 @@ const composerSubtitle = computed(() =>
 )
 
 const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
-const shouldBlockUpdate = computed(() => {
-  return isSubmitting.value || content.value.trim().length > 0
-})
+const hasDraft = computed(
+  () =>
+    isSubmitting.value || (content.value !== replyPrefill.value && content.value.trim().length > 0)
+)
 const updateBlockerId = computed(
   () => `discussion-comment-form:${props.discussionId}:${props.parentId ?? 'root'}`
 )
@@ -155,7 +158,8 @@ const canSubmit = computed(
   () => isAuthenticated.value && isContentValid.value && !isSubmitting.value
 )
 
-useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+useUpdateBlocker(updateBlockerId, hasDraft)
+useCommentDraft(hasDraft)
 
 function abortSubmission() {
   submitController.value?.abort()
@@ -164,6 +168,7 @@ function abortSubmission() {
 
 function resetDraft() {
   abortSubmission()
+  replyPrefill.value = ''
   content.value = ''
   autoResize()
 }
@@ -237,6 +242,7 @@ async function handleSubmit() {
 
   const controller = new AbortController()
   submitController.value = controller
+  replyPrefill.value = ''
 
   try {
     const newComment = await discussionService.addComment(
@@ -271,6 +277,7 @@ function focus() {
 }
 
 function setContent(text: string) {
+  replyPrefill.value = props.parentId && text === `@${props.replyToUsername} ` ? text : ''
   content.value = text
   autoResize()
 }

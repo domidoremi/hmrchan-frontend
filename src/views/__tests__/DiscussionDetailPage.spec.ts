@@ -51,6 +51,7 @@ vi.mock('vue-router', async () => {
       push: state.pushSpy,
       back: state.backSpy,
       replace: state.replaceSpy,
+      beforeResolve: () => () => {},
     }),
     useRoute: () => state.route,
   }

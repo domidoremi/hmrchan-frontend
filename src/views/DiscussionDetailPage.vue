@@ -109,6 +109,13 @@
       :loading="isDeleting"
       @confirm="handleDeleteDiscussion"
     />
+    <DraftLeaveGuard
+      route-name="discussion-detail"
+      :dirty="hasCommentDrafts"
+      :title="$t('comment.discardTitle')"
+      :message="$t('comment.discardMessage')"
+      :confirm-text="$t('comment.discardAndLeave')"
+    />
   </div>
 </template>
 
@@ -131,8 +138,10 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import DiscussionCommentList from '@/components/community/DiscussionCommentList.vue'
+import { provideCommentDrafts } from '@/components/comment/shared/useCommentDrafts'
 import ReferencedPostPreview from '@/components/community/ReferencedPostPreview.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -141,6 +150,7 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const discStore = useDiscussionsStore()
 const { user } = storeToRefs(authStore)
+const hasCommentDrafts = provideCommentDrafts()
 
 const discussionId = computed(() => route.params['id'] as string)
 const discussion = computed(() => discStore.currentDiscussion)
