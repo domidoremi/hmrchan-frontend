@@ -46,7 +46,7 @@ describe('content cache lifetime', () => {
     {
       name: 'post',
       ttl: CACHE_TTL.POST_ENTITY,
-      record: { uuid: 'entity:p', data: { title: 'post' } },
+      record: { uuid: 'entity:p', data: { id: 'p', title: 'post' } },
       read: () => postCache.getPostEntity('p'),
     },
     {
@@ -102,7 +102,7 @@ describe('content cache lifetime', () => {
     vi.mocked(idbGet).mockReturnValueOnce(disk.promise)
     const reading = postCache.getPostEntity('p')
     await postCache.deletePostEntity('p')
-    disk.resolve({ uuid: 'entity:p', data: 'old', cached_at: Date.now() })
+    disk.resolve({ uuid: 'entity:p', data: { id: 'p', title: 'old' }, cached_at: Date.now() })
 
     expect(await reading).toBeUndefined()
     expect(await postCache.getPostEntity('p')).toBeUndefined()

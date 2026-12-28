@@ -57,6 +57,64 @@ describe('post cache entity isolation', () => {
       if (layer === 'disk') memoryCache.clear()
     }
 
+    const seedOldRecord = (key: string, data: unknown) => {
+      const record = { uuid: key, data, cached_at: Date.now() }
+      records.set(`${STORES.POSTS}:${key}`, record)
+      memoryCache.set(`post_${key}`, record)
+      readFromDisk()
+    }
+
+    it('uses only the matching summary when the stored gallery belongs to a different post', async () => {
+      await postCache.setList(params, [summary], 1)
+      seedOldRecord('entity:p', { ...detail, id: 'other' })
+      const onCached = vi.fn()
+      const { load, data } = useCachedPost(vi.fn().mockRejectedValue(new Error('Offline')))
+
+      await expect(load('p', undefined, onCached)).resolves.toMatchObject({
+        data: summary,
+        fromCache: true,
+      })
+      expect(onCached).toHaveBeenCalledExactlyOnceWith(summary)
+      expect(data.value).toEqual(summary)
+      expect(await postCache.getPostEntity('p')).toEqual(summary)
+    })
+
+    it('does not show a mismatched summary in a cached list or a preview', async () => {
+      await postCache.setList(params, [summary], 1)
+      seedOldRecord('summary:p', { ...summary, uuid: 'p', id: 'other' })
+
+      expect(await postCache.getList(params)).toBeUndefined()
+      expect(await postCache.getPostEntity('p')).toBeUndefined()
+    })
+
+    it('does not restore an unidentified gallery when the network is offline', async () => {
+      seedOldRecord('entity:p', { media_files: detail.media_files })
+      const onCached = vi.fn()
+      const { load, data } = useCachedPost(vi.fn().mockRejectedValue(new Error('Offline')))
+
+      await expect(load('p', undefined, onCached)).rejects.toThrow('Offline')
+      expect(onCached).not.toHaveBeenCalled()
+      expect(data.value).toBeNull()
+    })
+
+    it('does not overwrite a valid gallery with a different post', async () => {
+      await postCache.setPostEntity('p', detail)
+      await postCache.setPostEntity('p', { ...detail, id: 'P' })
+      readFromDisk()
+
+      expect(await postCache.getPostEntity('p')).toEqual(detail)
+    })
+
+    it('keeps legacy uuid-only entries and matching UUIDv7 details readable', async () => {
+      const id = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+      await postCache.setPostEntities([{ uuid: 'p' }])
+      await postCache.setPostEntity(id.toUpperCase(), { id })
+      readFromDisk()
+
+      expect(await postCache.getPostEntity('p')).toEqual({ uuid: 'p' })
+      expect(await postCache.getPostEntity(id.toUpperCase())).toEqual({ id })
+    })
+
     it('preserves the cached gallery after a list refresh and a failed detail request', async () => {
       const fetchPost = vi
         .fn()

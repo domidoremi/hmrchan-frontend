@@ -1,3 +1,4 @@
+import { matchesPublicId } from '@/types/publicId'
 import {
   idbGet,
   idbSet,
@@ -51,6 +52,12 @@ export interface CachedPostEntity {
 
 type PostEntityScope = 'detail' | 'summary'
 
+function matchesCachedPost(uuid: string, data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false
+  if ('id' in data) return matchesPublicId(uuid, data.id)
+  return 'uuid' in data && matchesPublicId(uuid, data.uuid)
+}
+
 export const postCache = {
   async getPostEntity(
     uuid: string,
@@ -66,7 +73,7 @@ export const postCache = {
         `post_${prefixes[0]}:${uuid}`,
         CACHE_TTL.POST_ENTITY
       )
-      if (!cached) {
+      if (!matchesCachedPost(uuid, cached?.data)) {
         const invalidationVersion = memoryCache.getInvalidationVersion()
         // Start both reads together so invalidation also cancels the fallback read.
         const entries = await Promise.all(
@@ -88,7 +95,10 @@ export const postCache = {
                 CACHE_TTL.POST_ENTITY
               ) ?? (canUseReadResults ? entries[index] : undefined)
           )
-          .find((entry) => isFreshRecord(entry, CACHE_TTL.POST_ENTITY))
+          .find(
+            (entry) =>
+              isFreshRecord(entry, CACHE_TTL.POST_ENTITY) && matchesCachedPost(uuid, entry.data)
+          )
       }
       if (cached) cacheStats.recordHit('POST_ENTITY')
       else cacheStats.recordMiss('POST_ENTITY')
@@ -128,6 +138,7 @@ export const postCache = {
     data: unknown,
     scope: PostEntityScope = 'detail'
   ): Promise<void> {
+    if (!matchesCachedPost(uuid, data)) return
     const prefix = scope === 'detail' ? 'entity' : 'summary'
     const cached: CachedPostEntity = {
       uuid,
