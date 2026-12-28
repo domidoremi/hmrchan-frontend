@@ -551,7 +551,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: var(--z-modal);
+  z-index: var(--z-modal-backdrop);
   padding: var(--spacing-4);
 }
 

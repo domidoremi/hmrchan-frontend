@@ -1,9 +1,5 @@
 <template>
   <div class="settings-page profile-sub-page">
-    <ProfileDraftLeaveGuard
-      :dirty="(isSaving || !!profileChanges) && !!authStore.user"
-      :signal="pageController.signal"
-    />
     <div class="container">
       <ProfileSubPageHeader
         :title="$t('profile.settings')"
@@ -183,6 +179,15 @@
                             @click="!isProfileBusy && retryAvatarUpload()"
                           >
                             {{ $t('common.retry') }}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            :disabled="isProfileBusy"
+                            @click="discardFailedAvatar"
+                          >
+                            {{ $t('profile.discardAvatarChange') }}
                           </Button>
                         </div>
                         <div class="avatar-meta">
@@ -533,6 +538,10 @@
         </Button>
       </template>
     </Dialog>
+    <ProfileDraftLeaveGuard
+      :dirty="hasProfileDraft && !!authStore.user"
+      :signal="pageController.signal"
+    />
   </div>
 </template>
 
@@ -610,6 +619,7 @@ const pageController = new AbortController()
 const {
   closeCropper,
   cropImageSrc,
+  discardFailedAvatar,
   failedAvatarFile,
   handleAvatarQueueSelected,
   handleCroppedImage,
@@ -623,9 +633,10 @@ const {
   refreshAvatarCache()
   toastStore.success(t('profile.avatarUpdated'))
 })
-const isProfileBusy = computed(
-  () => isLoading.value || isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
+const profileEditInProgress = computed(
+  () => isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
 )
+const isProfileBusy = computed(() => isLoading.value || profileEditInProgress.value)
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
 let deletionStatusController: AbortController | null = null
@@ -731,10 +742,10 @@ const profileChanges = computed(() => {
   }
   return Object.keys(changes).length ? changes : null
 })
-useUpdateBlocker(
-  'profile-settings',
-  computed(() => Boolean(profileChanges.value) || isProfileBusy.value)
+const hasProfileDraft = computed(
+  () => profileEditInProgress.value || !!profileChanges.value || !!failedAvatarFile.value
 )
+useUpdateBlocker('profile-settings', () => isLoading.value || hasProfileDraft.value)
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({

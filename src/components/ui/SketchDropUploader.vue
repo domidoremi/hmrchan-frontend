@@ -484,7 +484,7 @@ function clear() {
   updateQueue([])
 }
 
-defineExpose({ openPicker, clear, isRemoving })
+defineExpose({ openPicker, clear, isRemoving, focusPicker: () => picker.value?.focus() })
 
 onUnmounted(() => {
   clear()

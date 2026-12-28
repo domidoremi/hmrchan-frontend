@@ -1037,6 +1037,7 @@
     "settings": "Profile Settings",
     "avatar": "Avatar",
     "uploadAvatar": "Upload Avatar",
+    "discardAvatarChange": "Discard avatar change",
     "avatarHint": "Supports JPG/PNG, recommended 200×200",
     "avatarUpdated": "Avatar updated successfully",
     "basicInfo": "Basic Information",

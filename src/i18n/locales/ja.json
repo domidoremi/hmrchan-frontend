@@ -1037,6 +1037,7 @@
     "settings": "プロフィール設定",
     "avatar": "アバター",
     "uploadAvatar": "アバターをアップロード",
+    "discardAvatarChange": "アバターの変更を破棄",
     "avatarHint": "JPG/PNG 対応、推奨サイズ 200×200",
     "avatarUpdated": "アバターが更新されました",
     "basicInfo": "基本情報",

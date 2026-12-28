@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import { createMemoryHistory, createRouter, routerKey, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -317,12 +317,15 @@ async function mountSettingsRoute() {
   await router.push('/')
   await router.push('/profile')
   await router.push('/profile/settings')
-  const wrapper = mount(RouterView, { global: { ...createPageOptions(), plugins: [router] } })
+  const wrapper = mount(RouterView, {
+    attachTo: document.body,
+    global: { ...createPageOptions(), plugins: [router] },
+  })
   await flushPromises()
   return { wrapper, router, history }
 }
 
-async function selectAvatar(wrapper: ReturnType<typeof createWrapper>) {
+async function selectAvatar(wrapper: VueWrapper) {
   const input = wrapper.get('input[type="file"]')
   Object.defineProperty(input.element, 'files', {
     configurable: true,
@@ -899,7 +902,7 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
     expect(toastStoreState.error).toHaveBeenCalledOnce()
     expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeUndefined()
-    expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
     expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
     const retry = wrapper.get('.avatar-retry button')
     expect(retry.text()).toBe('common.retry')
@@ -1110,6 +1113,68 @@ describe('ProfileSettingsPage', () => {
     )
     expect(form.get('[type="submit"]').attributes('disabled')).toBeDefined()
     expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('guards the crop, failed upload and retry until the same avatar is saved', async () => {
+    const retried = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(retried.promise)
+    const { wrapper, router } = await mountSettingsRoute()
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const cancelLeave = async () => {
+      const pending = router.push('/profile')
+      await flushPromises()
+      await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+      await pending
+      expect(router.currentRoute.value.path).toBe('/profile/settings')
+    }
+
+    const cropper = await selectAvatar(wrapper)
+    expect(canUnload()).toBe(false)
+    await cancelLeave()
+    expect(wrapper.getComponent({ name: 'ImageCropper' }).vm).toBe(cropper.vm)
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+    expect(canUnload()).toBe(false)
+    await cancelLeave()
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    await wrapper.get('.avatar-retry button').trigger('click')
+    expect(profileMocks.uploadAvatar.mock.calls[1]?.[0]).toBe(
+      profileMocks.uploadAvatar.mock.calls[0]?.[0]
+    )
+    expect(canUnload()).toBe(false)
+    await cancelLeave()
+
+    retried.resolve({ url: '/new.png' })
+    await flushPromises()
+    expect(canUnload()).toBe(true)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    await router.push('/profile')
+    expect(router.currentRoute.value.path).toBe('/profile')
+  })
+
+  it('can discard just a failed avatar without losing profile edits or re-uploading', async () => {
+    profileMocks.uploadAvatar.mockRejectedValueOnce(new Error('Offline'))
+    const { wrapper } = await mountSettingsRoute()
+    await wrapper.get('#bio').setValue('Keep this draft')
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', cropped)
+    await flushPromises()
+
+    const discard = wrapper.get<HTMLButtonElement>('.avatar-retry button:last-child')
+    expect(discard.text()).toBe('profile.discardAvatarChange')
+    discard.element.focus()
+    await discard.trigger('click')
+
+    expect(document.activeElement).toBe(wrapper.get('.sketch-uploader__dropzone').element)
+    expect(wrapper.find('.avatar-retry').exists()).toBe(false)
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledOnce()
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Keep this draft')
+    expect(getActiveUpdateBlockerIds()).toEqual(['profile-settings'])
+    await wrapper.get('#bio').setValue(baseProfile.bio)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
   })
 
   it('preserves edits on cancel and only discards them when navigation succeeds', async () => {
