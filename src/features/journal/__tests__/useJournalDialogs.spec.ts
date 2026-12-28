@@ -5,6 +5,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { useJournalDialogs } from '../useJournalDialogs'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true },
@@ -425,6 +426,44 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it.each(['newer save', 'same-account reset'] as const)(
+    'does not broadcast stale favorite hydration after a %s',
+    async (change) => {
+      let finishCheck!: (value: boolean) => void
+      mocks.favorites.checkFavorited.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          finishCheck = resolve
+        })
+      )
+      const opening = dialogs.openPost(post())
+      await flushPromises()
+      expect(mocks.favorites.checkFavorited).toHaveBeenCalledTimes(1)
+      const changes = vi.fn()
+      document.addEventListener('journalfavoritechange', changes)
+      try {
+        const button = document.querySelector<HTMLElement>('[data-dialog-save]')!
+        if (change === 'newer save') {
+          document.dispatchEvent(
+            new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+          )
+          changes.mockClear()
+        } else {
+          resetPrivateSessionState()
+        }
+        expect(mocks.auth.user.id).toBe('first')
+        const pressed = change === 'newer save' ? 'true' : 'false'
+        expect(button.getAttribute('aria-pressed')).toBe(pressed)
+        finishCheck(false)
+
+        await opening
+        expect(changes).not.toHaveBeenCalled()
+        expect(button.getAttribute('aria-pressed')).toBe(pressed)
+      } finally {
+        document.removeEventListener('journalfavoritechange', changes)
+      }
+    }
+  )
+
   it('does not mutate a favorite after the account changes during its check', async () => {
     await dialogs.openPost(post())
     let finish!: (value: boolean) => void

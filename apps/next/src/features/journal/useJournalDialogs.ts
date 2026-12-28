@@ -44,7 +44,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
   const pending = new Set<string>(),
     liked = new Map<string, { active: boolean; count: number | undefined }>()
-  const confirmed = new Map<string, boolean>()
+  const confirmed = new Map<string, { saved: boolean }>()
   const operations = useJournalOperationScope(
     () => auth.user?.id,
     () => {
@@ -220,14 +220,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     input.focus({ preventScroll: true })
   }
   function saved(id: string) {
-    return confirmed.get(id) ?? favorites.items.some((item) => item.post_id === id)
+    return confirmed.get(id)?.saved ?? favorites.items.some((item) => item.post_id === id)
   }
   function confirm(id: string, value: boolean) {
-    confirmed.set(id, value)
     document.dispatchEvent(
       new CustomEvent('journalfavoritechange', { detail: { id, saved: value } })
     )
-    refreshSaves()
   }
   function saveButton(post: JournalPost, dark = true) {
     return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${saved(post.id) ? 'saved' : ''}" data-dialog-save="${esc(post.id)}" aria-pressed="${saved(post.id)}" aria-label="${esc(t(saved(post.id) ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(saved(post.id) ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
@@ -288,9 +286,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       remember([full])
       if (request === generation && active('detail-dialog')) renderPost(full)
       if (auth.isAuthenticated) {
-        const user = auth.user?.id,
-          value = await favorites.checkFavorited(post.id)
-        if (user === auth.user?.id) confirm(post.id, value)
+        const currentSession = operations.capture()
+        const snapshot = confirmed.get(post.id)
+        const value = await favorites.checkFavorited(post.id)
+        if (currentSession() && confirmed.get(post.id) === snapshot) confirm(post.id, value)
       }
     } catch {
       if (request === generation) ui().toast(t('journal.toast.postFailed'))
@@ -639,7 +638,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'journalfavoritechange',
       (event) => {
         const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
-        confirmed.set(value.id, value.saved)
+        confirmed.set(value.id, { saved: value.saved })
         refreshSaves()
       },
       { signal: lifetime.signal }
