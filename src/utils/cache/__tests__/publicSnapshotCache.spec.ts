@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CACHE_TTL } from '../config'
-import { idbDelete, idbGet } from '../idb'
+import { idbDelete, idbGet, idbSet } from '../idb'
 import { memoryCache } from '../memoryCache'
 import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '../publicSnapshotCache'
 
@@ -40,6 +40,18 @@ describe('public snapshots', () => {
     expect(await getPublicSnapshot('search', literalQuery)).toEqual({ items: ['literal query'] })
     expect(await getPublicSnapshot('search', separateParams)).toEqual({ items: ['sorted query'] })
   })
+
+  it('distinguishes a confirmed absence from a cache miss until the snapshot expires', async () => {
+    const detail = { id: 'event-1' }
+    await setPublicSnapshot('schedule/detail', detail, null)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    memoryCache.clear()
+    vi.mocked(idbGet).mockResolvedValue(vi.mocked(idbSet).mock.lastCall?.[1])
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    vi.advanceTimersByTime(CACHE_TTL.PUBLIC_SNAPSHOT)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+  })
+
   it('expires a snapshot at its original deadline after loading it into memory', async () => {
     vi.mocked(idbGet).mockResolvedValue({
       data: original,

@@ -1216,6 +1216,7 @@ async function loadDetail(eventId: string) {
   const controller = new AbortController()
   detailRequest = controller
   const isCurrent = () => detailRequest === controller && eventId === routeScheduleId.value
+  const params = { id: eventId }
 
   detailLoading.value = true
   detailStatus.value = 'idle'
@@ -1227,19 +1228,27 @@ async function loadDetail(eventId: string) {
       signal: controller.signal,
     })
     if (!isCurrent()) return
-    await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId }, liveDetail)
+    if (liveDetail?.id !== eventId) throw new Error('Unexpected schedule detail')
+    await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, params, liveDetail)
     if (isCurrent()) applyReadyScheduleDetail(liveDetail)
   } catch (err) {
     if (!isCurrent()) return
-    const serviceUnavailable = isServiceUnavailableError(err)
-    const cachedDetail = serviceUnavailable
-      ? await getPublicSnapshot<ScheduleResponse>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, { id: eventId })
+    const notFound = err instanceof ApiError && err.status === 404
+    // A missing snapshot (undefined) allows bundled data; a confirmed 404 (null) supersedes it.
+    if (notFound) await setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, params, null)
+    const serviceUnavailable = !notFound && isServiceUnavailableError(err)
+    const snapshot = serviceUnavailable
+      ? await getPublicSnapshot<ScheduleResponse | null>(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, params)
       : undefined
     if (!isCurrent()) return
-    const fallbackDetail = serviceUnavailable ? getFallbackScheduleById(eventId) : null
+    const cachedDetail = snapshot?.id === eventId ? snapshot : undefined
+    const fallbackDetail =
+      serviceUnavailable && snapshot !== null && !cachedDetail
+        ? getFallbackScheduleById(eventId)
+        : null
     const recoverySource = resolveScheduleDetailRecoverySource({
       serviceUnavailable,
-      notFound: err instanceof ApiError && err.status === 404,
+      notFound: notFound || snapshot === null,
       hasCachedDetail: Boolean(cachedDetail),
       hasFallbackDetail: Boolean(fallbackDetail),
     })
