@@ -195,8 +195,20 @@ describe('DeviceManagement', () => {
       const wrapper = mount(DeviceManagement, {
         props: {
           sessions: [
-            { id: currentDeviceId, device_name: 'Laptop', is_current: true, is_trusted: false },
-            { id: otherDeviceId, device_name: 'Phone', is_current: false, is_trusted: false },
+            {
+              id: currentDeviceId,
+              device_name: 'Laptop',
+              device_type: 'desktop',
+              is_current: true,
+              is_trusted: false,
+            },
+            {
+              id: otherDeviceId,
+              device_name: 'Phone',
+              device_type: 'mobile',
+              is_current: false,
+              is_trusted: false,
+            },
           ],
         },
       })
@@ -234,7 +246,13 @@ describe('DeviceManagement', () => {
     const wrapper = mount(DeviceManagement, {
       props: {
         sessions: [
-          { id: currentDeviceId, device_name: 'Laptop', is_current: true, is_trusted: false },
+          {
+            id: currentDeviceId,
+            device_name: 'Laptop',
+            device_type: 'desktop',
+            is_current: true,
+            is_trusted: false,
+          },
         ],
       },
     })
@@ -270,8 +288,20 @@ describe('DeviceManagement', () => {
     const wrapper = mount(DeviceManagement, {
       props: {
         sessions: [
-          { id: currentDeviceId, device_name: 'Laptop', is_current: true, is_trusted: false },
-          { id: otherDeviceId, device_name: 'Phone', is_current: false, is_trusted: false },
+          {
+            id: currentDeviceId,
+            device_name: 'Laptop',
+            device_type: 'desktop',
+            is_current: true,
+            is_trusted: false,
+          },
+          {
+            id: otherDeviceId,
+            device_name: 'Phone',
+            device_type: 'mobile',
+            is_current: false,
+            is_trusted: false,
+          },
         ],
       },
     })
