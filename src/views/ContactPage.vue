@@ -11,7 +11,7 @@
         ></template
       >
     </PageHeroShell>
-    <form class="contact-workflow" @submit.prevent="handleSubmit">
+    <form class="contact-workflow" @input="submissionResult = null" @submit.prevent="handleSubmit">
       <fieldset class="contact-topics" :disabled="isSubmitting">
         <legend>{{ $t('contact.topicTitle') }}</legend>
         <div class="contact-topic-grid">
@@ -68,8 +68,14 @@
             @focus="revealMessageOnFocus"
           />
         </div>
-        <p v-if="error" class="contact-result contact-result--error" role="alert">{{ error }}</p>
-        <p v-else-if="submitted" class="contact-result" role="status">
+        <p
+          v-if="submissionResult === 'error'"
+          class="contact-result contact-result--error"
+          role="alert"
+        >
+          {{ $t('contact.error') }}
+        </p>
+        <p v-else-if="submissionResult === 'success'" class="contact-result" role="status">
           {{ $t('contact.success') }}
         </p>
         <div class="contact-submit">
@@ -95,8 +101,10 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ArrowUpRight, Check } from '@lucide/vue'
 import { contactService } from '@/api/contactService'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { PageHeroShell } from '@/components/appearance'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
@@ -110,9 +118,17 @@ const topics = computed(() => [
   { value: 'other', label: t('contact.topicOther') },
 ])
 const form = reactive({ name: '', email: '', subject: '', message: '' })
-const isSubmitting = ref(false),
-  submitted = ref(false),
-  error = ref('')
+const isSubmitting = ref(false)
+const submissionResult = ref<'success' | 'error' | null>(null)
+const needsProtection = computed(
+  () => isSubmitting.value || Object.values(form).some((value) => value.trim())
+)
+useUpdateBlocker('contact-form', needsProtection)
+useEventListener(
+  () => (needsProtection.value ? defaultWindow : null),
+  'beforeunload',
+  (event) => event.preventDefault()
+)
 let pendingFocusController: AbortController | null = null
 onBeforeUnmount(() => pendingFocusController?.abort())
 function revealMessageOnFocus(event: FocusEvent) {
@@ -153,24 +169,23 @@ async function handleSubmit(event: Event) {
     window.addEventListener('blur', cancelRestore, { signal: focusController.signal })
   }
   isSubmitting.value = true
-  submitted.value = false
-  error.value = ''
+  submissionResult.value = null
   try {
     const topic = topics.value.find((item) => item.value === selectedTopic.value)?.label || ''
     const response = await contactService.sendMessage({
       ...form,
       subject: topic + '｜' + form.subject,
     })
-    if (!response.success) throw new Error('Contact submission failed')
-    submitted.value = true
+    if (response?.success !== true) throw new Error('Contact submission failed')
+    submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    error.value = t('contact.error')
+    submissionResult.value = 'error'
   } finally {
     isSubmitting.value = false
     await nextTick()
     if (
-      error.value &&
+      submissionResult.value === 'error' &&
       focusedControl?.isConnected &&
       !focusController?.signal.aborted &&
       !focusedControl.matches(':disabled') &&

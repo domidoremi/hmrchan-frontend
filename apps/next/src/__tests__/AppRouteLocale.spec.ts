@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-rout
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.vue'
 import ContactPage from '@/views/ContactPage.vue'
+import { hasActiveUpdateBlockers } from '@/utils/app-update/updateBlockers'
 import { getLocaleConfig } from '@/config/locale'
 import en from '@/i18n/locales/en.json'
 import ja from '@/i18n/locales/ja.json'
@@ -281,6 +282,22 @@ function expectContactDraft(wrapper: VueWrapper) {
 }
 
 describe('App route instance language changes', () => {
+  it('protects the cached contact draft from automatic refresh on other routes', async () => {
+    const context = await mountApp([route('/contact', ContactPage)], '/contact')
+    expect(hasActiveUpdateBlockers()).toBe(false)
+    await fillContact(context.wrapper)
+    await navigate(context.router, '/away')
+    await changeLocale(context, 'ja')
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    await navigate(context.router, '/contact')
+    expectContactDraft(context.wrapper)
+
+    mocks.sendMessage.mockResolvedValueOnce({ success: true })
+    await context.wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(hasActiveUpdateBlockers()).toBe(false)
+  })
+
   it('retains the actual ContactPage draft, component, DOM, focus, and caret in four languages', async () => {
     const context = await mountApp([route('/contact', ContactPage)], '/contact')
     await fillContact(context.wrapper)

@@ -2,6 +2,7 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import messages from '@/i18n/locales/zh-CN.json'
+import { getActiveUpdateBlockerIds } from '@/utils/app-update/updateBlockers'
 import ContactPage from '../ContactPage.vue'
 
 const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
@@ -26,7 +27,60 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+function beforeUnloadPrevented() {
+  const event = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
 describe('ContactPage', () => {
+  it('protects a nonblank draft until it is cleared or the form unmounts', async () => {
+    const wrapper = setup()
+    try {
+      await wrapper.get('input[value="bug"]').setValue(true)
+      await wrapper.get('#contact-message').setValue('   ')
+      expect(beforeUnloadPrevented()).toBe(false)
+      await wrapper.get('#contact-subject').setValue('Feedback')
+      expect(beforeUnloadPrevented()).toBe(true)
+      await wrapper.get('#contact-subject').setValue('')
+      expect(beforeUnloadPrevented()).toBe(false)
+      await wrapper.get('#contact-name').setValue('Reader')
+      expect(beforeUnloadPrevented()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+    expect(beforeUnloadPrevented()).toBe(false)
+    expect(getActiveUpdateBlockerIds()).not.toContain('contact-form')
+  })
+
+  it.each(['false', 1])('keeps a draft when the server returns success: %j', async (success) => {
+    const wrapper = setup()
+    try {
+      mocks.sendMessage.mockResolvedValueOnce({ success })
+      await fill(wrapper)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+      expect(wrapper.get('#contact-message').element).toHaveProperty(
+        'value',
+        'A photo does not load.'
+      )
+      expect(beforeUnloadPrevented()).toBe(true)
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+
+      mocks.sendMessage.mockResolvedValueOnce({ success: true })
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.sendMessage.mock.calls[1]).toEqual(mocks.sendMessage.mock.calls[0])
+      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+      expect(beforeUnloadPrevented()).toBe(false)
+      expect(getActiveUpdateBlockerIds()).not.toContain('contact-form')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('reveals the whole message field after native focus scrolling', () => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
@@ -90,6 +144,9 @@ describe('ContactPage', () => {
     })
     expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe('')
+    await wrapper.get('#contact-message').setValue('Another question')
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    expect(beforeUnloadPrevented()).toBe(true)
     wrapper.unmount()
   })
   it('retains the message and exposes a retryable error when submission fails', async () => {
@@ -104,6 +161,8 @@ describe('ContactPage', () => {
     )
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    await wrapper.get('input[value="feature"]').setValue(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     wrapper.unmount()
   })
   it('keeps the message when the server declines submission', async () => {
@@ -133,6 +192,7 @@ describe('ContactPage', () => {
     await wrapper.get('form').trigger('submit')
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
     expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(beforeUnloadPrevented()).toBe(true)
     finish?.({ success: true })
     await flushPromises()
     wrapper.unmount()
