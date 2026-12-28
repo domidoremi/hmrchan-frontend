@@ -69,7 +69,11 @@ function getDB(): Promise<IDBDatabase> {
 }
 
 /** Rejects on storage failure; resolves only when the insertion commits. */
-export async function idbAddDurable<T>(store: StoreName, value: T): Promise<void> {
+export async function idbAddDurable<T>(
+  store: StoreName,
+  value: T,
+  sequenceKey?: keyof T & string
+): Promise<void> {
   const db = await getDB()
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite', { durability: 'strict' })
@@ -77,12 +81,30 @@ export async function idbAddDurable<T>(store: StoreName, value: T): Promise<void
     tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     tx.onabort = () =>
       reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
-    try {
-      const request = tx.objectStore(store).add(value)
-      request.onerror = () => reject(request.error ?? new Error('IndexedDB insertion failed'))
-    } catch (error) {
-      tx.abort()
-      reject(error)
+    const objectStore = tx.objectStore(store)
+    const insert = (record: T) => {
+      try {
+        const request = objectStore.add(record)
+        request.onerror = () => reject(request.error ?? new Error('IndexedDB insertion failed'))
+      } catch (error) {
+        tx.abort()
+        reject(error)
+      }
+    }
+    if (!sequenceKey) return insert(value)
+
+    // Read and advance the sequence in this write transaction, even across tabs
+    // with identical timestamps or a clock that moved backwards.
+    const tail = objectStore.index(sequenceKey).openKeyCursor(null, 'prev')
+    tail.onerror = () => reject(tail.error)
+    tail.onsuccess = () => {
+      const last = tail.result?.key
+      const proposed = value[sequenceKey]
+      if (typeof last === 'number' && typeof proposed === 'number' && proposed <= last) {
+        insert({ ...value, [sequenceKey]: last + 1 })
+      } else {
+        insert(value)
+      }
     }
   })
 }
@@ -220,39 +242,37 @@ export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
 export async function idbUpdateFirst<T>(
   store: StoreName,
   predicate: (value: T) => boolean,
-  update: (value: T) => T
+  update: (value: T) => T,
+  indexName?: string
 ): Promise<T | undefined> {
-  return withStoreRecovery<T | undefined>(
-    store,
-    `Failed to update first record in ${store}`,
-    undefined,
-    async (db) => {
-      return new Promise<T | undefined>((resolve, reject) => {
-        const tx = db.transaction(store, 'readwrite')
-        const objectStore = tx.objectStore(store)
-        const request = objectStore.openCursor()
-        let updatedValue: T | undefined
+  // A failed queue claim must not be reported as a successful empty replay.
+  const db = await getDB()
+  return new Promise<T | undefined>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite')
+    const objectStore = tx.objectStore(store)
+    const source = indexName ? objectStore.index(indexName) : objectStore
+    const request = source.openCursor()
+    let updatedValue: T | undefined
 
-        request.onsuccess = () => {
-          const cursor = request.result
-          if (!cursor) return
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
 
-          const value = cursor.value as T
-          if (!predicate(value)) {
-            cursor.continue()
-            return
-          }
+      const value = cursor.value as T
+      if (!predicate(value)) {
+        cursor.continue()
+        return
+      }
 
-          updatedValue = update(value)
-          cursor.update(updatedValue)
-        }
-        request.onerror = () => reject(request.error)
-        tx.oncomplete = () => resolve(updatedValue)
-        tx.onerror = () => reject(tx.error)
-        tx.onabort = () => reject(tx.error)
-      })
+      updatedValue = update(value)
+      cursor.update(updatedValue)
     }
-  )
+    request.onerror = () => reject(request.error)
+    tx.oncomplete = () => resolve(updatedValue)
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () =>
+      reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
+  })
 }
 
 /** Atomically mutates or deletes a keyed record after checking its current value. */

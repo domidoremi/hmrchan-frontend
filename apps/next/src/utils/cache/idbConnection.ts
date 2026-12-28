@@ -1,4 +1,10 @@
-import { CACHE_DB_NAME, CACHE_DB_VERSION, STORES, upgradeCacheDatabase } from './idbSchema'
+import {
+  CACHE_DB_NAME,
+  CACHE_DB_VERSION,
+  QUEUE_ORDER_INDEX,
+  STORES,
+  upgradeCacheDatabase,
+} from './idbSchema'
 
 function openVersion(version: number | undefined): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -40,7 +46,10 @@ export async function openCacheDatabase(): Promise<IDBDatabase> {
       throw error
     }
     const complete = Object.values(STORES).every((store) => db.objectStoreNames.contains(store))
-    if (complete && db.version >= CACHE_DB_VERSION) return db
+    if (complete && db.version >= CACHE_DB_VERSION) {
+      const queue = db.transaction(STORES.OFFLINE_QUEUE).objectStore(STORES.OFFLINE_QUEUE)
+      if (queue.indexNames.contains(QUEUE_ORDER_INDEX)) return db
+    }
     version = Math.max(CACHE_DB_VERSION, db.version + 1)
     db.close()
   }
