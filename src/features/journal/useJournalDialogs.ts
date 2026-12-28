@@ -436,7 +436,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         return
       }
       const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
-      const original = favorites.items[originalPosition]
+      const preview = favorites.items[originalPosition]?.post
       const result = previous
         ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
         : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
@@ -446,8 +446,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         return
       }
       notifyFavoriteChange(id, requested)
+      const receipt = result.data
+      if (previous && !receipt) return
       const button = document.querySelector(`[data-dialog-save="${id}"]`)
       if (button) runtime.value?.Experience.savedFeedback(button, id, requested)
+      if (receipt?.post_id !== id || !isUuidV7String(receipt.id)) {
+        if (!previous) ui().toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
+        return
+      }
       ui().toast(
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
@@ -458,14 +464,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
             setSaving(id, true)
             try {
               const result = previous
-                ? original
-                  ? await favorites.restoreFavorite(
-                      original,
-                      Math.max(0, originalPosition),
-                      journalFavoriteFeedback
-                    )
-                  : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
-                : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
+                ? await favorites.restoreFavorite(
+                    preview && !receipt.post ? { ...receipt, post: preview } : receipt,
+                    Math.max(0, originalPosition),
+                    journalFavoriteFeedback
+                  )
+                : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback, receipt.id)
               if (!currentSession()) return
               if (!result.success) throw new Error('journal-action-failed')
               notifyFavoriteChange(id, previous)

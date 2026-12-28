@@ -818,6 +818,10 @@ describe('journal dialog requests and real media', () => {
     }
   )
   it('can save and undo a favorite while a like is pending', async () => {
+    mocks.favorites.addFavorite.mockResolvedValueOnce({
+      success: true,
+      data: { id: '019ab001-0000-7000-8000-000000000002', post_id: id },
+    })
     const like = Promise.withResolvers<{ is_liked: boolean; community_like_count: number }>()
     mocks.likePost.mockReturnValueOnce(like.promise)
     await dialogs.openPost(post())
