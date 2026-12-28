@@ -20,6 +20,7 @@ describe('service worker IndexedDB schema', () => {
     const database = {
       version: 5,
       objectStoreNames: { contains: () => true },
+      transaction: () => ({ objectStore: () => ({ indexNames: { contains: () => true } }) }),
       close: vi.fn(),
       onversionchange: null as (() => void) | null,
     }

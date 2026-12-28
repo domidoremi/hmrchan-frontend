@@ -1,5 +1,6 @@
 export const CACHE_DB_NAME = 'hmrchan-cache'
 export const CACHE_DB_VERSION = 5
+export const QUEUE_ORDER_INDEX = 'timestamp'
 
 export const STORES = {
   POSTS: 'posts',
@@ -39,11 +40,13 @@ export function upgradeCacheDatabase(
   if (!db.objectStoreNames.contains(STORES.OFFLINE_QUEUE)) {
     queueStore = db.createObjectStore(STORES.OFFLINE_QUEUE, { keyPath: 'id' })
     queueStore.createIndex('status', 'status', { unique: false })
-    queueStore.createIndex('timestamp', 'timestamp', { unique: false })
   } else {
     queueStore = transaction?.objectStore(STORES.OFFLINE_QUEUE) ?? null
   }
 
+  if (queueStore && !queueStore.indexNames.contains(QUEUE_ORDER_INDEX)) {
+    queueStore.createIndex(QUEUE_ORDER_INDEX, QUEUE_ORDER_INDEX, { unique: false })
+  }
   if (queueStore && !queueStore.indexNames.contains('ownerId')) {
     queueStore.createIndex('ownerId', 'ownerId', { unique: false })
   }

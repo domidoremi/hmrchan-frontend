@@ -1,3 +1,5 @@
+import { publicIdKey } from '@/types/publicId'
+import { QUEUE_ORDER_INDEX } from './idbSchema'
 import {
   idbClear,
   idbAddDurable,
@@ -62,7 +64,7 @@ export async function addOfflineAction(
     status: 'pending',
   }
 
-  await idbAddDurable(QUEUE_STORE, action)
+  await idbAddDurable(QUEUE_STORE, action, QUEUE_ORDER_INDEX)
 
   if (
     'serviceWorker' in navigator &&
@@ -83,20 +85,32 @@ export async function addOfflineAction(
   return id
 }
 
+function isReady(action: OfflineAction, now: number): boolean {
+  return (
+    action.status === 'pending' ||
+    action.status === 'failed' ||
+    (action.status === 'syncing' &&
+      (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))
+  )
+}
+
+function getMutationGroup(action: OfflineAction): string | undefined {
+  if (action.type === 'comment') return undefined
+  const kind = action.type === 'like' || action.type === 'unlike' ? 'like' : 'favorite'
+  return `${kind}:${publicIdKey(action.resourceId)}`
+}
+
 export async function getPendingActions(
   ownerId: string,
   now = Date.now()
 ): Promise<OfflineAction[]> {
   const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
-  return actions.filter(
-    (action) =>
-      action.ownerId === ownerId &&
-      action.retryCount < MAX_RETRY &&
-      (action.status === 'pending' ||
-        action.status === 'failed' ||
-        (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now)))
-  )
+  return actions
+    .filter(
+      (action) =>
+        action.ownerId === ownerId && action.retryCount < MAX_RETRY && isReady(action, now)
+    )
+    .sort((a, b) => a.timestamp - b.timestamp)
 }
 
 export async function claimNextOfflineAction(
@@ -106,25 +120,30 @@ export async function claimNextOfflineAction(
   if (!ownerId.trim()) return undefined
 
   const now = options.now ?? Date.now()
-  const excludedIds = options.excludeIds ?? new Set<string>()
+  const blockedGroups = new Set<string>()
   const leaseId = createOfflineActionId('lease' as OfflineAction['type'], ownerId)
 
   return idbUpdateFirst<OfflineAction>(
     QUEUE_STORE,
-    (action) =>
-      action.ownerId === ownerId &&
-      action.retryCount < MAX_RETRY &&
-      !excludedIds.has(action.id) &&
-      (action.status === 'pending' ||
-        action.status === 'failed' ||
-        (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))),
+    (action) => {
+      if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
+
+      // A live lease or a change deferred until the next sync must not be
+      // overtaken by a later change to the same post and setting.
+      const group = getMutationGroup(action)
+      if (!isReady(action, now) || options.excludeIds?.has(action.id)) {
+        if (group) blockedGroups.add(group)
+        return false
+      }
+      return !group || !blockedGroups.has(group)
+    },
     (action) => ({
       ...action,
       status: 'syncing',
       leaseId,
       leaseExpiresAt: now + OFFLINE_ACTION_LEASE_MS,
-    })
+    }),
+    QUEUE_ORDER_INDEX
   )
 }
 
