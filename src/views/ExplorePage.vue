@@ -238,6 +238,7 @@ defineOptions({ name: 'ExplorePage' })
 
 import {
   ref,
+  shallowReactive,
   computed,
   onMounted,
   onBeforeUnmount,
@@ -386,8 +387,9 @@ const activeEditorialFilter = computed({
   get: () => browse.value.source,
   set: (value) => updateBrowse('source', value),
 })
-const editorialImageSources = ref<Record<string, string>>({})
-const editorialImageResolutionKeys = new Set<string>()
+const editorialImageSources = shallowReactive(
+  new Map<string, { key: string; src: string | null }>()
+)
 const editorialFilters = computed<Array<{ id: ExploreEditorialFilter; label: string }>>(() => [
   { id: 'latest', label: t('spatial.all') },
   { id: 'youtube', label: 'YouTube' },
@@ -486,9 +488,13 @@ function goToSearch() {
   router.push({ name: 'search' })
 }
 
+function editorialImageKey(post: PostListItem): string {
+  return JSON.stringify([post.thumbnail_url, post.media_type?.toLowerCase()])
+}
+
 function resolveEditorialImage(post: PostListItem): string {
-  const resolved = editorialImageSources.value[post.id]
-  if (resolved) return resolved
+  const resolved = editorialImageSources.get(post.id)
+  if (resolved?.key === editorialImageKey(post) && resolved.src) return resolved.src
 
   const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
   if (mediaId && post.media_type?.toLowerCase() === 'image') {
@@ -505,9 +511,10 @@ async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
   const thumbnailUrl = post.thumbnail_url
   if (!thumbnailUrl) return
 
-  const resolutionKey = `${post.id}:${thumbnailUrl}`
-  if (editorialImageResolutionKeys.has(resolutionKey)) return
-  editorialImageResolutionKeys.add(resolutionKey)
+  const key = editorialImageKey(post)
+  if (editorialImageSources.get(post.id)?.key === key) return
+  const pending = { key, src: null }
+  editorialImageSources.set(post.id, pending)
 
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   const mediaType = post.media_type?.toLowerCase()
@@ -520,27 +527,27 @@ async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
         : ((await resolveOriginalImageStream(thumbnailUrl)) ??
           getMediaThumbnailUrl(mediaId, 'large'))
 
-  if (posts.value.find((item) => item.id === post.id)?.thumbnail_url !== thumbnailUrl) {
-    editorialImageResolutionKeys.delete(resolutionKey)
+  if (editorialImageSources.get(post.id) !== pending) return
+  const current = posts.value.find((item) => item.id === post.id)
+  if (!current || editorialImageKey(current) !== key) {
+    editorialImageSources.delete(post.id)
     return
   }
 
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]: resolvedSource,
-  }
+  editorialImageSources.set(post.id, { key, src: resolvedSource })
 }
 
 function handleEditorialImageError(post: PostListItem): void {
-  const currentSource = editorialImageSources.value[post.id] || resolveEditorialImage(post)
+  const currentSource = resolveEditorialImage(post)
+  if (currentSource === EDITORIAL_IMAGE_FALLBACK) return
   const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
-  editorialImageSources.value = {
-    ...editorialImageSources.value,
-    [post.id]:
-      currentSource?.includes('/stream') && mediaId
+  editorialImageSources.set(post.id, {
+    key: editorialImageKey(post),
+    src:
+      currentSource.includes('/stream') && mediaId
         ? getMediaThumbnailUrl(mediaId, 'large')
         : EDITORIAL_IMAGE_FALLBACK,
-  }
+  })
 }
 
 function formatEditorialMeta(post: PostListItem): string {
