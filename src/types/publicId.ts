@@ -7,6 +7,14 @@ export function isUuidV7String(value: unknown): value is UuidV7String {
   return typeof value === 'string' && UUID_V7_PATTERN.test(value)
 }
 
+export function matchesPublicId(expected: string, actual: unknown): boolean {
+  if (typeof actual !== 'string' || !actual) return false
+  return (
+    expected === actual ||
+    (isUuidV7String(expected) && expected.toLowerCase() === actual.toLowerCase())
+  )
+}
+
 export function assertUuidV7String(value: unknown, label = 'resource id'): UuidV7String {
   if (isUuidV7String(value)) {
     return value
