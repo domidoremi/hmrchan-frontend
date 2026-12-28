@@ -242,9 +242,101 @@ describe('preferencesSyncService', () => {
     expect(settingsStore.settings.postsPerPage).toBe(40)
     expect(sync.hasLoadedPreferences.value).toBe(false)
     await expect(sync.replacePreferences()).resolves.toBe(false)
+    await expect(sync.resetPreferences()).resolves.toBe(false)
+    expect(preferencesMocks.reset).not.toHaveBeenCalled()
     expect(preferencesMocks.replace).not.toHaveBeenCalled()
     expect(preferencesMocks.update).not.toHaveBeenCalled()
     expect(preferencesMocks.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps local edits across failed initial reads and syncs only after a successful retry', async () => {
+    const settingsStore = runtime.useSettingsStore()
+    settingsStore.setAnalyticsEnabled(true)
+    const initial = Promise.withResolvers<UserPreferences>()
+    preferencesMocks.get
+      .mockReturnValueOnce(initial.promise)
+      .mockRejectedValueOnce(new Error('Still offline'))
+      .mockResolvedValueOnce({
+        cookie_consent: true,
+        analytics_enabled: true,
+        posts_per_page: 50,
+        show_hero_section: false,
+      })
+    preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+    runtime.transitionAuthSessionScope('user-a')
+    runtime.useAuthStore().$patch({ user: { id: 'user-a' } as never })
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+
+    settingsStore.setCookieConsent(false)
+    initial.reject(new Error('Offline'))
+    await flushPromises()
+    settingsStore.updateSetting('postsPerPage', 30)
+    await sync.loadPreferences({ silent: true })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sync.hasLoadedPreferences.value).toBe(false)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+
+    await sync.loadPreferences({ silent: true })
+    const expected = {
+      cookie_consent: false,
+      analytics_enabled: false,
+      posts_per_page: 30,
+      show_hero_section: false,
+    }
+    expect(sync.hasLoadedPreferences.value).toBe(true)
+    expect(settingsStore.exportPreferences()).toMatchObject(expected)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.get).toHaveBeenCalledTimes(3)
+    expect(preferencesMocks.update).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining(expected),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(preferencesMocks.reset).not.toHaveBeenCalled()
+    expect(preferencesMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('clears loaded status when a different account cannot load preferences', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    settingsStore.updateSetting('postsPerPage', 30)
+    await nextTick()
+    const response = Promise.withResolvers<UserPreferences>()
+    preferencesMocks.get.mockReturnValueOnce(response.promise)
+    runtime.transitionAuthSessionScope('user-b')
+    runtime.useAuthStore().$patch({ user: { id: 'user-b' } as never })
+    await nextTick()
+    expect(sync.isLoadingPreferences.value).toBe(true)
+    expect(sync.hasLoadedPreferences.value).toBe(false)
+    response.reject(new Error('Offline'))
+    await flushPromises()
+    expect(sync.hasLoadedPreferences.value).toBe(false)
+    await expect(sync.resetPreferences()).resolves.toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.reset).not.toHaveBeenCalled()
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+
+    preferencesMocks.get.mockResolvedValueOnce({ posts_per_page: 50 })
+    await sync.loadPreferences({ silent: true })
+    expect(settingsStore.settings.postsPerPage).toBe(50)
+    expect(sync.hasLoadedPreferences.value).toBe(true)
+  })
+
+  it('does not carry pending first-read edits across sessions for the same account', async () => {
+    preferencesMocks.get
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ posts_per_page: 50 })
+    runtime.transitionAuthSessionScope('user-a')
+    runtime.useAuthStore().$patch({ user: { id: 'user-a' } as never })
+    const sync = scope.run(runtime.usePreferencesSyncService)
+    if (!sync) throw new Error('Expected a preferences sync instance')
+    await flushPromises()
+    const settingsStore = runtime.useSettingsStore()
+    settingsStore.updateSetting('postsPerPage', 30)
+    runtime.transitionAuthSessionScope('user-a')
+    await sync.loadPreferences({ silent: true })
+    expect(settingsStore.settings.postsPerPage).toBe(50)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
   })
 
   it.each([

@@ -250,28 +250,48 @@
         </div>
 
         <div v-if="isAuthenticated" class="link-list preferences-actions">
-          <button
-            type="button"
-            class="link-btn"
-            :disabled="isSavingPreferences"
-            @click="handleReplacePreferences"
-          >
-            <div class="link-btn-icon">
-              <AnimatedIcon name="sparkle" :fallback-icon="Save" size="sm" />
-            </div>
-            <span class="link-btn-text">{{ $t('settings.replacePreferences') }}</span>
-          </button>
-          <button
-            type="button"
-            class="link-btn"
-            :disabled="isSavingPreferences"
-            @click="handleResetPreferences"
-          >
-            <div class="link-btn-icon">
-              <AnimatedIcon name="loading" :fallback-icon="RotateCcw" size="sm" />
-            </div>
-            <span class="link-btn-text">{{ $t('settings.resetPreferences') }}</span>
-          </button>
+          <template v-if="!hasLoadedPreferences">
+            <span class="link-btn-text" role="status">
+              {{
+                isLoadingPreferences ? $t('common.loading') : $t('settings.preferencesLoadFailed')
+              }}
+            </span>
+            <button
+              v-if="!isLoadingPreferences"
+              type="button"
+              class="link-btn"
+              @click="loadPreferences({ silent: true })"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('common.retry') }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="link-btn"
+              :disabled="isSavingPreferences"
+              @click="handleReplacePreferences"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="sparkle" :fallback-icon="Save" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('settings.replacePreferences') }}</span>
+            </button>
+            <button
+              type="button"
+              class="link-btn"
+              :disabled="isSavingPreferences"
+              @click="handleResetPreferences"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="loading" :fallback-icon="RotateCcw" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('settings.resetPreferences') }}</span>
+            </button>
+          </template>
         </div>
       </div>
 
@@ -487,7 +507,14 @@ const themeStore = useThemeStore()
 const settingsStore = useSettingsStore()
 const toastStore = useToastStore()
 const { resetSettings: resetVideoPlayerSettings } = useVideoSettings()
-const { isSavingPreferences, resetPreferences, replacePreferences } = usePreferencesSync()
+const {
+  hasLoadedPreferences,
+  isLoadingPreferences,
+  isSavingPreferences,
+  loadPreferences,
+  resetPreferences,
+  replacePreferences,
+} = usePreferencesSync()
 
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)

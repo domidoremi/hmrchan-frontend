@@ -4,7 +4,12 @@ import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
 import type { Settings } from '@/stores/settings'
-import { createAuthSessionOperation, type AuthSessionOperation } from './authSessionScope'
+import {
+  createAuthSessionOperation,
+  isAuthSessionSnapshotCurrent,
+  type AuthSessionOperation,
+  type AuthSessionSnapshot,
+} from './authSessionScope'
 
 const isLoadingPreferences = ref(false)
 const isSavingPreferences = ref(false)
@@ -16,7 +21,7 @@ interface LoadBaseline {
 }
 
 let loadedUserId: string | null = null
-let activeLoad: { operation: AuthSessionOperation; baseline: LoadBaseline } | undefined
+let pendingLoad: { session: AuthSessionSnapshot; baseline: LoadBaseline } | undefined
 let lastSyncedSnapshot = ''
 let deniedSnapshot: string | undefined
 let syncTimer: ReturnType<typeof setTimeout> | null = null
@@ -73,7 +78,7 @@ export function usePreferencesSyncService() {
     generation: number
     operation: AuthSessionOperation
   } {
-    activeLoad = undefined
+    pendingLoad = undefined
     deniedSnapshot = undefined
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
@@ -99,7 +104,7 @@ export function usePreferencesSyncService() {
   function resetSyncState() {
     operationGeneration += 1
     clearSyncTimer()
-    activeLoad = undefined
+    pendingLoad = undefined
     loadedUserId = null
     lastSyncedSnapshot = ''
     deniedSnapshot = undefined
@@ -201,16 +206,16 @@ export function usePreferencesSyncService() {
       return
     }
 
-    if (!force && hasLoadedPreferences.value && loadedUserId === userId) {
-      return
-    }
+    if (loadedUserId !== null && loadedUserId !== userId) resetSyncState()
+    if (!force && hasLoadedPreferences.value) return
 
-    const baseline = activeLoad?.operation.isCurrent()
-      ? activeLoad.baseline
-      : {
-          settings: { ...settingsStore.settings },
-          hadPendingPush: syncTimer !== null,
-        }
+    const baseline =
+      pendingLoad && isAuthSessionSnapshotCurrent(pendingLoad.session)
+        ? pendingLoad.baseline
+        : {
+            settings: { ...settingsStore.settings },
+            hadPendingPush: syncTimer !== null,
+          }
     clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
@@ -218,7 +223,7 @@ export function usePreferencesSyncService() {
       resetSyncState()
       return
     }
-    activeLoad = { operation, baseline }
+    pendingLoad = { session: operation.snapshot, baseline }
     isLoadingPreferences.value = true
     let shouldPush = false
 
@@ -240,7 +245,8 @@ export function usePreferencesSyncService() {
       }
     } finally {
       if (generation === operationGeneration) {
-        activeLoad = undefined
+        // Keep the original baseline across initial read failures, including edits between retries.
+        if (hasLoadedPreferences.value || !operation.isCurrent()) pendingLoad = undefined
         isLoadingPreferences.value = false
         if (shouldPush && loadedUserId === userId && operation.isCurrent()) {
           schedulePreferencesPush()
@@ -340,9 +346,11 @@ export function usePreferencesSyncService() {
       return true
     }
 
+    if (!hasLoadedPreferences.value || loadedUserId !== userId) return false
+
     const baseline = { ...settingsStore.settings }
     // Preserve a previously queued save if the reset fails before it can replace it.
-    const snapshot = syncTimer !== null && loadedUserId === userId ? undefined : localSnapshot.value
+    const snapshot = syncTimer !== null ? undefined : localSnapshot.value
     clearSyncTimer()
     const { generation, operation } = beginOperation(userId)
     if (!operation.isCurrent()) {
