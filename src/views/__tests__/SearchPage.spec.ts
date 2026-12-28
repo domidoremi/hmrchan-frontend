@@ -571,4 +571,28 @@ describe('SearchPage', () => {
     await historyIndicator?.trigger('click')
     expect(mocks.state.fetchSearchInsights).toHaveBeenCalledTimes(1)
   })
+
+  it('keeps loaded searches usable during refresh and after a refresh error', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isHistoryLoading: ref(true),
+      searchHistory: ref([{ id: 'history-2', query: 'dogs', created_at: '2026-04-15' }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.search-history-item__main').text()).toContain('dogs')
+
+    mocks.state.isHistoryLoading.value = false
+    mocks.state.historyError.value = 'search.historyLoadFailed'
+    await flushPromises()
+
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledExactlyOnceWith('dogs')
+    const error = wrapper
+      .findAll('.state-indicator-stub')
+      .find((node) => node.text().includes('search.historyLoadFailed'))
+    expect(error).toBeDefined()
+    await error?.trigger('click')
+    expect(mocks.state.fetchSearchInsights).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
 })

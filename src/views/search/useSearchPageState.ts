@@ -474,7 +474,6 @@ export function useSearchPageState() {
     } catch {
       if (controller.signal.aborted || requestToken !== historyRequestToken) return
       controller.abort()
-      searchHistory.value = []
       historyFailed.value = true
     } finally {
       if (requestToken === historyRequestToken) {
