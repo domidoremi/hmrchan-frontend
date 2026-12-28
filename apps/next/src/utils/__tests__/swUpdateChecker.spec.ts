@@ -124,7 +124,7 @@ async function prepareNativeActivation(
   swUpdateChecker.setReloadPageForSwActivationForTest(reloadSpy)
   swUpdateChecker.initSwUpdateChecker({ checkInterval: 60_000, showToast: true })
   await flushMicrotasks()
-  return { serviceWorker, reloadSpy }
+  return { serviceWorker, registration, reloadSpy }
 }
 
 describe('sw-update-checker', () => {
@@ -367,6 +367,191 @@ describe('sw-update-checker', () => {
     )
   })
 
+  it('keeps a failed update available for retry and only announces a successful dispatch', async () => {
+    setRoute('/contact', 'prompt')
+    const worker = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { serviceWorker } = await prepareNativeActivation('/sw.js', worker)
+    const activate = mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick
+    let failLookup!: (error: Error) => void
+    serviceWorker.getRegistration.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failLookup = reject
+      })
+    )
+    const firstAttempt = activate()
+    expect(firstAttempt).toBeInstanceOf(Promise)
+    failLookup(new Error('Registration unavailable'))
+    await expect(firstAttempt).rejects.toThrow('Registration unavailable')
+    expect(worker.postMessage).not.toHaveBeenCalled()
+
+    worker.postMessage.mockImplementationOnce(() => {
+      throw new DOMException('Worker unavailable', 'InvalidStateError')
+    })
+    await expect(activate()).rejects.toThrow('Worker unavailable')
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    expect(mocks.reportClientEvent).not.toHaveBeenCalledWith(
+      'sw.update.waiting_manual_activated',
+      expect.anything()
+    )
+
+    await activate()
+    await activate()
+    expect(worker.postMessage).toHaveBeenCalledTimes(2)
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'SKIP_WAITING' })
+    expect(mocks.toastStore.removeToast).not.toHaveBeenCalled()
+    expect(mocks.reportClientEvent).toHaveBeenCalledWith(
+      'sw.update.waiting_manual_activated',
+      expect.objectContaining({ scriptUrl: '/sw.js' })
+    )
+  })
+
+  it('requires a new confirmation when a different worker waits at the same URL', async () => {
+    setRoute('/contact', 'prompt')
+    const original = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const replacement = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { registration } = await prepareNativeActivation('/sw.js', original)
+    const stale = mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick
+    const attempt = stale()
+    registration.waiting = replacement
+    await attempt
+    await flushMicrotasks()
+    expect(original.postMessage).not.toHaveBeenCalled()
+    expect(replacement.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    await stale()
+    expect(replacement.postMessage).not.toHaveBeenCalled()
+    await mocks.toastStore.info.mock.calls[1]![2]!.action!.onClick()
+    expect(replacement.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'SKIP_WAITING' })
+  })
+
+  it('discards a pending click when its tab gives up and regains the prompt', async () => {
+    setRoute('/contact', 'prompt')
+    const worker = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    await prepareNativeActivation('/sw.js', worker)
+    const attempt = mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick()
+    configureDocument({ visibilityState: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    configureDocument()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await attempt
+    await flushMicrotasks()
+    expect(worker.postMessage).not.toHaveBeenCalled()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    await mocks.toastStore.info.mock.calls[1]![2]!.action!.onClick()
+    expect(worker.postMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores an old check without releasing the new check after reinitialization', async () => {
+    const old = await prepareNativeActivation('/sw.js')
+    const stale = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    old.registration.waiting = stale
+    let finishOld!: () => void
+    old.registration.update.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishOld = resolve
+      })
+    )
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    swUpdateChecker.disposeSwUpdateChecker()
+
+    const current = await prepareNativeActivation('/sw.js')
+    let finishNew!: () => void
+    current.registration.update.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finishNew = resolve
+      })
+    )
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    finishOld()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(stale.postMessage).not.toHaveBeenCalled()
+    expect(current.registration.update).toHaveBeenCalledTimes(2)
+    finishNew()
+    await flushMicrotasks()
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(current.registration.update).toHaveBeenCalledTimes(3)
+  })
+
+  it('waits for a fresh click before dispatching a later update at the same script path', async () => {
+    setRoute('/contact', 'prompt')
+    const first = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const next = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { registration } = await prepareNativeActivation('/sw.js', first)
+    await mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick()
+    await flushMicrotasks()
+    expect(first.postMessage).toHaveBeenCalledTimes(1)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(1)
+    registration.waiting = next
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    expect(next.postMessage).not.toHaveBeenCalled()
+    await mocks.toastStore.info.mock.calls[1]![2]!.action!.onClick()
+    expect(next.postMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('removes a withdrawn update and lets a later update offer a new action', async () => {
+    setRoute('/contact', 'prompt')
+    const worker = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { registration } = await prepareNativeActivation('/sw.js', worker)
+    registration.waiting = null
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.removeToast).toHaveBeenCalledTimes(1)
+    registration.waiting = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(mocks.toastStore.info).toHaveBeenCalledTimes(2)
+    expect(worker.postMessage).not.toHaveBeenCalled()
+  })
+
+  it('does not confirm an activation on loss of control or consume a newer prompt', async () => {
+    setRoute('/contact', 'prompt')
+    const first = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const next = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { serviceWorker, registration } = await prepareNativeActivation('/sw.js', first)
+    await mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick()
+    serviceWorker.controller = null
+    serviceWorker.dispatchEvent(new Event('controllerchange'))
+    expect(mocks.toastStore.success).not.toHaveBeenCalled()
+
+    registration.waiting = next
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    const laterAction = mocks.toastStore.info.mock.calls[1]![2]!.action!.onClick
+    serviceWorker.controller = first
+    serviceWorker.dispatchEvent(new Event('controllerchange'))
+    expect(mocks.toastStore.success).toHaveBeenCalledTimes(1)
+    await laterAction()
+    expect(next.postMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report a replacement controller as the manually confirmed update', async () => {
+    setRoute('/contact', 'prompt')
+    const worker = { scriptURL: '/sw.js', postMessage: vi.fn() }
+    const { serviceWorker, registration, reloadSpy } = await prepareNativeActivation(
+      '/sw.js',
+      worker
+    )
+    await mocks.toastStore.info.mock.calls[0]![2]!.action!.onClick()
+    registration.waiting = null
+    serviceWorker.controller = { scriptURL: '/sw.js' }
+    serviceWorker.dispatchEvent(new Event('controllerchange'))
+    expect(mocks.toastStore.success).not.toHaveBeenCalled()
+    expect(mocks.reportClientEvent).toHaveBeenCalledWith('sw.update.activated', {
+      scriptUrl: '/sw.js',
+      mode: 'auto',
+    })
+    expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
   it('manual update on protected pages activates without forcing a reload', async () => {
     setRoute('/contact', 'prompt')
 
@@ -406,7 +591,7 @@ describe('sw-update-checker', () => {
 
     expect(waitingWorker.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
 
-    serviceWorker.controller = { scriptURL: waitingWorker.scriptURL }
+    serviceWorker.controller = waitingWorker
     serviceWorker.dispatchEvent(new Event('controllerchange'))
 
     expect(reloadSpy).not.toHaveBeenCalled()
