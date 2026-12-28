@@ -2,6 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
+import CommentForm from '@/components/comment/CommentForm.vue'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
 import PostDetailPage from '../PostDetailPage.vue'
 
@@ -24,6 +26,7 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
+    addComment: vi.fn(),
     loadCachedPostMock: vi.fn(),
     getPostEntityMock: vi.fn(),
     applyPageMetaMock: vi.fn(),
@@ -94,11 +97,16 @@ vi.mock('vue-i18n', () => ({
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
     isAuthenticated: ref(true),
+    user: ref({ id: 'reader-1', username: 'reader' }),
   }),
+  useCommentsStore: () => ({ addComment: mocks.addComment }),
+  useToastStore: () => ({ success: vi.fn(), error: vi.fn() }),
   useSettingsStore: () => ({
     settings: mocks.settingsRef,
   }),
 }))
+
+vi.mock('@/api/commentService', () => ({ commentService: {} }))
 
 vi.mock('@/api', () => ({
   postService: {
@@ -621,6 +629,46 @@ describe('PostDetailPage', () => {
 
     expect(wrapper.find('.comment-list-stub').exists()).toBe(true)
     expect(wrapper.find('.comment-list-stub').text()).toContain(basePost.id)
+  })
+
+  it('restores the unsent comment after visiting the author without copying it to another post', async () => {
+    transitionAuthSessionScope('reader-1')
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const wrapper = mountDetailPage({ commentList: CommentForm })
+    const showComposer = async () => {
+      await flushPromises()
+      mocks.triggerLazyObserver()
+      await flushPromises()
+      return wrapper.get<HTMLTextAreaElement>('.comment-form textarea')
+    }
+
+    try {
+      const draft = '还没写完的评论'
+      const composer = await showComposer()
+      await composer.setValue(draft)
+      await wrapper.get('.author-link').trigger('click')
+      expect(mocks.pushSpy).toHaveBeenCalledWith('/author/author-1')
+      mocks.mockedRoute.name = 'author-detail'
+      mocks.mockedRoute.params.id = basePost.author_id
+      await flushPromises()
+      expect(wrapper.find('.comment-form').exists()).toBe(false)
+
+      mocks.mockedRoute.name = 'post-detail'
+      mocks.mockedRoute.params.id = basePost.id
+      expect((await showComposer()).element.value).toBe(draft)
+
+      const nextId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: { ...basePost, id: nextId },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextId
+      expect((await showComposer()).element.value).toBe('')
+      expect(mocks.addComment).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      transitionAuthSessionScope(null)
+    }
   })
 
   it('loads the comment list branch after programmatic scroll brings the comments section into view', async () => {

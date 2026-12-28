@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, reactive } from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { commentService } from '@/api/commentService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -241,6 +242,89 @@ describe('CommentForm', () => {
     state.toastStore.error.mockReset()
     state.authStore.user = { username: 'alice' }
     state.authStore.isAuthenticated = true
+  })
+
+  describe('unsent post comments', () => {
+    beforeEach(() => {
+      transitionAuthSessionScope('reader')
+    })
+
+    afterEach(() => {
+      transitionAuthSessionScope(null)
+    })
+
+    it.each([true, false])(
+      'keeps an in-flight submission locked across remounts (success: %s)',
+      async (success) => {
+        const request = Promise.withResolvers<{ success: boolean }>()
+        state.addComment.mockReturnValueOnce(request.promise)
+        const first = mountCommentForm()
+        await first.get('textarea').setValue('still writing')
+        await first.get('form').trigger('submit')
+        first.unmount()
+
+        const returned = mountCommentForm()
+        const editor = returned.get<HTMLTextAreaElement>('textarea')
+        expect(editor.element.value).toBe('still writing')
+        expect(editor.element.disabled).toBe(true)
+        await returned.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledTimes(1)
+        request.resolve({ success })
+        await flushPromises()
+        expect(editor.element.disabled).toBe(false)
+        expect(editor.element.value).toBe(success ? '' : 'still writing')
+        returned.unmount()
+
+        const reopened = mountCommentForm()
+        expect(reopened.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+          success ? '' : 'still writing'
+        )
+        reopened.unmount()
+      }
+    )
+
+    it('drops hidden drafts on logout and ignores receipts from a previous session', async () => {
+      const request = Promise.withResolvers<{ success: boolean }>()
+      state.addComment.mockReturnValueOnce(request.promise)
+      const hidden = mountCommentForm({ postId: 'post-2' })
+      await hidden.get('textarea').setValue('hidden')
+      hidden.unmount()
+      const form = mountCommentForm()
+      const editor = form.get<HTMLTextAreaElement>('textarea')
+      await editor.setValue('old')
+      await form.get('form').trigger('submit')
+      transitionAuthSessionScope(null)
+      transitionAuthSessionScope('reader')
+      await nextTick()
+      expect(editor.element.value).toBe('')
+      expect(editor.element.disabled).toBe(false)
+      await editor.setValue('new')
+      request.resolve({ success: true })
+      await flushPromises()
+      expect(editor.element.value).toBe('new')
+      expect(form.emitted('submitted')).toBeUndefined()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      await form.setProps({ postId: 'post-2' })
+      expect(editor.element.value).toBe('')
+      form.unmount()
+    })
+
+    it('does not mix a root draft with a reply or restore a cleared draft', async () => {
+      const first = mountCommentForm()
+      await first.get('textarea').setValue('root')
+      first.unmount()
+      const reply = mountCommentForm({ replyTo: 'parent' })
+      expect(reply.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+      await reply.get('textarea').setValue('reply')
+      reply.unmount()
+      const root = mountCommentForm()
+      expect(root.get<HTMLTextAreaElement>('textarea').element.value).toBe('root')
+      await root.get('textarea').setValue('')
+      root.unmount()
+      const empty = mountCommentForm()
+      expect(empty.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+      empty.unmount()
+    })
   })
 
   it('renders reply placeholders and submits a reply successfully', async () => {

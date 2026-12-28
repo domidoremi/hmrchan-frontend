@@ -52,7 +52,6 @@
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
-          @update:modelValue="autoResize"
         />
       </div>
 
@@ -109,7 +108,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -127,6 +126,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import CommentComposerShell from '@/components/comment/shared/CommentComposerShell.vue'
+import { useCommentDraft } from './useCommentDraft'
 
 interface Props {
   postId: string
@@ -150,8 +150,14 @@ const toastStore = useToastStore()
 
 const { user, isAuthenticated } = storeToRefs(authStore)
 
-const content = ref('')
-const isSubmitting = ref(false)
+const draft = useCommentDraft(props)
+const content = computed({
+  get: () => draft.value.content,
+  set: (value: string) => {
+    draft.value.content = value
+  },
+})
+const isSubmitting = computed(() => draft.value.isSubmitting)
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -206,6 +212,17 @@ const canSubmit = computed(() => {
 })
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+
+let disposed = false
+onScopeDispose(() => {
+  disposed = true
+})
+watch(draft, () => {
+  uploaderRef.value?.clear()
+  attachmentItems.value = []
+  showUploader.value = false
+})
+watch(content, autoResize, { immediate: true })
 
 function autoResize() {
   nextTick(() => {
@@ -278,30 +295,32 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionEnd
   )
   content.value = result.value
-  autoResize()
   focusSelection(result.caretStart, result.caretEnd)
 }
 
 async function handleSubmit() {
   if (!canSubmit.value) return
 
-  isSubmitting.value = true
-
-  const result = await commentsStore.addComment(props.postId, {
-    content: content.value,
-    image_ids: successfulImageIds.value,
-    ...(props.replyTo ? { parent_id: props.replyTo } : {}),
-  })
-
-  isSubmitting.value = false
+  const submitted = draft.value
+  submitted.isSubmitting = true
+  let result
+  try {
+    result = await commentsStore.addComment(props.postId, {
+      content: submitted.content,
+      image_ids: successfulImageIds.value,
+      ...(props.replyTo ? { parent_id: props.replyTo } : {}),
+    })
+  } finally {
+    submitted.isSubmitting = false
+  }
+  if (result.success) submitted.content = ''
+  if (disposed || submitted !== draft.value) return
 
   if (result.success) {
-    content.value = ''
     uploaderRef.value?.clear()
     showUploader.value = false
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted')
-    autoResize()
     return
   }
 
@@ -319,7 +338,6 @@ function focus() {
 
 function setContent(text: string) {
   content.value = text
-  autoResize()
 }
 
 defineExpose({ focus, setContent })
