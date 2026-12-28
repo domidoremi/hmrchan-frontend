@@ -222,7 +222,7 @@ const canSubmit = computed(() => {
 })
 
 useUpdateBlocker(updateBlockerId, hasDraft)
-useCommentDraft(hasDraft)
+useCommentDraft(hasDraft, () => props.replyTo, isSubmitting)
 
 function clearDraft() {
   replyPrefill.value = ''

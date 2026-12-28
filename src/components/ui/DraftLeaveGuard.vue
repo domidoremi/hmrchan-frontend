@@ -24,6 +24,7 @@ const props = defineProps<{
   message: string
   confirmText: string
 }>()
+const emit = defineEmits<{ prompt: [] }>()
 const pending = shallowRef<(allow: boolean) => void>()
 let decision: Promise<boolean> | undefined
 
@@ -48,6 +49,7 @@ const removeGuard = useRouter().beforeResolve((to, from) => {
   }
   // A canceled back gesture must roll back each outstanding history movement.
   decision ??= new Promise<boolean>((resolve) => {
+    emit('prompt')
     pending.value = resolve
   })
   return decision

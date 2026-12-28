@@ -13,6 +13,7 @@
             class="sort-btn"
             size="compact"
             :pressed="currentSort === option.value"
+            :aria-disabled="isSendingReply || undefined"
             @click="changeSort(option.value)"
           >
             {{ option.label }}
@@ -126,12 +127,22 @@
         {{ pageStatusKey ? t(pageStatusKey) : '' }}
       </p>
     </div>
+    <ConfirmDialog
+      :is-open="!!pendingSort"
+      variant="warning"
+      :title="t('comment.changeSortTitle')"
+      :message="t('comment.changeSortMessage')"
+      :confirm-text="t('comment.changeSort')"
+      @cancel="pendingSort = undefined"
+      @confirm="confirmSort"
+    />
     <DraftLeaveGuard
       route-name="post-detail"
       :dirty="hasCommentDrafts"
       :title="t('comment.discardTitle')"
       :message="t('comment.discardPostMessage')"
       :confirm-text="t('comment.discardAndLeave')"
+      @prompt="pendingSort = undefined"
     />
   </section>
 </template>
@@ -148,7 +159,7 @@ import { listenForScrollIntent } from '@/router/scrollIntent'
 import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useLinkedCommentPreview } from './shared/useLinkedCommentPreview'
 import { provideCommentDrafts } from './shared/useCommentDrafts'
-import type { Comment } from '@/types'
+import type { Comment, CommentSortOption } from '@/types'
 import CommentCard from './CommentCard.vue'
 import CommentForm from './CommentForm.vue'
 import { commentTreeContextKey } from './commentTreeContext'
@@ -156,6 +167,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ControlGroup from '@/components/appearance/ControlGroup.vue'
 import CommentThreadHeader from '@/components/comment/shared/CommentThreadHeader.vue'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 
 interface Props {
@@ -168,9 +180,11 @@ const commentsStore = useCommentsStore()
 const authStore = useAuthStore()
 const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
-const hasCommentDrafts = provideCommentDrafts()
+const { hasCommentDrafts, hasReplyDrafts, isSendingReply } = provideCommentDrafts()
 
-const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
+type CommentSort = CommentSortOption['value']
+const currentSort = ref<CommentSort>('popular')
+const pendingSort = ref<CommentSort>()
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
 const pageState = ref<'loading' | 'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
@@ -261,9 +275,21 @@ function retryComments() {
   retryVersion.value += 1
 }
 
-function changeSort(sort: 'newest' | 'oldest' | 'popular') {
-  currentSort.value = sort
+function changeSort(sort: CommentSort) {
+  if (sort === currentSort.value || isSendingReply.value || pendingSort.value) return
+  // A new first page may omit the parent or a nested reply, unmounting its editor.
+  if (hasReplyDrafts.value) pendingSort.value = sort
+  else currentSort.value = sort
 }
+
+function confirmSort() {
+  if (pendingSort.value && !isSendingReply.value) currentSort.value = pendingSort.value
+  pendingSort.value = undefined
+}
+
+watch([commentScope, () => authStore.user?.id, hasReplyDrafts, isSendingReply], () => {
+  pendingSort.value = undefined
+})
 
 function handleCommentAdded() {}
 

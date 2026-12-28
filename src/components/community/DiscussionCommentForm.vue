@@ -159,7 +159,7 @@ const canSubmit = computed(
 )
 
 useUpdateBlocker(updateBlockerId, hasDraft)
-useCommentDraft(hasDraft)
+useCommentDraft(hasDraft, () => props.parentId, isSubmitting)
 
 function abortSubmission() {
   submitController.value?.abort()
