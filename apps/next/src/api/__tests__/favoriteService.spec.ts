@@ -73,6 +73,16 @@ describe('favoriteService', () => {
     expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(`/favorites/${saved.id}`, config)
   })
 
+  it('matches the saved post when its route used uppercase UUID digits', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [saved], next_cursor: null, has_more: false })
+    const routeId = assertUuidV7String(saved.post_id.toUpperCase())
+
+    expect(await favoriteService.removeByPostId(routeId)).toBe(saved)
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(`/favorites/${saved.id}`, {
+      skipErrorToast: true,
+    })
+  })
+
   it('does not delete or return a favorite when none matches', async () => {
     clientMocks.get.mockResolvedValueOnce({
       items: [{ ...saved, post_id: saved.id }],

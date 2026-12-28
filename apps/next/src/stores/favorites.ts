@@ -1,4 +1,4 @@
-import { assertUuidV7String } from '@/types/publicId'
+import { assertUuidV7String, isUuidV7String } from '@/types/publicId'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -50,6 +50,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
   const pendingPostChecks = new Map<string, PendingPostChecks>()
+  const pendingFavoriteAdds = new Map<string, Promise<FavoriteResponse>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -94,9 +95,10 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   function confirmCheckedPost(postId: string, saved: boolean): void {
     // A mutation must outlive any older checks even if its cache entry is evicted.
-    const pending = pendingPostChecks.get(postId)
+    const key = postId.toLowerCase()
+    const pending = pendingPostChecks.get(key)
     if (pending) pending.confirmation = { saved }
-    rememberCheckedPost(postId, saved)
+    rememberCheckedPost(key, saved)
   }
 
   async function fetchFavorites(reset = false): Promise<boolean> {
@@ -219,30 +221,32 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function checkFavorited(postId: string): Promise<boolean> {
-    const cached = checkedPosts.value.get(postId)
+    if (!isUuidV7String(postId)) return false
+    const key = postId.toLowerCase()
+    const cached = checkedPosts.value.get(key)
     if (cached !== undefined) return cached
 
     const sessionVersion = restoreSessionVersion
-    const pending = pendingPostChecks.get(postId) ?? { count: 0 }
+    const pending = pendingPostChecks.get(key) ?? { count: 0 }
     const previousConfirmation = pending.confirmation
     pending.count++
-    pendingPostChecks.set(postId, pending)
+    pendingPostChecks.set(key, pending)
     let checked: boolean | undefined
     try {
-      const response = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
+      const response = await favoriteService.check(postId)
       checked = response.is_favorited
     } catch {
       // Failed checks can be retried and do not overwrite confirmed mutations.
     } finally {
-      if (--pending.count === 0 && pendingPostChecks.get(postId) === pending) {
-        pendingPostChecks.delete(postId)
+      if (--pending.count === 0 && pendingPostChecks.get(key) === pending) {
+        pendingPostChecks.delete(key)
       }
     }
     if (sessionVersion !== restoreSessionVersion) return false
     const confirmation = pending.confirmation
     if (confirmation && confirmation !== previousConfirmation) return confirmation.saved
     if (checked === undefined) return false
-    rememberCheckedPost(postId, checked)
+    rememberCheckedPost(key, checked)
     return checked
   }
 
@@ -254,17 +258,32 @@ export const useFavoritesStore = defineStore('favorites', () => {
     const sessionVersion = restoreSessionVersion
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
-      const requestConfig = feedbackRequestConfig(feedback)
-      const res = requestConfig
-        ? await favoriteService.create(publicPostId, options, requestConfig)
-        : await favoriteService.create(publicPostId, options)
-      if (sessionVersion !== restoreSessionVersion) return { success: false }
-      items.value.unshift(res)
-      if (typeof total.value === 'number') {
-        total.value += 1
+      // Cards and dialogs share a write only when the submitted metadata matches.
+      const key = JSON.stringify([publicPostId.toLowerCase(), options?.folder_name, options?.notes])
+      const pending = pendingFavoriteAdds.get(key)
+      let request = pending
+      if (!request) {
+        const requestConfig = feedbackRequestConfig(feedback)
+        request = requestConfig
+          ? favoriteService.create(publicPostId, options, requestConfig)
+          : favoriteService.create(publicPostId, options)
+        pendingFavoriteAdds.set(key, request)
       }
-      confirmCheckedPost(postId, true)
-      return { success: true, data: res }
+      try {
+        const res = await request
+        if (sessionVersion !== restoreSessionVersion) return { success: false }
+        if (!pending) {
+          const receiptId = res.id.toLowerCase()
+          if (!items.value.some((item) => item.id.toLowerCase() === receiptId)) {
+            items.value.unshift(res)
+            if (typeof total.value === 'number') total.value += 1
+          }
+          confirmCheckedPost(publicPostId, true)
+        }
+        return { success: true, data: res }
+      } finally {
+        if (!pending && sessionVersion === restoreSessionVersion) pendingFavoriteAdds.delete(key)
+      }
     } catch {
       return { success: false, error: 'favorite.error.addFailed' }
     }
@@ -288,7 +307,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      const alreadyPresent = items.value.some((item) => item.post_id === restored.post_id)
+      const key = restored.post_id.toLowerCase()
+      const alreadyPresent = items.value.some((item) => item.post_id.toLowerCase() === key)
       const matchesFolder =
         currentFolder.value === undefined || currentFolder.value === restored.folder_name
       const matchesTag = currentTag.value === undefined || restored.tags?.includes(currentTag.value)
@@ -341,7 +361,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
         signal,
       })
       if (signal.aborted) return { success: false }
-      items.value = items.value.filter((f) => f.post_id !== postId)
+      const key = publicPostId.toLowerCase()
+      items.value = items.value.filter((f) => f.post_id.toLowerCase() !== key)
       if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
@@ -392,6 +413,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     error.value = null
     checkedPosts.value.clear()
     pendingPostChecks.clear()
+    pendingFavoriteAdds.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }

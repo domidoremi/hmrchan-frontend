@@ -138,7 +138,7 @@ export const favoriteService = {
     postId: PublicResourceId,
     config: RequestConfig = {}
   ): Promise<FavoriteResponse | undefined> {
-    const publicPostId = assertUuidV7String(postId, 'favorite post id')
+    const postKey = assertUuidV7String(postId, 'favorite post id').toLowerCase()
     let cursor: string | null = null
     const limit = 100
 
@@ -146,7 +146,7 @@ export const favoriteService = {
     while (true) {
       const list = await this.list({ limit, cursor }, config)
       config.signal?.throwIfAborted()
-      const favorite = list.items.find((item) => item.post_id === publicPostId)
+      const favorite = list.items.find((item) => item.post_id.toLowerCase() === postKey)
 
       if (favorite) {
         await this.remove(favorite.id, config)
