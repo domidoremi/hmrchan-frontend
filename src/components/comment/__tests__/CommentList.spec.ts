@@ -62,6 +62,7 @@ vi.mock('../CommentCard.vue', () => ({
     name: 'CommentCard',
     props: ['comment'],
     setup: () => ({
+      replyDraft: ref(''),
       bindAnchor(el: unknown) {
         if (el instanceof HTMLElement) el.scrollIntoView = scrollComment
       },
@@ -69,6 +70,7 @@ vi.mock('../CommentCard.vue', () => ({
     template: `
       <article :id="'comment-' + comment.id" :ref="bindAnchor" class="comment-card-stub">
         {{ comment.id }}<article v-for="reply in comment.replies" :key="reply.id" :id="'comment-' + reply.id" :ref="bindAnchor" />
+        <textarea v-model="replyDraft" />
       </article>
     `,
   },
@@ -444,7 +446,7 @@ describe('CommentList', () => {
     newest.element.focus()
     await newest.trigger('click')
     expect(document.activeElement).toBe(newest.element)
-    expect(wrapper.find('.comment-card-stub').exists()).toBe(false)
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
     request.resolve(failed)
     await flushPromises()
     await wrapper.get('.comment-read-retry').trigger('click')
@@ -459,6 +461,49 @@ describe('CommentList', () => {
     }
     expect(wrapper.get('.comment-card-stub').text()).toBe('latest-comment')
   })
+
+  it('keeps a reply draft for a comment that remains after changing sort and retrying', async () => {
+    const request = Promise.withResolvers<typeof failed>()
+    fetchCommentsMock
+      .mockImplementationOnce(async () => loaded([{ id: 'first' }, { id: 'second' }]))
+      .mockReturnValueOnce(request.promise)
+      .mockImplementationOnce(async () => loaded([{ id: 'second' }, { id: 'first' }]))
+    const wrapper = mountList()
+    await flushPromises()
+    await wrapper.get('#comment-first textarea').setValue('Draft reply')
+
+    await wrapper.get('.sort-btn').trigger('click')
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
+    request.resolve(failed)
+    await flushPromises()
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
+    await wrapper.get('.comment-read-retry').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.comment-card-stub').map((card) => card.text())).toEqual([
+      'second',
+      'first',
+    ])
+    const draft = wrapper.get<HTMLTextAreaElement>('#comment-first textarea')
+    expect(draft.isVisible()).toBe(true)
+    expect(draft.element.value).toBe('Draft reply')
+  })
+
+  it.each(['post', 'session'] as const)(
+    'discards the previous reply draft on a %s change',
+    async (scope) => {
+      fetchCommentsMock.mockImplementation(async () => loaded([{ id: 'first' }]))
+      const wrapper = mountList()
+      await flushPromises()
+      await wrapper.get('#comment-first textarea').setValue('Previous draft')
+
+      if (scope === 'post') await wrapper.setProps({ postId: 'post-2' })
+      else commentState.readVersion += 1
+      await flushPromises()
+
+      expect(wrapper.get<HTMLTextAreaElement>('#comment-first textarea').element.value).toBe('')
+    }
+  )
 
   it.each(['post', 'session'] as const)(
     'ignores a retry invalidated by a %s change',

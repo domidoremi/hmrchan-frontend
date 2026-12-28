@@ -252,13 +252,18 @@ onBeforeUnmount(() => {
   pendingArchiveIds.clear()
 })
 
+function resetContinuation() {
+  pendingPage.value = null
+  isRetryingFirstPage.value = false
+  pageComplete.value = false
+}
+
+watch([() => notifStore.status, () => notifStore.category], resetContinuation, { flush: 'sync' })
+
 watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
-    if (!refreshing) return
-    if (isRetryingFirstPage.value) return
-    pendingPage.value = null
-    pageComplete.value = false
+    if (refreshing && !isRetryingFirstPage.value) resetContinuation()
   }
 )
 

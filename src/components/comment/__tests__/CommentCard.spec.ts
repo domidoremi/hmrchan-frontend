@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { reactive, toRefs } from 'vue'
+import { reactive, shallowRef, toRefs } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Comment } from '@/types'
@@ -217,6 +217,7 @@ function mountCommentCard({
   props = {},
   onDeleted = vi.fn(),
   onReplySubmitted = vi.fn(),
+  readSignal = shallowRef<AbortSignal>(),
   attachToBody = false,
   route = reactive({ name: 'post-detail', params: { id: 'post-1' }, hash: '' }),
 } = {}) {
@@ -234,6 +235,9 @@ function mountCommentCard({
       provide: {
         [routeLocationKey as symbol]: route,
         [commentTreeContextKey as symbol]: {
+          get readSignal() {
+            return readSignal.value
+          },
           onDeleted,
           onReplySubmitted,
         },
@@ -1015,6 +1019,42 @@ describe('CommentCard', () => {
       expect(document.activeElement).toBe(keepActionFocus ? status.element : other)
     }
   )
+
+  it('restarts reply pagination when the comment list reloads its preview', async () => {
+    const preview = createReplies(1)
+    const comment = createComment({ reply_count: 4, replies: preview })
+    const readSignal = shallowRef(new AbortController().signal)
+    const previous = Promise.withResolvers<{ success: false; error: 'aborted' }>()
+    const current = Promise.withResolvers<{ success: true; nextCursor: null; firstAddedId: null }>()
+    state.fetchReplies
+      .mockResolvedValueOnce({ success: true, nextCursor: 'old-page', firstAddedId: null })
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const { wrapper } = mountCommentCard({ comment, readSignal })
+    const action = () => wrapper.get('.show-replies-btn')
+    await action().trigger('click')
+    await flushPromises()
+    await action().trigger('click')
+    const previousOptions = state.fetchReplies.mock.calls[1]?.[2] as {
+      cursor: string
+      signal: AbortSignal
+    }
+    expect(previousOptions.cursor).toBe('old-page')
+
+    readSignal.value = new AbortController().signal
+    await wrapper.setProps({ comment: { ...comment, replies: [...preview] } })
+    expect(previousOptions.signal.aborted).toBe(true)
+    await action().trigger('click')
+    expect(state.fetchReplies.mock.calls[2]?.[2]?.cursor).toBeNull()
+    expect(state.fetchReplies.mock.calls[2]?.[2]?.seenCursors.size).toBe(0)
+
+    previous.resolve({ success: false, error: 'aborted' })
+    await flushPromises()
+    expect(action().text()).toContain('common.loading')
+    current.resolve({ success: true, nextCursor: null, firstAddedId: null })
+    await flushPromises()
+    expect(wrapper.find('.show-replies-btn').exists()).toBe(false)
+  })
 
   it('keeps an actionable entry and does not show an error when a reply request is aborted', async () => {
     state.fetchReplies.mockResolvedValueOnce({ success: false, error: 'aborted' })

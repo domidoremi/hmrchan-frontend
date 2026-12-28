@@ -492,6 +492,63 @@ describe('ProfileNotificationsTab', () => {
     }
   })
 
+  it.each(['category', 'status'] as const)(
+    'lets the new %s recover while the previous first-page retry is still pending',
+    async (filter) => {
+      const { wrapper, store } = await renderTab()
+      getInbox.mockRejectedValueOnce(apiUnavailable)
+      store.setCategory('system')
+      await flushPromises()
+
+      const previousRetry = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(previousRetry.promise)
+      const previousButton = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+      expect(previousButton.text()).toBe(en.common.retry)
+      await previousButton.trigger('click')
+      expect(previousButton.attributes('aria-disabled')).toBe('true')
+
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(filteredPage.promise)
+      const category = filter === 'category' ? 'security' : 'system'
+      if (filter === 'category') store.setCategory(category)
+      else store.setStatus('unread')
+      await wrapper.vm.$nextTick()
+
+      expect(getInbox.mock.calls[2]?.[1]?.signal?.aborted).toBe(true)
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+
+      filteredPage.reject(apiUnavailable)
+      await flushPromises()
+      const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+      expect(retry.text()).toBe(en.common.retry)
+      expect(retry.attributes('aria-disabled')).toBeUndefined()
+
+      const recovered = { ...message('recovered'), category, is_read: false }
+      getInbox.mockResolvedValueOnce({ items: [recovered], has_more: false })
+      retry.element.focus()
+      await retry.trigger('click')
+      await flushPromises()
+      expect(getInbox.mock.lastCall?.[0]).toMatchObject({
+        category,
+        status: filter === 'status' ? 'unread' : 'all',
+        cursor: null,
+      })
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+      const title = wrapper.get('.notification-item__title')
+      expect(title.text()).toBe(recovered.title)
+      const completion = wrapper.get('[role="status"]')
+      expect(completion.text()).toBe(en.common.noMoreItems)
+      expect(document.activeElement).toBe(completion.element)
+
+      previousRetry.resolve({ items: [message('stale')], has_more: false })
+      await flushPromises()
+      expect(wrapper.findAll('article')).toHaveLength(1)
+      expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
+      expect(document.activeElement).toBe(completion.element)
+    }
+  )
+
   it('keeps first-page retry available when a live notification arrives after a failure', async () => {
     const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
     try {
