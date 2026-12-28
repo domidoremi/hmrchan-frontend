@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { ApiError } from '@/api/client'
 
 const mocks = vi.hoisted(() => ({
   route: {
@@ -1933,7 +1934,10 @@ describe('useSearchPageState', () => {
       await flushAsync()
 
       expect(mocks.listPosts).toHaveBeenCalledTimes(2)
-      expect(mocks.listPosts.mock.calls[0]?.[1]).toEqual({ signal: expect.any(AbortSignal) })
+      expect(mocks.listPosts.mock.calls[0]?.[1]).toEqual({
+        signal: expect.any(AbortSignal),
+        skipErrorToast: true,
+      })
       expect(mocks.listPosts.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
       expect(state.discoverPosts.value[0]?.id).toBe('fresh-discover')
       expect(state.isDiscoverLoading.value).toBe(false)
@@ -1947,6 +1951,52 @@ describe('useSearchPageState', () => {
 
       expect(state.discoverPosts.value[0]?.id).toBe('fresh-discover')
       expect(state.isDiscoverLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('clears discovery posts when the server withdraws access', async () => {
+    routeState.query = {}
+    mocks.listPosts
+      .mockResolvedValueOnce({ items: [{ id: 'existing' }] })
+      .mockRejectedValueOnce(new ApiError('Access denied', 403))
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.discoverPosts.value.map(({ id }) => id)).toEqual(['existing'])
+
+      await state.fetchDiscoverPosts()
+      expect(state.discoverPosts.value).toEqual([])
+      expect(state.discoverError.value).toBe('common.error')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not retain discovery posts or accept a stale refresh across accounts', async () => {
+    routeState.query = {}
+    authState.value = true
+    const refresh = Promise.withResolvers<{ items: { id: string }[] }>()
+    mocks.listPosts
+      .mockResolvedValueOnce({ items: [{ id: 'account-a-post' }] })
+      .mockReturnValueOnce(refresh.promise)
+      .mockRejectedValueOnce(new Error('Offline'))
+    const { state, wrapper } = mountSearchState()
+    try {
+      await flushAsync()
+      expect(state.discoverPosts.value.map(({ id }) => id)).toEqual(['account-a-post'])
+      const refreshing = state.fetchDiscoverPosts()
+
+      accountId.value = 'account-b'
+      expect(state.discoverPosts.value).toEqual([])
+      refresh.resolve({ items: [{ id: 'stale-post' }] })
+      await refreshing
+      await flushAsync()
+
+      expect(mocks.listPosts).toHaveBeenCalledTimes(3)
+      expect(state.discoverPosts.value).toEqual([])
+      expect(state.discoverError.value).toBe('common.error')
     } finally {
       wrapper.unmount()
     }
