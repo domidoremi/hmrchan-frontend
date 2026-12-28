@@ -56,7 +56,12 @@
           <div v-if="visibleHistory.length > 0" class="dropdown-section">
             <div class="search-dropdown__header">
               <span>{{ $t('search.history') }}</span>
-              <ControlButton class="clear-history-btn" size="compact" @click="clearHistory">
+              <ControlButton
+                v-if="usesLocalHistory"
+                class="clear-history-btn"
+                size="compact"
+                @click="clearHistory"
+              >
                 {{ $t('search.clearHistory') }}
               </ControlButton>
             </div>
@@ -176,7 +181,10 @@ interface HistoryItem {
   timestamp: number
 }
 
-const searchHistory = ref<string[]>([])
+const props = defineProps<{ accountHistory?: readonly string[] | undefined }>()
+const usesLocalHistory = computed(() => props.accountHistory === undefined)
+const localHistory = ref<string[]>([])
+const searchHistory = computed(() => props.accountHistory ?? localHistory.value)
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
@@ -213,12 +221,12 @@ function loadHistory() {
             timestamp: now,
           }))
           localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
-          searchHistory.value = parsed.slice(0, MAX_HISTORY)
+          localHistory.value = parsed.slice(0, MAX_HISTORY)
         } else {
           const validItems = (parsed as HistoryItem[]).filter(
             (item) => now - item.timestamp < expiryMs
           )
-          searchHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
+          localHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
 
           if (validItems.length < parsed.length) {
             localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
@@ -227,13 +235,12 @@ function loadHistory() {
       }
     }
   } catch {
-    searchHistory.value = []
-    localStorage.removeItem(HISTORY_KEY)
+    localHistory.value = []
   }
 }
 
 function saveHistory(term: string) {
-  if (!term.trim()) return
+  if (!usesLocalHistory.value || !term.trim()) return
 
   try {
     const saved = localStorage.getItem(HISTORY_KEY)
@@ -255,13 +262,14 @@ function saveHistory(term: string) {
     items = items.slice(0, MAX_HISTORY)
 
     localStorage.setItem(HISTORY_KEY, JSON.stringify(items))
-    searchHistory.value = items.map((item) => item.term)
+    localHistory.value = items.map((item) => item.term)
   } catch {}
 }
 
 function clearHistory() {
+  if (!usesLocalHistory.value) return
   selectedIndex.value = -1
-  searchHistory.value = []
+  localHistory.value = []
   localStorage.removeItem(HISTORY_KEY)
 }
 
@@ -455,8 +463,17 @@ onUnmounted(() => {
   }
 })
 
+watch(
+  () => props.accountHistory,
+  (terms) => {
+    if (!query.value) selectedIndex.value = -1
+    localHistory.value = []
+    if (terms === undefined) loadHistory()
+  }
+)
+
 onMounted(() => {
-  loadHistory()
+  if (usesLocalHistory.value) loadHistory()
 
   // Sync initial query from URL
   const q = route.query['q']

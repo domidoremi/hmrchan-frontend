@@ -20,7 +20,7 @@
           <p class="page-hero-shell__subtitle">{{ $t('search.subtitle') }}</p>
         </template>
 
-        <SearchBar class="search-bar-main" />
+        <SearchBar class="search-bar-main" :account-history="accountHistoryTerms" />
       </PageHeroShell>
 
       <div v-if="query" class="search-content">
@@ -389,6 +389,7 @@ const {
   discoverPosts,
   authors,
   searchHistory,
+  accountHistoryTerms,
   searchStats,
   total,
   authorTotal,

@@ -48,6 +48,11 @@ export function useSearchPageState() {
   const discoverPosts = ref<PostListItem[]>([])
   const authors = ref<AuthorListItem[]>([])
   const searchHistory = ref<SearchHistoryItem[]>([])
+  const accountHistoryTerms = computed(() => {
+    // Only a confirmed guest may read or update this browser's local search history.
+    if (!isAuthenticated.value) return authStore.isInitialized ? undefined : []
+    return [...new Set(searchHistory.value.map((item) => item.query))]
+  })
   const searchStats = ref<HistoryStats | null>(null)
   const total = ref(0)
   const authorTotal = ref(0)
@@ -645,6 +650,7 @@ export function useSearchPageState() {
     discoverPosts,
     authors,
     searchHistory,
+    accountHistoryTerms,
     searchStats,
     total,
     authorTotal,
