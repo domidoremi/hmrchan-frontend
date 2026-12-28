@@ -284,6 +284,121 @@ describe('syncManager', () => {
     expect(retryResult).toEqual({ success: 1, failed: 0, errors: [] })
   })
 
+  it('does not claim work or acknowledge an empty queue to the worker while offline', async () => {
+    Object.assign(navigator, { onLine: false })
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+
+    await (handler as (event: MessageEvent) => Promise<void>)({
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(claimNext).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ok: false })
+    )
+  })
+
+  it('releases a claim returned after going offline without sending it', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-offline',
+      type: 'like',
+      resourceId: 'post',
+      leaseId: 'lease-offline',
+    })
+    const sync = syncOfflineActions('user-a')
+    Object.assign(navigator, { onLine: false })
+
+    await expect(sync).resolves.toMatchObject({ success: 0, errors: [{ id: 'network' }] })
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('like-offline', 'lease-offline')
+    expect(likePost).not.toHaveBeenCalled()
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+  })
+
+  it('preserves the last retry and the original key if a request fails while offline', async () => {
+    const action = {
+      id: 'favorite-offline',
+      type: 'favorite',
+      resourceId: '01900000-0000-7000-8000-000000000003',
+      idempotencyKey: 'original-key',
+      retryCount: 2,
+    }
+    claimNext.mockResolvedValueOnce({ ...action, leaseId: 'before' })
+    favoriteCreate.mockImplementationOnce(async () => {
+      Object.assign(navigator, { onLine: false })
+      throw new Error('Connection lost')
+    })
+
+    const interrupted = await syncOfflineActions('user-a')
+
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith(action.id, 'before')
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(interrupted).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'network' }] })
+
+    Object.assign(navigator, { onLine: true })
+    claimNext.mockResolvedValueOnce({ ...action, leaseId: 'after' })
+    await expect(syncOfflineActions('user-a')).resolves.toEqual({
+      success: 1,
+      failed: 0,
+      errors: [],
+    })
+    expect(favoriteCreate).toHaveBeenCalledTimes(2)
+    for (const call of favoriteCreate.mock.calls) {
+      expect(call[2]).toMatchObject({ idempotencyKey: 'original-key' })
+    }
+    expect(completeClaim).toHaveBeenCalledExactlyOnceWith(action.id, 'after')
+  })
+
+  it('commits a confirmed write after going offline but does not claim the next action', async () => {
+    const postId = '01900000-0000-7000-8000-000000000004'
+    claimNext.mockResolvedValueOnce({
+      id: 'favorite-confirmed',
+      type: 'favorite',
+      resourceId: postId,
+      leaseId: 'lease-confirmed',
+    })
+    favoriteCreate.mockImplementationOnce(async () => {
+      Object.assign(navigator, { onLine: false })
+    })
+    const onFavoriteChange = vi.fn()
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    try {
+      const result = await syncOfflineActions('user-a')
+
+      expect(claimNext).toHaveBeenCalledOnce()
+      expect(completeClaim).toHaveBeenCalledExactlyOnceWith('favorite-confirmed', 'lease-confirmed')
+      expect(releaseClaim).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ success: 1, errors: [{ id: 'network' }] })
+      expect(onFavoriteChange).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id: postId, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
+  })
+
+  it('does not turn a lost completion receipt into a new attempt after a confirmed write', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-confirmed',
+      type: 'like',
+      resourceId: 'post',
+      leaseId: 'lease-confirmed',
+    })
+    completeClaim.mockResolvedValueOnce(false)
+
+    const result = await syncOfflineActions('user-a')
+
+    expect(likePost).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'like-confirmed' }] })
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(releaseClaim).not.toHaveBeenCalled()
+  })
+
   it('does not execute the same queued mutation twice when clients sync concurrently', async () => {
     claimNext
       .mockResolvedValueOnce({
