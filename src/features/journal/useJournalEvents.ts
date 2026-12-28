@@ -15,6 +15,7 @@ import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
+import { readScheduleReminders } from './scheduleReminders'
 import type { JournalRuntime } from './runtime'
 
 export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>> =
@@ -40,16 +41,6 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         : notificationState.count
           ? t('journal.calendar.eventCount', { count: notificationState.count })
           : t('journal.states.noEvents')
-  }
-  function reminders(): Set<string> {
-    try {
-      const values: unknown = JSON.parse(localStorage.getItem(key.value) || '[]')
-      return new Set(
-        Array.isArray(values) ? values.filter((id): id is string => typeof id === 'string') : []
-      )
-    } catch {
-      return new Set()
-    }
   }
   function cacheEvents(items: JournalEvent[]) {
     for (const item of items) recentEvents.set(item.id, item)
@@ -82,7 +73,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const item = findEvent(id)
     if (!item) return
     const esc = ui().escape,
-      saved = reminders().has(id)
+      saved = readScheduleReminders(key.value).ids.has(id)
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     const detailHref = router.resolve(detailLocation(id)).href
     ui().openDialog(
@@ -91,37 +82,46 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
   }
-  function toggle(id: string) {
+  function toggle(id: string, pressed: string | null) {
     if (!findEvent(id)) return
-    const selected = reminders()
-    if (selected.has(id)) selected.delete(id)
-    else selected.add(id)
-    try {
-      localStorage.setItem(key.value, JSON.stringify([...selected]))
-      document.dispatchEvent(new Event('journalreminderschange'))
-      for (const button of document.querySelectorAll<HTMLElement>('[data-remind]')) {
-        const saved = selected.has(button.dataset['remind']!)
-        button.classList.toggle('is-set', saved)
-        button.setAttribute('aria-pressed', String(saved))
-        button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}${button.classList.contains('remind') ? '' : `<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`}`
-      }
-      refreshLocalizedControls()
-      ui().toast(t(selected.has(id) ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
-    } catch {
+    const { ids: selected, failed } = readScheduleReminders(key.value)
+    if (failed) {
       ui().toast(t('journal.toast.saveFailed'))
+      return
     }
+    const wasSaved = selected.has(id)
+    const save = pressed === null ? !wasSaved : pressed === 'false'
+    if (save !== wasSaved) {
+      if (save) selected.add(id)
+      else selected.delete(id)
+      try {
+        localStorage.setItem(key.value, JSON.stringify([...selected]))
+      } catch {
+        ui().toast(t('journal.toast.saveFailed'))
+        return
+      }
+    }
+    document.dispatchEvent(new Event('journalreminderschange'))
+    for (const button of document.querySelectorAll<HTMLElement>('[data-remind]')) {
+      const saved = selected.has(button.dataset['remind']!)
+      button.classList.toggle('is-set', saved)
+      button.setAttribute('aria-pressed', String(saved))
+      button.innerHTML = `${ui().icon(saved ? 'check' : 'bell')}${button.classList.contains('remind') ? '' : `<span class="event-remind-label">${ui().escape(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span>`}`
+    }
+    refreshLocalizedControls()
+    ui().toast(t(save ? 'journal.actions.reminded' : 'journal.toast.reminderRemoved'))
   }
   async function notifications() {
-    const ids = [...reminders()]
     const owner = key.value
+    const initial = readScheduleReminders(owner)
+    const ids = [...initial.ids]
     const snapshot = new Map<string, JournalEvent>()
     for (const id of ids) {
       const item = findEvent(id)
       if (item) snapshot.set(id, item)
     }
     notificationEvents = { owner, items: snapshot }
-    const render = (loading = false, failed = false) => {
-      const selected = reminders()
+    const render = (loading: boolean, failed: boolean, selected: Set<string>) => {
       const list = ids
         .filter((id) => selected.has(id))
         .map((id) => snapshot.get(id))
@@ -141,7 +141,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       )
     }
     const missing = ids.filter((id) => !snapshot.has(id))
-    render(Boolean(missing.length))
+    render(Boolean(missing.length), initial.failed, initial.ids)
     const request = version
     let failed = false
     for (let index = 0; index < missing.length; index += 3) {
@@ -163,7 +163,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         } else failed = true
       }
     }
-    if (missing.length && request === version) render(false, failed)
+    if (missing.length && request === version) {
+      const current = readScheduleReminders(owner)
+      render(false, failed || current.failed, current.ids)
+    }
   }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open]')
@@ -235,7 +238,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
             ? event.target.closest<HTMLElement>('[data-event],[data-remind],[data-event-detail]')
             : null
         if (target?.dataset['event']) openEvent(target.dataset['event'])
-        if (target?.dataset['remind']) toggle(target.dataset['remind'])
+        if (target?.dataset['remind'])
+          toggle(target.dataset['remind'], target.getAttribute('aria-pressed'))
         const detailId = target?.dataset['eventDetail']
         if (
           detailId &&

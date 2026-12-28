@@ -454,6 +454,90 @@ describe('event dialog language', () => {
     expect(mocks.getById).toHaveBeenCalledOnce()
   })
 
+  it('preserves other reminders on a read failure and retries against the real list', () => {
+    values = JSON.stringify(['earlier'])
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+      throw new Error('unavailable')
+    })
+    button.click()
+
+    expect(values).toBe(JSON.stringify(['earlier']))
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+    button.click()
+    expect(JSON.parse(values)).toEqual(['earlier', id])
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it.each(['', '{', 'null', '{}', '["earlier",2]'])(
+    'does not replace unreadable or incompatible reminder data: %s',
+    (raw) => {
+      values = raw
+      events.remember([item()])
+      pressEventButton(id, 'remind')
+      expect(values).toBe(raw)
+      expect(runtime.UI.toast).toHaveBeenCalledWith(i18n.global.t('journal.toast.saveFailed'))
+    }
+  )
+
+  it('allows the first reminder when no saved data exists', () => {
+    events.remember([item()])
+    vi.mocked(localStorage.getItem).mockReturnValueOnce(null)
+    pressEventButton(id, 'remind')
+    expect(JSON.parse(values)).toEqual([id])
+  })
+
+  it('keeps valid entries visible in a partially readable schedule without rewriting it', () => {
+    const original = JSON.stringify([id, 2])
+    values = original
+    events.remember([item()])
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(document.querySelector('.notification-summary')!.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    expect(values).toBe(original)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('offers retry instead of an empty schedule when the reminder list cannot be read', async () => {
+    values = JSON.stringify([id])
+    vi.mocked(localStorage.getItem).mockImplementationOnce(() => {
+      throw new Error('unavailable')
+    })
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelector('.notification-summary')!.textContent).toBe(
+      i18n.global.t('journal.calendar.partialLoad')
+    )
+    expect(mocks.getById).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.notifications-dialog .search-result')?.textContent).toContain(
+      item().title
+    )
+    expect(values).toBe(JSON.stringify([id]))
+  })
+
+  it('applies the displayed action if another tab already made the same change', () => {
+    openEvent()
+    const button = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    values = JSON.stringify(['earlier', id])
+    button.click()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(JSON.parse(values)).toEqual(['earlier', id])
+    values = JSON.stringify(['earlier'])
+    button.click()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(JSON.parse(values)).toEqual(['earlier'])
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
   it('uses current failure copy and leaves reminder state intact when persistence fails', async () => {
     openEvent()
     i18n.global.locale.value = 'ja'
