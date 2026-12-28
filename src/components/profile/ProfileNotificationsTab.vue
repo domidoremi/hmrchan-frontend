@@ -111,8 +111,8 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadIds.has(message.id)"
-              @click.stop="handleMessageAction(message.id, 'read')"
+              :loading="notifStore.isMessageActionPending(message, 'read')"
+              @click.stop="handleMessageAction(message, 'read')"
             >
               {{ t('profile.markAsRead') }}
             </Button>
@@ -120,8 +120,8 @@
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveIds.has(message.id)"
-              @click.stop="handleMessageAction(message.id, 'archive')"
+              :loading="notifStore.isMessageActionPending(message, 'archive')"
+              @click.stop="handleMessageAction(message, 'archive')"
             >
               {{ t('profile.archiveAction') }}
             </Button>
@@ -176,7 +176,6 @@ import {
   nextTick,
   onBeforeUnmount,
   ref,
-  shallowReactive,
   shallowRef,
   useId,
   useTemplateRef,
@@ -242,14 +241,12 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadIds = shallowReactive(new Set<string>())
-const pendingArchiveIds = shallowReactive(new Set<string>())
+let isUnmounted = false
 let pendingOpen: { id: string } | null = null
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   pendingOpen = null
-  pendingReadIds.clear()
-  pendingArchiveIds.clear()
 })
 
 function resetContinuation() {
@@ -336,22 +333,30 @@ async function loadMore(event: MouseEvent) {
   }
 }
 
-async function handleMessageAction(messageId: string, action: 'read' | 'archive') {
-  const pending = action === 'read' ? pendingReadIds : pendingArchiveIds
-  if (pending.has(messageId)) return
-  pending.add(messageId)
-  try {
-    const ok = await (action === 'read'
-      ? notifStore.markAsRead(messageId)
-      : notifStore.archiveMessage(messageId))
-    if (!ok && pending.has(messageId)) {
-      toastStore.error(t('toast.actionFailed'), undefined, {
-        title: t(action === 'read' ? 'profile.markAsRead' : 'profile.archiveAction'),
-      })
-    }
-  } finally {
-    pending.delete(messageId)
-  }
+function canActOnMessage(message: InboxMessage, action: 'read' | 'archive') {
+  const current = notifStore.items.find((row) => row.id === message.id)
+  if (!current) return false
+  if (action === 'archive') return !current.archived_at
+  return !current.is_read && current.aggregate_count === message.aggregate_count
+}
+
+async function handleMessageAction(message: InboxMessage, action: 'read' | 'archive') {
+  if (!canActOnMessage(message, action) || notifStore.isMessageActionPending(message, action))
+    return
+  const session = captureAuthSessionSnapshot()
+  const ok = await (action === 'read'
+    ? notifStore.markAsRead(message.id)
+    : notifStore.archiveMessage(message.id))
+  if (
+    ok ||
+    isUnmounted ||
+    !isAuthSessionSnapshotCurrent(session) ||
+    !canActOnMessage(message, action)
+  )
+    return
+  toastStore.error(t('toast.actionFailed'), undefined, {
+    title: t(action === 'read' ? 'profile.markAsRead' : 'profile.archiveAction'),
+  })
 }
 
 function resolveActorFallback(message: InboxMessage): string {
@@ -417,8 +422,7 @@ async function handleMessageClick(message: InboxMessage) {
 
   // A successful route change can unmount the tab before the navigation promise resolves.
   if (message.is_read || !isAuthSessionSnapshotCurrent(session)) return
-  const current = notifStore.items.find((row) => row.id === message.id)
-  if (current && !current.is_read && current.aggregate_count === message.aggregate_count) {
+  if (canActOnMessage(message, 'read')) {
     void notifStore.markAsRead(message.id)
   }
 }

@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, onScopeDispose } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
@@ -20,6 +20,7 @@ type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
 type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
 type InboxBulkAction = 'markAllAsRead' | 'archiveRead'
+type InboxMessageAction = 'read' | 'archive'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
@@ -151,6 +152,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let shouldKeepStreamAlive = false
   let waitingForStreamData = false
   let writeSession = new AbortController()
+  const pendingMessageActions = shallowReactive(new Map<string, Promise<boolean>>())
   const pendingBulkAction = shallowRef<{ kind: InboxBulkAction; request: Promise<boolean> } | null>(
     null
   )
@@ -561,8 +563,33 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return fetchNotificationPage(reset)
   }
 
+  function messageActionKey(kind: InboxMessageAction, id: string, aggregateCount?: number) {
+    // New events can reopen a read notification. Archiving applies to the entire row.
+    return kind === 'read' ? `read:${aggregateCount}:${id}` : `archive:${id}`
+  }
+
+  function isMessageActionPending(message: InboxMessage, kind: InboxMessageAction) {
+    return pendingMessageActions.has(messageActionKey(kind, message.id, message.aggregate_count))
+  }
+
+  function runMessageAction(kind: InboxMessageAction, id: string, action: InboxWrite) {
+    const generation =
+      kind === 'read' ? items.value.find((row) => row.id === id)?.aggregate_count : undefined
+    const key = messageActionKey(kind, id, generation)
+    const pending = pendingMessageActions.get(key)
+    if (pending) return pending
+
+    const request = applyInboxAction(action, kind === 'archive').finally(() => {
+      if (pendingMessageActions.get(key) === request) pendingMessageActions.delete(key)
+    })
+    pendingMessageActions.set(key, request)
+    return request
+  }
+
   function markAsRead(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.markInboxRead(messageId, config), false)
+    return runMessageAction('read', messageId, (config) =>
+      inboxService.markInboxRead(messageId, config)
+    )
   }
 
   function runBulkAction(kind: InboxBulkAction, action: InboxWrite): Promise<boolean> {
@@ -582,7 +609,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function archiveMessage(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.archiveInboxMessage(messageId, config))
+    return runMessageAction('archive', messageId, (config) =>
+      inboxService.archiveInboxMessage(messageId, config)
+    )
   }
 
   function archiveRead(): Promise<boolean> {
@@ -764,6 +793,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function cancelPendingRequests() {
     sessionVersion += 1
     writeSession.abort()
+    pendingMessageActions.clear()
     pendingBulkAction.value = null
     abortFetchSummary()
     abortFetchPreferences()
@@ -836,6 +866,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     setCategory,
     loadMore,
     loadMoreWithAddedIds,
+    isMessageActionPending,
     markAsRead,
     markAllAsRead,
     archiveMessage,
