@@ -19,7 +19,7 @@ vi.mock('../models', () => ({
   favoriteModel: (item: FavoriteResponse, detail?: { title: string }) => ({
     id: item.post_id,
     favoriteId: item.id,
-    title: detail?.title ?? 'summary',
+    title: detail?.title ?? item.post?.title ?? 'summary',
     text: item.notes,
   }),
 }))
@@ -143,6 +143,25 @@ describe('journal favorite detail loading', () => {
     expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual(['photo', 'second', 'third'])
   })
 
+  it('reuses detail when a note update returns no embedded post', async () => {
+    const pending = Promise.withResolvers<{ title: string }>()
+    mocks.getPost.mockReturnValue(pending.promise)
+    const photo = { ...item('photo'), post: { id: 'photo', title: 'Post summary' } }
+    mocks.favorites.items = [photo]
+    const posts = start()
+
+    mocks.favorites.items = [{ ...item('photo'), notes: 'New note' }]
+    await nextTick()
+    pending.resolve({ title: 'Post detail' })
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ title: 'Post detail', text: 'New note' })
+
+    mocks.favorites.items = [{ ...photo, notes: 'New note', post: { ...photo.post } }]
+    await nextTick()
+    expect(posts.value[0]?.title).toBe('Post detail')
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
   it('ignores the late completion of a replaced request without freeing the new slot', async () => {
     const old = Promise.withResolvers<{ title: string }>()
     const current = Promise.withResolvers<{ title: string }>()
@@ -169,6 +188,45 @@ describe('journal favorite detail loading', () => {
       'third',
     ])
   })
+
+  it.each([true, false])(
+    'keeps a refreshed summary when old detail completion=%s',
+    async (completed) => {
+      const old = Promise.withResolvers<{ title: string }>()
+      const current = Promise.withResolvers<{ title: string }>()
+      mocks.getPost.mockImplementation((id: string) =>
+        id === 'other' ? Promise.resolve({ title: 'Other detail' }) : old.promise
+      )
+      const photo = { ...item('photo'), post: { id: 'photo', title: 'Old summary' } }
+      mocks.favorites.items = [photo, item('other')]
+      const posts = start()
+      await flushPromises()
+      if (completed) {
+        old.resolve({ title: 'Old detail' })
+        await flushPromises()
+      }
+      expect(posts.value[0]?.title).toBe(completed ? 'Old detail' : 'Old summary')
+
+      mocks.getPost.mockImplementation((id: string) =>
+        id === 'photo' ? current.promise : Promise.resolve({ title: 'Unexpected refetch' })
+      )
+      mocks.favorites.items = [
+        { ...photo, post: { ...photo.post, title: 'New summary' } },
+        item('other'),
+      ]
+      await nextTick()
+      expect(posts.value.map(({ title }) => title)).toEqual(['New summary', 'Other detail'])
+
+      old.resolve({ title: 'Old detail' })
+      await flushPromises()
+      expect(posts.value[0]?.title).toBe('New summary')
+      expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual(['photo', 'other', 'photo'])
+
+      current.resolve({ title: 'New detail' })
+      await flushPromises()
+      expect(posts.value[0]?.title).toBe('New detail')
+    }
+  )
 
   it('drains the queue on failure and retries the summary only on a subsequent update', async () => {
     mocks.getPost
