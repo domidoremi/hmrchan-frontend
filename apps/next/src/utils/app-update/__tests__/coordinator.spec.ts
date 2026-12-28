@@ -11,6 +11,7 @@ function configureVisibility(state: 'visible' | 'hidden') {
 
 describe('app update coordinator', () => {
   beforeEach(() => {
+    vi.useFakeTimers()
     localStorage.clear()
     configureVisibility('visible')
   })
@@ -18,6 +19,73 @@ describe('app update coordinator', () => {
   afterEach(() => {
     localStorage.clear()
     vi.restoreAllMocks()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  it.each(['setItem', 'removeItem'] as const)(
+    'keeps update coordination usable when storage %s fails',
+    (method) => {
+      const failure = vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new DOMException('Storage is unavailable', 'QuotaExceededError')
+      })
+      const coordinator = new AppUpdateCoordinator()
+      try {
+        expect(() => coordinator.start()).not.toThrow()
+        expect(coordinator.isLeader()).toBe(true)
+        expect(() => vi.advanceTimersByTime(4_000)).not.toThrow()
+        expect(() => coordinator.stop()).not.toThrow()
+        expect(coordinator.isLeader()).toBe(false)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        failure.mockRestore()
+        coordinator.stop()
+      }
+    }
+  )
+
+  it('keeps the visible tab usable when the localStorage getter is blocked', () => {
+    const failure = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage access denied', 'SecurityError')
+    })
+    const coordinator = new AppUpdateCoordinator()
+    try {
+      expect(() => coordinator.start()).not.toThrow()
+      expect(coordinator.isLeader()).toBe(true)
+      expect(() => vi.advanceTimersByTime(4_000)).not.toThrow()
+      expect(() => coordinator.stop()).not.toThrow()
+      expect(coordinator.isLeader()).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      failure.mockRestore()
+      coordinator.stop()
+    }
+  })
+
+  it('rejoins shared leadership after storage writes recover', () => {
+    const failure = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage is unavailable', 'QuotaExceededError')
+    })
+    const coordinator = new AppUpdateCoordinator()
+    const peer = new AppUpdateCoordinator()
+    try {
+      coordinator.start()
+      expect(coordinator.isLeader()).toBe(true)
+
+      failure.mockRestore()
+      vi.advanceTimersByTime(4_000)
+      peer.start()
+      expect(peer.isLeader()).toBe(false)
+
+      coordinator.stop()
+      vi.advanceTimersByTime(4_000)
+      expect(peer.isLeader()).toBe(true)
+    } finally {
+      failure.mockRestore()
+      coordinator.stop()
+      peer.stop()
+    }
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('acquires leadership for the visible tab', () => {
