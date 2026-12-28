@@ -18,7 +18,7 @@
             @click="refreshSettingsData"
           >
             <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
-            {{ $t('common.refresh') }}
+            {{ $t(isLoading ? 'common.loading' : 'common.refresh') }}
           </Button>
         </template>
       </ProfileSubPageHeader>
@@ -30,7 +30,7 @@
         @action="fetchProfile()"
       />
 
-      <template v-else-if="isLoading">
+      <template v-else-if="isLoading && !profile">
         <div class="settings-skeleton">
           <div class="settings-section glass-surface--base">
             <div class="skeleton-header">
@@ -624,7 +624,7 @@ const {
   toastStore.success(t('profile.avatarUpdated'))
 })
 const isProfileBusy = computed(
-  () => isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
+  () => isLoading.value || isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
 )
 let profileFetchController: AbortController | null = null
 let profileFetchToken = 0
@@ -749,12 +749,8 @@ const authSourceSummaryLabel = computed(() => {
 
 async function fetchProfile(options: { resetForm?: boolean } = {}) {
   const { resetForm = false } = options
-  const profileAtStart = profile.value
-  const preservedFields = resetForm
-    ? new Set<(typeof editableFields)[number]>()
-    : new Set(
-        editableFields.filter((field) => form.value[field] !== (profileAtStart?.[field] ?? ''))
-      )
+  const changesAtStart = profileChanges.value
+  const revisionsAtStart = { ...editRevisions }
   profileFetchController?.abort()
   const controller = new AbortController()
   profileFetchController = controller
@@ -772,7 +768,8 @@ async function fetchProfile(options: { resetForm?: boolean } = {}) {
     validateProfileResponse(data)
     profile.value = data
     for (const field of editableFields) {
-      if (!preservedFields.has(field)) form.value[field] = data[field] ?? ''
+      if (editRevisions[field] !== revisionsAtStart[field]) continue
+      if (resetForm || changesAtStart?.[field] === undefined) form.value[field] = data[field] ?? ''
     }
   } catch (err) {
     if (controller.signal.aborted || requestToken !== profileFetchToken) return
