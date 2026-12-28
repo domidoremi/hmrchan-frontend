@@ -10,7 +10,7 @@ const isSavingPreferences = ref(false)
 const hasLoadedPreferences = ref(false)
 
 let loadedUserId: string | null = null
-let lastSyncedSnapshot = ''
+let lastSyncedSnapshot: string | null = null
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
 let installed = false
@@ -106,7 +106,7 @@ export function usePreferencesSyncService() {
     activePreferencesPush = null
     queuedPreferencesPushUserId = null
     loadedUserId = null
-    lastSyncedSnapshot = ''
+    lastSyncedSnapshot = null
     hasLoadedPreferences.value = false
     isLoadingPreferences.value = false
     isSavingPreferences.value = false
@@ -204,11 +204,19 @@ export function usePreferencesSyncService() {
       }
       saved = true
     } catch (error) {
-      if (
-        isOperationCurrent(userId, generation, operation) &&
-        !(error instanceof ApiError && [401, 403].includes(error.status))
-      ) {
-        toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
+      if (isOperationCurrent(userId, generation, operation)) {
+        // With no receipt, we cannot assume the server still holds the previous value.
+        if (
+          !(error instanceof ApiError) ||
+          error.status < 400 ||
+          error.status === 408 ||
+          error.status >= 500
+        ) {
+          lastSyncedSnapshot = null
+        }
+        if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
+          toastStore.error(i18n.global.t('settings.preferencesSaveFailed'))
+        }
       }
     } finally {
       if (activePreferencesPush === pushOperation) {

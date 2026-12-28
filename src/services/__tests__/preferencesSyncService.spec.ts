@@ -19,28 +19,32 @@ let useAuthStore: (typeof import('@/stores'))['useAuthStore']
 let useSettingsStore: (typeof import('@/stores'))['useSettingsStore']
 let transitionAuthSessionScope: (typeof import('../authSessionScope'))['transitionAuthSessionScope']
 let usePreferencesSyncService: (typeof import('../preferencesSyncService'))['usePreferencesSyncService']
+let ApiError: (typeof import('@/api'))['ApiError']
 
 afterEach(() => vi.useRealTimers())
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((promiseResolve) => {
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
     resolve = promiseResolve
+    reject = promiseReject
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 describe('preferencesSyncService', () => {
   beforeEach(async () => {
     vi.resetModules()
-    vi.clearAllMocks()
+    for (const mock of Object.values(preferencesMocks)) mock.mockReset()
 
-    const [pinia, vue, stores, authSession, preferencesSync] = await Promise.all([
+    const [pinia, vue, stores, authSession, preferencesSync, api] = await Promise.all([
       import('pinia'),
       import('vue'),
       import('@/stores'),
       import('../authSessionScope'),
       import('../preferencesSyncService'),
+      import('@/api'),
     ])
 
     createPinia = pinia.createPinia
@@ -50,6 +54,7 @@ describe('preferencesSyncService', () => {
     useSettingsStore = stores.useSettingsStore
     transitionAuthSessionScope = authSession.transitionAuthSessionScope
     usePreferencesSyncService = preferencesSync.usePreferencesSyncService
+    ApiError = api.ApiError
 
     setActivePinia(createPinia())
     transitionAuthSessionScope(null)
@@ -120,5 +125,54 @@ describe('preferencesSyncService', () => {
     expect(preferencesMocks.update.mock.calls[1]?.[0]?.show_hero_section).toBe(true)
     expect(settingsStore.settings.showHeroSection).toBe(true)
     expect(sync.isSavingPreferences.value).toBe(false)
+  })
+
+  it.each([
+    { undoBeforeFailure: true, status: 408, applied: true },
+    { undoBeforeFailure: false, status: 503, applied: true },
+    { undoBeforeFailure: true, status: 422, applied: false },
+  ])('restores cloud settings when needed after a failed save (%j)', async (scenario) => {
+    vi.useFakeTimers()
+    let cloudShowHero = true
+    const firstUpdate = deferred<{ show_hero_section: boolean }>()
+    preferencesMocks.get.mockResolvedValueOnce({ show_hero_section: cloudShowHero })
+    preferencesMocks.update
+      .mockImplementationOnce(({ show_hero_section }) => {
+        if (scenario.applied) cloudShowHero = show_hero_section
+        return firstUpdate.promise
+      })
+      .mockImplementationOnce(async ({ show_hero_section }) => {
+        cloudShowHero = show_hero_section
+        return { show_hero_section: cloudShowHero }
+      })
+
+    transitionAuthSessionScope('user-a')
+    useAuthStore().$patch({ user: { id: 'user-a' } as never })
+    const settingsStore = useSettingsStore()
+    usePreferencesSyncService()
+    await vi.advanceTimersByTimeAsync(0)
+
+    settingsStore.updateSetting('showHeroSection', false)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledOnce()
+
+    if (scenario.undoBeforeFailure) {
+      settingsStore.updateSetting('showHeroSection', true)
+    }
+    await vi.advanceTimersByTimeAsync(500)
+    expect(preferencesMocks.update).toHaveBeenCalledOnce()
+
+    firstUpdate.reject(new ApiError('save failed', scenario.status))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(
+      scenario.undoBeforeFailure && scenario.applied ? 2 : 1
+    )
+    if (!scenario.undoBeforeFailure) {
+      settingsStore.updateSetting('showHeroSection', true)
+    }
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(cloudShowHero).toBe(true)
+    expect(preferencesMocks.update).toHaveBeenCalledTimes(scenario.applied ? 2 : 1)
   })
 })
