@@ -511,10 +511,12 @@ async function reload() {
       isLoading.value = false
     })
     if (controller.signal.aborted || seq !== reloadSeq) return
+    const selectedMedia = primaryMedia.value
+    const selectedIndex = selectedMedia
+      ? res.data.media_files?.findIndex(({ id }) => id === selectedMedia.id)
+      : undefined
     post.value = res.data
-    if (!res.data.media_files?.[activeMediaIndex.value]) {
-      activeMediaIndex.value = 0
-    }
+    activeMediaIndex.value = Math.max(0, selectedIndex ?? -1)
     hasLiveDetail.value = !res.fromCache
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
