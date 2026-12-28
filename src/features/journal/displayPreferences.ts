@@ -25,6 +25,11 @@ export function readDisplayPreference(key: PreferenceKey) {
   }
 }
 
+export function currentArchiveDensity(): JournalDensity {
+  const value = document.body.dataset['archiveDensity']
+  return value === 'compact' || value === 'standard' ? value : readDisplayPreference('density')
+}
+
 function applyPreference(key: PreferenceKey, value: string) {
   if (key === 'textSize') {
     document.body.dataset['textSize'] = value

@@ -311,7 +311,7 @@ import { journalPostTimeLabel } from '../localizedPostTime'
 import { sourceGroups } from '../presentation'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
-import { readDisplayPreference } from '../displayPreferences'
+import { currentArchiveDensity } from '../displayPreferences'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
@@ -365,7 +365,7 @@ const { locale, t } = useI18n({ useScope: 'global' })
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
-const compact = ref(readDisplayPreference('density') === 'compact')
+const compact = ref(currentArchiveDensity() === 'compact')
 const sources = computed(() => {
   const values = sourceGroups(props.allPosts)
   if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))
@@ -503,7 +503,7 @@ watch(
   { flush: 'pre' }
 )
 function syncDensity() {
-  compact.value = document.body.dataset['archiveDensity'] === 'compact'
+  compact.value = currentArchiveDensity() === 'compact'
 }
 async function focusResults(trigger: HTMLButtonElement) {
   await nextTick()

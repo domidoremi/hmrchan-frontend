@@ -6,7 +6,7 @@ import ArchiveBrowse from '../editions/ArchiveBrowse.vue'
 import ArchivePreview from '../editions/ArchivePreview.vue'
 import { journalKey } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
-import { setDisplayPreference } from '../displayPreferences'
+import { installDisplayPreferences, setDisplayPreference } from '../displayPreferences'
 import type { JournalPost } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 
@@ -134,6 +134,58 @@ describe.each([
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('change')!.at(-1)).toEqual(['q', 'まだ送信しない検索 <&>'])
   })
+})
+
+it.each([
+  ['standard', 'compact'],
+  ['compact', 'standard'],
+] as const)(
+  'uses the current density after a failed write from %s to %s before browsing',
+  (stored, selected) => {
+    const key = 'momichan-journal:archive-density'
+    localStorage.setItem(key, stored)
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError')
+    })
+    try {
+      setDisplayPreference('density', selected)
+    } finally {
+      write.mockRestore()
+    }
+
+    const wrapper = mount(ArchiveBrowse, {
+      props: baseProps(),
+      global: global(createJournalTestI18n('en')),
+    })
+    wrappers.push(wrapper)
+    expect(localStorage.getItem(key)).toBe(stored)
+    expect(wrapper.get('.next-collection').classes().includes('compact')).toBe(
+      selected === 'compact'
+    )
+  }
+)
+
+it('reads saved density before the shell mounts and follows later storage changes', async () => {
+  const key = 'momichan-journal:archive-density'
+  localStorage.setItem(key, 'compact')
+  const wrapper = mount(ArchiveBrowse, {
+    props: baseProps(),
+    global: global(createJournalTestI18n('en')),
+  })
+  wrappers.push(wrapper)
+  expect(wrapper.get('.next-collection').classes()).toContain('compact')
+
+  const lifetime = new AbortController()
+  try {
+    installDisplayPreferences(lifetime.signal)
+    localStorage.setItem(key, 'standard')
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'standard' }))
+    await nextTick()
+    expect(wrapper.get('.next-collection').classes()).not.toContain('compact')
+  } finally {
+    lifetime.abort()
+    delete document.body.dataset['textSize']
+  }
 })
 
 it('keeps the Next density from settings, selected record and exact reset values while translating summaries', async () => {
