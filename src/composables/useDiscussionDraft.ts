@@ -1,5 +1,15 @@
-import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch, type Ref } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+  type Ref,
+} from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 export interface DiscussionDraft {
@@ -21,6 +31,33 @@ const emptyDraft = (): DiscussionDraft => ({
 })
 const draftKey = (owner: string) => `momichan:discussion-draft:v1:${owner}`
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000
+
+interface DraftRevision {
+  stored?: string
+}
+interface Publication {
+  owner: string
+  revision: DraftRevision
+  cleared?: 'idle' | 'failed'
+}
+
+// One account can reopen the composer while its request is still in flight.
+const publishing = shallowRef<Publication | null>(null)
+const unsubscribe = subscribeAuthSessionScope(() => {
+  publishing.value = null
+})
+if (import.meta.hot) import.meta.hot.dispose(unsubscribe)
+
+function removePublishedDraft({ owner, revision }: Publication) {
+  if (!revision.stored) return 'idle'
+  const key = draftKey(owner)
+  try {
+    if (localStorage.getItem(key) === revision.stored) localStorage.removeItem(key)
+    return 'idle'
+  } catch {
+    return 'failed'
+  }
+}
 
 export function decodeDiscussionDraft(
   raw: string | null,
@@ -80,6 +117,9 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let timer: ReturnType<typeof setTimeout> | undefined
   let hydrating = false
   let dirty = false
+  let disposed = false
+  let revision: DraftRevision = {}
+  const isSubmitting = computed(() => !!publishing.value && publishing.value.owner === userId())
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -111,16 +151,19 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     fields.category.value = draft.category
     hydrating = false
   }
+  function markDirty() {
+    revision = {}
+    dirty = true
+  }
   function save() {
     cancel()
     if (!dirty || !owner || typeof window === 'undefined') return
     try {
-      if (hasDraft.value)
-        localStorage.setItem(
-          draftKey(owner),
-          JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
-        )
-      else localStorage.removeItem(draftKey(owner))
+      if (hasDraft.value) {
+        const raw = JSON.stringify({ ...value.value, version: 1, savedAt: Date.now() })
+        localStorage.setItem(draftKey(owner), raw)
+        revision.stored = raw
+      } else localStorage.removeItem(draftKey(owner))
       dirty = false
       status.value = hasDraft.value ? 'saved' : 'idle'
     } catch {
@@ -132,14 +175,17 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     (next) => {
       if (owner) save()
       owner = next
+      revision = {}
       dirty = false
       undoDraft.value = null
       apply(emptyDraft())
       status.value = 'idle'
       if (!owner || typeof window === 'undefined') return
       try {
-        const draft = decodeDiscussionDraft(localStorage.getItem(draftKey(owner)))
-        if (draft) {
+        const raw = localStorage.getItem(draftKey(owner))
+        const draft = decodeDiscussionDraft(raw)
+        if (draft && raw) {
+          revision.stored = raw
           apply(draft)
           status.value = 'saved'
         }
@@ -153,7 +199,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     value,
     () => {
       if (hydrating || !owner) return
-      dirty = true
+      markDirty()
       undoDraft.value = null
       status.value = 'pending'
       cancel()
@@ -166,25 +212,63 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
     apply(emptyDraft())
-    dirty = true
+    markDirty()
     save()
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
     apply(undoDraft.value)
     undoDraft.value = null
-    dirty = true
+    markDirty()
     save()
   }
   function discard() {
     apply(emptyDraft())
     undoDraft.value = null
-    dirty = true
+    markDirty()
     save()
   }
+  function beginSubmission() {
+    if (disposed || !owner || owner !== userId() || isSubmitting.value) return
+    save()
+    const request: Publication = { owner, revision }
+    publishing.value = request
+    const isCurrent = () =>
+      publishing.value === request && owner === request.owner && owner === userId()
+    return {
+      isActive: () => !disposed && isCurrent(),
+      finish(published: boolean) {
+        if (publishing.value !== request) return false
+        const current = isCurrent()
+        if (published && current) request.cleared = removePublishedDraft(request)
+        publishing.value = null
+        return current && !disposed
+      },
+    }
+  }
+  watch(
+    publishing,
+    (_, request) => {
+      if (!request?.cleared || owner !== request.owner) return
+      // A reopened draft can match by its exact saved record, never by owner alone.
+      if (
+        revision !== request.revision &&
+        (!revision.stored || revision.stored !== request.revision.stored)
+      )
+        return
+      cancel()
+      dirty = false
+      revision = {}
+      undoDraft.value = null
+      apply(emptyDraft())
+      status.value = request.cleared
+    },
+    { flush: 'sync' }
+  )
   const unregister = registerPrivateSessionReset(() => {
     save()
     owner = undefined
+    revision = {}
     dirty = false
     cancel()
     apply(emptyDraft())
@@ -194,6 +278,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   onMounted(() => window.addEventListener('pagehide', save))
   onDeactivated(save)
   onBeforeUnmount(() => {
+    disposed = true
     save()
     cancel()
     unregister()
@@ -202,6 +287,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   return {
     status,
     hasDraft,
+    isSubmitting,
+    beginSubmission,
     canUndo: computed(() => undoDraft.value !== null),
     clear,
     restore,
