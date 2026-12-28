@@ -22,6 +22,21 @@ describe('favoriteService', () => {
     vi.clearAllMocks()
   })
 
+  it.each([true, false])('accepts a confirmed favorite status of %s', async (is_favorited) => {
+    const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+    clientMocks.get.mockResolvedValueOnce({ is_favorited })
+    await expect(favoriteService.check(postId)).resolves.toEqual({ is_favorited })
+  })
+
+  it.each([{ is_favorited: 'false' }, { is_favorited: 1 }, {}, null])(
+    'rejects an unconfirmed favorite status %j',
+    async (response) => {
+      const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+      clientMocks.get.mockResolvedValueOnce(response)
+      await expect(favoriteService.check(postId)).rejects.toThrow()
+    }
+  )
+
   it('builds cursor-based favorite list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

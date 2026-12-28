@@ -649,6 +649,8 @@
     "share": "分享",
     "favorite": "收藏",
     "unfavorite": "取消收藏",
+    "checkingFavorite": "正在查詢收藏狀態",
+    "retryFavoriteCheck": "重新查詢收藏狀態",
     "favoriteServerError": "更新收藏失敗",
     "relatedPosts": "相關推薦",
     "preview": "貼文預覽",
