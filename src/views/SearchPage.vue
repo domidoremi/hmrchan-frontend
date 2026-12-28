@@ -213,21 +213,27 @@
             </div>
           </div>
 
-          <StateIndicator
-            v-if="historyError"
-            variant="error"
-            :description="historyError"
-            @action="fetchSearchInsights"
-          />
-
-          <div v-else class="search-history-layout">
-            <section class="search-history-panel page-list-card">
+          <div class="search-history-layout">
+            <section class="search-history-panel page-list-card" :aria-busy="isHistoryLoading">
               <div class="search-history-panel__header">
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" />
                 <h3>{{ $t('search.recentSearches') }}</h3>
               </div>
 
-              <div v-if="isHistoryLoading" class="search-history-list search-history-list--loading">
+              <StateIndicator
+                v-if="historyError"
+                variant="error"
+                :description="historyError"
+                :action-label="
+                  $t('journal.states.retryNamed', { label: $t('search.recentSearches') })
+                "
+                @action="fetchSearchHistory"
+              />
+
+              <div
+                v-if="isHistoryLoading && !searchHistory.length"
+                class="search-history-list search-history-list--loading"
+              >
                 <div
                   v-for="item in 4"
                   :key="`history-skeleton-${item}`"
@@ -239,12 +245,12 @@
               </div>
 
               <StateIndicator
-                v-else-if="searchHistory.length === 0"
+                v-else-if="!historyError && !searchHistory.length"
                 variant="empty"
                 :description="$t('search.historyEmpty')"
               />
 
-              <div v-else class="search-history-list">
+              <div v-else-if="searchHistory.length" class="search-history-list">
                 <article v-for="item in searchHistory" :key="item.id" class="search-history-item">
                   <button
                     type="button"
@@ -259,6 +265,7 @@
                   <button
                     type="button"
                     class="search-history-item__delete"
+                    :disabled="isHistoryMutating"
                     :aria-label="$t('search.deleteHistoryItem')"
                     :title="$t('search.deleteHistoryItem')"
                     @click="deleteSearchHistoryItem(item.id)"
@@ -269,16 +276,24 @@
               </div>
             </section>
 
-            <section class="search-history-panel page-list-card">
+            <section class="search-history-panel page-list-card" :aria-busy="isStatsLoading">
               <div class="search-history-panel__header">
                 <AnimatedIcon name="sparkle" :fallback-icon="BarChart3" size="sm" />
                 <h3>{{ $t('search.searchStats') }}</h3>
               </div>
 
-              <div class="search-history-stats">
+              <StateIndicator
+                v-if="statsError"
+                variant="error"
+                :description="statsError"
+                :action-label="$t('journal.states.retryNamed', { label: $t('search.searchStats') })"
+                @action="fetchSearchStats"
+              />
+              <Skeleton v-if="isStatsLoading && !searchStats" width="100%" height="80px" />
+              <div v-if="searchStats" class="search-history-stats">
                 <article class="search-history-stat page-list-card">
                   <span class="search-history-stat__value">
-                    {{ searchStats?.search_history_count ?? 0 }}
+                    {{ searchStats.search_history_count ?? '—' }}
                   </span>
                   <span class="search-history-stat__label">
                     {{ $t('search.searchHistoryCount') }}
@@ -286,7 +301,7 @@
                 </article>
                 <article class="search-history-stat page-list-card">
                   <span class="search-history-stat__value">
-                    {{ searchStats?.browsing_history_count ?? 0 }}
+                    {{ searchStats.browsing_history_count ?? '—' }}
                   </span>
                   <span class="search-history-stat__label">
                     {{ $t('search.browsingHistoryCount') }}
@@ -294,7 +309,7 @@
                 </article>
               </div>
 
-              <div class="search-history-trending">
+              <div v-if="searchStats" class="search-history-trending">
                 <h4>{{ $t('search.topSearches') }}</h4>
                 <div v-if="topSearchQueries.length" class="search-history-tags">
                   <ControlButton
@@ -411,12 +426,14 @@ const {
   isLoadingMoreAuthors,
   isDiscoverLoading,
   isHistoryLoading,
+  isStatsLoading,
   isHistoryMutating,
   error,
   authorError,
   authorLoadMoreError,
   discoverError,
   historyError,
+  statsError,
   hasMore,
   hasMoreAuthors,
   topSearchQueries,
@@ -433,6 +450,8 @@ const {
   formatHistoryTime,
   runSearch,
   fetchSearchInsights,
+  fetchSearchHistory,
+  fetchSearchStats,
   deleteSearchHistoryItem,
   clearSearchHistory,
   getPostMemo,

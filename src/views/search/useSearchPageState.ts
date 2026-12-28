@@ -7,6 +7,7 @@ import {
   DEFAULT_PUBLIC_VISIBILITY_SCOPE,
   readPublicVisibilityHeaders,
 } from '@/api/publicVisibility'
+import type { RequestConfig } from '@/api/client'
 import { searchService } from '@/api/searchService'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
@@ -68,19 +69,15 @@ export function useSearchPageState() {
   const isLoadingAuthors = ref(false)
   const isLoadingMoreAuthors = ref(false)
   const isDiscoverLoading = ref(false)
-  const isHistoryLoading = ref(false)
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
   const authorError = ref<string | null>(null)
   const authorLoadMoreError = ref<string | null>(null)
   const discoverError = ref<string | null>(null)
-  const historyError = ref<string | null>(null)
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
   let discoverRequestToken = 0
   let postsRequestToken = 0
   let authorRequestToken = 0
-  let historyRequestToken = 0
-  let historyController: AbortController | null = null
   let historyMutationController: AbortController | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
@@ -415,69 +412,86 @@ export function useSearchPageState() {
       })
   }
 
-  function cancelHistoryRequest() {
-    historyRequestToken += 1
-    historyController?.abort()
-    historyController = null
-    isHistoryLoading.value = false
+  function createInsightRequest<T>(
+    load: (config: RequestConfig) => Promise<T>,
+    apply: (data: T) => void,
+    errorKey: string
+  ) {
+    const loading = ref(false)
+    const loadError = ref<string | null>(null)
+    let active: AbortController | null = null
+
+    function reset() {
+      active?.abort()
+      active = null
+      loading.value = false
+      loadError.value = null
+    }
+
+    async function run() {
+      if (disposed || !isAuthenticated.value || query.value) return
+
+      reset()
+      const controller = new AbortController()
+      active = controller
+      const session = captureAuthSessionSnapshot()
+      const isCurrent = () =>
+        active === controller &&
+        !disposed &&
+        isAuthenticated.value &&
+        !query.value &&
+        isAuthSessionSnapshotCurrent(session)
+      loading.value = true
+      try {
+        const data = await load({ signal: controller.signal, skipErrorToast: true })
+        if (isCurrent()) apply(data)
+      } catch {
+        if (isCurrent()) loadError.value = t(errorKey)
+      } finally {
+        if (active === controller) {
+          active = null
+          loading.value = false
+        }
+      }
+    }
+
+    return { loading, loadError, run, reset }
   }
 
+  const historyRequest = createInsightRequest(
+    (config) => historyService.getSearchHistory({ limit: pageSize.value }, config),
+    (data) => {
+      searchHistory.value = data.items
+    },
+    'search.historyLoadFailed'
+  )
+  const statsRequest = createInsightRequest(
+    (config) => historyService.getStats(config),
+    (data) => {
+      searchStats.value = data
+    },
+    'common.loadingFailed'
+  )
+
   function resetHistoryState() {
-    cancelHistoryRequest()
+    historyRequest.reset()
+    statsRequest.reset()
     historyMutationController?.abort()
     historyMutationController = null
     isHistoryMutating.value = false
     searchHistory.value = []
     searchStats.value = null
-    historyError.value = null
     lastRecordedSearchKey = ''
   }
 
-  async function fetchSearchInsights() {
-    if (disposed || !isAuthenticated.value || query.value) return
-
-    cancelHistoryRequest()
-    const controller = new AbortController()
-    historyController = controller
-    const session = captureAuthSessionSnapshot()
-    const requestToken = ++historyRequestToken
-    const isCurrent = () =>
-      !disposed &&
-      !controller.signal.aborted &&
-      requestToken === historyRequestToken &&
-      isAuthenticated.value &&
-      !query.value &&
-      isAuthSessionSnapshotCurrent(session)
-    isHistoryLoading.value = true
-    historyError.value = null
-
-    try {
-      const config = { signal: controller.signal, skipErrorToast: true }
-      const [historyResponse, statsResponse] = await Promise.all([
-        historyService.getSearchHistory({ limit: pageSize.value }, config),
-        historyService.getStats(config),
-      ])
-
-      if (!isCurrent()) return
-      searchHistory.value = historyResponse.items
-      searchStats.value = statsResponse
-    } catch {
-      if (!isCurrent()) return
-      searchHistory.value = []
-      searchStats.value = null
-      historyError.value = t('search.historyLoadFailed')
-    } finally {
-      if (requestToken === historyRequestToken) {
-        controller.abort()
-        historyController = null
-        isHistoryLoading.value = false
-      }
-    }
+  function fetchSearchInsights() {
+    // A slow stats request must not hold the history mutation lock.
+    void statsRequest.run()
+    return historyRequest.run()
   }
 
   function beginHistoryMutation() {
     if (disposed || !isAuthenticated.value || isHistoryMutating.value) return null
-    cancelHistoryRequest()
     const controller = new AbortController()
     const session = captureAuthSessionSnapshot()
     historyMutationController = controller
@@ -506,6 +520,8 @@ export function useSearchPageState() {
     try {
       await historyService.deleteSearchHistory(historyId, mutation.config)
       if (!mutation.isCurrent()) return
+      searchHistory.value = searchHistory.value.filter((item) => item.id !== historyId)
+      searchStats.value = null
       await fetchSearchInsights()
     } catch {
       if (mutation.isCurrent()) toastStore.error(t('common.error'))
@@ -522,6 +538,7 @@ export function useSearchPageState() {
       await historyService.clearSearchHistory(mutation.config)
       if (!mutation.isCurrent()) return
       searchHistory.value = []
+      searchStats.value = null
       await fetchSearchInsights()
       if (mutation.isCurrent()) toastStore.success(t('search.historyCleared'))
     } catch {
@@ -639,7 +656,6 @@ export function useSearchPageState() {
     isLoadingMore.value = false
     isLoadingAuthors.value = false
     isDiscoverLoading.value = false
-    isHistoryLoading.value = false
   })
 
   return {
@@ -659,13 +675,15 @@ export function useSearchPageState() {
     isLoadingAuthors,
     isLoadingMoreAuthors,
     isDiscoverLoading,
-    isHistoryLoading,
+    isHistoryLoading: historyRequest.loading,
+    isStatsLoading: statsRequest.loading,
     isHistoryMutating,
     error,
     authorError,
     authorLoadMoreError,
     discoverError,
-    historyError,
+    historyError: historyRequest.loadError,
+    statsError: statsRequest.loadError,
     hasMore,
     hasMoreAuthors,
     loadMoreTotal,
@@ -683,6 +701,8 @@ export function useSearchPageState() {
     formatHistoryTime,
     runSearch,
     fetchSearchInsights,
+    fetchSearchHistory: historyRequest.run,
+    fetchSearchStats: statsRequest.run,
     deleteSearchHistoryItem,
     clearSearchHistory,
     getPostMemo,
