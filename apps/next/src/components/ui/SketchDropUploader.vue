@@ -256,22 +256,22 @@ function resolveStatusLabel(item: UploadQueueItem): string {
   return t('uploader.status.ready')
 }
 
-function validateFiles(files: File[]): File[] {
-  const availableSlots = Math.max(props.maxFiles - items.value.length, 0)
-  const nextFiles = availableSlots > 0 ? files.slice(0, availableSlots) : []
+function createValidatedItems(files: File[]): UploadQueueItem[] {
+  const nextItems: UploadQueueItem[] = []
+  for (const file of files) {
+    if (items.value.length + nextItems.length >= props.maxFiles) {
+      emit('error', t('uploader.errors.queueLimit', { count: props.maxFiles }))
+      break
+    }
 
-  if (files.length > availableSlots) {
-    emit('error', t('uploader.errors.queueLimit', { count: props.maxFiles }))
-  }
-
-  return nextFiles.filter((file) => {
-    const customError = props.validateFn?.(file, items.value) ?? null
+    const customError = props.validateFn?.(file, [...items.value, ...nextItems]) ?? null
     if (customError) {
       emit('error', customError)
-      return false
+      continue
     }
-    return true
-  })
+    nextItems.push(createItem(file))
+  }
+  return nextItems
 }
 
 function handleDragEnter() {
@@ -292,10 +292,8 @@ function handleDragLeave(event: DragEvent) {
 
 async function queueFiles(fileList: FileList | File[]) {
   const files = Array.from(fileList)
-  const validFiles = validateFiles(files)
-  if (validFiles.length === 0) return
-
-  const nextItems = validFiles.map(createItem)
+  const nextItems = createValidatedItems(files)
+  if (nextItems.length === 0) return
   updateQueue([...items.value, ...nextItems])
   emit('selected', nextItems)
 
