@@ -200,13 +200,17 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     } catch (err) {
       if (isStale() || isAbortError(err)) return null
 
-      if (isServiceUnavailableError(err)) {
-        const cachedDiscussion = await getPublicSnapshot<Discussion>(
+      if (isServiceUnavailableError(err) && !deletedDiscussionKeys.has(params.id)) {
+        const snapshot = await getPublicSnapshot<Discussion>(
           DISCUSSION_DETAIL_SNAPSHOT_SCOPE,
           params
         )
         if (isStale()) return null
-        const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(id)
+        const cachedDiscussion =
+          typeof snapshot?.id === 'string' && snapshot.id.toLowerCase() === params.id
+            ? snapshot
+            : null
+        const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(params.id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion
           source.value = cachedDiscussion ? 'cached' : 'fallback'

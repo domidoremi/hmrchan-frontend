@@ -23,6 +23,22 @@ describe('discussionService', () => {
     vi.clearAllMocks()
   })
 
+  it.each([{}, { id: 'other' }, { uuid: 'other', id: 'target' }, { id: ['target'] }])(
+    'rejects a discussion detail without the requested identity (%j)',
+    async (data) => {
+      clientMocks.get.mockResolvedValueOnce(data)
+      await expect(discussionService.get('target')).rejects.toThrow()
+    }
+  )
+
+  it('matches UUIDs independently of route case and keeps legacy numeric detail IDs', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    clientMocks.get.mockResolvedValueOnce({ uuid: id, id: 42 }).mockResolvedValueOnce({ id: 42 })
+
+    await expect(discussionService.get(id.toUpperCase())).resolves.toMatchObject({ id })
+    await expect(discussionService.get('42')).resolves.toMatchObject({ id: '42' })
+  })
+
   it('builds cursor-based discussion list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

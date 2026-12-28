@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDiscussionsStore } from '../discussions'
 import { ApiError } from '@/api/client'
+import { COMMUNITY_FALLBACK_DISCUSSIONS } from '@/fallbacks/communityFallback'
 import type { Discussion, DiscussionComment } from '@/api/discussionService'
 
 const mocks = vi.hoisted(() => ({
@@ -377,6 +378,49 @@ describe('public discussion counts', () => {
     await expect(store.fetchDiscussion('one')).resolves.toMatchObject({ id: 'one' })
     expect(store.discussionError).toBeNull()
     expect(store.source).toBe('cached')
+  })
+
+  it('does not display a different discussion from a snapshot and recovers on retry', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.get
+      .mockResolvedValueOnce(discussion('previous'))
+      .mockRejectedValue(new ApiError('Unavailable', 503))
+    mocks.snapshot.mockResolvedValueOnce(discussion('other')).mockResolvedValueOnce(discussion(id))
+    const store = useDiscussionsStore()
+    await store.fetchDiscussion('previous')
+
+    await expect(store.fetchDiscussion(id)).resolves.toBeNull()
+    expect(store.currentDiscussion).toBeNull()
+    expect(store.discussionError).toBe('community.error.fetchFailed')
+    await expect(store.fetchDiscussion(id.toUpperCase())).resolves.toMatchObject({ id })
+    expect(store.discussionError).toBeNull()
+    expect(store.source).toBe('cached')
+    expect(mocks.setSnapshot).toHaveBeenCalledOnce()
+  })
+
+  it('uses the matching bundled discussion instead of an unrelated or malformed snapshot', async () => {
+    const { id } = COMMUNITY_FALLBACK_DISCUSSIONS[0]!
+    mocks.get.mockRejectedValue(new ApiError('Unavailable', 503))
+    mocks.snapshot.mockResolvedValueOnce(discussion('other')).mockResolvedValueOnce({ id: [id] })
+    const store = useDiscussionsStore()
+
+    await expect(store.fetchDiscussion(id)).resolves.toMatchObject({ id })
+    expect(store.source).toBe('fallback')
+    await expect(store.fetchDiscussion(id)).resolves.toMatchObject({ id })
+    expect(store.source).toBe('fallback')
+  })
+
+  it('does not restore an older snapshot of a confirmed deletion after a session change', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.get.mockRejectedValue(new ApiError('Unavailable', 503))
+    mocks.snapshot.mockResolvedValue(discussion(id))
+    const store = useDiscussionsStore()
+    await store.invalidateDeletedDiscussion(id)
+    store.$reset()
+
+    await expect(store.fetchDiscussion(id.toUpperCase())).resolves.toBeNull()
+    expect(store.currentDiscussion).toBeNull()
+    expect(store.discussionError).toBe('community.error.fetchFailed')
   })
 
   it.each(['deleted', 'not found'] as const)(
