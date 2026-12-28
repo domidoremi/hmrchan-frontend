@@ -73,8 +73,14 @@ describe('DeviceManagement', () => {
     deviceMocks.revokeSession.mockReset()
     deviceMocks.toggleTrust.mockReset()
     deviceMocks.updateDeviceName.mockReset()
-    deviceMocks.startEditing.mockReset()
-    deviceMocks.cancelEditing.mockReset()
+    deviceMocks.startEditing.mockReset().mockImplementation((session: Device) => {
+      editingState.editingSessionId.value = session.id
+      editingState.editingDeviceName.value = session.device_name ?? ''
+    })
+    deviceMocks.cancelEditing.mockReset().mockImplementation(() => {
+      editingState.editingSessionId.value = null
+      editingState.editingDeviceName.value = ''
+    })
     deviceMocks.getDeviceIcon.mockClear()
     deviceMocks.formatRelativeTime.mockClear()
     ownSessionState.sessions.value = []
@@ -179,6 +185,142 @@ describe('DeviceManagement', () => {
 
     expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Renamed device')
     expect(deviceMocks.cancelEditing).toHaveBeenCalled()
+  })
+
+  it.each(['continued typing', 'another device', 'cancel and reopen'] as const)(
+    'preserves newer device-name editing after a save completes: %s',
+    async (change) => {
+      const pending = Promise.withResolvers<boolean>()
+      deviceMocks.updateDeviceName.mockReturnValueOnce(pending.promise)
+      const wrapper = mount(DeviceManagement, {
+        props: {
+          sessions: [
+            {
+              id: currentDeviceId,
+              device_name: 'Laptop',
+              device_type: 'desktop',
+              is_current: true,
+              is_trusted: false,
+            },
+            {
+              id: otherDeviceId,
+              device_name: 'Phone',
+              device_type: 'mobile',
+              is_current: false,
+              is_trusted: false,
+            },
+          ],
+        },
+      })
+      await wrapper.findAll('.btn-edit')[0]!.trigger('click')
+      await wrapper.get('.device-name-input').setValue('Saved name')
+      await wrapper.get('.device-name-input').trigger('keyup.enter')
+      expect(deviceMocks.updateDeviceName).toHaveBeenCalledWith(currentDeviceId, 'Saved name')
+
+      let expected = 'Saved name'
+      if (change === 'continued typing') {
+        expected = 'Unsaved draft'
+        await wrapper.get('.device-name-input').setValue(expected)
+      } else if (change === 'another device') {
+        expected = 'Phone draft'
+        await wrapper.get('.btn-edit').trigger('click')
+        await wrapper.get('.device-name-input').setValue(expected)
+      } else {
+        await wrapper.get('button[aria-label="common.cancel"]').trigger('click')
+        await wrapper.findAll('.btn-edit')[0]!.trigger('click')
+        await wrapper.get('.device-name-input').setValue(expected)
+      }
+
+      pending.resolve(true)
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe(expected)
+      wrapper.unmount()
+    }
+  )
+
+  it('submits each device rename only once while pending and allows retry after failure', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockReturnValue(pending.promise)
+    editingState.editingSessionId.value = currentDeviceId
+    editingState.editingDeviceName.value = 'Renamed device'
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          {
+            id: currentDeviceId,
+            device_name: 'Laptop',
+            device_type: 'desktop',
+            is_current: true,
+            is_trusted: false,
+          },
+        ],
+      },
+    })
+    const input = wrapper.get('.device-name-input')
+    const save = wrapper.get('button[aria-label="common.save"]')
+    await input.trigger('keyup.enter')
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(save.attributes('aria-busy')).toBe('true')
+    await input.trigger('keyup.enter')
+    await save.trigger('click')
+    const submitted = deviceMocks.updateDeviceName.mock.calls.length
+    pending.resolve(false)
+    await flushPromises()
+    expect(submitted).toBe(1)
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('Renamed device')
+    expect(save.attributes('disabled')).toBeUndefined()
+    expect(save.attributes('aria-busy')).toBeUndefined()
+
+    deviceMocks.updateDeviceName.mockResolvedValueOnce(true)
+    await save.trigger('click')
+    await flushPromises()
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('allows another device to save without the earlier completion closing its pending editor', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
+    deviceMocks.updateDeviceName.mockImplementation((id: Device['id']) =>
+      id === currentDeviceId ? first.promise : second.promise
+    )
+    const wrapper = mount(DeviceManagement, {
+      props: {
+        sessions: [
+          {
+            id: currentDeviceId,
+            device_name: 'Laptop',
+            device_type: 'desktop',
+            is_current: true,
+            is_trusted: false,
+          },
+          {
+            id: otherDeviceId,
+            device_name: 'Phone',
+            device_type: 'mobile',
+            is_current: false,
+            is_trusted: false,
+          },
+        ],
+      },
+    })
+    await wrapper.findAll('.btn-edit')[0]!.trigger('click')
+    await wrapper.get('.device-name-input').setValue('New laptop')
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    await wrapper.get('.btn-edit').trigger('click')
+    await wrapper.get('.device-name-input').setValue('New phone')
+    await wrapper.get('.device-name-input').trigger('keyup.enter')
+    expect(deviceMocks.updateDeviceName).toHaveBeenCalledTimes(2)
+
+    first.resolve(true)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.device-name-input').element.value).toBe('New phone')
+    expect(wrapper.get('button[aria-label="common.save"]').attributes('aria-busy')).toBe('true')
+    second.resolve(true)
+    await flushPromises()
+    expect(wrapper.find('.device-name-input').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('updates the displayed devices through the shared session controller', async () => {
