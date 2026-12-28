@@ -4,6 +4,9 @@ import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
 import Uploader from '../SketchDropUploader.vue'
 import type { UploadQueueItem } from '@/types'
+import { COMMENT_IMAGE_LIMITS, commentService } from '@/api/commentService'
+
+vi.mock('@/api/client', () => ({ apiClient: {} }))
 
 type Upload = (file: File, signal: AbortSignal) => Promise<{ id: string }>
 const png = (name: string) => new File(['image'], name + '.png', { type: 'image/png' })
@@ -22,7 +25,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountUploader(uploadFn?: Upload) {
+function mountUploader(
+  uploadFn?: Upload,
+  options: {
+    maxFiles?: number
+    validateFn?: (file: File, items: UploadQueueItem[]) => string | null
+  } = {}
+) {
   let queue: UploadQueueItem[] = []
   const wrapper = mount(Uploader, {
     props: {
@@ -31,6 +40,7 @@ function mountUploader(uploadFn?: Upload) {
       selectLabel: 'Select',
       autoUpload: Boolean(uploadFn),
       uploadFn,
+      ...options,
       onQueueChange: (items: UploadQueueItem[]) => {
         queue = items
       },
@@ -101,4 +111,51 @@ it('returns the selected avatar file and clears its local preview without upload
   await nextTick()
   expect(app.queue()).toEqual([])
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned')
+})
+
+it.each(['picker', 'drop'] as const)(
+  'checks the total comment-image size across one %s batch before uploading',
+  async (selection) => {
+    const upload = vi.fn<Upload>().mockImplementation(async (file) => ({ id: file.name }))
+    const app = mountUploader(upload, {
+      maxFiles: COMMENT_IMAGE_LIMITS.MAX_IMAGES_PER_COMMENT,
+      validateFn(file, queued) {
+        const result = commentService.validateImageFiles([...queued.map((item) => item.file), file])
+        return result.valid ? null : (result.error ?? 'invalid')
+      },
+    })
+    const files = Array.from({ length: 6 }, (_, index) => {
+      const file = png(String(index))
+      Object.defineProperty(file, 'size', {
+        value: COMMENT_IMAGE_LIMITS.MAX_FILE_SIZE_MB * 1024 * 1024,
+      })
+      return file
+    })
+    await app.select(files[0]!)
+    if (selection === 'picker') await app.select(...files.slice(1))
+    else {
+      await app.wrapper.get('.sketch-uploader__dropzone').trigger('drop', {
+        dataTransfer: { files: files.slice(1) },
+      })
+      await flushPromises()
+    }
+
+    expect(app.queue().map((item) => item.file)).toEqual(files.slice(0, 5))
+    expect(upload).toHaveBeenCalledTimes(5)
+    expect(app.wrapper.emitted('error')).toEqual([['comment.image.totalSizeTooLarge']])
+  }
+)
+
+it('uses remaining slots for valid files after rejecting an earlier file in the same batch', async () => {
+  const app = mountUploader(undefined, {
+    maxFiles: 2,
+    validateFn: (file) => (file.name.startsWith('bad') ? 'unsupported' : null),
+  })
+  const existing = png('existing')
+  const valid = png('valid')
+  await app.select(existing)
+  await app.select(png('bad'), valid, png('overflow'))
+
+  expect(app.queue().map((item) => item.file)).toEqual([existing, valid])
+  expect(app.wrapper.emitted('error')).toEqual([['unsupported'], ['uploader.errors.queueLimit']])
 })
