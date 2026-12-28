@@ -183,9 +183,9 @@ describe('SettingsPanel', () => {
     panelMocks.setLocale.mockReset()
     panelMocks.setLocale.mockResolvedValue(undefined)
     panelMocks.resetPreferences.mockReset()
-    panelMocks.resetPreferences.mockResolvedValue(undefined)
+    panelMocks.resetPreferences.mockResolvedValue(true)
     panelMocks.replacePreferences.mockReset()
-    panelMocks.replacePreferences.mockResolvedValue(undefined)
+    panelMocks.replacePreferences.mockResolvedValue(true)
     panelMocks.resetVideoSettings.mockReset()
     panelMocks.toastSuccess.mockReset()
     panelMocks.toastError.mockReset()
@@ -360,6 +360,20 @@ describe('SettingsPanel', () => {
     await findButtonByText(wrapper, 'settings.resetVideoSettings').trigger('click')
     expect(panelMocks.resetVideoSettings).toHaveBeenCalledTimes(1)
     expect(panelMocks.toastSuccess).toHaveBeenCalledWith('settings.videoSettingsReset')
+  })
+
+  it('does not report success when a sync action was skipped or superseded', async () => {
+    panelMocks.replacePreferences.mockResolvedValueOnce(false)
+    panelMocks.resetPreferences.mockResolvedValueOnce(false)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.replacePreferences').trigger('click')
+    await findButtonByText(wrapper, 'settings.resetPreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.resetPreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
   })
 
   it('applies an appearance preset directly', async () => {

@@ -622,15 +622,13 @@ function togglePerformanceCookies() {
 
 async function handleResetPreferences() {
   try {
-    await resetPreferences()
-    toastStore.success(t('settings.preferencesReset'))
+    if (await resetPreferences()) toastStore.success(t('settings.preferencesReset'))
   } catch {}
 }
 
 async function handleReplacePreferences() {
   try {
-    await replacePreferences()
-    toastStore.success(t('settings.preferencesReplaced'))
+    if (await replacePreferences()) toastStore.success(t('settings.preferencesReplaced'))
   } catch {}
 }
 
