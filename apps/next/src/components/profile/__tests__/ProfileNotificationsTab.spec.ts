@@ -8,6 +8,7 @@ import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
 import { useNotificationsStore } from '@/stores/notifications'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 vi.mock('@/api/inboxService', () => ({
   inboxService: { getInbox: vi.fn(), getInboxSummary: vi.fn(), openInboxStreamResponse: vi.fn() },
@@ -52,7 +53,7 @@ async function renderTab(
   else await store.fetchNotifications(true)
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/', component: { template: '<div />' } }],
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
   await router.push('/')
   const wrapper = mount(ProfileNotificationsTab, {
@@ -62,7 +63,7 @@ async function renderTab(
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store }
+  return { wrapper, store, router }
 }
 
 async function renderStreamingTab() {
@@ -283,4 +284,78 @@ describe('ProfileNotificationsTab pagination', () => {
     expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
     expect(wrapper.get('article').text()).toContain('Notification recovered')
   })
+})
+
+describe('ProfileNotificationsTab navigation receipts', () => {
+  beforeEach(() => {
+    transitionAuthSessionScope('reader')
+  })
+  afterEach(() => {
+    transitionAuthSessionScope(null)
+  })
+
+  it.each([true, false])(
+    'opens the selected notification after a current read receipt: %s',
+    async (result) => {
+      const item = { ...message('selected', '/selected'), is_read: false }
+      const { wrapper, store, router } = await renderTab({ items: [item], has_more: false })
+      const receipt = Promise.withResolvers<boolean>()
+      vi.spyOn(store, 'markAsRead').mockReturnValue(receipt.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+      expect(router.currentRoute.value.fullPath).toBe('/')
+      receipt.resolve(result)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/selected')
+    }
+  )
+
+  it.each(['older first', 'newer first'] as const)(
+    'keeps the latest notification choice when %s finishes',
+    async (order) => {
+      const items = [
+        { ...message('older', '/older'), is_read: false },
+        { ...message('newer', '/newer'), is_read: false },
+      ]
+      const { wrapper, store, router } = await renderTab({ items, has_more: false })
+      const first = Promise.withResolvers<boolean>()
+      const second = Promise.withResolvers<boolean>()
+      vi.spyOn(store, 'markAsRead')
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+      const choices = wrapper.findAll('.notification-item__open')
+      await choices[0]!.trigger('click')
+      await choices[1]!.trigger('click')
+      if (order === 'older first') first.resolve(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/')
+      second.resolve(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/newer')
+      if (order === 'newer first') first.resolve(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/newer')
+    }
+  )
+
+  it.each(['unmount', 'route departure', 'account change'] as const)(
+    'does not navigate from a late read receipt after %s',
+    async (change) => {
+      const item = { ...message('older', '/older'), is_read: false }
+      const { wrapper, store, router } = await renderTab({ items: [item], has_more: false })
+      const receipt = Promise.withResolvers<boolean>()
+      vi.spyOn(store, 'markAsRead').mockReturnValueOnce(receipt.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+
+      let expectedRoute = '/'
+      if (change === 'unmount') wrapper.unmount()
+      else if (change === 'route departure') {
+        expectedRoute = '/elsewhere'
+        await router.push(expectedRoute)
+      } else transitionAuthSessionScope('another-reader')
+
+      receipt.resolve(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(expectedRoute)
+    }
+  )
 })
