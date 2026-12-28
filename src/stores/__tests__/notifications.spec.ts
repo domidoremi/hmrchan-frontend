@@ -1009,6 +1009,74 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it.each([
+    ['markAllAsRead', 'markAllInboxRead', 'archiveRead', 'archiveReadInboxMessages'],
+    ['archiveRead', 'archiveReadInboxMessages', 'markAllAsRead', 'markAllInboxRead'],
+  ] as const)(
+    'shares %s across inbox visits and blocks conflicting actions until refresh',
+    async (method, api, other, conflictingApi) => {
+      const store = useNotificationsStore()
+      const ack = Promise.withResolvers<InboxBulkActionResponse>()
+      const page = Promise.withResolvers<InboxListResponse>()
+      apiMocks[api].mockReturnValueOnce(ack.promise)
+      mockLiveInbox()
+      await store.initialize()
+      const first = store[method]()
+      store.stopStream()
+      mockLiveInbox()
+      await store.initialize()
+      try {
+        const repeated = store[method]()
+        expect(store.activeBulkAction).toBe(method)
+        expect(apiMocks[api]).toHaveBeenCalledTimes(1)
+        await expect(store[other]()).resolves.toBe(false)
+        expect(apiMocks[conflictingApi]).not.toHaveBeenCalled()
+        apiMocks.getInbox.mockReturnValueOnce(page.promise)
+        apiMocks.getInboxSummary.mockResolvedValueOnce(createSummary({ total: 1 }))
+        ack.resolve({ count: 3, summary: createSummary({ total: 0 }) })
+        await flushPromises()
+        const duringRefresh = store[method]()
+        expect(store.activeBulkAction).toBe(method)
+        expect(apiMocks[api]).toHaveBeenCalledTimes(1)
+        const newMessage = createMessage('new')
+        page.resolve({ items: [newMessage], has_more: false })
+        await expect(Promise.all([first, repeated, duringRefresh])).resolves.toEqual([
+          true,
+          true,
+          true,
+        ])
+        expect(store.activeBulkAction).toBeNull()
+        expect(store.items).toEqual([newMessage])
+        expect(store.unreadCount).toBe(1)
+        await expect(store[other]()).resolves.toBe(true)
+        expect(apiMocks[conflictingApi]).toHaveBeenCalledTimes(1)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it('does not let the previous account release a newer bulk operation, including on failure', async () => {
+    const store = useNotificationsStore()
+    const stale = Promise.withResolvers<InboxBulkActionResponse>()
+    const current = Promise.withResolvers<InboxBulkActionResponse>()
+    apiMocks.markAllInboxRead
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(current.promise)
+    const previous = store.markAllAsRead()
+    store.$reset()
+    const pending = store.markAllAsRead()
+    expect(apiMocks.markAllInboxRead).toHaveBeenCalledTimes(2)
+    stale.resolve({ count: 1, summary: createSummary({ total: 0 }) })
+    await expect(previous).resolves.toBe(false)
+    const retry = store.markAllAsRead()
+    expect(apiMocks.markAllInboxRead).toHaveBeenCalledTimes(2)
+    current.reject(new Error('offline'))
+    await expect(Promise.all([pending, retry])).resolves.toEqual([false, false])
+    await expect(store.archiveRead()).resolves.toBe(true)
+    expect(apiMocks.archiveReadInboxMessages).toHaveBeenCalledTimes(1)
+  })
+
   it('cancels pending reads on disposal without leaving the next store busy', async () => {
     const store = useNotificationsStore()
     const existing = createMessage('existing')

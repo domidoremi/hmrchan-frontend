@@ -1368,7 +1368,7 @@
     "notificationEmail": "Email",
     "notificationAggregated": "{count} events",
     "archiveAction": "Archive",
-    "archiveRead": "Archive read",
+    "archiveRead": "Archive all read notifications",
     "archiveReadSuccess": "Read notifications archived",
     "noArchivedNotifications": "No archived notifications",
     "noUnreadNotifications": "No unread notifications",

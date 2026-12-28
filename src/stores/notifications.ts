@@ -19,6 +19,7 @@ import {
 type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
 type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
+type InboxBulkAction = 'markAllAsRead' | 'archiveRead'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
@@ -150,6 +151,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let shouldKeepStreamAlive = false
   let waitingForStreamData = false
   let writeSession = new AbortController()
+  const pendingBulkAction = shallowRef<{ kind: InboxBulkAction; request: Promise<boolean> } | null>(
+    null
+  )
+  const activeBulkAction = computed(() => pendingBulkAction.value?.kind ?? null)
   let sessionVersion = 0
   let summaryRevision = 0
   let appliedSummaryRevision = 0
@@ -560,8 +565,20 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return applyInboxAction((config) => inboxService.markInboxRead(messageId, config), false)
   }
 
+  function runBulkAction(kind: InboxBulkAction, action: InboxWrite): Promise<boolean> {
+    // Writes outlive the inbox view. Keep both actions locked through the receipt refresh.
+    const pending = pendingBulkAction.value
+    if (pending) return pending.kind === kind ? pending.request : Promise.resolve(false)
+
+    const request = applyInboxAction(action).finally(() => {
+      if (pendingBulkAction.value?.request === request) pendingBulkAction.value = null
+    })
+    pendingBulkAction.value = { kind, request }
+    return request
+  }
+
   function markAllAsRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.markAllInboxRead)
+    return runBulkAction('markAllAsRead', inboxService.markAllInboxRead)
   }
 
   function archiveMessage(messageId: string): Promise<boolean> {
@@ -569,7 +586,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function archiveRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.archiveReadInboxMessages)
+    return runBulkAction('archiveRead', inboxService.archiveReadInboxMessages)
   }
 
   async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
@@ -747,6 +764,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function cancelPendingRequests() {
     sessionVersion += 1
     writeSession.abort()
+    pendingBulkAction.value = null
     abortFetchSummary()
     abortFetchPreferences()
     stopStream()
@@ -808,6 +826,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     unreadDisplayCount,
     hasUnread,
     hasArchivableReadItems,
+    activeBulkAction,
     preferencesByCategory,
     fetchNotifications,
     fetchSummary,

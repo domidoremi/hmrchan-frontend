@@ -1368,7 +1368,7 @@
     "notificationEmail": "邮件",
     "notificationAggregated": "{count} 条动态",
     "archiveAction": "归档",
-    "archiveRead": "归档已读",
+    "archiveRead": "归档所有已读通知",
     "archiveReadSuccess": "已归档已读通知",
     "noArchivedNotifications": "暂无已归档通知",
     "noUnreadNotifications": "暂无未读通知",

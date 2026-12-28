@@ -9,6 +9,7 @@ const testState = vi.hoisted(() => ({
     status: 'all' as 'all' | 'unread' | 'archived',
     category: 'all' as 'all' | 'interaction' | 'security' | 'system',
     unreadCount: 99,
+    activeBulkAction: null as 'markAllAsRead' | 'archiveRead' | null,
     unreadDisplayCount: '99+',
     isLoading: false,
     isSummaryLoading: false,
@@ -121,11 +122,24 @@ const globalConfig = {
   },
 }
 
+function deferBulkAction(action: NonNullable<typeof testState.store.activeBulkAction>) {
+  const pending = Promise.withResolvers<boolean>()
+  const store = reactive(testState.store)
+  store[action].mockImplementationOnce(() => {
+    store.activeBulkAction = action
+    return pending.promise.finally(() => {
+      store.activeBulkAction = null
+    })
+  })
+  return pending
+}
+
 describe('ProfileNotificationsPage', () => {
   beforeEach(() => {
     testState.store.status = 'all'
     testState.store.category = 'all'
     testState.store.unreadCount = 99
+    testState.store.activeBulkAction = null
     testState.store.unreadDisplayCount = '99+'
     testState.store.summary = {
       total: { count: 99, is_capped: true },
@@ -393,9 +407,59 @@ describe('ProfileNotificationsPage', () => {
     expect(testState.toastStore.success).toHaveBeenCalledWith('profile.archiveReadSuccess')
   })
 
+  it.each(['markAllAsRead', 'archiveRead'] as const)(
+    'keeps both actions disabled after reopening during %s',
+    async (action) => {
+      const store = reactive(testState.store)
+      store.activeBulkAction = action
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+      const buttons = wrapper
+        .findAll<HTMLButtonElement>('.notifications-header-actions button')
+        .slice(1)
+      expect(buttons).toHaveLength(2)
+      for (const button of buttons) {
+        expect(button.element.disabled).toBe(true)
+        await button.trigger('click')
+      }
+      expect(store.markAllAsRead).not.toHaveBeenCalled()
+      expect(store.archiveRead).not.toHaveBeenCalled()
+      store.activeBulkAction = null
+      await flushPromises()
+      expect(buttons.every((button) => !button.element.disabled)).toBe(true)
+      wrapper.unmount()
+    }
+  )
+
+  it('only offers actions whose full scope matches the selected inbox filters', async () => {
+    const store = reactive(testState.store)
+    store.status = 'unread'
+    store.category = 'interaction'
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+    const actions = () => wrapper.get('.notifications-header-actions').text()
+    expect(actions()).not.toContain('profile.markAllRead')
+    expect(actions()).not.toContain('profile.archiveRead')
+    store.category = 'all'
+    await flushPromises()
+    expect(actions()).toContain('profile.markAllRead')
+    expect(actions()).not.toContain('profile.archiveRead')
+    store.status = 'archived'
+    await flushPromises()
+    expect(actions()).not.toContain('profile.markAllRead')
+    expect(actions()).not.toContain('profile.archiveRead')
+    store.status = 'all'
+    store.category = 'security'
+    await flushPromises()
+    expect(actions()).not.toContain('profile.markAllRead')
+    expect(actions()).not.toContain('profile.archiveRead')
+    store.category = 'all'
+    await flushPromises()
+    expect(actions()).toContain('profile.markAllRead')
+    expect(actions()).toContain('profile.archiveRead')
+    wrapper.unmount()
+  })
+
   it('prevents archive-read from racing with mark-all-read', async () => {
-    const markAllRead = Promise.withResolvers<boolean>()
-    testState.store.markAllAsRead.mockReturnValueOnce(markAllRead.promise)
+    const markAllRead = deferBulkAction('markAllAsRead')
 
     const wrapper = mount(ProfileNotificationsPage, {
       global: globalConfig,
@@ -515,8 +579,7 @@ describe('ProfileNotificationsPage', () => {
   ])(
     'does not toast a stale $label result after leaving the page',
     async ({ label, storeAction }) => {
-      const pendingAction = Promise.withResolvers<boolean>()
-      testState.store[storeAction].mockReturnValueOnce(pendingAction.promise)
+      const pendingAction = deferBulkAction(storeAction)
 
       const wrapper = mount(ProfileNotificationsPage, {
         global: globalConfig,
@@ -540,8 +603,7 @@ describe('ProfileNotificationsPage', () => {
   ])(
     'invalidates a pending $label action immediately on session reset',
     async ({ label, storeAction }) => {
-      const pendingAction = Promise.withResolvers<boolean>()
-      testState.store[storeAction].mockReturnValueOnce(pendingAction.promise)
+      const pendingAction = deferBulkAction(storeAction)
 
       const wrapper = mount(ProfileNotificationsPage, {
         global: globalConfig,
@@ -561,6 +623,7 @@ describe('ProfileNotificationsPage', () => {
       pendingAction.resolve(false)
       await flushPromises()
 
+      expect(actionButton!.attributes('disabled')).toBeDefined()
       expect(testState.toastStore.error).not.toHaveBeenCalled()
       wrapper.unmount()
     }
