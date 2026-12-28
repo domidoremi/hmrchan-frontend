@@ -1072,6 +1072,45 @@ describe('FavoritesPage', () => {
     }
   })
 
+  it('keeps new favorite edits after an earlier save succeeds', async () => {
+    const { wrapper, first, saveButton, open } = await mountFavoriteEditors()
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.updateFavorite
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ success: true })
+
+    try {
+      await open(0)
+      await wrapper.get('#favorite-notes').setValue('First note')
+      await saveButton().trigger('click')
+      await wrapper.get('#favorite-folder').setValue('New folder')
+      await wrapper.get('#favorite-notes').setValue('New note')
+
+      pending.resolve({ success: true })
+      await flushPromises()
+
+      expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledExactlyOnceWith(first.id, {
+        folder_name: null,
+        notes: 'First note',
+      })
+      expect(wrapper.get<HTMLInputElement>('#favorite-folder').element.value).toBe('New folder')
+      expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe('New note')
+      expect(saveButton().attributes('disabled')).toBeUndefined()
+
+      await saveButton().trigger('click')
+      await flushPromises()
+
+      expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledTimes(2)
+      expect(testState.favoritesStore.updateFavorite).toHaveBeenLastCalledWith(first.id, {
+        folder_name: 'New folder',
+        notes: 'New note',
+      })
+      expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each([true, false])(
     'handles the current editor save normally (success=%s)',
     async (success) => {
