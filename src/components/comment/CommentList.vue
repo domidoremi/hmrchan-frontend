@@ -78,7 +78,14 @@
       {{ t('comment.sharedUnavailable') }}
     </p>
 
-    <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
+    <TransitionGroup
+      v-if="(isReady || keepSortControls) && comments.length"
+      :key="commentScope"
+      :hidden="!isReady"
+      name="list"
+      tag="div"
+      class="comments-list"
+    >
       <CommentCard
         v-for="(comment, index) in comments"
         :key="comment.id"
@@ -123,7 +130,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
+import { ref, shallowRef, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
 import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -166,7 +173,7 @@ const readStatus = useTemplateRef<HTMLParagraphElement>('readStatus')
 const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
 const pageStatus = useTemplateRef<HTMLParagraphElement>('pageStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
-let readSignal: AbortSignal | undefined
+const readSignal = shallowRef<AbortSignal>()
 
 const sortOptions = computed(() => [
   { value: 'newest' as const, label: t('comment.sort.newest') },
@@ -177,6 +184,9 @@ const sortOptions = computed(() => [
 const comments = computed<Comment[]>(() => {
   return commentsStore.getCommentsByPostId(props.postId)
 })
+const commentScope = computed(() =>
+  JSON.stringify([props.postId, commentsStore.commentReadVersion])
+)
 
 const commentsCount = computed(() => {
   return commentsStore.getCommentsCount(props.postId)
@@ -253,14 +263,14 @@ function handleDeleted() {}
 
 provide(commentTreeContextKey, {
   get readSignal() {
-    return readSignal
+    return readSignal.value
   },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
 })
 
 async function loadMore() {
-  const signal = readSignal
+  const signal = readSignal.value
   if (!signal || signal.aborted || !hasMore.value || isLoadingMore.value) return
 
   pageState.value = 'loading'
@@ -298,7 +308,7 @@ watch(
 
     const controller = new AbortController()
     const { signal } = controller
-    readSignal = signal
+    readSignal.value = signal
     const retryId = isRetry ? linkedId.value : null
     let scrollIntent = false
     let changedLink = false
@@ -486,6 +496,10 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--spacing-4);
+}
+
+.comments-list[hidden] {
+  display: none;
 }
 
 .comment-page-footer {

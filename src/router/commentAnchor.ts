@@ -18,10 +18,15 @@ interface CommentScrollWait {
   timeoutAfter: Promise<void>
 }
 
+function findVisibleCommentAnchor(anchorId: string) {
+  const element = document.getElementById(anchorId)
+  return element?.closest('[hidden]') ? null : element
+}
+
 function waitForComment(anchorId: string, wait?: CommentScrollWait) {
   return new Promise<HTMLElement | null>((resolve) => {
     const observer = new MutationObserver(() => {
-      const element = document.getElementById(anchorId)
+      const element = findVisibleCommentAnchor(anchorId)
       if (element) finish(element)
     })
     const cancel = () => finish(null)
@@ -38,7 +43,11 @@ function waitForComment(anchorId: string, wait?: CommentScrollWait) {
     }
 
     cancelPending = cancel
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ['hidden'],
+    })
     const stopListening = listenForScrollIntent(cancel)
     wait?.signal.addEventListener('abort', cancel, { once: true })
     const startTimeout = () => {
@@ -57,7 +66,7 @@ export async function getCommentScrollPosition(
   if (wait?.signal.aborted) return false
   cancelPendingCommentScroll()
   const anchorId = `comment-${commentId}`
-  const target = document.getElementById(anchorId) ?? (await waitForComment(anchorId, wait))
+  const target = findVisibleCommentAnchor(anchorId) ?? (await waitForComment(anchorId, wait))
   if (!target) return false
   const top = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
   return { el: target, top, behavior }

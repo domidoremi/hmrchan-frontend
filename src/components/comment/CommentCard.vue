@@ -385,6 +385,21 @@ watch(
   { flush: 'sync' }
 )
 
+watch(
+  () => commentTreeContext?.readSignal,
+  () => {
+    // A new first page replaces expanded replies with a fresh preview.
+    fetchRepliesController?.abort()
+    fetchRepliesController = null
+    nextReplyCursor.value = undefined
+    seenReplyCursors.clear()
+    isLoadingReplies.value = false
+    replyFeedback.value = null
+    replyFocusId.value = null
+    focusFirstReplyOnLoad = false
+  }
+)
+
 async function handleShowReplies() {
   if (isLoadingReplies.value) return
   if (!canReadReplyPage.value) {
@@ -417,8 +432,10 @@ async function handleShowReplies() {
     replyFeedback.value = !result.nextCursor ? 'finished' : firstAddedId ? 'loaded' : 'unchanged'
     showReplies.value = true
   } finally {
-    fetchRepliesController = null
-    isLoadingReplies.value = false
+    if (fetchRepliesController === controller) {
+      fetchRepliesController = null
+      isLoadingReplies.value = false
+    }
   }
   const focusId = focusFirstReplyOnLoad
     ? (props.comment.replies?.[0]?.id ?? firstAddedId)

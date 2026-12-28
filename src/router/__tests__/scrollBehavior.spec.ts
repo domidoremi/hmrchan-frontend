@@ -114,6 +114,36 @@ describe('shared comment links', () => {
     expect(await pending).toMatchObject({ el: target, top: 96 })
   })
 
+  it.each(['already rendered', 'inserted later'] as const)(
+    'waits for a hidden comment to be revealed when it is %s',
+    async (timing) => {
+      vi.useFakeTimers()
+      const list = document.createElement('div')
+      list.hidden = true
+      const target = document.createElement('article')
+      target.id = 'comment-target'
+      list.append(target)
+
+      try {
+        if (timing === 'already rendered') document.body.append(list)
+        const pending = Promise.resolve(scroll(post, START_LOCATION, null))
+        const onResolved = vi.fn()
+        void pending.then(onResolved)
+        if (timing === 'inserted later') document.body.append(list)
+
+        await vi.advanceTimersByTimeAsync(0)
+        expect(onResolved).not.toHaveBeenCalled()
+
+        list.hidden = false
+        await vi.runAllTimersAsync()
+        expect(await pending).toMatchObject({ el: target })
+      } finally {
+        window.dispatchEvent(new Event('wheel'))
+        list.remove()
+      }
+    }
+  )
+
   it('stops waiting when navigating away and leaves other anchors alone', async () => {
     const pending = scroll(post, START_LOCATION, null)
     const other = router.resolve('/about#details')
