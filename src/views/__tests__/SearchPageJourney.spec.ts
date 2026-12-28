@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory, RouterView } from 'vue-router'
 import { expect, it, vi } from 'vitest'
 import SearchPage from '../SearchPage.vue'
 
@@ -96,6 +96,51 @@ it('recovers from a repeated search query and retries a failed search from the p
         localStorage.setItem(historyKey, previousHistory)
       }
     }
+  }
+})
+
+it('returns to the previous search then replaces the direct entry with home', async () => {
+  get.mockReset().mockResolvedValue({ items: [], has_more: false, next_cursor: null })
+  const frame = document.createElement('iframe')
+  frame.src = '/search?q=first'
+  document.body.append(frame)
+  const browser = frame.contentWindow!
+  vi.stubGlobal('window', browser)
+  vi.stubGlobal('history', browser.history)
+  vi.stubGlobal('location', browser.location)
+  const history = createWebHistory()
+  const router = createRouter({
+    history,
+    routes: [
+      { path: '/', name: 'home', component: { template: '<main>Home</main>' } },
+      { path: '/search', name: 'search', component: SearchPage },
+    ],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  let wrapper: VueWrapper | undefined
+  try {
+    wrapper = mount(RouterView, { global: { plugins: [router, createPinia(), i18n] } })
+    await router.isReady()
+    expect(router.currentRoute.value.fullPath).toBe('/search?q=first')
+    await router.push('/search?q=second')
+    await flushPromises()
+    expect(wrapper.get('.search-query-info strong').text()).toBe('"second"')
+
+    await wrapper.get('.back-btn').trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/search?q=first'))
+    expect(browser.history.length).toBe(2)
+    await wrapper.get('.back-btn').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/')
+    expect(browser.history.length).toBe(2)
+    router.forward()
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/search?q=second'))
+  } finally {
+    wrapper?.unmount()
+    history.destroy()
+    vi.unstubAllGlobals()
+    frame.remove()
+    get.mockReset()
   }
 })
 

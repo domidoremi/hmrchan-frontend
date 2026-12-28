@@ -361,6 +361,7 @@ import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
+import { backOrReplace } from '@/router/backEntry'
 import { useI18n } from 'vue-i18n'
 import { postService, type PostDetailResponse, ApiError } from '@/api'
 import {
@@ -943,7 +944,7 @@ function handleTouchEnd(event: TouchEvent) {
 }
 
 function goBack() {
-  router.back()
+  backOrReplace(router, '/')
 }
 
 function goToAuthor(authorId: string) {
