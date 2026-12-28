@@ -543,7 +543,7 @@ describe('imperative dialog language changes', () => {
     )
     expect(runtime.UI.toast).toHaveBeenCalledWith(
       i18n.global.t('journal.toast.favoriteAdded'),
-      expect.any(Object),
+      expect.objectContaining({ favoritePostId: id }),
       { type: 'success' }
     )
     const action = vi.mocked(runtime.UI.toast).mock.calls.at(-1)![1]!

@@ -401,6 +401,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
           label: t('spatial.undo'),
+          favoritePostId: id,
           run: async () => {
             if (!currentSession()) return
             if (pending.has(id)) throw new Error('journal-action-busy')

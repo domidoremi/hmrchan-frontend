@@ -1,4 +1,5 @@
 import type { useToastStore } from '@/stores/toast'
+import { publicIdKey } from '@/types/publicId'
 import type { JournalFeedbackAdapter } from './runtime'
 import { useJournalOperationScope } from './useJournalOperationScope'
 
@@ -28,18 +29,24 @@ export function useJournalFeedbackScope(
 export function createJournalFeedbackAdapter(
   store: ReturnType<typeof useToastStore>
 ): SessionJournalFeedbackAdapter {
-  const createSource = () => ({ active: true, ids: new Set<string>() })
+  const createSource = () => ({ active: true, toasts: new Map<string, string | undefined>() })
   let source = createSource()
   let disposed = false
 
-  function prune() {
+  function prune(replacedPost?: string) {
     const current = new Set(store.toasts.map((toast) => toast.id))
-    for (const id of source.ids) if (!current.has(id)) source.ids.delete(id)
+    for (const [id, post] of source.toasts) {
+      if (!current.has(id)) source.toasts.delete(id)
+      else if (replacedPost !== undefined && post === replacedPost) {
+        source.toasts.delete(id)
+        store.removeToast(id)
+      }
+    }
   }
   function invalidate() {
     source.active = false
-    for (const id of source.ids) store.removeToast(id)
-    source.ids.clear()
+    for (const id of source.toasts.keys()) store.removeToast(id)
+    source.toasts.clear()
   }
 
   return {
@@ -48,11 +55,12 @@ export function createJournalFeedbackAdapter(
     },
     get ownedIds() {
       prune()
-      return [...source.ids]
+      return [...source.toasts.keys()]
     },
     show(message, action, options) {
       if (disposed) return
-      prune()
+      const post = action?.favoritePostId ? publicIdKey(action.favoritePostId) : undefined
+      prune(post)
       const owner = source
       const id = store.addToast(options?.type ?? 'info', message, options?.duration, {
         ...(options?.title === undefined ? {} : { title: options.title }),
@@ -61,11 +69,14 @@ export function createJournalFeedbackAdapter(
           : {
               action: {
                 label: action.label,
-                onClick: () => (owner.active ? action.run() : undefined),
+                onClick: () => {
+                  if (owner.active && store.toasts.some((toast) => toast.id === id))
+                    return action.run()
+                },
               },
             }),
       })
-      owner.ids.add(id)
+      owner.toasts.set(id, post)
     },
     reset() {
       if (disposed) return

@@ -40,6 +40,37 @@ function mountFeedback(principal?: string) {
 }
 
 describe('期刊消息的会话边界', () => {
+  it('同帖再次切换收藏后只允许撤销最新操作，保留其他帖子的撤销入口', () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
+    const previous = vi.fn()
+    const other = vi.fn()
+    const latest = vi.fn()
+    feedback.show('已收藏', { label: '撤销', favoritePostId: postId, run: previous })
+    const stale = store.toasts[0]!.action!
+    feedback.show('已收藏', {
+      label: '撤销',
+      favoritePostId: '0195fe30-6f9d-7f31-9e6f-c9a5c478a004',
+      run: other,
+    })
+    feedback.show('已取消收藏', {
+      label: '撤销',
+      favoritePostId: postId.toUpperCase(),
+      run: latest,
+    })
+
+    stale.onClick()
+    expect(previous).not.toHaveBeenCalled()
+    expect(store.toasts.map((toast) => toast.message)).toEqual(['已收藏', '已取消收藏'])
+    store.toasts[0]!.action!.onClick()
+    const current = store.toasts[1]!
+    current.action!.onClick()
+    store.removeToast(current.id)
+    current.action!.onClick()
+    expect(other).toHaveBeenCalledOnce()
+    expect(latest).toHaveBeenCalledOnce()
+  })
+
   it('访客初始化保留失焦期间的提醒队列，同时使旧异步操作失效', () => {
     const { store, feedback, capture } = mountFeedback()
     const action = vi.fn()

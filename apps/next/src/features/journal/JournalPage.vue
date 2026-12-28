@@ -350,6 +350,7 @@ async function save(post: JournalPost, event: MouseEvent) {
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
       {
         label: t('spatial.undo'),
+        favoritePostId: post.id,
         run: async () => {
           if (!currentSession()) return
           if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
