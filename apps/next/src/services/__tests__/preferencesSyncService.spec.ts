@@ -77,6 +77,50 @@ describe('preferencesSyncService', () => {
     return { settingsStore, sync }
   }
 
+  it.each([40, 20])(
+    'preserves the final local page size %i while the initial preferences load is pending',
+    async (pageSize) => {
+      const response = Promise.withResolvers<UserPreferences>()
+      preferencesMocks.get.mockReturnValueOnce(response.promise)
+      preferencesMocks.update.mockImplementation(async (payload: UserPreferences) => payload)
+      const authStore = runtime.useAuthStore()
+      const settingsStore = runtime.useSettingsStore()
+      runtime.transitionAuthSessionScope('user-a')
+      authStore.$patch({ user: { id: 'user-a' } as never })
+      const sync = scope.run(runtime.usePreferencesSyncService)
+      if (!sync) throw new Error('Expected a preferences sync instance')
+      expect(sync.isLoadingPreferences.value).toBe(true)
+
+      settingsStore.updateSetting('postsPerPage', 40)
+      await nextTick()
+      settingsStore.updateSetting('postsPerPage', pageSize)
+      await vi.advanceTimersByTimeAsync(600)
+      expect(preferencesMocks.update).not.toHaveBeenCalled()
+
+      response.resolve({ posts_per_page: 60, enable_animations: false })
+      await flushPromises()
+      expect(settingsStore.settings.postsPerPage).toBe(pageSize)
+      expect(settingsStore.settings.enableAnimations).toBe(false)
+      expect(sync.isLoadingPreferences.value).toBe(false)
+      expect(sync.hasLoadedPreferences.value).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preferencesMocks.update).toHaveBeenCalledTimes(1)
+      expect(preferencesMocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({ posts_per_page: pageSize, enable_animations: false }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+    }
+  )
+
+  it('loads untouched remote preferences without writing them back', async () => {
+    const { settingsStore, sync } = await loadPreferences()
+    expect(settingsStore.settings.postsPerPage).toBe(20)
+    expect(sync.isLoadingPreferences.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(preferencesMocks.update).not.toHaveBeenCalled()
+  })
+
   it('does not apply a deferred response after the authenticated principal changes', async () => {
     const {
       useAuthStore,
