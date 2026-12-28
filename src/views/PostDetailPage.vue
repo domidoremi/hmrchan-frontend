@@ -474,6 +474,7 @@ import {
   resolvePostDetailTouchNavigationDirection,
   resolvePostDetailWheelIntent,
   resolvePostDetailMediaState,
+  type PostDetailMediaLike,
   resolveSelectedMediaTransition,
   resolveSteppedMediaTransition,
   shouldIgnorePostDetailInteractionTarget,
@@ -529,6 +530,8 @@ const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.g
 })
 
 const activeMediaIndex = ref(0)
+type GalleryMediaIdentity = Pick<PostDetailMediaLike, 'id' | 'file_type'>
+let mediaToRestore: (GalleryMediaIdentity & { postId: string }) | null = null
 const mediaTransitionName = ref('media-fade')
 const mediaLoadState = ref<'loading' | 'loaded' | 'error' | 'retrying'>('loading')
 const isRecoveringImage = computed(
@@ -723,6 +726,7 @@ function commitMediaTransition(
   options: { userInitiated?: boolean } = {}
 ): boolean {
   if (!transition) return false
+  mediaToRestore = null
   if (pendingPostNav.value) resetStageGestures()
   if (options.userInitiated) {
     pauseAutoPlay()
@@ -735,6 +739,7 @@ function commitMediaTransition(
 }
 
 function selectMedia(index: number) {
+  mediaToRestore = null
   commitMediaTransition(
     resolveSelectedMediaTransition(index, activeMediaIndex.value, mediaCount.value),
     { userInitiated: true }
@@ -1157,11 +1162,27 @@ function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
+function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaIdentity | null) {
+  if (!media?.id) return -1
+  return (
+    detail.media_files?.findIndex(
+      (file) => file.id === media.id && file.file_type === media.file_type
+    ) ?? -1
+  )
+}
+
+function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {
+  if (mediaToRestore?.postId !== detail.id) return -1
+  const index = findGalleryMediaIndex(detail, mediaToRestore)
+  if (index >= 0 || isFinal) mediaToRestore = null
+  return index
+}
+
 function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailContentState) {
   const postDetail = normalizePostDetailGallery(detail)
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
-  activeMediaIndex.value = 0
+  activeMediaIndex.value = Math.max(0, takeRestoredMediaIndex(postDetail, detailFetched.value))
   hintPostMedia()
   mediaLoadState.value = state === 'fallback' ? 'loaded' : 'loading'
   if (state !== 'cached-summary') dataSource.value = state
@@ -1172,12 +1193,13 @@ function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailCon
 
 function refreshPostDetail(detail: PostDetailResponse) {
   const postDetail = normalizePostDetailGallery(detail)
-  const selected = activeMedia.value
+  const restoredIndex = takeRestoredMediaIndex(postDetail, true)
+  const retainedIndex = findGalleryMediaIndex(postDetail, activeMedia.value)
   const files = postDetail.media_files ?? []
-  const retainedIndex = selected?.id
-    ? files.findIndex((file) => file.id === selected.id && file.file_type === selected.file_type)
-    : -1
-  if (retainedIndex < 0) {
+  if (restoredIndex >= 0) {
+    mediaLoadState.value = 'loading'
+    activeMediaIndex.value = restoredIndex
+  } else if (retainedIndex < 0) {
     mediaLoadState.value = 'loading'
     activeMediaIndex.value = Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
   } else {
@@ -1332,6 +1354,12 @@ onMounted(() => {
 })
 
 watch(postId, (nextId, prevId) => {
+  if (nextId && nextId !== mediaToRestore?.postId) {
+    mediaToRestore = null
+  } else if (!nextId && prevId && !mediaToRestore) {
+    const media = post.value?.media_files?.[activeMediaIndex.value]
+    if (media?.id) mediaToRestore = { postId: prevId, id: media.id, file_type: media.file_type }
+  }
   cancelPostDetailIdleWork()
   resetStageGestures()
   if (pendingPostSwitch.value?.postId === nextId) {
