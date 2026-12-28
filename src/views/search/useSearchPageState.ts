@@ -12,6 +12,7 @@ import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { backOrReplace } from '@/router/backEntry'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -100,7 +101,7 @@ export function useSearchPageState() {
   )
 
   function goBack() {
-    router.back()
+    backOrReplace(router, '/')
   }
 
   function abortDiscoverRequest() {

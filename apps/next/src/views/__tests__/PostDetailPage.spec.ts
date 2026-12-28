@@ -838,6 +838,18 @@ describe('PostDetailPage', () => {
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
   })
 
+  it('replaces a directly opened post with home when there is no previous route', async () => {
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    await wrapper.get('.post-back-fab').trigger('click')
+
+    expect(mocks.replaceSpy).toHaveBeenCalledWith('/')
+    expect(mocks.backSpy).not.toHaveBeenCalled()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('renders loaded image galleries and routes author/back actions', async () => {
     mocks.loadCachedPostMock.mockResolvedValue({
       data: {
@@ -869,8 +881,10 @@ describe('PostDetailPage', () => {
     await wrapper.get('.author-link').trigger('click')
     expect(mocks.pushSpy).toHaveBeenCalledWith('/author/author-1')
 
+    vi.stubGlobal('history', { state: { back: '/search?q=gallery' } })
     await wrapper.get('.post-back-fab').trigger('click')
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
   })
 
   it('supports media selection, lightbox opening, and full-text modal dismissal flows', async () => {

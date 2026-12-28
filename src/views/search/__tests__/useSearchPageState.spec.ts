@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   },
   routerPush: vi.fn(),
   routerBack: vi.fn(),
+  routerReplace: vi.fn(),
   searchPosts: vi.fn(),
   searchAuthors: vi.fn(),
   listPosts: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: mocks.routerPush,
     back: mocks.routerBack,
+    replace: mocks.routerReplace,
   }),
 }))
 
@@ -175,6 +177,7 @@ describe('useSearchPageState', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     vi.useRealTimers()
   })
 
@@ -359,8 +362,10 @@ describe('useSearchPageState', () => {
       query: { redirect: '/search?q=editorial' },
     })
 
+    vi.stubGlobal('history', { state: { back: '/community' } })
     state.goBack()
     expect(mocks.routerBack).toHaveBeenCalledTimes(1)
+    expect(mocks.routerReplace).not.toHaveBeenCalled()
 
     wrapper.unmount()
   })
