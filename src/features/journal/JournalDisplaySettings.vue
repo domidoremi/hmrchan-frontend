@@ -122,6 +122,7 @@ import type { Theme } from '@/types'
 import { designEdition } from '@/config/designEdition'
 import { DEFAULT_APPEARANCE_PRESET } from '@/config/appearance'
 import {
+  currentArchiveDensity,
   readDisplayPreference,
   setDisplayPreference,
   type JournalDensity,
@@ -197,12 +198,10 @@ function selectMotion(value: MotionChoice) {
   document.dispatchEvent(new CustomEvent('journalmotionrequest', { detail: value }))
 }
 function syncDisplay() {
-  const text = document.body.dataset['textSize'],
-    index = document.body.dataset['archiveDensity']
+  const text = document.body.dataset['textSize']
   textSize.value =
     text === 'large' || text === 'standard' ? text : readDisplayPreference('textSize')
-  density.value =
-    index === 'compact' || index === 'standard' ? index : readDisplayPreference('density')
+  density.value = currentArchiveDensity()
 }
 function reset() {
   themeStore.setTheme('auto')
