@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, reactive, ref } from 'vue'
+import { defineComponent, h, KeepAlive, reactive, ref, type Ref } from 'vue'
 import type { PostDetailResponse } from '@/api/postService'
 import CommentForm from '@/components/comment/CommentForm.vue'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -270,8 +270,15 @@ function mountDetailPage(options?: {
   commentList?: object
   attachToBody?: boolean
   errorHandler?: (error: unknown) => void
+  visible?: Ref<boolean>
 }) {
-  return mount(PostDetailPage, {
+  const visible = options?.visible
+  const page = visible
+    ? defineComponent({
+        render: () => h(KeepAlive, () => (visible.value ? h(PostDetailPage) : null)),
+      })
+    : PostDetailPage
+  return mount(page, {
     ...(options?.attachToBody ? { attachTo: document.body } : {}),
     global: {
       ...(options?.errorHandler ? { config: { errorHandler: options.errorHandler } } : {}),
@@ -477,7 +484,9 @@ describe('PostDetailPage', () => {
         wrapper = mountDetailPage({ errorHandler })
         await flushPromises()
 
-        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(basePost.id, undefined)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(basePost.id, {
+          signal: expect.any(AbortSignal),
+        })
         expect(wrapper.find('.post-title').text()).toContain(basePost.title)
         expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
 
@@ -505,20 +514,24 @@ describe('PostDetailPage', () => {
     }
   )
 
-  it('redirects to not-found when the detail request returns 404', async () => {
-    mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+  it.each([false, true])(
+    'redirects to not-found on 404 without a navigation summary (cached: %s)',
+    async (cached) => {
+      if (cached) mocks.getPostEntityMock.mockResolvedValue(basePost)
+      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
 
-    mountDetailPage()
+      mountDetailPage()
 
-    await flushPromises()
+      await flushPromises()
 
-    expect(mocks.replaceSpy).toHaveBeenCalledWith({
-      name: 'not-found',
-      params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
-      query: mocks.mockedRoute.query,
-      hash: mocks.mockedRoute.hash,
-    })
-  })
+      expect(mocks.replaceSpy).toHaveBeenCalledWith({
+        name: 'not-found',
+        params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
+        query: mocks.mockedRoute.query,
+        hash: mocks.mockedRoute.hash,
+      })
+    }
+  )
 
   it('does not load or redirect a cached post page when another detail route changes its id', async () => {
     mocks.mockedRoute = reactive(mocks.mockedRoute)
@@ -549,6 +562,117 @@ describe('PostDetailPage', () => {
     wrapper.unmount()
   })
 
+  it('restarts a suspended initial request once and ignores its late response after activation', async () => {
+    const visible = ref(true)
+    const pending = createDeferred<never>()
+    mocks.loadCachedPostMock.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDetailPage({ visible })
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+    const signal = mocks.loadCachedPostMock.mock.calls[0]?.[1]?.signal
+
+    visible.value = false
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    visible.value = true
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+
+    pending.reject(new mocks.MockApiError('Gone', 404))
+    await flushPromises()
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
+    expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('waits for activation before loading a new post and cancels the request on unmount', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const visible = ref(true)
+    const wrapper = mountDetailPage({ visible })
+    await flushPromises()
+    visible.value = false
+    await flushPromises()
+    visible.value = true
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+
+    visible.value = false
+    await flushPromises()
+    mocks.mockedRoute.params.id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    const pending = createDeferred<never>()
+    mocks.loadCachedPostMock.mockReturnValueOnce(pending.promise)
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+
+    visible.value = true
+    await flushPromises()
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(2)
+    expect(mocks.loadCachedPostMock).toHaveBeenLastCalledWith(mocks.mockedRoute.params.id, {
+      signal: expect.any(AbortSignal),
+    })
+    const signal = mocks.loadCachedPostMock.mock.calls[1]?.[1]?.signal
+    expect(wrapper.find('.post-title').exists()).toBe(false)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    pending.reject(new mocks.MockApiError('Gone', 404))
+    await flushPromises()
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows a retryable error on the next post after rendering a fallback', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    mocks.isServiceUnavailableErrorMock.mockReturnValueOnce(true)
+    mocks.getFallbackPostDetailMock.mockReturnValue(basePost)
+    mocks.loadCachedPostMock.mockRejectedValueOnce(new mocks.MockApiError('Unavailable', 503))
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+
+    const nextId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+    mocks.loadCachedPostMock.mockRejectedValueOnce(new mocks.MockApiError('Try later', 429))
+    mocks.mockedRoute.params.id = nextId
+    await flushPromises()
+    expect(wrapper.find('.post-title').exists()).toBe(false)
+    expect(wrapper.find('.post-comments').exists()).toBe(false)
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: { ...basePost, id: nextId, title: 'Recovered' },
+      fromCache: false,
+    })
+    wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain('Recovered')
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('applies the refreshed detail without losing the selected cached media when files reorder', async () => {
+    const first = { id: 'media-1', file_type: 'image' }
+    const second = { id: 'media-2', file_type: 'image' }
+    const gallery = { ...basePost, media_count: 2, media_files: [first, second] }
+    const pending = createDeferred<{ data: typeof gallery; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValue(gallery)
+    mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain(basePost.title)
+    await wrapper.get('.thumbnail-btn[aria-label="2"]').trigger('click')
+
+    pending.resolve({
+      data: {
+        ...gallery,
+        title: 'Refreshed title',
+        media_count: 3,
+        media_files: [{ id: 'media-3', file_type: 'image' }, first, second],
+      },
+      fromCache: false,
+    })
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain('Refreshed title')
+    expect(wrapper.get('.thumbnail-btn[aria-pressed="true"]').attributes('aria-label')).toBe('3')
+    wrapper.unmount()
+  })
+
   it('redirects invalid placeholder route ids to not-found instead of explore', async () => {
     mocks.mockedRoute.params.id = 'undefined'
     mocks.mockedRoute.path = '/post/undefined'
@@ -565,7 +689,8 @@ describe('PostDetailPage', () => {
     expect(mocks.loadCachedPostMock).not.toHaveBeenCalled()
   })
 
-  it('renders a synthesized fallback when the detail request returns 404 but navigation summary exists', async () => {
+  it.each([false, true])('uses the navigation summary on 404 (cached: %s)', async (cached) => {
+    if (cached) mocks.getPostEntityMock.mockResolvedValue(basePost)
     mocks.getPostNavigationSummaryMock.mockReturnValue({
       id: basePost.id,
       platform: 'twitter',
@@ -803,9 +928,30 @@ describe('PostDetailPage', () => {
     expect(wrapper.find('.post-text-content').text()).toContain('Long fallback body')
   })
 
+  it('honors a refreshed zero media count even when a previous thumbnail URL is present', async () => {
+    const thumbnail_url = 'https://cdn.example.com/thumb.jpg'
+    mocks.getPostEntityMock.mockResolvedValue({
+      ...basePost,
+      media_count: 3,
+      media_type: 'image',
+      thumbnail_url,
+    })
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: { ...basePost, thumbnail_url },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.find('img.post-image').exists()).toBe(false)
+    expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
+    expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('uses cached pending media state first and then refreshes into thumbnail fallback content', async () => {
     const deferredRefresh = createDeferred<{
-      data: Omit<typeof basePost, 'thumbnail_url'> & Pick<PostDetailResponse, 'thumbnail_url'>
+      data: Omit<typeof basePost, 'thumbnail_url'> &
+        Pick<PostDetailResponse, 'thumbnail_url' | 'media_type'>
       fromCache: boolean
     }>()
     mocks.getPostEntityMock.mockResolvedValue({
@@ -813,7 +959,7 @@ describe('PostDetailPage', () => {
       media_count: 3,
       media_files: [],
       media_type: 'image',
-      thumbnail_url: 'https://cdn.example.com/thumb.jpg',
+      thumbnail_url: 'https://cdn.example.com/preview.jpg',
     })
     mocks.loadCachedPostMock.mockReturnValue(deferredRefresh.promise)
 
@@ -826,7 +972,8 @@ describe('PostDetailPage', () => {
     deferredRefresh.resolve({
       data: {
         ...basePost,
-        media_count: 0,
+        media_count: 1,
+        media_type: 'image',
         media_files: [],
         thumbnail_url: 'https://cdn.example.com/thumb.jpg',
       },
@@ -836,6 +983,7 @@ describe('PostDetailPage', () => {
 
     expect(wrapper.find('.post-image').attributes('src')).toContain('thumb.jpg?resolved=1')
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
+    wrapper.unmount()
   })
 
   it('replaces a directly opened post with home when there is no previous route', async () => {
