@@ -24,6 +24,10 @@ describe('single comment image upload', () => {
 
   it.each([
     { label: 'empty', images: [] },
+    { label: 'missing ID', images: [{}] },
+    { label: 'non-string ID', images: [{ id: 123 }] },
+    { label: 'blank ID', images: [{ id: '  ' }] },
+    { label: 'missing image list', images: undefined },
     { label: 'multiple', images: [{ id: 'one' }, { id: 'two' }] },
   ])('rejects a $label single-file result', async ({ images }) => {
     vi.mocked(apiClient.post).mockResolvedValue({ images })

@@ -82,8 +82,8 @@
             <span class="composer-chip">
               {{ successfulImageIds.length }} / {{ maxImages }} {{ t('comment.toolbar.media') }}
             </span>
-            <span v-if="isUploadingImages" class="form-footer__note">
-              {{ t('uploader.status.uploading') }}
+            <span v-if="attachmentStatus" role="status" class="form-footer__note">
+              {{ attachmentStatus }}
             </span>
           </div>
 
@@ -113,7 +113,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import { commentService, type CommentImageUploadResponse } from '@/api/commentService'
+import {
+  commentService,
+  InvalidCommentImageUploadError,
+  type CommentImageUploadResponse,
+} from '@/api/commentService'
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
 import { validateComment } from '@/utils/security'
@@ -191,25 +195,30 @@ const successfulImageIds = computed(() =>
     .map((item) => item.remoteId as string)
 )
 
-const isUploadingImages = computed(() =>
-  attachmentItems.value.some((item) => item.status === 'uploading')
+const hasIncompleteUploads = computed(
+  () => successfulImageIds.value.length !== attachmentItems.value.length
 )
-const shouldBlockUpdate = computed(() => {
-  return (
-    isSubmitting.value ||
-    content.value.trim().length > 0 ||
-    attachmentItems.value.length > 0 ||
-    isUploadingImages.value
-  )
+const attachmentStatus = computed(() => {
+  if (attachmentItems.value.some((item) => item.status === 'uploading')) {
+    return t('uploader.status.uploading')
+  }
+  if (attachmentItems.value.some((item) => item.status === 'removing')) return t('common.loading')
+  return hasIncompleteUploads.value ? t('uploader.status.error') : ''
 })
+const shouldBlockUpdate = computed(
+  () => isSubmitting.value || content.value.trim().length > 0 || attachmentItems.value.length > 0
+)
 const updateBlockerId = computed(() => `comment-form:${props.postId}:${props.replyTo ?? 'root'}`)
 
 const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
-const canSubmit = computed(() => {
-  const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value && !isUploadingImages.value
-})
+const canSubmit = computed(
+  () =>
+    isAuthenticated.value &&
+    !isSubmitting.value &&
+    !hasIncompleteUploads.value &&
+    validateComment(content.value).valid
+)
 
 useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
 
@@ -267,13 +276,23 @@ function validateCommentImage(file: File, queuedItems: UploadQueueItem[]): strin
   return null
 }
 
-async function uploadCommentImage(file: File): Promise<CommentImageUploadResponse> {
-  return commentService.uploadImage(file)
+async function uploadCommentImage(
+  file: File,
+  signal: AbortSignal
+): Promise<CommentImageUploadResponse> {
+  try {
+    return await commentService.uploadImage(file, { signal, skipErrorToast: true })
+  } catch (error) {
+    if (error instanceof InvalidCommentImageUploadError) {
+      throw new Error(t('uploader.errors.uploadFailed'), { cause: error })
+    }
+    throw error
+  }
 }
 
 async function deleteCommentImage(item: UploadQueueItem) {
   if (!item.remoteId) return
-  await commentService.deleteImage(item.remoteId)
+  await commentService.deleteImage(item.remoteId, { skipErrorToast: true })
 }
 
 function handleUploadError(message: string) {

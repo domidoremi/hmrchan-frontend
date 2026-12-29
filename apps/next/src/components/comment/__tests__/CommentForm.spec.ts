@@ -1,7 +1,8 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, nextTick, reactive } from 'vue'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, nextTick, reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { commentService } from '@/api/commentService'
+import { apiClient } from '@/api/client'
+import { commentService } from '@/api/commentService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const state = vi.hoisted(() => ({
@@ -17,18 +18,6 @@ const state = vi.hoisted(() => ({
   validateComment: vi.fn((value: string) => ({
     valid: value.trim().length > 0,
   })),
-  commentService: {
-    validateImageFiles: vi.fn<typeof commentService.validateImageFiles>(() => ({ valid: true })),
-    validateImageFile: vi.fn<typeof commentService.validateImageFile>(() => ({ valid: true })),
-    uploadImage: vi.fn(async () => ({
-      id: 'image-1',
-      url: '/image.png',
-      thumbnail_url: '/image-thumb.png',
-    })),
-    deleteImage: vi.fn().mockResolvedValue(undefined),
-  },
-  uploaderOpenPicker: vi.fn(),
-  uploaderClear: vi.fn(),
   toastStore: {
     success: vi.fn(),
     error: vi.fn(),
@@ -66,7 +55,7 @@ vi.mock('vue-router', () => {
 })
 
 vi.mock('pinia', () => ({
-  storeToRefs: (store: Record<string, unknown>) => store,
+  storeToRefs: (store: Record<string, unknown>) => toRefs(store),
 }))
 
 vi.mock('@/stores', () => {
@@ -100,9 +89,7 @@ vi.mock('@/utils/security', () => ({
   validateComment: state.validateComment,
 }))
 
-vi.mock('@/api/commentService', () => ({
-  commentService: state.commentService,
-}))
+vi.mock('@/api/client', () => ({ apiClient: { post: vi.fn(), delete: vi.fn() } }))
 
 vi.mock('@/components/comment/shared/CommentComposerShell.vue', () => ({
   default: {
@@ -172,48 +159,9 @@ vi.mock('@/components/thread/PlainTextToolbar.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/SketchDropUploader.vue', () => ({
-  default: {
-    name: 'SketchDropUploader',
-    props: [
-      'modelValue',
-      'hint',
-      'uploadFn',
-      'deleteFn',
-      'validateFn',
-      'disabled',
-      'title',
-      'description',
-    ],
-    emits: ['queue-change', 'error'],
-    methods: {
-      openPicker: state.uploaderOpenPicker,
-      clear: state.uploaderClear,
-    },
-    template: `
-      <div class="uploader-stub">
-        <span class="uploader-hint">{{ hint }}</span>
-        <button
-          type="button"
-          class="uploader-uploading-btn"
-          @click="$emit('queue-change', [{ id: 'local-1', file: { name: 'uploading.png' }, status: 'uploading' }])"
-        >
-          uploading
-        </button>
-        <button
-          type="button"
-          class="uploader-success-btn"
-          @click="$emit('queue-change', [{ id: 'local-2', file: { name: 'done.png' }, status: 'success', remoteId: 'image-2' }])"
-        >
-          success
-        </button>
-        <button type="button" class="uploader-error-btn" @click="$emit('error', 'upload failed')">error</button>
-      </div>
-    `,
-  },
-}))
-
 import CommentForm from '../CommentForm.vue'
+
+enableAutoUnmount(afterEach)
 
 function mountCommentForm(props: Record<string, unknown> = {}) {
   return mount(CommentForm, {
@@ -232,16 +180,16 @@ describe('CommentForm', () => {
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
     state.validateComment.mockClear()
-    state.commentService.validateImageFiles.mockReset().mockReturnValue({ valid: true })
-    state.commentService.validateImageFile.mockReset().mockReturnValue({ valid: true })
-    state.commentService.uploadImage.mockClear()
-    state.commentService.deleteImage.mockReset().mockResolvedValue(undefined)
-    state.uploaderOpenPicker.mockReset()
-    state.uploaderClear.mockReset()
+    vi.mocked(apiClient.post).mockReset()
+    vi.mocked(apiClient.delete).mockReset().mockResolvedValue(undefined)
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
     state.authStore.user = { username: 'alice' }
     state.authStore.isAuthenticated = true
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   describe('unsent post comments', () => {
@@ -383,12 +331,13 @@ describe('CommentForm', () => {
   )
 
   it('opens the uploader for media actions and handles toolbar snippet actions', async () => {
+    const openPicker = vi.spyOn(HTMLInputElement.prototype, 'click')
     const wrapper = mountCommentForm()
 
     await wrapper.find('.toolbar-media-btn').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.uploader-stub').exists()).toBe(true)
-    expect(state.uploaderOpenPicker).toHaveBeenCalled()
+    expect(wrapper.find('.sketch-uploader').exists()).toBe(true)
+    expect(openPicker).toHaveBeenCalled()
 
     await wrapper.find('.textarea-stub').setValue('draft')
     await wrapper.find('.toolbar-bold-btn').trigger('click')
@@ -399,7 +348,7 @@ describe('CommentForm', () => {
     )
   })
 
-  it('validates uploads, proxies uploader errors, and deletes remote images only when present', async () => {
+  it('validates uploads and only sends removal requests for remote images', async () => {
     const wrapper = mountCommentForm()
     await wrapper.find('.toolbar-media-btn').trigger('click')
     await flushPromises()
@@ -409,60 +358,266 @@ describe('CommentForm', () => {
       file: File,
       queued: Array<{ file: File }>
     ) => string | null
-    const uploadFn = uploader.props('uploadFn') as (file: File) => Promise<unknown>
     const deleteFn = uploader.props('deleteFn') as (item: { remoteId?: string }) => Promise<void>
 
     const file = new File(['x'], 'sample.png', { type: 'image/png' })
     expect(validateFn(file, [])).toBeNull()
 
-    state.commentService.validateImageFiles.mockReturnValueOnce({
+    vi.spyOn(commentService, 'validateImageFiles').mockReturnValueOnce({
       valid: false,
       error: 'comment.image.tooManyImages',
     })
     expect(validateFn(file, [])).toBe('comment.image.tooManyImages')
 
-    state.commentService.validateImageFiles.mockReturnValueOnce({ valid: true })
-    state.commentService.validateImageFile.mockReturnValueOnce({
+    vi.spyOn(commentService, 'validateImageFiles').mockReturnValueOnce({ valid: true })
+    vi.spyOn(commentService, 'validateImageFile').mockReturnValueOnce({
       valid: false,
       error: 'uploader.errors.uploadFailed',
     })
     expect(validateFn(file, [])).toBe('uploader.errors.uploadFailed')
 
-    await uploadFn(file)
-    expect(state.commentService.uploadImage).toHaveBeenCalledWith(file)
-
     await deleteFn({ remoteId: 'image-1' })
-    expect(state.commentService.deleteImage).toHaveBeenCalledWith('image-1')
-
     await deleteFn({})
-    expect(state.commentService.deleteImage).toHaveBeenCalledTimes(1)
-
-    await wrapper.find('.uploader-error-btn').trigger('click')
-    expect(state.toastStore.error).toHaveBeenCalledWith('upload failed')
+    expect(apiClient.delete).toHaveBeenCalledExactlyOnceWith('/comment-images/image-1', {
+      skipErrorToast: true,
+      verificationAction: 'delete_content',
+    })
   })
 
-  it('tracks attachment state, blocks submission while uploading, and emits cancel for replies', async () => {
-    const wrapper = mountCommentForm({
-      replyTo: 'comment-1',
-      replyToUsername: 'alice',
+  it('emits cancel for replies', async () => {
+    const wrapper = mountCommentForm({ replyTo: 'comment-1' })
+    await wrapper.get('.button-stub').trigger('click')
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+  })
+
+  describe('image attachments', () => {
+    beforeEach(() => {
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static override createObjectURL = () => 'blob:preview'
+          static override revokeObjectURL = vi.fn()
+        }
+      )
     })
 
-    await wrapper.find('.toolbar-media-btn').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.uploader-stub').exists()).toBe(true)
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
 
-    await wrapper.find('.uploader-uploading-btn').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.form-footer__note').exists()).toBe(true)
-    expect(wrapper.find('button[type="submit"]').attributes('disabled')).toBeDefined()
+    async function compose(images: string[], props: Record<string, unknown> = {}) {
+      const wrapper = mountCommentForm(props)
+      await wrapper.get('textarea').setValue('my draft')
+      await wrapper.get('.toolbar-media-btn').trigger('click')
+      const input = wrapper.get('input[type="file"]')
+      Object.defineProperty(input.element, 'files', {
+        value: images.map((name) => new File(['image'], name, { type: 'image/png' })),
+        configurable: true,
+      })
+      await input.trigger('change')
+      await flushPromises()
+      return wrapper
+    }
 
-    await wrapper.find('.uploader-success-btn').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('1 / 9 comment.toolbar.media')
+    it('keeps a partial batch and its text until the failed image is retried', async () => {
+      state.addComment.mockResolvedValue({ success: true })
+      vi.mocked(apiClient.post)
+        .mockResolvedValueOnce({ images: [{ id: 'first' }] })
+        .mockResolvedValueOnce({ images: [{ id: '  ' }] })
+        .mockResolvedValueOnce({ images: [{ id: 'second' }] })
+      const wrapper = await compose(['one.png', 'two.png'])
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).not.toHaveBeenCalled()
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('my draft')
+      expect(wrapper.get('.form-footer__note').text()).toBe('uploader.status.error')
+      expect(wrapper.get('li.is-error').text()).toContain('uploader.errors.uploadFailed')
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('uploader.errors.uploadFailed')
+      await wrapper.get('li.is-error button').trigger('click')
+      await flushPromises()
+      expect(apiClient.post).toHaveBeenCalledTimes(3)
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+        content: 'my draft',
+        image_ids: ['first', 'second'],
+      })
+      expect(wrapper.emitted('submitted')).toHaveLength(1)
+    })
 
-    const buttons = wrapper.findAll('.button-stub')
-    await buttons[0]!.trigger('click')
-    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    it('aborts a canceled reply image and accepts only the retry receipt', async () => {
+      const original = Promise.withResolvers<unknown>()
+      const retry = Promise.withResolvers<unknown>()
+      vi.mocked(apiClient.post)
+        .mockReturnValueOnce(original.promise)
+        .mockReturnValueOnce(retry.promise)
+      state.addComment.mockResolvedValue({ success: true })
+      const wrapper = await compose(['reply.png'], { replyTo: 'parent' })
+      expect(wrapper.get('.form-footer__note').text()).toBe('uploader.status.uploading')
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      await wrapper.get('li.is-uploading button').trigger('click')
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).not.toHaveBeenCalled()
+      expect(vi.mocked(apiClient.post).mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      await wrapper
+        .get('li.is-canceled button[aria-label="common.retry: reply.png"]')
+        .trigger('click')
+      expect(apiClient.post).toHaveBeenCalledTimes(2)
+      original.resolve({ images: [{ id: 'late' }] })
+      await flushPromises()
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      retry.resolve({ images: [{ id: 'fresh' }] })
+      await flushPromises()
+      expect(wrapper.text()).toContain('1 / 9 comment.toolbar.media')
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+        content: 'my draft',
+        image_ids: ['fresh'],
+        parent_id: 'parent',
+      })
+    })
+
+    it('lets the author explicitly remove a failed image before submitting text alone', async () => {
+      state.addComment.mockResolvedValue({ success: true })
+      vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('upload failed'))
+      const wrapper = await compose(['failed.png'])
+      expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('upload failed')
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).not.toHaveBeenCalled()
+      await wrapper.get('li.is-error button:last-child').trigger('click')
+      await wrapper.get('form').trigger('submit')
+      expect(apiClient.delete).not.toHaveBeenCalled()
+      expect(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+        content: 'my draft',
+        image_ids: [],
+      })
+    })
+
+    it('keeps the uploaded file while a comment is sending and after a rejected submit', async () => {
+      const submission = Promise.withResolvers<{ success: boolean }>()
+      state.addComment
+        .mockReturnValueOnce(submission.promise)
+        .mockResolvedValueOnce({ success: true })
+      vi.mocked(apiClient.post).mockResolvedValueOnce({ images: [{ id: 'attached' }] })
+      const wrapper = await compose(['photo.png'])
+      await wrapper.get('form').trigger('submit')
+      const remove = wrapper.get('button[aria-label="common.remove: photo.png"]')
+      expect(remove.attributes('disabled')).toBeDefined()
+      await remove.trigger('click')
+      expect(apiClient.delete).not.toHaveBeenCalled()
+      submission.resolve({ success: false })
+      await flushPromises()
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('my draft')
+      expect(remove.attributes('disabled')).toBeUndefined()
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).toHaveBeenNthCalledWith(2, 'post-1', {
+        content: 'my draft',
+        image_ids: ['attached'],
+      })
+      expect(apiClient.post).toHaveBeenCalledTimes(1)
+    })
+
+    it('excludes a pending removal and sends only the other image after confirmation', async () => {
+      const deletion = Promise.withResolvers<void>()
+      vi.mocked(apiClient.delete).mockReturnValueOnce(deletion.promise)
+      vi.mocked(apiClient.post)
+        .mockResolvedValueOnce({ images: [{ id: 'discard' }] })
+        .mockResolvedValueOnce({ images: [{ id: 'keep' }] })
+      state.addComment.mockResolvedValue({ success: true })
+      const wrapper = await compose(['discard.png', 'keep.png'])
+      const remove = wrapper.get('button[aria-label="common.remove: discard.png"]')
+      await Promise.all([remove.trigger('click'), remove.trigger('click')])
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).not.toHaveBeenCalled()
+      expect(apiClient.delete).toHaveBeenCalledExactlyOnceWith('/comment-images/discard', {
+        verificationAction: 'delete_content',
+        skipErrorToast: true,
+      })
+      expect(remove.attributes('disabled')).toBeDefined()
+      expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('.form-footer__note').text()).toBe('common.loading')
+      deletion.resolve()
+      await flushPromises()
+      expect(wrapper.findAll('li')).toHaveLength(1)
+      expect(wrapper.get('li').text()).toContain('keep.png')
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+        content: 'my draft',
+        image_ids: ['keep'],
+      })
+    })
+
+    it.each(['retry', 'close'] as const)(
+      'keeps a failed removal out of the comment until the author chooses to %s',
+      async (action) => {
+        vi.mocked(apiClient.delete).mockRejectedValueOnce(new Error('offline'))
+        vi.mocked(apiClient.post).mockResolvedValueOnce({ images: [{ id: 'discard' }] })
+        state.addComment.mockResolvedValue({ success: true })
+        const wrapper = await compose(['discard.png'])
+        await wrapper.get('button[aria-label="common.remove: discard.png"]').trigger('click')
+        await flushPromises()
+        expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('offline')
+        expect(wrapper.get('li').text()).toContain('uploader.errors.removeFailed')
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled()
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).not.toHaveBeenCalled()
+        await wrapper
+          .get('button[aria-label="common.' + action + ': discard.png"]')
+          .trigger('click')
+        await flushPromises()
+        expect(apiClient.delete).toHaveBeenCalledTimes(action === 'retry' ? 2 : 1)
+        expect(apiClient.post).toHaveBeenCalledTimes(1)
+        expect(wrapper.find('li').exists()).toBe(false)
+        expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+        await wrapper.get('form').trigger('submit')
+        expect(state.addComment).toHaveBeenCalledExactlyOnceWith('post-1', {
+          content: 'my draft',
+          image_ids: [],
+        })
+      }
+    )
+
+    it.each([true, false])(
+      'ignores a previous draft’s deletion result (success: %s)',
+      async (success) => {
+        const deletion = Promise.withResolvers<void>()
+        vi.mocked(apiClient.post).mockResolvedValueOnce({ images: [{ id: 'old' }] })
+        vi.mocked(apiClient.delete).mockReturnValueOnce(deletion.promise)
+        const wrapper = await compose(['old.png'])
+        await wrapper.get('button[aria-label="common.remove: old.png"]').trigger('click')
+        await wrapper.setProps({ postId: 'post-2' })
+        await wrapper.get('textarea').setValue('new draft')
+        if (success) deletion.resolve()
+        else deletion.reject(new Error('late error'))
+        await flushPromises()
+        expect(state.toastStore.error).not.toHaveBeenCalled()
+        expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview')
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('new draft')
+        expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+      }
+    )
+
+    it('does not send a prepared comment after the editor switches to guest mode', async () => {
+      vi.mocked(apiClient.post).mockResolvedValueOnce({ images: [{ id: 'attached' }] })
+      const wrapper = await compose(['photo.png'])
+      state.authStore.isAuthenticated = false
+      await nextTick()
+      await wrapper.get('form').trigger('submit')
+      expect(state.addComment).not.toHaveBeenCalled()
+    })
+
+    it('aborts an upload on post change and ignores its late failure', async () => {
+      const pending = Promise.withResolvers<unknown>()
+      vi.mocked(apiClient.post).mockReturnValueOnce(pending.promise)
+      const wrapper = await compose(['old.png'])
+      await wrapper.setProps({ postId: 'another-post' })
+      expect(vi.mocked(apiClient.post).mock.calls[0]?.[2]?.signal?.aborted).toBe(true)
+      pending.reject(new Error('late failure'))
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(wrapper.find('.sketch-uploader').exists()).toBe(false)
+      expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    })
   })
 
   it('exposes focus and setContent helpers for reply orchestration', async () => {
@@ -514,10 +669,10 @@ describe('CommentForm', () => {
     const wrapper = mountCommentForm({ postId: 'post-root' })
     expect(wrapper.find('.composer-subtitle').text()).toBe('comment.placeholder')
 
-    const uploaderOpenCount = state.uploaderOpenPicker.mock.calls.length
+    const openPicker = vi.spyOn(HTMLInputElement.prototype, 'click')
     await wrapper.find('.toolbar-media-btn').trigger('click')
     await flushPromises()
-    expect(state.uploaderOpenPicker.mock.calls.length).toBe(uploaderOpenCount + 1)
+    expect(openPicker).toHaveBeenCalledTimes(1)
 
     const uploader = wrapper.findComponent({ name: 'SketchDropUploader' })
     const validateFn = uploader.props('validateFn') as (
@@ -526,11 +681,11 @@ describe('CommentForm', () => {
     ) => string | null
     const file = new File(['x'], 'sample.png', { type: 'image/png' })
 
-    state.commentService.validateImageFiles.mockReturnValueOnce({ valid: false })
+    vi.spyOn(commentService, 'validateImageFiles').mockReturnValueOnce({ valid: false })
     expect(validateFn(file, [])).toBe('uploader.errors.uploadFailed')
 
-    state.commentService.validateImageFiles.mockReturnValueOnce({ valid: true })
-    state.commentService.validateImageFile.mockReturnValueOnce({ valid: false })
+    vi.spyOn(commentService, 'validateImageFiles').mockReturnValueOnce({ valid: true })
+    vi.spyOn(commentService, 'validateImageFile').mockReturnValueOnce({ valid: false })
     expect(validateFn(file, [])).toBe('uploader.errors.uploadFailed')
 
     await wrapper.find('.textarea-stub').setValue('root comment')
