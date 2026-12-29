@@ -133,7 +133,13 @@ const stubFactories = vi.hoisted(() => ({
   dialog: { name: 'Dialog', template: '<div><slot /><slot name="footer" /></div>' },
   input: { name: 'Input', template: '<input />' },
   loadMoreSection: { name: 'LoadMoreSection', template: '<div />' },
-  select: { name: 'Select', template: '<select><slot /></select>' },
+  select: {
+    name: 'Select',
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+    template:
+      '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><slot /></select>',
+  },
   stateIndicator: { name: 'StateIndicator', template: '<div><slot /></div>' },
   skeleton: { name: 'Skeleton', template: '<div />' },
   textarea: { name: 'Textarea', template: '<textarea />' },
@@ -230,6 +236,48 @@ describe('FavoritesPage', () => {
     expect(testState.favoritesStore.fetchTags).toHaveBeenCalledTimes(1)
     expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledWith(true)
   })
+
+  it.each([
+    { label: 'favorites.allFolders', key: 'folder', value: 'New folder', metadata: 'fetchTags' },
+    { label: 'favorites.allTags', key: 'tag', value: 'new-tag', metadata: 'fetchFolders' },
+  ] as const)(
+    'disables the $key filter until bootstrap finishes',
+    async ({ label, key, value, metadata }) => {
+      const pendingMetadata = Promise.withResolvers<void>()
+      testState.favoritesStore.folders = [{ folder_name: 'New folder', count: 1 }]
+      testState.favoritesStore.tags = [{ tag: 'new-tag', count: 1 }]
+      testState.favoritesStore[metadata].mockReturnValueOnce(pendingMetadata.promise)
+      const wrapper = mount(FavoritesPage, { global: globalConfig })
+
+      try {
+        await flushPromises()
+        const filter = wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`)
+        expect(filter.find(`option[value="${value}"]`).exists()).toBe(true)
+        expect(filter.element.disabled).toBe(true)
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+        testState.resolveFreshAuthz()
+        await flushPromises()
+        expect(filter.element.disabled).toBe(true)
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+        pendingMetadata.resolve()
+        await flushPromises()
+        expect(filter.element.disabled).toBe(false)
+        expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+        await filter.setValue(value)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledTimes(1)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledWith({
+          folder: undefined,
+          tag: undefined,
+          [key]: value,
+        })
+      } finally {
+        pendingMetadata.resolve()
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('resets favorites state immediately when auth becomes unavailable', async () => {
     mount(FavoritesPage, {

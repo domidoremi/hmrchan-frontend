@@ -44,7 +44,12 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [] as { post_id: string }[] },
+  favorites: {
+    items: [] as { post_id: string }[],
+    checkFavorited: vi.fn(),
+    addFavorite: vi.fn(),
+    removeFavoriteByPostId: vi.fn(),
+  },
 }))
 
 vi.mock('@/config/designEdition', () => ({
@@ -247,6 +252,9 @@ beforeEach(() => {
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
   mocks.favorites.items = []
+  mocks.favorites.checkFavorited.mockReset()
+  mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
@@ -475,6 +483,36 @@ afterEach(() => {
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it('keeps the requested save direction through an unknown status and an already-saved response', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.checkFavorited
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions [aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
       mocks.route.query = location.query

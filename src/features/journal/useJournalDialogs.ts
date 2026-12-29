@@ -289,9 +289,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       remember([full])
       if (request === generation && active('detail-dialog')) renderPost(full)
       if (auth.isAuthenticated) {
-        const user = auth.user?.id,
-          value = await favorites.checkFavorited(post.id)
-        if (user === auth.user?.id) confirm(post.id, value)
+        const currentSession = operations.capture()
+        const value = await favorites.checkFavorited(post.id, { preserveUnknown: true })
+        if (currentSession() && value !== null) confirm(post.id, value)
       }
     } catch {
       if (request === generation) ui().toast(t('journal.toast.postFailed'))
@@ -379,13 +379,22 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     return false
   }
   async function toggleSave(id: string, button: HTMLElement) {
+    const displayed = button.getAttribute('aria-pressed') === 'true'
     if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
     pending.add(id)
     const currentSession = operations.capture()
     button.setAttribute('aria-busy', 'true')
     try {
-      const previous = await favorites.checkFavorited(id)
+      const previous = await favorites.checkFavorited(id, { preserveUnknown: true })
       if (!currentSession()) return
+      if (previous === null) {
+        ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+        return
+      }
+      if (previous !== displayed) {
+        confirm(id, previous)
+        return
+      }
       const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
       const original = favorites.items[originalPosition]
       const result = previous
