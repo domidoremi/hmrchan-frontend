@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
 import VideoPlayer from '../VideoPlayer.vue'
@@ -11,7 +11,7 @@ const i18n = createI18n({
   locale: 'en',
   messages: {
     en: {
-      common: { loading: 'Loading...', retry: 'Retry' },
+      common: { loading: 'Loading...', retry: 'Retry', close: 'Close' },
       error: { mediaLoadFailed: 'Media failed to load' },
       video: {
         playbackSpeed: 'Playback Speed',
@@ -43,17 +43,29 @@ const i18n = createI18n({
 
 type VideoPlayerProps = InstanceType<typeof VideoPlayer>['$props']
 
+const playerGlobals = {
+  plugins: [i18n],
+  directives: { 'click-outside': vClickOutside },
+}
+
 const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
   return mount(VideoPlayer, {
     props,
     ...(attachTo ? { attachTo } : {}),
-    global: {
-      plugins: [i18n],
-      directives: {
-        'click-outside': vClickOutside,
-      },
-    },
+    global: playerGlobals,
   })
+}
+
+function createCachedPlayer() {
+  const active = ref(true)
+  const wrapper = mount(
+    () =>
+      h(KeepAlive, null, {
+        default: () => (active.value ? h(VideoPlayer, { src: '/video.mp4' }) : null),
+      }),
+    { attachTo: document.body, global: playerGlobals }
+  )
+  return { wrapper, active }
 }
 
 function pendingPlayback() {
@@ -180,6 +192,244 @@ describe('VideoPlayer', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+  describe('Player interactions across cached pages', () => {
+    it('leaves page shortcuts alone and keeps playback keys usable after the center button disappears', async () => {
+      const { wrapper, active } = createCachedPlayer()
+      const player = wrapper.get<HTMLElement>('.vp').element
+      const key = () => new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true })
+
+      try {
+        expect(document.body.dispatchEvent(key())).toBe(true)
+        expect(mockPlay).not.toHaveBeenCalled()
+        const center = wrapper.get<HTMLButtonElement>('.vp__center-play')
+        center.element.focus()
+        await center.trigger('click')
+        await wrapper.get('video').trigger('play')
+        expect(document.activeElement).toBe(player)
+        expect(player.dispatchEvent(key())).toBe(false)
+        expect(mockPause).toHaveBeenCalledOnce()
+        await wrapper.get('video').trigger('pause')
+        active.value = false
+        await nextTick()
+        expect(document.body.dispatchEvent(key())).toBe(true)
+        expect(mockPlay).toHaveBeenCalledOnce()
+        active.value = true
+        await nextTick()
+        player.focus()
+        expect(player.dispatchEvent(key())).toBe(false)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not turn a volume slider key or a browser shortcut into a seek', async () => {
+      const wrapper = createWrapper({ src: '/video.mp4' }, document.body)
+      const video = wrapper.get('video')
+      const volume = wrapper.get<HTMLInputElement>('input[type="range"]').element
+      const player = wrapper.get<HTMLElement>('.vp').element
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+      const right = (altKey = false) =>
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          altKey,
+          bubbles: true,
+          cancelable: true,
+        })
+
+      try {
+        await video.trigger('loadedmetadata')
+        volume.focus()
+        expect(volume.dispatchEvent(right())).toBe(true)
+        player.focus()
+        expect(player.dispatchEvent(right(true))).toBe(true)
+        expect(video.element.currentTime).toBe(0)
+        expect(player.dispatchEvent(right())).toBe(false)
+        expect(video.element.currentTime).toBeGreaterThan(0)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('pauses buffering video on departure without timing out or restarting on return', async () => {
+      vi.useFakeTimers()
+      const { wrapper, active } = createCachedPlayer()
+      const video = wrapper.get('video')
+      try {
+        await video.trigger('play')
+        await video.trigger('playing')
+        video.element.currentTime = 31
+        await video.trigger('timeupdate')
+        await video.trigger('waiting')
+        active.value = false
+        await nextTick()
+        expect(mockPause).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(31_000)
+        active.value = true
+        await nextTick()
+        expect(wrapper.get('video').element).toBe(video.element)
+        expect(video.element.currentTime).toBe(31)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(wrapper.find('.vp__center-play').exists()).toBe(true)
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(mockPause).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it('ignores the old start and queued media events after leaving a cached page', async () => {
+      const { wrapper, active } = createCachedPlayer()
+      const video = wrapper.get('video')
+      const initial = pendingPlayback()
+      mockPlay.mockReturnValueOnce(initial.promise)
+      try {
+        await wrapper.get('.vp__center-play').trigger('click')
+        active.value = false
+        await nextTick()
+        expect(mockPause).toHaveBeenCalledOnce()
+        await video.trigger('play')
+        expect(mockPause).toHaveBeenCalledTimes(2)
+        await video.trigger('playing')
+        await video.trigger('waiting')
+        await video.trigger('seeking')
+        await video.trigger('error')
+        active.value = true
+        await nextTick()
+        expect(wrapper.find('.vp__loader').exists()).toBe(false)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+        await wrapper.get('.vp__center-play').trigger('click')
+        initial.reject(new DOMException('Previous play failed', 'NotSupportedError'))
+        await flushPromises()
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('preserves the playback position and allows a new retry after leaving mid-reload', async () => {
+      const { wrapper, active } = createCachedPlayer()
+      const video = wrapper.get('video')
+      const interrupted = pendingPlayback()
+      mockPlay.mockReturnValueOnce(interrupted.promise)
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+      try {
+        video.element.currentTime = 37
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        active.value = false
+        await nextTick()
+        expect(mockPause).toHaveBeenCalledOnce()
+        video.element.currentTime = 0
+        await video.trigger('timeupdate')
+        await video.trigger('playing')
+        active.value = true
+        await nextTick()
+        expect(wrapper.get('.vp__retry').text()).toBe('Retry')
+        await wrapper.get('.vp__retry').trigger('click')
+        interrupted.reject(new DOMException('Previous reload interrupted', 'AbortError'))
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(37)
+        await video.trigger('playing')
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps only its own picture-in-picture session playing and stops on exit while away', async () => {
+      const original = Object.getOwnPropertyDescriptor(document, 'pictureInPictureElement')
+      const { wrapper, active } = createCachedPlayer()
+      const video = wrapper.get('video')
+      let pip: Element | null = video.element
+      Object.defineProperty(document, 'pictureInPictureElement', {
+        configurable: true,
+        get: () => pip,
+      })
+      try {
+        await video.trigger('play')
+        active.value = false
+        await nextTick()
+        expect(mockPause).not.toHaveBeenCalled()
+        pip = null
+        await video.trigger('leavepictureinpicture')
+        expect(mockPause).toHaveBeenCalledOnce()
+        active.value = true
+        await nextTick()
+        expect(wrapper.find('.vp__center-play').exists()).toBe(true)
+        pip = document.createElement('video')
+        await video.trigger('play')
+        active.value = false
+        await nextTick()
+        expect(mockPause).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        if (original) Object.defineProperty(document, 'pictureInPictureElement', original)
+        else Reflect.deleteProperty(document, 'pictureInPictureElement')
+      }
+    })
+
+    it('dismisses its own settings before the parent modal and clears seek feedback on departure', async () => {
+      const { wrapper, active } = createCachedPlayer()
+      const settings = wrapper.get<HTMLButtonElement>('button[aria-label="Settings"]')
+      const modalKey = vi.fn()
+      window.addEventListener('keydown', modalKey)
+      try {
+        await settings.trigger('click')
+        expect(settings.attributes('aria-expanded')).toBe('true')
+        const close = wrapper.get<HTMLButtonElement>('.vp__btn--close')
+        close.element.focus()
+        await close.trigger('keydown', { key: 'Escape' })
+        expect(settings.attributes('aria-expanded')).toBe('false')
+        expect(document.activeElement).toBe(settings.element)
+        expect(modalKey).not.toHaveBeenCalled()
+        await settings.trigger('keydown', { key: 'Escape' })
+        expect(modalKey).toHaveBeenCalledOnce()
+        await wrapper.get('.vp').trigger('keydown', { key: 'ArrowRight' })
+        expect(wrapper.find('.vp__indicator').exists()).toBe(true)
+        active.value = false
+        await nextTick()
+        active.value = true
+        await nextTick()
+        expect(wrapper.find('.vp__indicator').exists()).toBe(false)
+      } finally {
+        window.removeEventListener('keydown', modalKey)
+        wrapper.unmount()
+      }
+    })
+
+    it('cancels a delayed tap across a quick page round trip and accepts a new one', async () => {
+      vi.useFakeTimers({ now: 1_000 })
+      const { wrapper, active } = createCachedPlayer()
+      const tap = () => {
+        const video = wrapper.get('video').element
+        video.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }))
+        video.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+      }
+
+      try {
+        tap()
+        active.value = false
+        await nextTick()
+        active.value = true
+        await nextTick()
+        await vi.advanceTimersByTimeAsync(350)
+        expect(mockPlay).not.toHaveBeenCalled()
+        tap()
+        await vi.advanceTimersByTimeAsync(350)
+        expect(mockPlay).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('Rendering', () => {

@@ -1,4 +1,13 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  ref,
+  watch,
+  type Ref,
+} from 'vue'
 
 const PLAYBACK_TIMEOUT_MS = 30_000
 
@@ -26,6 +35,7 @@ export function useVideoPlayback({
   resetView,
   playbackEvents,
 }: VideoPlaybackOptions) {
+  const isPageActive = ref(true)
   const isPlaying = ref(false)
   const starting = ref(false)
   const waitingForData = ref(false)
@@ -57,7 +67,12 @@ export function useVideoPlayback({
     waitingForData.value = false
   }
 
+  function isSuspended() {
+    return !isPageActive.value && document.pictureInPictureElement !== video.value
+  }
+
   function onMediaError() {
+    if (isSuspended()) return
     clearPlaybackWait()
     isPlaying.value = false
     resetView()
@@ -83,24 +98,29 @@ export function useVideoPlayback({
 
   function togglePlay() {
     const element = video.value
-    if (!element || recovery.value) return
+    if (!element || !isPageActive.value || recovery.value) return
     if (isPlaying.value) element.pause()
     else if (!starting.value) void startPlayback(element)
   }
 
   function retryPlayback() {
-    if (!video.value || recovery.value !== 'failed') return
+    if (!video.value || !isPageActive.value || recovery.value !== 'failed') return
     recovery.value = 'retrying'
     resetProgress()
     void startPlayback(video.value, true)
   }
 
   function onPlaying() {
+    if (isSuspended()) return
     clearPlaybackWait()
     if (recovery.value === 'retrying') recovery.value = null
   }
 
   function onPlay() {
+    if (isSuspended()) {
+      video.value?.pause()
+      return
+    }
     isPlaying.value = true
     playbackEvents.play()
   }
@@ -148,7 +168,7 @@ export function useVideoPlayback({
   }
 
   function onWaiting() {
-    waitingForData.value = true
+    if (!isSuspended()) waitingForData.value = true
   }
 
   function onCanPlay() {
@@ -181,6 +201,7 @@ export function useVideoPlayback({
   )
 
   watch(recovery, async (state, previous) => {
+    if (!isPageActive.value) return
     const active = document.activeElement
     if (!state && retryButton.value && active === retryButton.value) {
       player.value?.focus({ preventScroll: true })
@@ -191,17 +212,44 @@ export function useVideoPlayback({
       player.value?.contains(active)
     ) {
       await nextTick()
-      if (document.activeElement === active || document.activeElement === document.body) {
+      if (
+        isPageActive.value &&
+        (document.activeElement === active || document.activeElement === document.body)
+      ) {
         retryButton.value?.focus({ preventScroll: true })
       }
     }
   })
 
+  function suspendPlayback() {
+    const element = video.value
+    const pendingRetry = recovery.value === 'retrying'
+    const shouldPause =
+      starting.value || isPlaying.value || pendingRetry || element?.paused === false
+    clearPlaybackWait()
+    isPlaying.value = false
+    if (pendingRetry) recovery.value = 'failed'
+    if (shouldPause) element?.pause()
+  }
+
+  function leavePage() {
+    if (!isPageActive.value) return
+    isPageActive.value = false
+    // Picture-in-picture is an explicit request to keep watching outside the page.
+    if (isSuspended()) suspendPlayback()
+  }
+
+  onActivated(() => {
+    isPageActive.value = true
+  })
+  onDeactivated(leavePage)
   onBeforeUnmount(() => {
     playAttempt += 1
+    leavePage()
   })
 
   return {
+    isPageActive,
     isPlaying,
     isBuffering: computed(() => starting.value || waitingForData.value),
     recovery,
@@ -221,6 +269,9 @@ export function useVideoPlayback({
       timeupdate: onTimeUpdate,
       waiting: onWaiting,
       canplay: onCanPlay,
+      leavepictureinpicture: () => {
+        if (!isPageActive.value) suspendPlayback()
+      },
     },
   }
 }

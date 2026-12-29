@@ -10,6 +10,7 @@
     tabindex="0"
     role="group"
     :aria-label="$t('video.player')"
+    @keydown="handleKeydown"
     @mousemove="handleMouseMove"
     @mouseleave="handleMouseLeave"
   >
@@ -208,7 +209,7 @@
         type="button"
         class="vp__center-play"
         :aria-label="$t('video.play')"
-        @click="togglePlay"
+        @click="playFromCenter"
       >
         <Play :size="32" />
       </button>
@@ -711,6 +712,7 @@ const settingsBtnRef = useTemplateRef<HTMLElement>('settingsBtnRef')
 const subtitleBtnRef = useTemplateRef<HTMLElement>('subtitleBtnRef')
 const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
 const {
+  isPageActive,
   isPlaying,
   isBuffering,
   recovery,
@@ -797,6 +799,7 @@ const subtitleBgColor = computed(() => videoSettings.value.subtitleBgColor)
 const subtitleBgOpacity = computed(() => videoSettings.value.subtitleBgOpacity)
 const subtitleShadow = computed(() => videoSettings.value.subtitleShadow)
 const subtitleAlign = computed(() => videoSettings.value.subtitleAlign)
+const activePlayer = computed(() => (isPageActive.value ? playerElement.value : null))
 
 const {
   showVolumeIndicator,
@@ -810,7 +813,7 @@ const {
   triggerSeekIndicator,
 } = useVideoGestures({
   videoRef,
-  containerRef: playerElement,
+  containerRef: activePlayer,
   onVolumeChange: (vol) => updateVolume(vol),
   onBrightnessChange: (bright) => updateBrightness(bright),
   onSeek: (time) => {
@@ -911,8 +914,15 @@ const subtitlePreviewStyle = computed(() =>
 )
 
 function resetPlaybackView() {
-  showControls.value = true
   activeCueHtml.value = ''
+  resetControls()
+}
+
+function resetControls() {
+  showControls.value = true
+  showVolumeIndicator.value = false
+  showBrightnessIndicator.value = false
+  showSeekIndicator.value = false
   closeAllPanels()
   stopControlsTimer()
   stopSeekDrag()
@@ -926,6 +936,7 @@ function onVolumeChange() {
 }
 
 function onSeeking() {
+  if (!isPageActive.value) return
   const dur = duration.value
   if (!isFinite(dur) || dur <= 0) {
     isSeekPending.value = true
@@ -979,7 +990,7 @@ function seekFromClick(event: MouseEvent) {
 }
 
 function handleProgressKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || duration.value <= 0) return
+  if (!videoRef.value || duration.value <= 0 || skipShortcut(event)) return
 
   const seek = resolveKeyboardSeekTime({
     key: event.key,
@@ -1207,21 +1218,37 @@ function startHintTimer() {
 
 // --- Keyboard ---
 
-function handleKeydown(event: KeyboardEvent) {
-  if (!videoRef.value || recovery.value || event.defaultPrevented) return
-  const isPlayerFocused = playerElement.value?.contains(document.activeElement)
-  if (!isPlayerFocused && document.activeElement?.tagName !== 'BODY') return
-  if (
-    event.key === ' ' &&
-    document.activeElement?.matches('button, input, select, textarea, a[href], [role="button"]')
+function playFromCenter() {
+  playerElement.value?.focus({ preventScroll: true })
+  togglePlay()
+}
+
+function skipShortcut(event: KeyboardEvent) {
+  return (
+    !isPageActive.value ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
   )
-    return
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (!videoRef.value || recovery.value || skipShortcut(event)) return
+  if (event.target instanceof Element) {
+    if (event.key !== 'Escape' && event.target.closest('input, select, textarea')) return
+    if (event.key === ' ' && event.target.closest('button, a[href], [role="button"]')) return
+  }
 
   switch (event.key) {
     case 'Escape':
       if (showSettings.value || showSubtitlePicker.value) {
         event.preventDefault()
+        event.stopPropagation()
+        const opener = showSettings.value ? settingsBtnRef.value : subtitleBtnRef.value
         closeAllPanels()
+        opener?.focus({ preventScroll: true })
       }
       break
     case ' ':
@@ -1261,16 +1288,24 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 const handleFullscreenChange = () => {
-  isFullscreen.value = !!document.fullscreenElement
+  isFullscreen.value = document.fullscreenElement === playerElement.value
 }
 
 // --- Lifecycle ---
 
-onMounted(() => {
+watch(activePlayer, (element, _, onCleanup) => {
+  if (!element) return
   startHintTimer()
-  document.addEventListener('keydown', handleKeydown)
+  handleFullscreenChange()
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  onCleanup(() => {
+    document.removeEventListener('fullscreenchange', handleFullscreenChange)
+    resetControls()
+    if (hintTimeout) clearTimeout(hintTimeout)
+  })
+})
 
+onMounted(() => {
   if (videoRef.value) {
     videoRef.value.volume = videoSettings.value.volume
     videoRef.value.muted = videoSettings.value.muted
@@ -1310,15 +1345,6 @@ onBeforeUnmount(() => {
   if (activeCueTrack) {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
     activeCueTrack = null
-  }
-  document.removeEventListener('keydown', handleKeydown)
-  document.removeEventListener('fullscreenchange', handleFullscreenChange)
-  stopControlsTimer()
-  stopSeekDrag()
-  clearSeekPending()
-  if (hintTimeout) {
-    clearTimeout(hintTimeout)
-    hintTimeout = null
   }
 })
 </script>
