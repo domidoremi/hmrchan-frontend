@@ -476,6 +476,28 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
   })
 
+  it('chooses the account recovery route before clearing the profile on logout', async () => {
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({ is_deleted: true, days_remaining: 7 })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper
+      .findAll('.settings-group-switcher__item')
+      .find((item) => item.text().includes('settings.categoryPrivacy'))!
+      .trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.restoreAccountAction'))!
+      .trigger('click')
+    await flushPromises()
+
+    expect(authStoreState.logout).toHaveBeenCalledExactlyOnceWith({
+      name: 'login',
+      query: { mode: 'restore', identifier: baseProfile.email },
+      replace: true,
+    })
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)

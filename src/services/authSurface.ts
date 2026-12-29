@@ -72,9 +72,9 @@ export async function ensureAuthStoreLoaded(
   return store
 }
 
-export async function logoutFromAuthSurface(): Promise<void> {
+export async function logoutFromAuthSurface(redirectTo: string): Promise<void> {
   const store = await ensureAuthStoreLoaded()
-  await store.logout()
+  await store.logout(redirectTo)
 }
 
 if (import.meta.hot) {
