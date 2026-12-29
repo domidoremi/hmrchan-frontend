@@ -87,10 +87,12 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     const { getQueuedFavoriteChange } = await import('../offlineQueue')
     vi.useFakeTimers()
     try {
-      const result = await expect(getQueuedFavoriteChange('user-a', 'post')).rejects.toMatchObject({
-        name: 'TimeoutError',
-      })
-      await vi.advanceTimersByTimeAsync(5000)
+      const onFailure = vi.fn()
+      const result = getQueuedFavoriteChange('user-a', 'post').catch(onFailure)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(onFailure).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
       await result
     } finally {
       vi.useRealTimers()
