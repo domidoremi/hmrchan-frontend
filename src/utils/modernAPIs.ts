@@ -269,13 +269,15 @@ export function watchMediaQuery(query: string, callback: (matches: boolean) => v
 
 // ============================================================================
 
-export async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text)
-      return true
+      return !signal?.aborted
     } catch {}
   }
+  if (signal?.aborted) return false
 
   try {
     const textarea = document.createElement('textarea')

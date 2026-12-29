@@ -6,6 +6,7 @@ import { cacheStats } from './cacheStats'
 import { CACHE_TTL, generateCacheKey } from './config'
 import { getPublicSnapshot, setPublicSnapshot } from './publicSnapshotCache'
 import { postCache } from './postCache'
+import { fetchPostDetailWithCache } from './postDetailRequest'
 
 export type PublicCacheSource = 'network' | 'cache' | 'snapshot' | 'fallback'
 
@@ -205,28 +206,27 @@ export async function getPublicPostDetail(
   fetcher: (postId: string, config?: CachedLoadConfig) => Promise<PostDetailResponse>,
   config?: CachedLoadConfig
 ): Promise<PublicCacheResult<PostDetailResponse>> {
+  const signal = config?.signal
+  signal?.throwIfAborted()
   const key = keyFor('post-detail', { postId })
   const cached = (await postCache.getPostEntity(postId)) as PostDetailResponse | undefined
+  signal?.throwIfAborted()
+  const refresh = fetchPostDetailWithCache(
+    postId,
+    () => fetcher(postId, config),
+    (fresh) => (isCacheablePublicData(fresh) ? postCache.setPostEntity(postId, fresh) : undefined),
+    () => postCache.deletePostEntity(postId),
+    () => !signal?.aborted
+  )
 
   if (cached) {
     cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'idb')
-    if (!config?.signal?.aborted) {
-      void fetcher(postId, config)
-        .then((fresh) => {
-          if (isCacheablePublicData(fresh)) {
-            return postCache.setPostEntity(postId, fresh)
-          }
-          return undefined
-        })
-        .catch(() => undefined)
-    }
+    void refresh.catch(() => undefined)
     return { data: cached, source: 'cache', stale: false, key }
   }
 
-  const fresh = await fetcher(postId, config)
-  if (isCacheablePublicData(fresh)) {
-    await postCache.setPostEntity(postId, fresh)
-  }
+  const fresh = await refresh
+  signal?.throwIfAborted()
   cacheStats.recordLayerHit('PUBLIC_POST_DETAIL', 'network')
   return { data: fresh, source: 'network', stale: false, key }
 }

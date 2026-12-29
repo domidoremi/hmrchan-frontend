@@ -2,6 +2,7 @@ import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } 
 import { memoryCache } from './memoryCache'
 import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
 import { cacheStats } from './cacheStats'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 
 export interface CachedPostList {
   cache_key: string
@@ -38,28 +39,39 @@ export interface CachedPostEntity {
   cached_at: number
 }
 
+function matchesCachedPost(uuid: string, data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false
+  if ('id' in data) return matchesPublicId(uuid, data.id)
+  return 'uuid' in data && matchesPublicId(uuid, data.uuid)
+}
+
 export const postCache = {
   async getPostEntity(uuid: string): Promise<unknown | undefined> {
     const startTime = performance.now()
-    const memKey = `post_entity:${uuid}`
+    const key = publicIdKey(uuid)
+    const memKey = `post_entity:${key}`
 
     try {
       const memCached = memoryCache.get<CachedPostEntity>(memKey)
-      if (memCached) {
+      if (memCached && matchesCachedPost(uuid, memCached.data)) {
         cacheStats.recordHit('POST_ENTITY')
         cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
         return memCached.data
       }
+      if (memCached) memoryCache.delete(memKey)
 
-      const idbCached = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
+      const idbCached = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${key}`)
       if (idbCached) {
-        if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
+        if (
+          Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY &&
+          matchesCachedPost(uuid, idbCached.data)
+        ) {
           memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
           cacheStats.recordHit('POST_ENTITY')
           cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
           return idbCached.data
         }
-        await idbDelete(STORES.POSTS, `entity:${uuid}`)
+        // Treat invalid or expired rows as misses so an old read cannot delete a newer write.
       }
 
       cacheStats.recordMiss('POST_ENTITY')
@@ -92,15 +104,17 @@ export const postCache = {
   },
 
   async setPostEntity(uuid: string, data: unknown): Promise<void> {
+    if (!matchesCachedPost(uuid, data)) return
+    const key = publicIdKey(uuid)
     const cached: CachedPostEntity = {
-      uuid,
+      uuid: key,
       data,
       cached_at: Date.now(),
     }
 
-    memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
+    memoryCache.set(`post_entity:${key}`, cached, CACHE_TTL.MEMORY)
 
-    await idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
+    await idbSet(STORES.POSTS, { ...cached, uuid: `entity:${key}` })
     schedulePostEntityPrune()
     cacheStats.recordSet('POST_ENTITY')
   },
@@ -118,8 +132,9 @@ export const postCache = {
   },
 
   async deletePostEntity(uuid: string): Promise<void> {
-    memoryCache.delete(`post_entity:${uuid}`)
-    await idbDelete(STORES.POSTS, `entity:${uuid}`)
+    const key = publicIdKey(uuid)
+    memoryCache.delete(`post_entity:${key}`)
+    await idbDelete(STORES.POSTS, `entity:${key}`)
     cacheStats.recordDelete('POST_ENTITY')
   },
 

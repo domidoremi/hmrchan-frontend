@@ -120,16 +120,16 @@ export function useVideoGestures(options: GestureOptions) {
   function isInteractiveTarget(event: Event): boolean {
     const target = event.target as HTMLElement | null
     if (!target) return false
-    const tag = target.tagName
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return true
-    if (target.closest?.('.vp__panel, .vp__bar, .vp__center-play')) return true
-    return false
+    return Boolean(
+      target.closest?.('button, input, select, textarea, .vp__panel, .vp__bar, .vp__center-play')
+    )
   }
 
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
     if (isInteractiveTarget(event)) return
+    if ('button' in event && event.button !== 0) return
 
     if ('buttons' in event && event.buttons === 0) return
 

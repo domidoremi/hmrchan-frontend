@@ -1,6 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { ApiError } from '@/api/client'
 import { postCache } from '@/utils/cache'
+import { fetchPostDetailWithCache } from '@/utils/cache/postDetailRequest'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -66,7 +67,8 @@ async function loadWithCache<T, P>(
     params: P,
     config?: CachedLoadConfig
   ) => Promise<{ data: T; total?: number; meta?: Record<string, unknown> }>,
-  setCache: (params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>,
+  setCache:
+    ((params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>) | null,
   state: { value: FetchState },
   dataRef: { value: T },
   totalRef: { value: number } | null,
@@ -122,7 +124,7 @@ async function loadWithCache<T, P>(
     }
     state.value.source = 'network'
 
-    await setCache(params, result.data, result.total, result.meta)
+    await setCache?.(params, result.data, result.total, result.meta)
     ensureCurrentRequest()
 
     onUpdate?.()
@@ -250,6 +252,7 @@ export function useCachedPost<T>(
       throw new DOMException('Cached load was cancelled', 'AbortError')
     }
 
+    const isCurrent = startRequest()
     return loadWithCache(
       uuid,
       async (id) => {
@@ -257,14 +260,23 @@ export function useCachedPost<T>(
         return cached ? { data: cached as T } : null
       },
       async (id, config) => ({
-        data: config ? await fetchFn(id, config) : await fetchFn(id),
+        data: await fetchPostDetailWithCache(
+          id,
+          () => (config ? fetchFn(id, config) : fetchFn(id)),
+          (fresh) => postCache.setPostEntity(id, fresh),
+          () => postCache.deletePostEntity(id),
+          () => isCurrent() && !config?.signal?.aborted
+        ),
       }),
-      (id, d) => postCache.setPostEntity(id, d),
+      null,
       state,
       data as { value: T },
       null,
-      options,
-      startRequest(),
+      {
+        ...options,
+        shouldUseStaleOnError: options.shouldUseStaleOnError ?? shouldUseStalePostDetailOnError,
+      },
+      isCurrent,
       requestConfig
     )
   }

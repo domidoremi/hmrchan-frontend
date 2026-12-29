@@ -29,6 +29,27 @@ describe('postService', () => {
     vi.clearAllMocks()
   })
 
+  it.each([
+    { id: 'other-post', media_files: [{ id: 'other-image' }] },
+    { id: 'POST-1', files: [] },
+    { id: 1 },
+    { id: '' },
+    { title: 'No identifier' },
+    null,
+  ])('rejects details that do not identify the requested post: %j', async (raw) => {
+    clientMocks.get.mockResolvedValueOnce(raw)
+
+    await expect(postService.getPost('post-1')).rejects.toThrow('Unexpected post detail')
+  })
+
+  it('allows UUIDv7 case differences while preserving exact opaque post IDs', async () => {
+    const id = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+    clientMocks.get.mockResolvedValueOnce({ id }).mockResolvedValueOnce({ id: 'post-1' })
+
+    await expect(postService.getPost(id.toUpperCase())).resolves.toMatchObject({ id })
+    await expect(postService.getPost('post-1')).resolves.toMatchObject({ id: 'post-1' })
+  })
+
   it('builds cursor-based post list queries for explore feed loading', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

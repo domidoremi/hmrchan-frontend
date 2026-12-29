@@ -1,14 +1,37 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { useAuthStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
+
+const copyToClipboardMock = vi.hoisted(() =>
+  vi.fn<(text: string, signal?: AbortSignal) => Promise<boolean>>()
+)
+vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/modernAPIs')>()),
+  copyToClipboard: copyToClipboardMock,
+}))
+
+enableAutoUnmount(afterEach)
 
 const CURRENT_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
 const TARGET_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
 
-async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact' = 'compact') {
+function shareSignal(call = 0): AbortSignal {
+  const signal = copyToClipboardMock.mock.calls[call]?.[1]
+  if (!signal) throw new Error('Expected a cancellable share')
+  return signal
+}
+
+async function mountStrip(
+  externalLinks: unknown,
+  variant: 'default' | 'compact' = 'compact',
+  options: { active?: Ref<boolean>; showFavorite?: boolean } = {}
+) {
+  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -39,25 +62,142 @@ async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact'
     },
   })
 
+  const stripProps = {
+    postId: CURRENT_POST_ID,
+    externalLinks,
+    variant,
+    showFavorite: options.showFavorite ?? true,
+  }
+  const active = options.active
+  const component = active
+    ? defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () => (active.value ? h(PostActionStrip, stripProps) : null),
+          }),
+      })
+    : PostActionStrip
+
   return {
-    wrapper: mount(PostActionStrip, {
-      props: {
-        postId: CURRENT_POST_ID,
-        externalLinks,
-        variant,
-      },
+    wrapper: mount(component, {
+      ...(active ? {} : { props: stripProps }),
       global: {
-        plugins: [createPinia(), router, i18n],
+        plugins: [pinia, router, i18n],
         stubs: {
           AnimatedIcon: { template: '<span class="animated-icon-stub" />' },
         },
       },
     }),
     router,
+    authStore: useAuthStore(pinia),
+    toastStore: useToastStore(pinia),
   }
 }
 
 describe('PostActionStrip', () => {
+  beforeEach(() => {
+    copyToClipboardMock.mockReset().mockResolvedValue(true)
+  })
+
+  it.each([true, false])('reports the current share result (copied: %s)', async (copied) => {
+    copyToClipboardMock.mockResolvedValueOnce(copied)
+    const { wrapper, toastStore } = await mountStrip([])
+
+    await wrapper.get('button[aria-label="分享"]').trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledExactlyOnceWith(
+      new URL(`/post/${CURRENT_POST_ID}`, window.location.origin).toString(),
+      expect.any(AbortSignal)
+    )
+    expect(toastStore.toasts.map(({ message }) => message)).toEqual([copied ? '已分享' : '错误'])
+  })
+
+  it.each(['post change', 'account change', 'unmount', 'deactivation'] as const)(
+    'cancels a pending share after %s without showing a stale result',
+    async (lifecycle) => {
+      const pendingCopy = Promise.withResolvers<boolean>()
+      copyToClipboardMock.mockReturnValueOnce(pendingCopy.promise)
+      const active = ref(true)
+      const { wrapper, authStore, toastStore } = await mountStrip([], 'compact', {
+        showFavorite: false,
+        ...(lifecycle === 'deactivation' ? { active } : {}),
+      })
+      const owner = {
+        id: 'owner-a',
+        username: 'owner',
+        email: 'owner@example.test',
+        created_at: '',
+      }
+      authStore.user = owner
+
+      await wrapper.get('button[aria-label="分享"]').trigger('click')
+      const signal = shareSignal()
+      expect(signal.aborted).toBe(false)
+
+      if (lifecycle === 'post change') {
+        await wrapper.setProps({ postId: TARGET_POST_ID })
+      } else if (lifecycle === 'account change') {
+        authStore.user = { ...owner, id: 'owner-b' }
+        await nextTick()
+      } else if (lifecycle === 'unmount') {
+        wrapper.unmount()
+      } else {
+        active.value = false
+        await nextTick()
+      }
+
+      expect(signal.aborted).toBe(true)
+      pendingCopy.resolve(false)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(0)
+    }
+  )
+
+  it.each([true, false])(
+    'keeps only the latest share result when an earlier copy returns %s',
+    async (firstCopied) => {
+      const firstCopy = Promise.withResolvers<boolean>()
+      const latestCopy = Promise.withResolvers<boolean>()
+      copyToClipboardMock
+        .mockReturnValueOnce(firstCopy.promise)
+        .mockReturnValueOnce(latestCopy.promise)
+      const { wrapper, toastStore } = await mountStrip([])
+      const shareButton = wrapper.get('button[aria-label="分享"]')
+
+      await shareButton.trigger('click')
+      const firstSignal = shareSignal()
+      await shareButton.trigger('click')
+      const latestSignal = shareSignal(1)
+
+      expect(firstSignal.aborted).toBe(true)
+      expect(latestSignal.aborted).toBe(false)
+      firstCopy.resolve(firstCopied)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(latestSignal.aborted).toBe(false)
+
+      latestCopy.resolve(true)
+      await flushPromises()
+      expect(toastStore.toasts.map(({ message }) => message)).toEqual(['已分享'])
+    }
+  )
+
+  it('does not cancel sharing when only favorite visibility changes', async () => {
+    const pendingCopy = Promise.withResolvers<boolean>()
+    copyToClipboardMock.mockReturnValueOnce(pendingCopy.promise)
+    const { wrapper, toastStore } = await mountStrip([])
+
+    await wrapper.get('button[aria-label="分享"]').trigger('click')
+    const signal = shareSignal()
+    await wrapper.setProps({ showFavorite: false })
+
+    expect(signal.aborted).toBe(false)
+    pendingCopy.resolve(true)
+    await flushPromises()
+    expect(toastStore.toasts.map(({ message }) => message)).toEqual(['已分享'])
+  })
+
   it('renders secure external actions and a sibling linked-post action in compact mode', async () => {
     const { wrapper, router } = await mountStrip([
       {

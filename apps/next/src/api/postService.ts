@@ -1,6 +1,6 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { buildQuery } from '@/utils/queryBuilder'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 
 export type PostExternalLinkPlatform = 'tiktok' | 'youtube'
 
@@ -429,6 +429,9 @@ export const postService = {
       skipErrorToast: true,
       ...config,
     })
+    if (!matchesPublicId(postId, raw?.id)) {
+      throw new Error('Unexpected post detail')
+    }
     return normalizePostDetail(raw)
   },
 

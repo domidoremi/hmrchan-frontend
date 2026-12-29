@@ -12,6 +12,12 @@ export function publicIdKey(id: string): string {
   return isUuidV7String(id) ? id.toLowerCase() : id
 }
 
+export function matchesPublicId(expected: string, actual: unknown): boolean {
+  return (
+    typeof actual === 'string' && actual.length > 0 && publicIdKey(expected) === publicIdKey(actual)
+  )
+}
+
 export function assertUuidV7String(value: unknown, label = 'resource id'): UuidV7String {
   if (isUuidV7String(value)) {
     return value
