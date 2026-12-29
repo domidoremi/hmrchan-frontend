@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { favoriteService } from '@/api'
+import { ApiError, ApiNetworkError, favoriteService } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
 
@@ -149,7 +149,7 @@ describe('PostActionStrip favorite status and actions', () => {
     const owner = auth.user
     auth.user = null
     auth.user = owner
-    first.reject(new TypeError('Offline'))
+    first.reject(new ApiNetworkError('Offline', 0))
     await flushPromises()
     expect(enqueue).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
@@ -162,9 +162,86 @@ describe('PostActionStrip durable queue confirmation', () => {
     enqueue.mockReset()
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: false })
-    vi.spyOn(favoriteService, 'create').mockRejectedValue(new TypeError('Offline'))
+    vi.spyOn(favoriteService, 'create').mockRejectedValue(new ApiNetworkError('Offline', 503))
   })
   afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['favorite', 403],
+    ['favorite', 409],
+    ['unfavorite', 429],
+    ['unfavorite', 503],
+  ] as const)(
+    'does not enqueue a rejected %s (HTTP %i) when connectivity changes',
+    async (action, status) => {
+      const failure = new ApiError('Request rejected', status)
+      if (action === 'unfavorite') {
+        vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: true })
+        vi.spyOn(favoriteService, 'removeByPostId').mockRejectedValueOnce(failure)
+      } else {
+        vi.mocked(favoriteService.create).mockRejectedValueOnce(failure)
+      }
+      const { wrapper, error, info } = await setup()
+      const button = wrapper.get('button')
+      await button.trigger('click')
+      await vi.waitFor(() => expect(button.attributes('disabled')).toBeUndefined())
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(info).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledWith('Request rejected')
+      expect(button.attributes('aria-pressed')).toBe(String(action === 'unfavorite'))
+    }
+  )
+
+  function expectQueuedSubmission() {
+    const key = vi.mocked(favoriteService.create).mock.calls.at(-1)?.[2]?.idempotencyKey
+    expect(key).toEqual(expect.any(String))
+    expect(key).toBeTruthy()
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith('favorite', POST_ID, 'owner-a', undefined, key)
+  }
+
+  it('does not defer a failed fetch while the browser is still online', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    const { wrapper, error, info } = await setup()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenCalledWith('Offline')
+    expect(info).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('queues a disconnected removal without reusing a create key', async () => {
+    vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: true })
+    vi.spyOn(favoriteService, 'removeByPostId').mockRejectedValueOnce(
+      new ApiNetworkError('Offline', 0)
+    )
+    const { wrapper, info, error } = await setup()
+    await wrapper.get('button').trigger('click')
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Queued for sync'))
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+      'unfavorite',
+      POST_ID,
+      'owner-a',
+      undefined,
+      undefined
+    )
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('keeps independent submissions separate and never replays an unrelated TypeError', async () => {
+    vi.mocked(favoriteService.create).mockRejectedValueOnce(new TypeError('Invalid data'))
+    const { wrapper, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenCalledWith('Could not save')
+    expect(enqueue).not.toHaveBeenCalled()
+    const first = vi.mocked(favoriteService.create).mock.calls[0]?.[2]?.idempotencyKey
+    expect(first).toBeTruthy()
+    await button.trigger('click')
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce())
+    expectQueuedSubmission()
+    expect(vi.mocked(favoriteService.create).mock.calls[1]?.[2]?.idempotencyKey).not.toBe(first)
+  })
 
   it('shows queued success only after durable enqueue resolves', async () => {
     let commit: (id: string) => void = () => {}
@@ -176,7 +253,8 @@ describe('PostActionStrip durable queue confirmation', () => {
     )
     const { wrapper, info, error } = await setup()
     await wrapper.get('button').trigger('click')
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith('favorite', POST_ID, 'owner-a'))
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce())
+    expectQueuedSubmission()
     expect(info).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
     commit('action-1')
@@ -191,7 +269,8 @@ describe('PostActionStrip durable queue confirmation', () => {
     enqueue.mockReturnValueOnce(pending.promise)
     const { wrapper, info, error } = await setup()
     await wrapper.get('button').trigger('click')
-    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledWith('favorite', POST_ID, 'owner-a'))
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce())
+    expectQueuedSubmission()
     wrapper.unmount()
     pending.resolve('action-1')
     await flushPromises()
@@ -220,7 +299,7 @@ describe('PostActionStrip durable queue confirmation', () => {
     const { wrapper, auth, info } = await setup()
     await wrapper.get('button').trigger('click')
     auth.user = { id: 'owner-b', username: 'other', email: 'other@example.test', created_at: '' }
-    fail(new Error('Offline'))
+    fail(new ApiNetworkError('Offline', 503))
     await flushPromises()
     expect(enqueue).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()

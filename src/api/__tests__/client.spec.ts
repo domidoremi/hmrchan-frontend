@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiClient } from '../client'
+import { ApiError, ApiNetworkError, apiClient } from '../client'
 import { userService } from '../userService'
 import {
   clearAuthRuntimeSession,
@@ -847,6 +847,36 @@ describe('apiClient', () => {
   })
 
   describe('error handling', () => {
+    it.each([
+      ['Failed to fetch', 503],
+      ['Load failed', 0],
+    ] as const)(
+      'distinguishes a rejected fetch (%s) from HTTP failures',
+      async (message, status) => {
+        mockFetch.mockRejectedValueOnce(new TypeError(message))
+        const result = apiClient.post('/favorites', {}, { skipErrorToast: true })
+        await expect(result).rejects.toBeInstanceOf(ApiNetworkError)
+        await expect(result).rejects.toMatchObject({ status })
+      }
+    )
+
+    it('does not classify a server 503, abort or response callback error as an offline fetch', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ detail: 'Unavailable' }, { status: 503 }))
+        .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+      for (const status of [503, 408, 503]) {
+        const result = apiClient.get('/favorites', {
+          skipErrorToast: true,
+          onResponseHeaders() {
+            throw new TypeError('Failed to fetch')
+          },
+        })
+        await expect(result).rejects.toMatchObject({ status })
+        await expect(result).rejects.not.toBeInstanceOf(ApiNetworkError)
+      }
+    })
+
     it('throws ApiError for 404 responses', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ detail: 'Not found' }, { status: 404 }))
 

@@ -25,6 +25,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Fetch failed before any HTTP response arrived, as opposed to an HTTP error. */
+export class ApiNetworkError extends ApiError {}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
@@ -317,7 +320,8 @@ export async function handleErrorResponse(
 
 export async function handleTransportError(
   error: unknown,
-  skipErrorToast?: boolean
+  skipErrorToast?: boolean,
+  failedDuringFetch = false
 ): Promise<never> {
   if (error instanceof ApiError) {
     throw error
@@ -325,7 +329,7 @@ export async function handleTransportError(
 
   const { t } = i18nInstance.global
 
-  if (error instanceof Error && error.name === 'AbortError') {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'AbortError') {
     if (!skipErrorToast) {
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.timeout'))
@@ -333,12 +337,13 @@ export async function handleTransportError(
     throw new ApiError(t('error.timeout'), 408)
   }
 
+  const ErrorType = failedDuringFetch && error instanceof TypeError ? ApiNetworkError : ApiError
   if (error instanceof TypeError && error.message.includes('fetch')) {
     if (!skipErrorToast) {
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.serviceUnavailable'))
     }
-    throw new ApiError(t('error.serviceUnavailable'), 503)
+    throw new ErrorType(t('error.serviceUnavailable'), 503)
   }
 
   if (!skipErrorToast) {
@@ -346,5 +351,5 @@ export async function handleTransportError(
     activeToastStore.error(t('error.networkError'))
   }
 
-  throw new ApiError(t('error.networkError'), 0)
+  throw new ErrorType(t('error.networkError'), 0)
 }

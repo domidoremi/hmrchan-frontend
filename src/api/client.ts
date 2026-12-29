@@ -34,6 +34,7 @@ import { applyRequestSecurityHeaders } from './client/request-security'
 import type { ApiResponse, CursorCollectionResponse, RequestConfig } from './client/types'
 
 export { ApiError }
+export { ApiNetworkError } from './client/error-mapping'
 export type { ApiResponse, CursorCollectionResponse, RequestConfig }
 
 const textEncoder = new TextEncoder()
@@ -430,8 +431,9 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     credentials: 'include',
   }
 
+  let response: Response | undefined
   try {
-    const response = await fetchWithTimeout(url, requestInit, timeout, true)
+    response = await fetchWithTimeout(url, requestInit, timeout, true)
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
@@ -564,7 +566,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         severity: 'warn',
       }
     )
-    return handleTransportError(error, skipErrorToast)
+    return handleTransportError(error, skipErrorToast, response === undefined)
   }
 }
 
