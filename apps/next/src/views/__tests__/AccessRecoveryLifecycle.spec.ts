@@ -218,6 +218,23 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
   })
 
+  it.each(['focus', 'visibilitychange'])(
+    'allows reset-link resend after returning through %s past the cooldown',
+    async (event) => {
+      const wrapper = mountPage('forgot')
+      await submitForgot(wrapper)
+      vi.setSystemTime(Date.now() + 65_000)
+      const target = event === 'focus' ? window : document
+      target.dispatchEvent(new Event(event))
+      await flushPromises()
+      expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+      await button(wrapper, 'email.resend').trigger('click')
+      await flushPromises()
+      expect(transport.post).toHaveBeenCalledTimes(2)
+      expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    }
+  )
+
   it('completes a current restoration and removes restore-only query fields', async () => {
     const wrapper = mountPage('restore')
     await submitRestore(wrapper)

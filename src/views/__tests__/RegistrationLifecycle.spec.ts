@@ -320,6 +320,25 @@ describe('registration lifecycle through real page, store and services', () => {
     expect(transport.post.mock.calls.some((row) => row[0] === '/auth/register')).toBe(false)
   })
 
+  it.each(['focus', 'visibilitychange'])(
+    'allows registration-code resend after returning through %s past the cooldown',
+    async (event) => {
+      const wrapper = await registrationForm()
+      vi.setSystemTime(Date.now() + 65_000)
+      const target = event === 'focus' ? window : document
+      target.dispatchEvent(new Event(event))
+      await flushPromises()
+      expect(wrapper.get('.resend-btn').attributes('disabled')).toBeUndefined()
+      await wrapper.get('.resend-btn').trigger('click')
+      await flushPromises()
+      expect(transport.post.mock.calls.map((row) => row[0])).toEqual([
+        '/client/verify',
+        '/email/send-registration-code',
+      ])
+      expect(wrapper.get('.resend-btn').attributes('disabled')).toBeDefined()
+    }
+  )
+
   it('ignores a resend challenge after changing email', async () => {
     const wrapper = await registrationForm()
     await vi.advanceTimersByTimeAsync(60000)
