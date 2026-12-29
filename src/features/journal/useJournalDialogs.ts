@@ -297,18 +297,37 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (label) label.textContent = t(value ? 'journal.actions.saved' : 'post.favorite')
     }
   }
+  function detailVideo(src: string, poster: string | null) {
+    const current = document.querySelector<HTMLVideoElement>('#app-dialog[open] .detail-video')
+    // openDialog replaces the contents even when the same post's detail arrives.
+    const video = current?.getAttribute('src') === src ? current : document.createElement('video')
+    if (video === current) video.remove()
+    else {
+      video.className = 'detail-video'
+      video.setAttribute('aria-labelledby', 'dialog-title')
+      video.controls = true
+      video.playsInline = true
+      video.preload = 'none'
+      video.src = src
+    }
+    if (poster) video.poster = poster
+    else video.removeAttribute('poster')
+    return video
+  }
   function renderPost(post: JournalPost) {
     remember([post])
-    const media = post.image
-      ? `<button class="detail-photo-open" data-dialog-gallery="${esc(post.id)}" aria-label="${esc(t('journal.gallery.open'))}"><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${icon('expand')} <span class="detail-photo-label">${esc(t('journal.gallery.open'))}</span></span></button>`
-      : ''
+    const video = post.videoSrc ? detailVideo(post.videoSrc, post.image) : null
+    const photo =
+      !video && post.image
+        ? `<button class="detail-photo-open" data-dialog-gallery="${esc(post.id)}" aria-label="${esc(t('journal.gallery.open'))}"><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${icon('expand')} <span class="detail-photo-label">${esc(t('journal.gallery.open'))}</span></span></button>`
+        : ''
     const copy =
       post.text.trim() && post.text.trim() !== post.title.trim()
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${post.image ? '' : ' post-detail--text'}">${media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${post.likes !== null ? `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}" aria-pressed="${liked.get(post.id)?.active ?? post.liked ?? false}">${icon('heart')}<span>${liked.get(post.id)?.count ?? post.communityLikes ?? post.likes}</span></button>` : ''}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
-      post.image ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
+      `<div class="post-detail${video || photo ? '' : ' post-detail--text'}">${video || photo ? `<div class="detail-media">${photo}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${post.likes !== null ? `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}" aria-pressed="${liked.get(post.id)?.active ?? post.liked ?? false}">${icon('heart')}<span>${liked.get(post.id)?.count ?? post.communityLikes ?? post.likes}</span></button>` : ''}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      video || photo ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
         labelKey: 'nav.postDetail',
@@ -316,6 +335,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       }
     )
     refreshPendingActions()
+    if (video) document.querySelector('#app-dialog .detail-media')?.append(video)
     const image = document.querySelector<HTMLImageElement>('.detail-photo')
     if (image && post.image) {
       const thumbnail = new URL(post.image, location.href).href
@@ -402,6 +422,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         if (!currentView()) return
         current = postModel(response)
         remember([current])
+        if (current.videoSrc) return renderPost(current)
         const originals = (response.media_files || [])
           .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
           .map((file) => ({
@@ -684,6 +705,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     searchRequest?.abort()
   }
   const changed = () => {
+    const video = document.querySelector<HTMLVideoElement>('#app-dialog .detail-video')
+    if (video && !video.paused) video.pause()
     cancelViewRead()
     cancelSearch()
   }

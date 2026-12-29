@@ -135,6 +135,47 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 describe('journal dialog requests and real media', () => {
+  it('plays the video with its cover and keeps the player when details arrive', async () => {
+    const clip = { ...post(), videoSrc: '/media/clip/stream?start=0&quality=high' }
+    mocks.getPost.mockResolvedValueOnce({ ...clip, title: 'Full video' })
+    const opening = dialogs.openPost(clip)
+    const player = document.querySelector('video')!
+    expect(player).not.toBeNull()
+    expect(player.getAttribute('src')).toBe(clip.videoSrc)
+    expect(player.getAttribute('poster')).toBe(clip.image)
+    expect(player.controls).toBe(true)
+    expect(player.hasAttribute('playsinline')).toBe(true)
+    expect(player.autoplay).toBe(false)
+    expect(document.querySelector('[data-dialog-gallery]')).toBeNull()
+    Object.defineProperty(player, 'paused', { value: false })
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    await opening
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Full video')
+    expect(document.querySelector('video')).toBe(player)
+    expect(pause).not.toHaveBeenCalled()
+    document.dispatchEvent(new Event('dialogwillchange'))
+    expect(pause).toHaveBeenCalledOnce()
+  })
+
+  it('shows a video even without a cover instead of switching to text-only layout', async () => {
+    mocks.getPost.mockResolvedValueOnce({ ...post(), videoSrc: '/media/clip/stream', image: null })
+    await dialogs.openPost(post())
+    const player = document.querySelector('video')!
+    expect(player.getAttribute('src')).toBe('/media/clip/stream')
+    expect(player.hasAttribute('poster')).toBe(false)
+    expect(document.querySelector('.post-detail--text')).toBeNull()
+  })
+
+  it('opens the player if an early gallery click resolves to a video', async () => {
+    mocks.getPost.mockResolvedValue({ ...post(), videoSrc: '/media/clip/stream' })
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await opening
+    await flushPromises()
+    expect(document.querySelector('video')?.getAttribute('src')).toBe('/media/clip/stream')
+    expect(document.querySelector('.gallery-image')).toBeNull()
+  })
+
   it('shows identical title and body once, including surrounding whitespace', async () => {
     await dialogs.openPost({ ...post('A short update'), id: 'dedupe', text: '  A short update  ' })
     expect(document.querySelector('#dialog-title')!.textContent).toBe('A short update')
