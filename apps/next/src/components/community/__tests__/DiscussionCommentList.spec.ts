@@ -308,6 +308,101 @@ describe('DiscussionCommentList', () => {
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
   })
 
+  it('keeps a newly published comment when an older first page arrives later', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentList('discussion-first-page')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    pending.resolve({
+      ...commentPage('older', 'page-2'),
+      items: [
+        makeComment({ id: 'older', replies: [] }),
+        makeComment({ id: 'pin', is_pinned: true, replies: [] }),
+      ],
+    })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['pin', 'discussion-comment-new', 'older'])
+    expect(wrapper.get('.thread-count').text()).toBe('3')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+  })
+
+  it('keeps the server row and its interactions when the publish receipt arrives last', async () => {
+    state.getCommentsMock.mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-echo')
+    await flushUi()
+    await wrapper.get('.like-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.get('.discussion-comment-card-stub').attributes('data-liked')).toBe('true')
+    expect(wrapper.get('.thread-count').text()).toBe('1')
+  })
+
+  it('shows a confirmed comment through a first-page error and retry without duplicating it', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('offline'))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = mountDiscussionCommentList('discussion-retry')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    await wrapper.get('.reply-submit-btn').trigger('click')
+    await wrapper.get('.retry-btn').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.find('.loading-state').exists()).toBe(true)
+    retry.resolve(commentPage('discussion-comment-new'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.get('.discussion-comment-card-stub').attributes('data-replies')).toBe('1')
+    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+
+  it('does not bring a deleted comment back from a late receipt or overlapping page', async () => {
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('discussion-comment-new', 'page-2'))
+      .mockResolvedValueOnce(commentPage('discussion-comment-new'))
+      .mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-delete')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.setProps({ discussionId: 'different-discussion' })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+  })
+
+  it('isolates pending first pages and publish receipts when changing discussions', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('current'))
+    const wrapper = mountDiscussionCommentList('old')
+    const oldForm = wrapper.getComponent({ name: 'DiscussionCommentForm' })
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.setProps({ discussionId: 'current-discussion' })
+    pending.resolve(commentPage('old-page'))
+    oldForm.vm.$emit('submitted', makeComment({ id: 'late-receipt' }))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['current'])
+  })
+
+  it('matches UUIDv7 receipts regardless of casing without rewriting the displayed id', async () => {
+    const id = '019519db-587d-70ce-86d8-f3d85ceaef6d'
+    state.getCommentsMock.mockResolvedValueOnce(commentPage(id))
+    const wrapper = mountDiscussionCommentList('discussion-uuid')
+    await flushUi()
+    const form = wrapper.getComponent({ name: 'DiscussionCommentForm' })
+    form.vm.$emit('submitted', makeComment({ id: id.toUpperCase() }))
+    await nextTick()
+    expect(rootIds(wrapper)).toEqual([id])
+  })
+
   it('appends paginated comments through load-more using canonical cursor params only', async () => {
     state.getCommentsMock
       .mockResolvedValueOnce({
