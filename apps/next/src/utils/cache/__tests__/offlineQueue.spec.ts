@@ -20,7 +20,7 @@ vi.mock('../idb', () => ({
   idbGetAll: vi.fn(async () =>
     Array.from(queueStore.values()).map((item) => structuredClone(item))
   ),
-  idbClear: vi.fn(async () => queueStore.clear()),
+  idbDeleteByField: vi.fn(),
   idbUpdateFirst: vi.fn(
     async (
       _store: string,

@@ -489,7 +489,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (pendingLogout.value) return pendingLogout.value
 
     // Cancelling a foreground request releases its loading flag, not the logout lock.
-    const completion = finishLogout().finally(() => {
+    const completion = finishLogout(user.value?.id).finally(() => {
       pendingLogout.value = null
     })
     pendingLogout.value = completion
@@ -498,15 +498,17 @@ export const useAuthStore = defineStore('auth', () => {
     return completion
   }
 
-  async function finishLogout() {
+  async function finishLogout(ownerId: string | undefined) {
     try {
       await authService.logout()
     } catch {
       // Remote failure must not prevent local cleanup.
     }
     try {
-      const { clearOfflineActions } = await import('@/utils/cache/offlineQueue')
-      await clearOfflineActions()
+      if (ownerId) {
+        const { clearOfflineActions } = await import('@/utils/cache/offlineQueue')
+        await clearOfflineActions(ownerId)
+      }
     } catch {
       // Local storage may be unavailable.
     } finally {

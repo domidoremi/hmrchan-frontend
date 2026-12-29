@@ -2,9 +2,9 @@ import { publicIdKey } from '@/types/publicId'
 import { QUEUE_ORDER_INDEX } from './idbSchema'
 import { registerOfflineSync } from './swRegister'
 import {
-  idbClear,
   idbAddDurable,
   idbDelete,
+  idbDeleteByField,
   idbGet,
   idbGetAll,
   idbMutate,
@@ -165,8 +165,9 @@ export async function releaseClaimedAction(id: string, leaseId: string): Promise
   })
 }
 
-export async function clearOfflineActions(): Promise<void> {
-  await idbClear(QUEUE_STORE)
+export async function clearOfflineActions(ownerId: string): Promise<void> {
+  if (!ownerId.trim()) return
+  await idbDeleteByField(QUEUE_STORE, 'ownerId', ownerId, 5000)
 }
 
 export async function updateActionStatus(

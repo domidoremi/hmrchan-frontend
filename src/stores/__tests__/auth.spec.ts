@@ -662,6 +662,7 @@ describe('auth store', () => {
     remote.reject(new Error('network unavailable'))
     await vi.waitFor(() => expect(mockClearOfflineActions).toHaveBeenCalledOnce())
     expect(onSecondDone).not.toHaveBeenCalled()
+    expect(mockClearOfflineActions).toHaveBeenCalledWith('user-1')
     expect(store.isLoading).toBe(true)
     expect(await store.login('next@example.com', 'test-login-fixture')).toMatchObject({
       status: 'error',
@@ -712,6 +713,8 @@ describe('auth store', () => {
     expect(authService.beginPasswordlessLogin).not.toHaveBeenCalled()
     remote.resolve(undefined)
     await logout
+    expect(mockClearOfflineActions).not.toHaveBeenCalled()
+    expect(clientSecurityManager.clear).toHaveBeenCalledOnce()
     expect(store.isLoading).toBe(false)
     expect(store.user).toBeNull()
   })
@@ -726,7 +729,7 @@ describe('auth store', () => {
 
     expect(store.user).toBeNull()
     expect(store.runtimeAuthzCache).toBeNull()
-    expect(mockClearOfflineActions).toHaveBeenCalledTimes(1)
+    expect(mockClearOfflineActions).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(mockRouterPush).toHaveBeenCalledWith('/login')
   })
 
