@@ -906,6 +906,43 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('preserves loaded author results and their cursor when only the post limit changes', async () => {
+    mocks.searchAuthors
+      .mockResolvedValueOnce({ items: [{ id: 'first' }], next_cursor: 'page-two', has_more: true })
+      .mockResolvedValueOnce({
+        items: [{ id: 'second' }],
+        next_cursor: 'page-three',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ items: [{ id: 'third' }], next_cursor: null, has_more: false })
+    const { state, wrapper } = mountAuthorSearch()
+
+    try {
+      await flushAsync()
+      await state.loadMoreAuthors()
+
+      pageSizeState.value = 30
+      await flushAsync()
+
+      expect(state.authors.value.map((author) => author.id)).toEqual(['first', 'second'])
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+      expect(mocks.searchPosts).toHaveBeenLastCalledWith(
+        { q: 'editorial', limit: 30, cursor: null },
+        expect.anything()
+      )
+
+      await state.loadMoreAuthors()
+      expect(mocks.searchAuthors).toHaveBeenLastCalledWith(
+        { q: 'editorial', limit: 20, cursor: 'page-three' },
+        expect.anything()
+      )
+      expect(state.authors.value.map((author) => author.id)).toEqual(['first', 'second', 'third'])
+      expect(state.hasMoreAuthors.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('replaces pending post and author searches when their limits change', async () => {
     const older = Promise.withResolvers<unknown>()
     mocks.searchPosts
@@ -1811,16 +1848,16 @@ describe('useSearchPageState', () => {
     await flushAsync()
     mocks.searchAuthors.mockClear()
 
-    pageSizeState.value = 30
+    pageSizeState.value = 10
     await flushAsync()
     await nextTick()
 
     expect(mocks.searchPosts).toHaveBeenCalledWith(
-      expect.objectContaining({ q: 'editorial', limit: 30 }),
+      expect.objectContaining({ q: 'editorial', limit: 10 }),
       expect.anything()
     )
     expect(mocks.searchAuthors).toHaveBeenCalledWith(
-      expect.objectContaining({ q: 'editorial', limit: 20 }),
+      expect.objectContaining({ q: 'editorial', limit: 10 }),
       expect.anything()
     )
 

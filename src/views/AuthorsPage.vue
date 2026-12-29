@@ -8,11 +8,7 @@
             <span v-if="heroBadgeLabel" class="page-hero-shell__badge">{{ heroBadgeLabel }}</span>
           </div>
           <p class="page-hero-shell__subtitle" aria-live="polite">
-            {{
-              isUsingFallback
-                ? $t(isLoading ? 'common.loading' : 'error.serviceUnavailable')
-                : $t('authors.subtitle')
-            }}
+            {{ $t(subtitleKey) }}
           </p>
         </template>
 
@@ -20,7 +16,7 @@
           <div class="page-hero-shell__actions">
             <ControlButton @click="goToExplore">{{ $t('nav.explore') }}</ControlButton>
             <ControlButton
-              v-if="isUsingFallback"
+              v-if="isUsingFallback || (hasCachedPages && !error)"
               class="authors-retry"
               :disabled="isLoading"
               @click="fetchAuthors()"
@@ -106,7 +102,8 @@ import {
 } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { authorService, type AuthorListItem, ApiError } from '@/api'
+import { authorService, type AuthorListItem, type CursorCollectionResponse, ApiError } from '@/api'
+import type { ListAuthorsParams } from '@/api/authorService'
 import { authorCache, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { waitForFeedTask } from '@/utils/feedPagination'
 import { shouldPrefetch } from '@/utils/modernAPIs'
@@ -140,6 +137,7 @@ const paginationFinished = ref(false)
 const authorsGrid = useTemplateRef<HTMLDivElement>('authorsGrid')
 const paginationStatus = useTemplateRef<HTMLDivElement>('paginationStatus')
 const isUsingFallback = ref(false)
+const hasCachedPages = ref(false)
 
 const nextCursor = ref<string | null>(null)
 const seenCursors = new Set<string>()
@@ -150,6 +148,11 @@ const hasMore = computed(() => nextCursor.value !== null)
 const heroBadgeLabel = computed(() =>
   authors.value.length > 0 ? String(authors.value.length) : ''
 )
+const subtitleKey = computed(() => {
+  if (isLoading.value && (isUsingFallback.value || hasCachedPages.value)) return 'common.loading'
+  if (hasCachedPages.value) return 'authors.cachedPages'
+  return isUsingFallback.value ? 'error.serviceUnavailable' : 'authors.subtitle'
+})
 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
@@ -184,6 +187,24 @@ function applyAuthorsPage(items: AuthorListItem[], cursor: string | null, reset:
   if (reset || !cursor) seenCursors.clear()
   if (cursor) seenCursors.add(cursor)
   return merged
+}
+
+async function resolveAuthorsContinuation(
+  live: Promise<CursorCollectionResponse<AuthorListItem>>,
+  params: ListAuthorsParams,
+  signal: AbortSignal
+) {
+  try {
+    return { page: await live, fromCache: false }
+  } catch (err) {
+    if (signal.aborted || !isServiceUnavailableError(err)) throw err
+    const cached = await getPublicSnapshot<CursorCollectionResponse<AuthorListItem>>(
+      AUTHORS_LIST_SNAPSHOT_SCOPE,
+      params
+    )
+    if (!cached) throw err
+    return { page: cached, fromCache: true }
+  }
 }
 
 async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<boolean> {
@@ -242,7 +263,12 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       }
     }
 
-    const res = await (reset ? live : waitForFeedTask(live, controller.signal))
+    const { page: res, fromCache } = reset
+      ? { page: await live, fromCache: false }
+      : await waitForFeedTask(
+          resolveAuthorsContinuation(live, params, controller.signal),
+          controller.signal
+        )
     if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
 
     const cursorState = extractAuthorsCursorState(res)
@@ -255,6 +281,10 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       return false
     }
     const items = applyAuthorsPage(res.items, cursorState.nextCursor, reset)
+    if (fromCache) {
+      hasCachedPages.value = true
+      needsFirstPageRefresh = true
+    }
 
     if (trigger) {
       await nextTick()
@@ -262,10 +292,12 @@ async function fetchAuthors(reset = true, trigger?: HTMLButtonElement): Promise<
       focusAfterAppend(trigger, previousCount)
     }
     if (paginationFinished.value) isLoadingMore.value = false
+    if (fromCache) return true
 
     const meta = { next_cursor: cursorState.nextCursor, has_more: cursorState.hasMore }
     if (reset) {
       isUsingFallback.value = false
+      hasCachedPages.value = false
       needsFirstPageRefresh = false
       await authorCache.setList(params, items, items.length, undefined, meta)
       if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false

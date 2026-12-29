@@ -22,7 +22,8 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     document.querySelectorAll('#app-dialog [data-failed-reply]').forEach((row) => row.remove())
   })
   const protectedReplies = reactive(new Set<symbol>())
-  useUpdateBlocker('journal-discussion', () => protectedReplies.size > 0 || failedReplies.size > 0)
+  const hasProtectedReplies = () => protectedReplies.size > 0 || failedReplies.size > 0
+  useUpdateBlocker('journal-discussion', hasProtectedReplies)
   let dialogController: AbortController | null = null
   function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
@@ -376,7 +377,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (retry) retry.textContent = t('common.retry')
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
-  onMounted(() =>
+  onMounted(() => {
+    document.querySelector('#app-dialog')?.addEventListener(
+      'journalbeforeclose',
+      (event) => {
+        if (hasProtectedReplies() && !window.confirm(t('journal.community.discardReplies'))) {
+          event.preventDefault()
+        }
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'dialogwillchange',
       () => {
@@ -385,7 +395,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       },
       { signal: lifetime.signal }
     )
-  )
+  })
   onBeforeUnmount(() => {
     dialogController?.abort()
     lifetime.abort()
