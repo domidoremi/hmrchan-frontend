@@ -279,14 +279,14 @@ const operations = useJournalOperationScope(
 )
 const reminders = ref(new Set<string>())
 const reminderKey = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
-function readReminders() {
-  reminders.value = readScheduleReminders(reminderKey.value).ids
+function remindersChanged(event: Event) {
+  reminders.value = (event as CustomEvent<Set<string>>).detail
 }
 watch(
   reminderKey,
   () => {
     confirmedSaves.value = new Map()
-    readReminders()
+    reminders.value = readScheduleReminders(reminderKey.value).ids
     unmountComposer()
   },
   { immediate: true }
@@ -431,9 +431,6 @@ function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
   confirmedSaves.value.set(value.id, value.saved)
 }
-function storage(event: StorageEvent) {
-  if (event.key === reminderKey.value) readReminders()
-}
 watch(
   [visiblePosts, () => auth.user?.id],
   async (_value, _previous, onCleanup) => {
@@ -489,8 +486,7 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
-  window.addEventListener('storage', storage)
-  document.addEventListener('journalreminderschange', readReminders)
+  document.addEventListener('journalreminderschange', remindersChanged)
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
@@ -498,8 +494,7 @@ onBeforeUnmount(() => {
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
-  window.removeEventListener('storage', storage)
-  document.removeEventListener('journalreminderschange', readReminders)
+  document.removeEventListener('journalreminderschange', remindersChanged)
   document.removeEventListener('journalfavoritechange', favoriteChanged)
 })
 </script>
