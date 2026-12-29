@@ -101,6 +101,7 @@
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
+              :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
               @load-more="loadMore"
             />
 
@@ -389,6 +390,7 @@ const {
   isHistoryLoading,
   isHistoryMutating,
   error,
+  paginationFailed,
   authorError,
   discoverError,
   historyError,

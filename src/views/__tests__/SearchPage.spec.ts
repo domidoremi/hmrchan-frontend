@@ -136,6 +136,7 @@ function createDefaultSearchState() {
     isHistoryLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
+    paginationFailed: ref(false),
     authorError: ref<string | null>(null),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),

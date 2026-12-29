@@ -65,6 +65,7 @@ export function useSearchPageState() {
   const isHistoryLoading = ref(false)
   const isHistoryMutating = ref(false)
   const error = ref<string | null>(null)
+  const paginationFailed = ref(false)
   const authorError = ref<string | null>(null)
   const discoverError = ref<string | null>(null)
   const historyError = ref<string | null>(null)
@@ -177,6 +178,7 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     error.value = null
+    paginationFailed.value = false
     nextCursor.value = null
     hasMoreState.value = false
 
@@ -225,6 +227,7 @@ export function useSearchPageState() {
     postsLoadMoreController = controller
     const requestToken = postsRequestToken
     isLoadingMore.value = true
+    paginationFailed.value = false
 
     try {
       const res = await searchService.searchPosts(
@@ -258,6 +261,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
       }
+      paginationFailed.value = true
     } finally {
       if (requestToken === postsRequestToken) {
         isLoadingMore.value = false
@@ -473,6 +477,7 @@ export function useSearchPageState() {
 
   watch(query, (nextQuery) => {
     lastRecordedSearchKey = ''
+    paginationFailed.value = false
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
     const controller = new AbortController()
     onWatcherCleanup(() => controller.abort())
@@ -598,6 +603,7 @@ export function useSearchPageState() {
     isHistoryLoading,
     isHistoryMutating,
     error,
+    paginationFailed,
     authorError,
     discoverError,
     historyError,

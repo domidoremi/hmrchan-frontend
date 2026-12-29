@@ -301,6 +301,78 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it.each(['query', 'clear', 'page-size', 'refresh'])(
+    'clears a failed next-page hint when starting a new search through %s',
+    async (action) => {
+      mocks.searchPosts
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-1' }],
+          next_cursor: 'page-2',
+          has_more: true,
+        })
+        .mockRejectedValueOnce(new Error('Next page unavailable'))
+        .mockResolvedValueOnce({ items: [{ id: 'post-new' }], has_more: false })
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        await state.loadMore()
+        expect(state.paginationFailed.value).toBe(true)
+        expect(state.results.value.map((post) => post.id)).toEqual(['post-1'])
+        expect(state.hasMore.value).toBe(true)
+
+        if (action === 'query') routeState.query = { q: 'new query' }
+        else if (action === 'clear') routeState.query = {}
+        else if (action === 'page-size') pageSizeState.value = 24
+        else await state.search()
+        await flushAsync()
+
+        expect(state.paginationFailed.value).toBe(false)
+        expect(state.results.value.map((post) => post.id)).toEqual(
+          action === 'clear' ? [] : ['post-new']
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each(['query', 'unmount'])(
+    'does not show a failed next-page hint after %s cancels the request',
+    async (action) => {
+      const pending = deferred<unknown>()
+      mocks.searchPosts
+        .mockResolvedValueOnce({
+          items: [{ id: 'post-1' }],
+          next_cursor: 'page-2',
+          has_more: true,
+        })
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ items: [{ id: 'post-new' }], has_more: false })
+      const { state, wrapper } = mountSearchState()
+
+      try {
+        await flushAsync()
+        const loadMore = state.loadMore()
+        const signal = mocks.searchPosts.mock.calls[1]?.[1].signal as AbortSignal
+        if (action === 'query') routeState.query = { q: 'new query' }
+        else wrapper.unmount()
+        await flushAsync()
+
+        expect(signal.aborted).toBe(true)
+        pending.reject(new Error('Old page failed after cancellation'))
+        await loadMore
+        expect(state.paginationFailed.value).toBe(false)
+        expect(state.isLoadingMore.value).toBe(false)
+        expect(state.results.value.map((post) => post.id)).toEqual(
+          action === 'query' ? ['post-new'] : ['post-1']
+        )
+      } finally {
+        if (action !== 'unmount') wrapper.unmount()
+      }
+    }
+  )
+
   it('records authenticated searches once and routes post, author, login, and back actions correctly', async () => {
     authState.value = true
     mocks.searchPosts.mockResolvedValue({

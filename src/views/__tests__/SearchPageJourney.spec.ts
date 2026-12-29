@@ -99,6 +99,88 @@ it('recovers from a repeated search query and retries a failed search from the p
   }
 })
 
+it('keeps search results visible and retries the same page after loading more fails', async () => {
+  const cursors: Array<string | null> = []
+  let resolveRetry!: (value: unknown) => void
+  const retryPage = new Promise<unknown>((resolve) => {
+    resolveRetry = resolve
+  })
+  get.mockReset().mockImplementation(async (endpoint) => {
+    const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+    if (pathname === '/search/authors') {
+      return { items: [], has_more: false, next_cursor: null }
+    }
+    if (pathname !== '/search/posts') throw new Error(`Unexpected request: ${endpoint}`)
+    const cursor = searchParams.get('cursor')
+    cursors.push(cursor)
+    if (!cursor) {
+      return {
+        items: [{ id: 'post-1', title: 'First result' }],
+        has_more: true,
+        next_cursor: 'page-2',
+      }
+    }
+    if (cursors.length === 2) throw new Error('Next page temporarily unavailable')
+    return retryPage
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const hint = 'The next page could not load. Keep browsing or retry.'
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: {
+      en: {
+        common: { retry: 'Retry', loadMore: 'Load more' },
+        journal: { browse: { moreRetryHint: hint } },
+      },
+    },
+    missingWarn: false,
+    fallbackWarn: false,
+  })
+  await router.push('/search?q=editorial')
+  await router.isReady()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network'))
+  let wrapper: VueWrapper | undefined
+  try {
+    const page = mount(SearchPage, { global: { plugins: [router, createPinia(), i18n] } })
+    wrapper = page
+    await flushPromises()
+    await page.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(page.get('.posts-masonry').text()).toContain('First result')
+    expect(page.get('.sentinel-error[role="status"]').text()).toBe(hint)
+    expect(page.get('.load-more-btn').text()).toBe('Retry')
+    expect(page.find('.state-indicator--error').exists()).toBe(false)
+    expect(cursors).toEqual([null, 'page-2'])
+
+    await page.get('.load-more-btn').trigger('click')
+    await page.get('.load-more-btn').trigger('click')
+    expect(cursors).toEqual([null, 'page-2', 'page-2'])
+    expect(page.get('.sentinel-error').text()).toBe('')
+    resolveRetry({
+      items: [{ id: 'post-2', title: 'Recovered result' }],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+
+    expect(page.findAll('.posts-masonry__item').map((item) => item.text())).toEqual([
+      'First result',
+      'Recovered result',
+    ])
+    expect(page.find('.load-more-btn').exists()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+  } finally {
+    wrapper?.unmount()
+    fetch.mockRestore()
+    get.mockReset()
+  }
+})
+
 it('returns to the previous search then replaces the direct entry with home', async () => {
   get.mockReset().mockResolvedValue({ items: [], has_more: false, next_cursor: null })
   const frame = document.createElement('iframe')
