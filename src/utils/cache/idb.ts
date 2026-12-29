@@ -238,13 +238,7 @@ export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
   })
 }
 
-/** Match and delete in one transaction; a failed commit must not look like a successful cleanup. */
-export async function idbDeleteByField(
-  store: StoreName,
-  field: string,
-  value: string,
-  openTimeoutMs: number
-): Promise<void> {
+function getDBWithTimeout(openTimeoutMs: number): Promise<IDBDatabase> {
   // A tab holding an older schema can block opening indefinitely. Only race the
   // connection: a late open must never start a deletion after another login.
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -253,7 +247,43 @@ export async function idbDeleteByField(
       reject(new DOMException('IndexedDB open timed out', 'TimeoutError'))
     }, openTimeoutMs)
   })
-  const db = await Promise.race([getDB(), timeout]).finally(() => clearTimeout(timer))
+  return Promise.race([getDB(), timeout]).finally(() => clearTimeout(timer))
+}
+
+/** A read failure must not look like an empty queue. Stop as soon as a match is found. */
+export async function idbFindLast<T>(
+  store: StoreName,
+  indexName: string,
+  predicate: (value: T) => boolean,
+  openTimeoutMs: number
+): Promise<T | undefined> {
+  const db = await getDBWithTimeout(openTimeoutMs)
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly')
+    const request = tx.objectStore(store).index(indexName).openCursor(null, 'prev')
+    let match: T | undefined
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      const item = cursor.value as T
+      if (predicate(item)) match = item
+      else cursor.continue()
+    }
+    request.onerror = () => reject(request.error)
+    tx.oncomplete = () => resolve(match)
+    tx.onabort = () =>
+      reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
+  })
+}
+
+/** Match and delete in one transaction; a failed commit must not look like a successful cleanup. */
+export async function idbDeleteByField(
+  store: StoreName,
+  field: string,
+  value: string,
+  openTimeoutMs: number
+): Promise<void> {
+  const db = await getDBWithTimeout(openTimeoutMs)
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite', { durability: 'strict' })
     const objectStore = tx.objectStore(store)

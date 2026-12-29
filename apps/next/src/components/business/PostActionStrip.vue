@@ -37,14 +37,16 @@
       v-if="showFavorite"
       type="button"
       class="action-btn"
-      :class="{ active: isFavorited }"
+      :class="{ active: isFavorited, 'action-btn--status': needsFavoriteCheck }"
       :disabled="!canCheckFavorite || isFavoriteLoading"
       :aria-label="favoriteLabel"
+      :title="queuedFavorite ? favoriteLabel : undefined"
       :aria-busy="isFavoriteLoading"
       :aria-pressed="favoriteStatus"
       @click="toggleFavorite"
     >
-      <RefreshCw v-if="needsFavoriteCheck" :size="18" aria-hidden="true" />
+      <Clock3 v-if="queuedFavorite && !isFavoriteLoading" :size="18" aria-hidden="true" />
+      <RefreshCw v-else-if="needsFavoriteCheck" :size="18" aria-hidden="true" />
       <AnimatedIcon v-else name="heart" :fallback-icon="Bookmark" size="md" :active="isFavorited" />
       <span :class="{ 'sr-only': !showLabels }">{{ favoriteLabel }}</span>
     </button>
@@ -67,7 +69,7 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Bookmark, ExternalLink, MessagesSquare, RefreshCw, Share2 } from '@lucide/vue'
+import { Bookmark, Clock3, ExternalLink, MessagesSquare, RefreshCw, Share2 } from '@lucide/vue'
 import {
   favoriteService,
   ApiError,
@@ -80,6 +82,7 @@ import { useAuthStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import { generateUUID } from '@/utils/crypto'
+import { addOfflineAction, getQueuedFavoriteChange } from '@/utils/cache/offlineQueue'
 import { isUuidV7String, type PublicResourceId } from '@/types/publicId'
 
 const props = withDefaults(
@@ -141,6 +144,7 @@ function navigateToLinkedPost(
 }
 
 const favoriteStatus = ref<boolean>()
+const queuedFavorite = ref<'favorite' | 'unfavorite'>()
 const isFavoriteLoading = ref(false)
 const isFavorited = computed(() => favoriteStatus.value === true)
 const canCheckFavorite = computed(() => !!authStore.user?.id && isUuidV7String(props.postId))
@@ -149,19 +153,47 @@ const needsFavoriteCheck = computed(
 )
 const favoriteLabel = computed(() => {
   if (needsFavoriteCheck.value) {
-    return isFavoriteLoading.value ? t('post.checkingFavorite') : t('post.retryFavoriteCheck')
+    if (isFavoriteLoading.value) return t('post.checkingFavorite')
+    if (queuedFavorite.value === 'favorite') return t('post.favoritePending')
+    if (queuedFavorite.value === 'unfavorite') return t('post.unfavoritePending')
+    return t('post.retryFavoriteCheck')
   }
   return isFavorited.value ? t('post.unfavorite') : t('post.favorite')
 })
 let favoriteScope: AbortSignal | undefined
 
-async function fetchFavoriteStatus(postId: PublicResourceId, signal: AbortSignal, retry = false) {
+async function fetchFavoriteStatus(
+  postId: PublicResourceId,
+  ownerId: string,
+  signal: AbortSignal,
+  retry = false
+) {
   isFavoriteLoading.value = true
+  let failureKey = 'favorite.error.fetchFailed'
   try {
+    const pending = await getQueuedFavoriteChange(ownerId, postId).catch((error: unknown) => {
+      if (!(error instanceof DOMException)) throw error
+      // Browsers can disable storage altogether. Keep online actions available, but
+      // never discard a known queued change just because we can no longer read it.
+      if (
+        !queuedFavorite.value &&
+        (error.name === 'SecurityError' || error.name === 'NotSupportedError')
+      )
+        return undefined
+      if (error.name === 'TimeoutError') failureKey = 'post.favoriteQueueTimeout'
+      throw error
+    })
+    if (signal.aborted) return
+    queuedFavorite.value = pending
+    if (pending) {
+      if (retry) toastStore.info(t('post.favoriteSyncWaiting'))
+      return
+    }
+    // An entry can disappear after a failed sync, too. Only trust a fresh server check.
     const result = await favoriteService.check(postId, { signal })
     if (!signal.aborted) favoriteStatus.value = result.is_favorited
   } catch {
-    if (!signal.aborted && retry) toastStore.error(t('favorite.error.fetchFailed'))
+    if (!signal.aborted && retry) toastStore.error(t(failureKey))
   } finally {
     if (!signal.aborted) isFavoriteLoading.value = false
   }
@@ -171,6 +203,7 @@ watch(
   [() => props.postId, () => authStore.user?.id, () => props.showFavorite],
   ([postId, ownerId, visible], _, onCleanup) => {
     favoriteStatus.value = undefined
+    queuedFavorite.value = undefined
     isFavoriteLoading.value = false
     if (!visible || !ownerId || !isUuidV7String(postId)) return
 
@@ -180,7 +213,7 @@ watch(
       controller.abort()
       favoriteScope = undefined
     })
-    void fetchFavoriteStatus(postId, controller.signal)
+    void fetchFavoriteStatus(postId, ownerId, controller.signal)
   },
   { immediate: true, flush: 'sync' }
 )
@@ -193,10 +226,11 @@ async function queueFavoriteChange(
   idempotencyKey?: string
 ) {
   try {
-    const { addOfflineAction } = await import('@/utils/cache/offlineQueue')
-    if (signal.aborted) return
     await addOfflineAction(action, postId, ownerId, undefined, idempotencyKey)
-    if (!signal.aborted) toastStore.info(t('post.offlineQueued'))
+    if (signal.aborted) return
+    favoriteStatus.value = undefined
+    queuedFavorite.value = action
+    toastStore.info(t('post.offlineQueued'))
   } catch {
     if (!signal.aborted) toastStore.error(t('common.error'))
   }
@@ -210,7 +244,7 @@ async function toggleFavorite() {
     return
   }
   if (favoriteStatus.value === undefined) {
-    await fetchFavoriteStatus(postId, signal, true)
+    await fetchFavoriteStatus(postId, ownerId, signal, true)
     return
   }
 
@@ -318,6 +352,12 @@ async function sharePost() {
     border-color var(--transition-fast),
     box-shadow var(--transition-fast),
     opacity var(--transition-fast);
+}
+
+.action-btn--status {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .action-btn:hover:not(:disabled) {

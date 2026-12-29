@@ -82,6 +82,23 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     return { ...idb, ...database, write }
   }
 
+  it('lets the page retry a favorite check when another tab blocks the database', async () => {
+    installIndexedDB()
+    const { getQueuedFavoriteChange } = await import('../offlineQueue')
+    vi.useFakeTimers()
+    try {
+      const onFailure = vi.fn()
+      const result = getQueuedFavoriteChange('user-a', 'post').catch(onFailure)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(onFailure).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not resume a timed-out logout deletion after a blocked open succeeds', async () => {
     const { requests } = installIndexedDB()
     const { clearOfflineActions } = await import('../offlineQueue')
