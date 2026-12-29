@@ -96,6 +96,26 @@ describe('comment shell primitives', () => {
     expect(wrapper.find('.sort-action').exists()).toBe(true)
   })
 
+  it('prevents held Enter from reactivating comment actions without affecting reply input', () => {
+    const wrapper = mount(CommentItemShell, {
+      props: { author: 'Reader', time: 'now' },
+      slots: {
+        actions: '<button aria-pressed="false">Like</button>',
+        reply: '<textarea />',
+      },
+    })
+    const keydown = (selector: string, key: string, repeat: boolean) => {
+      const event = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true })
+      wrapper.get(selector).element.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    expect(keydown('button', 'Enter', false)).toBe(false)
+    expect(keydown('button', 'Enter', true)).toBe(true)
+    expect(keydown('button', ' ', true)).toBe(false)
+    expect(keydown('textarea', 'Enter', true)).toBe(false)
+  })
+
   it('renders comment item identity, reply modifier, and optional slots', () => {
     const wrapper = mount(CommentItemShell, {
       props: {

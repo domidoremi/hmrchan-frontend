@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onWatcherCleanup } from 'vue'
+import { computed, ref, watch, onWatcherCleanup, onBeforeUnmount, onDeactivated } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
@@ -161,6 +161,7 @@ const isFavoriteLoading = computed(
   () => favoriteStatus.value === 'checking' || isSavingFavorite.value
 )
 let favoriteScope: AbortSignal | undefined
+let shareController: AbortController | null = null
 
 useEventListener(defaultDocument, 'journalfavoritechange', (event) => {
   const detail = (event as CustomEvent<{ id: string; saved: boolean }>).detail
@@ -183,6 +184,8 @@ async function readFavoriteStatus(postId: PublicResourceId, signal: AbortSignal)
 watch(
   [() => props.postId, isAuthenticated, () => authStore.user?.id],
   async ([postId, authenticated]) => {
+    shareController?.abort()
+    shareController = null
     favoriteStatus.value = undefined
     isSavingFavorite.value = false
     if (!authenticated || !isUuidV7String(postId)) return
@@ -270,15 +273,31 @@ async function toggleFavorite() {
 async function sharePost() {
   if (typeof window === 'undefined' || !props.postId) return
 
+  shareController?.abort()
+  const controller = new AbortController()
+  shareController = controller
   const href = router.resolve({ path: `/post/${props.postId}` }).href
   const url = new URL(href, window.location.origin).toString()
 
-  if (await copyToClipboard(url)) {
+  const copied = await copyToClipboard(url, controller.signal)
+  if (controller.signal.aborted) return
+  if (shareController === controller) shareController = null
+  if (copied) {
     toastStore.success(t('comment.shareSuccess'))
     return
   }
   toastStore.error(t('common.error'))
 }
+
+onDeactivated(() => {
+  shareController?.abort()
+  shareController = null
+})
+
+onBeforeUnmount(() => {
+  shareController?.abort()
+  shareController = null
+})
 </script>
 
 <style scoped>

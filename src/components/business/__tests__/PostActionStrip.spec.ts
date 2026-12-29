@@ -1,14 +1,29 @@
-import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import PostActionStrip from '../PostActionStrip.vue'
+import { useToastStore } from '@/stores'
+
+const copyToClipboardMock = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/modernAPIs')>()),
+  copyToClipboard: copyToClipboardMock,
+}))
+
+enableAutoUnmount(afterEach)
 
 const CURRENT_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
 const TARGET_POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e002'
 
-async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact' = 'compact') {
+async function mountStrip(
+  externalLinks: unknown,
+  variant: 'default' | 'compact' = 'compact',
+  active?: Ref<boolean>
+) {
+  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -39,25 +54,109 @@ async function mountStrip(externalLinks: unknown, variant: 'default' | 'compact'
     },
   })
 
+  const stripProps = { postId: CURRENT_POST_ID, externalLinks, variant }
+  const component = active
+    ? defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () => (active.value ? h(PostActionStrip, stripProps) : null),
+          }),
+      })
+    : PostActionStrip
+
   return {
-    wrapper: mount(PostActionStrip, {
-      props: {
-        postId: CURRENT_POST_ID,
-        externalLinks,
-        variant,
-      },
+    wrapper: mount(component, {
+      ...(active ? {} : { props: stripProps }),
       global: {
-        plugins: [createPinia(), router, i18n],
+        plugins: [pinia, router, i18n],
         stubs: {
           AnimatedIcon: { template: '<span class="animated-icon-stub" />' },
         },
       },
     }),
     router,
+    toastStore: useToastStore(pinia),
   }
 }
 
 describe('PostActionStrip', () => {
+  beforeEach(() => {
+    copyToClipboardMock.mockReset()
+    copyToClipboardMock.mockResolvedValue(true)
+  })
+
+  it.each([true, false])('reports the result of the current share (copied: %s)', async (copied) => {
+    copyToClipboardMock.mockResolvedValueOnce(copied)
+    const { wrapper, toastStore } = await mountStrip([])
+
+    await wrapper.get('button[aria-label="分享"]').trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith(
+      new URL('/post/' + CURRENT_POST_ID, window.location.origin).toString(),
+      expect.any(AbortSignal)
+    )
+    expect(toastStore.toasts).toHaveLength(1)
+    expect(toastStore.toasts[0]?.message).toBe(copied ? '已分享' : '错误')
+  })
+
+  it.each(['post change', 'unmount', 'deactivation'] as const)(
+    'cancels a pending share after %s without showing a stale result',
+    async (lifecycle) => {
+      const pendingCopy = Promise.withResolvers<boolean>()
+      copyToClipboardMock.mockReturnValueOnce(pendingCopy.promise)
+      const active = ref(true)
+      const { wrapper, toastStore } = await mountStrip(
+        [],
+        'compact',
+        lifecycle === 'deactivation' ? active : undefined
+      )
+
+      await wrapper.get('button[aria-label="分享"]').trigger('click')
+      const signal = copyToClipboardMock.mock.calls[0]?.[1] as AbortSignal
+      expect(signal.aborted).toBe(false)
+
+      if (lifecycle === 'post change') {
+        await wrapper.setProps({ postId: TARGET_POST_ID })
+      } else if (lifecycle === 'unmount') {
+        wrapper.unmount()
+      } else {
+        active.value = false
+        await nextTick()
+      }
+
+      expect(signal.aborted).toBe(true)
+      pendingCopy.resolve(false)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(0)
+    }
+  )
+
+  it('keeps only the latest share result when an earlier copy finishes later', async () => {
+    const firstCopy = Promise.withResolvers<boolean>()
+    const latestCopy = Promise.withResolvers<boolean>()
+    copyToClipboardMock
+      .mockReturnValueOnce(firstCopy.promise)
+      .mockReturnValueOnce(latestCopy.promise)
+    const { wrapper, toastStore } = await mountStrip([])
+    const shareButton = wrapper.get('button[aria-label="分享"]')
+
+    await shareButton.trigger('click')
+    const firstSignal = copyToClipboardMock.mock.calls[0]?.[1] as AbortSignal
+    await shareButton.trigger('click')
+    const latestSignal = copyToClipboardMock.mock.calls[1]?.[1] as AbortSignal
+
+    expect(firstSignal.aborted).toBe(true)
+    expect(latestSignal.aborted).toBe(false)
+    firstCopy.resolve(false)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+
+    latestCopy.resolve(true)
+    await flushPromises()
+    expect(toastStore.toasts.map(({ message }) => message)).toEqual(['已分享'])
+  })
+
   it('renders secure external actions and a sibling linked-post action in compact mode', async () => {
     const { wrapper, router } = await mountStrip([
       {
