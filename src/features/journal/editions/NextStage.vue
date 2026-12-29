@@ -160,7 +160,7 @@
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { journalSourceLabel } from '../controlLabels'
 import { platforms, type JournalPost } from '../models'
 import JournalIcon from '../JournalIcon.vue'
@@ -171,6 +171,7 @@ import { useCoverPlayback } from './useCoverPlayback'
 
 const props = defineProps<{ posts: JournalPost[] }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const {
   setRoot,
   items,

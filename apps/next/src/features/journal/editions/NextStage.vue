@@ -189,7 +189,7 @@
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { platforms, type JournalPost } from '../models'
 import { journalSourceLabel } from '../controlLabels'
 import JournalIcon from '../JournalIcon.vue'
@@ -199,6 +199,7 @@ import '../styles/idol-stage.css'
 
 const props = defineProps<{ posts: JournalPost[] }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const playbackInterval = 8500
 const {
   setRoot: bindRoot,

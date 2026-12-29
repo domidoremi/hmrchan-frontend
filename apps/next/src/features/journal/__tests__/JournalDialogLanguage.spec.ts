@@ -612,6 +612,33 @@ describe('imperative dialog language changes', () => {
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
   })
 
+  it('refreshes detail time on return to the page without replacing the pending dialog', async () => {
+    const pending = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(pending.promise)
+    const current = { ...post(), publishedAt: '2026-11-11T11:58:00Z' }
+    const opening = dialogs.openPost(current)
+    const time = document.querySelector<HTMLElement>('[data-post-time]')!
+    const heading = document.querySelector('#dialog-title')!
+    const control = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    control.focus()
+    expect(time.textContent).toBe(i18n.global.t('common.minutesAgo', { n: 2 }))
+
+    vi.setSystemTime(new Date('2026-11-11T12:05:00Z'))
+    window.dispatchEvent(new Event('pageshow'))
+    await nextTick()
+
+    expect(time.textContent).toBe(i18n.global.t('common.minutesAgo', { n: 7 }))
+    expect(document.querySelector('[data-post-time]')).toBe(time)
+    expect(document.querySelector('#dialog-title')).toBe(heading)
+    expect(document.activeElement).toBe(control)
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+    pending.resolve(current)
+    await opening
+    expect(document.querySelector('[data-post-time]')!.textContent).toBe(
+      i18n.global.t('common.minutesAgo', { n: 7 })
+    )
+  })
+
   it('refreshes the existing detail time during a pending request and uses the active language when it completes', async () => {
     let finish!: (value: unknown) => void
     mocks.getPost.mockReturnValueOnce(

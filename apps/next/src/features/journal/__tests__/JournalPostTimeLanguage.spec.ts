@@ -11,6 +11,7 @@ import JournalPostCard from '../JournalPostCard.vue'
 import ArchiveBrowse from '../editions/ArchiveBrowse.vue'
 import ArchivePreview from '../editions/ArchivePreview.vue'
 import SpatialCover from '../editions/SpatialCover.vue'
+import NextStage from '../editions/NextStage.vue'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
 
 vi.mock('@/utils/modernAPIs', () => ({
@@ -132,6 +133,22 @@ const surfaces: {
       }),
   },
   {
+    name: 'next stage',
+    time: '.idol-feature-byline time',
+    focus: '.idol-feature-copy .idol-story-open',
+    assertState: (wrapper) => {
+      expect(wrapper.get('.idol-feature-copy .idol-story-open').attributes('data-open')).toBe(
+        'time-example'
+      )
+    },
+    mount: (post: JournalPost, i18n: TestI18n) =>
+      mount(NextStage, {
+        attachTo: document.body,
+        props: { posts: [post] },
+        global: global(i18n),
+      }),
+  },
+  {
     name: 'spatial cover',
     time: '.cover-source time',
     focus: '.cover-article h1 button',
@@ -146,6 +163,28 @@ const surfaces: {
 ]
 
 describe.each(surfaces)('$name time language', (surface) => {
+  it('keeps relative time current without replacing the record or moving focus', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-11T12:00:00Z'))
+    const i18n = createJournalTestI18n('en')
+    const post = item()
+    const original = structuredClone(post)
+    const wrapper = surface.mount(post, i18n)
+    wrappers.push(wrapper)
+    const time = wrapper.get(surface.time)
+    const control = wrapper.get<HTMLElement>(surface.focus)
+    control.element.focus()
+    expect(time.text()).toBe(i18n.global.t('common.minutesAgo', { n: 2 }))
+
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(time.text()).toBe(i18n.global.t('common.minutesAgo', { n: 3 }))
+    expect(wrapper.get(surface.time).element).toBe(time.element)
+    expect(document.activeElement).toBe(control.element)
+    expect(post).toEqual(original)
+    surface.assertState(wrapper)
+  })
+
   it('refreshes an existing timestamp while preserving the record, time node, focus and author copy', async () => {
     const i18n = createJournalTestI18n('en')
     const post = item()
@@ -154,7 +193,7 @@ describe.each(surfaces)('$name time language', (surface) => {
     wrappers.push(wrapper)
     const boundPost = () => {
       let bound: unknown
-      if (surface.name === 'Archive row' || surface.name === 'spatial cover') {
+      if (['Archive row', 'spatial cover', 'next stage'].includes(surface.name)) {
         const posts: unknown = Reflect.get(wrapper.props(), 'posts')
         if (!Array.isArray(posts)) throw new TypeError('Expected the mounted posts prop')
         bound = posts[0]

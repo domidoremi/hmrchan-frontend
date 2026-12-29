@@ -21,7 +21,7 @@ import {
   loadPublicAuthorAvatar,
   publicAuthorAvatar,
 } from '@/utils/publicAuthorAvatar'
-import { journalPostTimeLabel } from './localizedPostTime'
+import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
 import { journalFavoriteFeedback } from './feedback'
@@ -33,6 +33,7 @@ export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs
 
 export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
     router = useRouter(),
     auth = useAuthStore(),
@@ -553,6 +554,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     if (button.hasAttribute('data-search-retry'))
       void search(document.querySelector<HTMLInputElement>('#global-search')?.value || '')
   }
+  function refreshPostTimes(root: Element) {
+    for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
+      const post = posts.get(node.dataset['postTime']!)
+      if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
+    }
+  }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open] #dialog-content')
     if (!root || !runtime.value) return
@@ -572,10 +579,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       text('.search-error', t('common.loadingFailed'))
       text('[data-search-retry]', t('common.retry'))
     }
-    for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
-      const post = posts.get(node.dataset['postTime']!)
-      if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
-    }
+    refreshPostTimes(root)
     refreshSaves()
     if (active('detail-dialog')) {
       text('.detail-photo-label', t('journal.gallery.open'))
@@ -668,6 +672,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
   })
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(now, () => {
+    const root = runtime.value && document.querySelector('#app-dialog[open] #dialog-content')
+    if (root) refreshPostTimes(root)
+  })
   watch(() => route.fullPath, changed)
   watch(
     () => auth.user?.id,

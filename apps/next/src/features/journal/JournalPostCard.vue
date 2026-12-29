@@ -72,9 +72,10 @@ import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from './JournalIcon.vue'
 import JournalImage from './JournalImage.vue'
 import { journalContentTypeLabel, journalSourceLabel } from './controlLabels'
-import { journalPostTimeLabel } from './localizedPostTime'
+import { useJournalPostTime } from './useJournalPostTime'
 import { platforms, type JournalPost } from './models'
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const props = defineProps<{ post: JournalPost; saved: boolean }>()
 const textLines = computed(() => (props.post.text || props.post.title).split('\n'))
 const distinctText = computed(
