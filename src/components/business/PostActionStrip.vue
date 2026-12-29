@@ -66,7 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bookmark, Clock3, ExternalLink, MessagesSquare, RefreshCw, Share2 } from '@lucide/vue'
@@ -283,13 +283,30 @@ async function toggleFavorite() {
   }
 }
 
+let shareController: AbortController | null = null
+
+function cancelShare() {
+  shareController?.abort()
+  shareController = null
+}
+
+watch([() => props.postId, () => authStore.user?.id], cancelShare, { flush: 'sync' })
+onDeactivated(cancelShare)
+onBeforeUnmount(cancelShare)
+
 async function sharePost() {
   if (typeof window === 'undefined' || !props.postId) return
 
+  cancelShare()
+  const controller = new AbortController()
+  shareController = controller
   const href = router.resolve({ path: `/post/${props.postId}` }).href
   const url = new URL(href, window.location.origin).toString()
 
-  if (await copyToClipboard(url)) {
+  const copied = await copyToClipboard(url, controller.signal)
+  if (controller.signal.aborted) return
+  if (shareController === controller) shareController = null
+  if (copied) {
     toastStore.success(t('comment.shareSuccess'))
     return
   }

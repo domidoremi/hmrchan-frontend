@@ -76,7 +76,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { prefetchAuthorsData, prefetchExploreData } from '@/utils/prefetch'
+import { prefetchAuthorsData } from '@/utils/prefetch'
 import { createResizeObserver } from '@/utils/modernAPIs'
 import { useNavigation } from '@/composables/useNavigation'
 import BrandPetLogo from '@/components/brand/BrandPetLogo.vue'
@@ -140,14 +140,17 @@ function runOncePrefetch(key: string, loader: () => void) {
 function prefetchRoute(path: string) {
   switch (path) {
     case '/explore':
+    case '/schedule':
       runOncePrefetch(path, () => {
-        import('@/views/ExplorePage.vue').catch(() => {})
-        prefetchExploreData()
+        import('@/features/journal/JournalPage.vue').catch(() => {})
       })
       return
     case '/profile/favorites':
       runOncePrefetch(path, () => {
-        import('@/views/profile/ProfileSectionPage.vue').catch(() => {})
+        Promise.all([
+          import('@/layouts/ProfileLayout.vue'),
+          import('@/features/journal/JournalPage.vue'),
+        ]).catch(() => {})
       })
       return
     case '/authors':
@@ -158,12 +161,10 @@ function prefetchRoute(path: string) {
       return
     case '/community':
       runOncePrefetch(path, () => {
-        import('@/views/CommunityPage.vue').catch(() => {})
-      })
-      return
-    case '/schedule':
-      runOncePrefetch(path, () => {
-        import('@/views/SchedulePage.vue').catch(() => {})
+        Promise.all([
+          import('@/layouts/CommunityLayout.vue'),
+          import('@/features/journal/JournalPage.vue'),
+        ]).catch(() => {})
       })
       return
     default:

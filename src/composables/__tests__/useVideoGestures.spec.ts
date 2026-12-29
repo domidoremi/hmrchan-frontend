@@ -151,6 +151,53 @@ async function withGestureHost(
 }
 
 describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it('忽略控件内部图标且不影响随后点击视频', async () => {
+    await withGestureHost(input, (host) => {
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      host.controls.button.appendChild(icon)
+      host.send('start', undefined, icon)
+      host.send('end', undefined, icon)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      host.send('start')
+      host.send('end')
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+    })
+  })
+
+  it.each([
+    { button: 1, buttons: 4 },
+    { button: 2, buttons: 2 },
+  ])('忽略鼠标按钮 $button 且仍接受左键', async ({ button, buttons }) => {
+    await withGestureHost(input, (host) => {
+      const mode = input === 'pointer' ? 'pointer' : 'mouse'
+      const tap = (pressedButton: number, pressedButtons: number) => {
+        for (const phase of ['down', 'up']) {
+          host.video.dispatchEvent(
+            new MouseEvent(mode + phase, {
+              bubbles: true,
+              button: pressedButton,
+              buttons: phase === 'down' ? pressedButtons : 0,
+              clientX: 200,
+              clientY: 120,
+            })
+          )
+        }
+      }
+      tap(button, buttons)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      tap(0, 1)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+    })
+  })
+
   it('取消未完成的接触后不触发播放或全屏', async () => {
     await withGestureHost(input, (host) => {
       host.send('start')

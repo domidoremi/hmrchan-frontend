@@ -36,6 +36,8 @@ const navbarMocks = vi.hoisted(() => {
   const idleTasks: Array<{ task: () => void; cancel: ReturnType<typeof vi.fn> }> = []
   const prefetchExploreDataMock = vi.fn()
   const prefetchAuthorsDataMock = vi.fn()
+  const journalViewLoaded = vi.fn()
+  const legacyExploreViewLoaded = vi.fn()
   const runWhenIdleMock = vi.fn((task: () => void) => {
     const cancel = vi.fn()
     idleTasks.push({ task, cancel })
@@ -46,8 +48,19 @@ const navbarMocks = vi.hoisted(() => {
     idleTasks,
     prefetchExploreDataMock,
     prefetchAuthorsDataMock,
+    journalViewLoaded,
+    legacyExploreViewLoaded,
     runWhenIdleMock,
   }
+})
+
+vi.mock('@/features/journal/JournalPage.vue', () => {
+  navbarMocks.journalViewLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/ExplorePage.vue', () => {
+  navbarMocks.legacyExploreViewLoaded()
+  return { default: {} }
 })
 
 vi.mock('pinia', async () => {
@@ -276,6 +289,8 @@ describe('AppNavbar', () => {
     navbarMocks.runWhenIdleMock.mockClear()
     navbarMocks.prefetchExploreDataMock.mockClear()
     navbarMocks.prefetchAuthorsDataMock.mockClear()
+    navbarMocks.journalViewLoaded.mockClear()
+    navbarMocks.legacyExploreViewLoaded.mockClear()
     authStoreState.user = null
     authStoreState.isAuthenticated = false
     authStoreState.logout.mockClear()
@@ -446,6 +461,7 @@ describe('AppNavbar', () => {
   })
 
   it('cancels pending idle prefetch on route change and only executes once per visible cycle', async () => {
+    vi.resetModules()
     authStoreState.isAuthenticated = true
     authStoreState.user = { username: 'momo', email: 'momo@example.com' }
     const { wrapper, router } = await createWrapper()
@@ -464,8 +480,11 @@ describe('AppNavbar', () => {
 
     navbarMocks.idleTasks[1]?.task()
     await nextTick()
+    await vi.dynamicImportSettled()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    expect(navbarMocks.journalViewLoaded).toHaveBeenCalledOnce()
+    expect(navbarMocks.legacyExploreViewLoaded).not.toHaveBeenCalled()
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     await router.push('/')
@@ -502,7 +521,7 @@ describe('AppNavbar', () => {
     navbarMocks.idleTasks[1]?.task()
     await nextTick()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
@@ -527,7 +546,7 @@ describe('AppNavbar', () => {
     navbarMocks.idleTasks[0]?.task()
     await nextTick()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()

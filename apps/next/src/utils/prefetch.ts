@@ -232,6 +232,7 @@ export function setupHoverPrefetch(): void {
 const ROUTE_CONFIG = {
   home: { path: '/', importFn: () => import('@/features/journal/JournalPage.vue') },
   explore: { path: '/explore', importFn: () => import('@/features/journal/JournalPage.vue') },
+  schedule: { path: '/schedule', importFn: () => import('@/features/journal/JournalPage.vue') },
   search: { path: '/search', importFn: () => import('@/views/SearchPage.vue') },
   'post-detail': { pathPattern: /^\/post\//, importFn: () => import('@/views/PostDetailPage.vue') },
   authors: { path: '/authors', importFn: () => import('@/views/AuthorsPage.vue') },
@@ -239,27 +240,58 @@ const ROUTE_CONFIG = {
     pathPattern: /^\/author\//,
     importFn: () => import('@/views/AuthorDetailPage.vue'),
   },
-  community: { path: '/community', importFn: () => import('@/features/journal/JournalPage.vue') },
+  community: {
+    path: '/community',
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/CommunityLayout.vue'),
+        import('@/features/journal/JournalPage.vue'),
+      ]),
+  },
   'discussion-detail': {
     pathPattern: /^\/community\/discussions\//,
-    importFn: () => import('@/views/DiscussionDetailPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/CommunityLayout.vue'),
+        import('@/views/DiscussionDetailPage.vue'),
+      ]),
   },
-  profile: { path: '/profile', importFn: () => import('@/views/ProfilePage.vue') },
+  profile: {
+    path: '/profile',
+    importFn: () =>
+      Promise.all([import('@/layouts/ProfileLayout.vue'), import('@/views/ProfilePage.vue')]),
+  },
   'profile-notifications': {
     path: '/profile/notifications',
-    importFn: () => import('@/views/ProfileNotificationsPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileNotificationsPage.vue'),
+      ]),
   },
   'profile-security': {
     path: '/profile/security',
-    importFn: () => import('@/views/ProfileSecurityPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileSecurityPage.vue'),
+      ]),
   },
   'profile-favorites': {
     path: '/profile/favorites',
-    importFn: () => import('@/views/profile/ProfileSectionPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/features/journal/JournalPage.vue'),
+      ]),
   },
   'profile-settings': {
     path: '/profile/settings',
-    importFn: () => import('@/views/ProfileSettingsPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileSettingsPage.vue'),
+      ]),
   },
   login: { path: '/login', importFn: () => import('@/views/LoginPage.vue') },
   register: { path: '/register', importFn: () => import('@/views/RegisterPage.vue') },
