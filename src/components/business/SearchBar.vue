@@ -60,6 +60,9 @@
                 {{ $t('search.clearHistory') }}
               </ControlButton>
             </div>
+            <p v-if="historyClearFailed" class="dropdown-empty" role="alert">
+              {{ $t('toast.actionFailed') }}
+            </p>
             <div :id="listboxId" role="listbox" :aria-label="$t('search.history')">
               <button
                 v-for="(item, index) in visibleHistory"
@@ -177,6 +180,7 @@ interface HistoryItem {
 }
 
 const searchHistory = ref<string[]>([])
+const historyClearFailed = ref(false)
 
 const showDropdown = computed(
   () => isFocused.value && (query.value || searchHistory.value.length > 0)
@@ -212,8 +216,10 @@ function loadHistory() {
             term,
             timestamp: now,
           }))
-          localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
           searchHistory.value = parsed.slice(0, MAX_HISTORY)
+          try {
+            localStorage.setItem(HISTORY_KEY, JSON.stringify(migrated))
+          } catch {}
         } else {
           const validItems = (parsed as HistoryItem[]).filter(
             (item) => now - item.timestamp < expiryMs
@@ -221,14 +227,18 @@ function loadHistory() {
           searchHistory.value = validItems.map((item) => item.term).slice(0, MAX_HISTORY)
 
           if (validItems.length < parsed.length) {
-            localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
+            try {
+              localStorage.setItem(HISTORY_KEY, JSON.stringify(validItems))
+            } catch {}
           }
         }
       }
     }
   } catch {
     searchHistory.value = []
-    localStorage.removeItem(HISTORY_KEY)
+    try {
+      localStorage.removeItem(HISTORY_KEY)
+    } catch {}
   }
 }
 
@@ -260,9 +270,15 @@ function saveHistory(term: string) {
 }
 
 function clearHistory() {
+  try {
+    localStorage.removeItem(HISTORY_KEY)
+  } catch {
+    historyClearFailed.value = true
+    return
+  }
   selectedIndex.value = -1
   searchHistory.value = []
-  localStorage.removeItem(HISTORY_KEY)
+  historyClearFailed.value = false
 }
 
 function handleFocus() {

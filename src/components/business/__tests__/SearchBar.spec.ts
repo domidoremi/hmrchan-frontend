@@ -30,6 +30,9 @@ const i18n = createI18n({
   locale: 'en',
   messages: {
     en: {
+      toast: {
+        actionFailed: 'The action could not be completed. Please try again.',
+      },
       common: {
         search: 'Search',
         clear: 'Clear',
@@ -143,13 +146,15 @@ describe('SearchBar keyboard options', () => {
 
   afterEach(() => {
     teardown.splice(0).forEach((unmount) => unmount())
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
-  function mountBar() {
+  function mountBar(errorHandler?: (error: unknown) => void) {
     const wrapper = mount(SearchBar, {
       attachTo: document.body,
       global: {
+        ...(errorHandler ? { config: { errorHandler } } : {}),
         plugins: [i18n],
         stubs: { AnimatedIcon: { template: '<span aria-hidden="true" />' } },
       },
@@ -167,6 +172,108 @@ describe('SearchBar keyboard options', () => {
     expect(wrapper.findAll('.dropdown-item')).toHaveLength(2)
     return input
   }
+
+  it('keeps search usable when the browser denies local history access', async () => {
+    const onError = vi.fn()
+    route.query = { q: 'northern lights' }
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Storage is unavailable', 'SecurityError')
+    })
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Storage is unavailable', 'SecurityError')
+    })
+    const wrapper = mountBar(onError)
+    await nextTick()
+    const input = wrapper.get<HTMLInputElement>('input')
+    expect(input.element.value).toBe('northern lights')
+    input.element.focus()
+    await input.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: 'northern lights' },
+    })
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(0)
+  })
+
+  it.each(['legacy', 'expired'] as const)(
+    'preserves readable %s history when its normalized copy cannot be saved',
+    async (format) => {
+      const onError = vi.fn()
+      const saved = JSON.stringify(
+        format === 'legacy'
+          ? ['kept query']
+          : [
+              { term: 'kept query', timestamp: Date.now() },
+              { term: 'expired query', timestamp: Date.now() - 31 * 24 * 60 * 60 * 1000 },
+            ]
+      )
+      localStorage.setItem('search_history', saved)
+      const remove = vi.spyOn(Storage.prototype, 'removeItem')
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Storage quota exceeded', 'QuotaExceededError')
+      })
+      const wrapper = mountBar(onError)
+      wrapper.get<HTMLInputElement>('input').element.focus()
+      await nextTick()
+
+      expect(wrapper.findAll('.item-text').map((item) => item.text())).toEqual(['kept query'])
+      expect(localStorage.getItem('search_history')).toBe(saved)
+      expect(remove).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps history visible with a retryable error when removing its saved copy fails', async () => {
+    const onError = vi.fn()
+    const wrapper = mountBar(onError)
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await nextTick()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    await input.trigger('keydown', { key: 'ArrowDown' })
+
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage is unavailable', 'SecurityError')
+    })
+    await wrapper.get('.clear-history-btn').trigger('click')
+    await nextTick()
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Please try again')
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(5)
+    expect(JSON.parse(localStorage.getItem('search_history')!)).toHaveLength(8)
+
+    await wrapper.get('.clear-history-btn').trigger('click')
+    await nextTick()
+
+    expect(localStorage.getItem('search_history')).toBeNull()
+    expect(wrapper.findAll('.dropdown-item')).toHaveLength(0)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(input.attributes('aria-activedescendant')).toBeUndefined()
+  })
+
+  it('still submits the query when the history store has no space left', async () => {
+    const onError = vi.fn()
+    const wrapper = mountBar(onError)
+    const input = wrapper.get<HTMLInputElement>('input')
+    input.element.focus()
+    await input.setValue('northern lights')
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage quota exceeded', 'QuotaExceededError')
+    })
+
+    await input.trigger('keydown', { key: 'Enter' })
+    await nextTick()
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: 'northern lights' },
+    })
+  })
 
   it('selects visible suggestions without walking through hidden history or changing input', async () => {
     const wrapper = mountBar()
