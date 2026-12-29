@@ -1,10 +1,12 @@
-import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, shallowReactive, watch, type Ref } from 'vue'
 import { apiClient } from '@/api/client'
 import {
   needsFetchFallback,
   normalizeSubtitleFallbackText,
   type NormalizedSubtitleTrack,
 } from './videoPlayerModel'
+
+const SUBTITLE_TIMEOUT_MS = 30_000
 
 function isLocalApiTrackSource(src: string): boolean {
   try {
@@ -16,11 +18,12 @@ function isLocalApiTrackSource(src: string): boolean {
 }
 
 export function useSubtitleFallback(subtitleTracks: Readonly<Ref<NormalizedSubtitleTrack[]>>) {
-  const subtitleOverrides = ref<Record<string, string>>({})
-  const subtitleFallbackRequests = new Map<string, AbortController>()
+  const subtitleOverrides = shallowReactive(new Map<string, string>())
+  const subtitleFallbackRequests = shallowReactive(new Map<string, AbortController>())
+  const failedSources = shallowReactive(new Set<string>())
   const normalizedSubtitles = computed<NormalizedSubtitleTrack[]>(() =>
     subtitleTracks.value.map((track) => {
-      const override = subtitleOverrides.value[track.src]
+      const override = subtitleOverrides.get(track.src)
       return {
         ...track,
         src: override ?? track.src,
@@ -29,65 +32,92 @@ export function useSubtitleFallback(subtitleTracks: Readonly<Ref<NormalizedSubti
     })
   )
 
+  function subtitleStatus(source: string) {
+    if (subtitleFallbackRequests.has(source)) return 'loading'
+    if (failedSources.has(source)) return 'failed'
+    return 'ready'
+  }
+
   async function ensureVttFallback(track: NormalizedSubtitleTrack) {
-    if (!needsFetchFallback(track)) return
-    if (subtitleOverrides.value[track.src] || subtitleFallbackRequests.has(track.src)) return
     const source = track.src
+    if (
+      !needsFetchFallback(track) ||
+      subtitleOverrides.has(source) ||
+      subtitleStatus(source) !== 'ready'
+    )
+      return
     const controller = new AbortController()
     subtitleFallbackRequests.set(source, controller)
+    const timer = setTimeout(() => {
+      controller.abort()
+      subtitleFallbackRequests.delete(source)
+      failedSources.add(source)
+    }, SUBTITLE_TIMEOUT_MS)
+    controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
     try {
       const rawText = isLocalApiTrackSource(track.src)
         ? await apiClient.text(new URL(track.src, window.location.origin).toString(), {
             signal: controller.signal,
+            skipErrorToast: true,
           })
         : await (async () => {
             const response = await fetch(track.src, { signal: controller.signal })
             if (!response.ok) return ''
             return response.text()
           })()
-      if (controller.signal.aborted || !rawText) return
+      if (controller.signal.aborted) return
+      if (!rawText.trim()) {
+        failedSources.add(source)
+        return
+      }
       const vttText = normalizeSubtitleFallbackText(rawText)
       const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }))
       if (controller.signal.aborted) {
         URL.revokeObjectURL(blobUrl)
         return
       }
-      subtitleOverrides.value = { ...subtitleOverrides.value, [source]: blobUrl }
+      subtitleOverrides.set(source, blobUrl)
     } catch {
-      // silently fail
+      if (!controller.signal.aborted) failedSources.add(source)
     } finally {
+      clearTimeout(timer)
       if (subtitleFallbackRequests.get(source) === controller)
         subtitleFallbackRequests.delete(source)
     }
+  }
+
+  function retrySubtitle(track: NormalizedSubtitleTrack) {
+    if (failedSources.delete(track.src)) void ensureVttFallback(track)
   }
 
   watch(
     subtitleTracks,
     (tracks) => {
       const activeSources = new Set(tracks.map((track) => track.src))
-      let nextOverrides: Record<string, string> | undefined
-      for (const [source, url] of Object.entries(subtitleOverrides.value)) {
+      for (const [source, url] of subtitleOverrides) {
         if (activeSources.has(source)) continue
-        nextOverrides ??= { ...subtitleOverrides.value }
         URL.revokeObjectURL(url)
-        delete nextOverrides[source]
+        subtitleOverrides.delete(source)
       }
-      if (nextOverrides) subtitleOverrides.value = nextOverrides
+      for (const source of failedSources) {
+        if (!activeSources.has(source)) failedSources.delete(source)
+      }
       for (const [source, controller] of subtitleFallbackRequests) {
         if (!activeSources.has(source)) {
           controller.abort()
           subtitleFallbackRequests.delete(source)
         }
       }
+      tracks.forEach((track) => void ensureVttFallback(track))
     },
-    { flush: 'sync' }
+    { flush: 'sync', immediate: true }
   )
 
   onBeforeUnmount(() => {
-    Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
+    subtitleOverrides.forEach((url) => URL.revokeObjectURL(url))
     subtitleFallbackRequests.forEach((controller) => controller.abort())
     subtitleFallbackRequests.clear()
   })
 
-  return { normalizedSubtitles, ensureVttFallback }
+  return { normalizedSubtitles, subtitleStatus, retrySubtitle }
 }

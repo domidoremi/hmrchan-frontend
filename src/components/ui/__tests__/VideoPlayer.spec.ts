@@ -3,42 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
+import en from '@/i18n/locales/en.json'
 import VideoPlayer from '../VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 
 const i18n = createI18n({
   legacy: false,
   locale: 'en',
-  messages: {
-    en: {
-      common: { loading: 'Loading...', retry: 'Retry' },
-      error: { mediaLoadFailed: 'Media failed to load' },
-      video: {
-        playbackSpeed: 'Playback Speed',
-        quality: 'Quality',
-        auto: 'Auto',
-        player: 'Video player',
-        seek: 'Seek bar',
-        play: 'Play',
-        pause: 'Pause',
-        volume: 'Volume',
-        mute: 'Mute',
-        unmute: 'Unmute',
-        fullscreen: 'Fullscreen',
-        pip: 'Picture in picture',
-        settings: 'Settings',
-        loop: 'Loop',
-        loopOn: 'On',
-        loopOff: 'Off',
-        subtitles: 'Subtitles',
-        subtitlesOff: 'Off',
-        subtitlePosition: 'Subtitle Position',
-        subtitlePositionDefault: 'Default',
-        subtitlePositionUp: 'Up',
-        keyboardHint: 'Space: play/pause · ←/→ seek · M mute · F fullscreen',
-      },
-    },
-  },
+  messages: { en },
 })
 
 type VideoPlayerProps = InstanceType<typeof VideoPlayer>['$props']
@@ -220,6 +192,221 @@ describe('VideoPlayer', () => {
   })
 
   describe('Subtitles', () => {
+    it('retries just the failed subtitle from the picker without restarting the video', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper(
+        {
+          src: '/video.mp4',
+          subtitles: [
+            { language: 'en', label: 'English', url: '/en.srt' },
+            { language: 'ja', label: 'Japanese', url: '/ja.vtt' },
+          ],
+        },
+        document.body
+      )
+
+      try {
+        await flushPromises()
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        video.currentTime = 31
+        const cc = wrapper.get('.vp__btn--cc')
+        expect(cc.attributes('aria-label')).toContain('Subtitles failed to load')
+        await cc.trigger('click')
+        const [, english, japanese] = wrapper.findAll<HTMLButtonElement>('.vp__sub-item')
+        expect(english!.text()).toContain('English · Retry')
+        expect(japanese!.text()).not.toContain('Retry')
+        english!.element.focus()
+        await english!.trigger('click')
+        expect(document.activeElement).toBe(english!.element)
+        expect(english!.attributes('aria-busy')).toBe('true')
+        expect(english!.text()).toContain('English · Loading')
+        await english!.trigger('click')
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request.mock.calls[1]?.[0]).toBe(request.mock.calls[0]?.[0])
+        retry.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nHello'))
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(english!.text()).not.toContain('Loading')
+        expect(english!.text()).not.toContain('Retry')
+        expect(document.activeElement).toBe(english!.element)
+        expect(cc.attributes('aria-label')).toBe('Subtitles')
+        expect(video.currentTime).toBe(31)
+        expect(video.load).not.toHaveBeenCalled()
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(request).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('offers a retry from settings for a failed API track and respects Off during recovery', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<string>()
+      const request = vi
+        .spyOn(apiClient, 'text')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockResolvedValueOnce('  ')
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', label: 'English', url: '/api/v1/media/abc/subtitle?language=en' },
+        ],
+      })
+
+      try {
+        await flushPromises()
+        await wrapper.get('button[aria-label="Settings"]').trigger('click')
+        const english = wrapper
+          .findAll('.vp__chip')
+          .find((chip) => chip.text().includes('English'))!
+        expect(english.text()).toContain('Retry')
+        await english.trigger('click')
+        await flushPromises()
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request.mock.calls[0]?.[1]?.skipErrorToast).toBe(true)
+        expect(english.text()).toContain('Retry')
+        expect(urls.create).not.toHaveBeenCalled()
+        await english.trigger('click')
+        const section = english.element.closest('.vp__panel-section')!
+        section.querySelector('button')!.click()
+        await nextTick()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        retry.resolve('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello')
+        await flushPromises()
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('track').attributes('default')).toBeUndefined()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        expect(request).toHaveBeenCalledTimes(3)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('keeps a failed language available without replaying it when another conversion finishes', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const other = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockReturnValueOnce(other.promise)
+        .mockRejectedValue(new TypeError('Unexpected retry'))
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', label: 'English', url: '/en.srt' },
+          { language: 'ja', label: 'Japanese', url: '/ja.srt' },
+        ],
+      })
+
+      try {
+        await flushPromises()
+        other.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nHello'))
+        await flushPromises()
+        expect(request).toHaveBeenCalledTimes(2)
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const [, english, japanese] = wrapper.findAll('.vp__sub-item')
+        expect(english!.text()).toContain('English · Retry')
+        expect(japanese!.text()).not.toContain('Retry')
+        await japanese!.trigger('click')
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-label')).toBe('Subtitles')
+        expect(wrapper.findAll('track')[1]!.attributes('default')).toBeDefined()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('keeps the current cue visible after switching away from a pending retry', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', url: '/en.vtt' },
+          { language: 'ja', url: '/ja.srt' },
+        ],
+      })
+
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        const tracks = mockVideoTextTracks(video.element)
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        await flushPromises()
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const [, english, japanese] = wrapper.findAll('.vp__sub-item')
+        await japanese!.trigger('click')
+        expect(japanese!.attributes('aria-busy')).toBe('true')
+        await english!.trigger('click')
+        const current = tracks.getTrack(wrapper.get('track').attributes('src')!)
+        current.setCues([{ text: 'Current line' }])
+        current.emitCueChange()
+        await nextTick()
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Current line')
+
+        retry.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nOther language'))
+        await flushPromises()
+        expect(wrapper.findAll('track')[1]!.attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Current line')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('allows retry after timeout and ignores the old response even if abort was ignored', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const stalled = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockReturnValueOnce(stalled.promise)
+        .mockResolvedValueOnce(new Response('1\n00:00:01,000 --> 00:00:02,000\nRestored'))
+      vi.useFakeTimers()
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', label: 'English', url: '/en.srt' }],
+      })
+
+      try {
+        const signal = request.mock.calls[0]?.[1]?.signal
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(signal?.aborted).toBe(true)
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const english = wrapper.findAll('.vp__sub-item')[1]!
+        expect(english.text()).toContain('Retry')
+        await english.trigger('click')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        stalled.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nStale'))
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(urls.create).toHaveBeenCalledOnce()
+        expect(english.text()).not.toContain('Retry')
+        expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
     it('loads subtitles supplied on mount and converts an SRT track once', async () => {
       const urls = mockSubtitleObjectUrls()
       const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
