@@ -70,6 +70,32 @@ describe('favorites store', () => {
     }
   })
 
+  it('removes and invalidates both UUID spellings without subtracting twice', async () => {
+    const store = useFavoritesStore()
+    const id = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+    store.items = [{ id: postId(1), post_id: id, created_at: '2026-11-07' } as FavoriteResponse]
+    store.total = 4
+    favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })
+    favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    expect(await store.checkFavorited(id)).toBe(true)
+    expect(await store.removeFavoriteByPostId(id.toUpperCase())).toEqual({ success: true })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(3)
+    expect(await store.checkFavorited(id)).toBe(false)
+    expect(await store.removeFavoriteByPostId(id)).toEqual({ success: true })
+    expect(store.total).toBe(3)
+    expect(await store.checkFavorited(id.toUpperCase())).toBe(false)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an unrelated total intact if the target is already absent', async () => {
+    const store = useFavoritesStore()
+    store.total = 14
+    favoriteServiceMocks.removeByPostId.mockResolvedValueOnce(false)
+    expect(await store.removeFavoriteByPostId(postId(2))).toEqual({ success: true })
+    expect(store.total).toBe(14)
+  })
+
   it('clears checked post cache on reset', async () => {
     const store = useFavoritesStore()
     favoriteServiceMocks.check.mockResolvedValue({ is_favorited: true })

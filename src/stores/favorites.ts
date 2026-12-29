@@ -1,4 +1,4 @@
-import { assertUuidV7String } from '@/types/publicId'
+import { assertUuidV7String, publicIdKey } from '@/types/publicId'
 import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
@@ -74,15 +74,16 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   function rememberCheckedPost(postId: string, value: boolean): void {
     const cache = checkedPosts.value
-    if (cache.has(postId)) {
-      cache.delete(postId)
+    const key = publicIdKey(postId)
+    if (cache.has(key)) {
+      cache.delete(key)
     } else if (cache.size >= CHECKED_POST_CACHE_LIMIT) {
       const oldestKey = cache.keys().next().value
       if (oldestKey !== undefined) {
         cache.delete(oldestKey)
       }
     }
-    cache.set(postId, value)
+    cache.set(key, value)
   }
 
   async function fetchFavorites(reset = false): Promise<boolean> {
@@ -205,7 +206,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   }
 
   async function checkFavorited(postId: string): Promise<boolean> {
-    const cached = checkedPosts.value.get(postId)
+    const cached = checkedPosts.value.get(publicIdKey(postId))
     if (cached !== undefined) return cached
 
     const sessionVersion = restoreSessionVersion
@@ -310,11 +311,13 @@ export const useFavoritesStore = defineStore('favorites', () => {
     try {
       const publicPostId = assertUuidV7String(postId, 'favorite post id')
       const requestConfig = feedbackRequestConfig(feedback)
-      if (requestConfig) await favoriteService.removeByPostId(publicPostId, requestConfig)
-      else await favoriteService.removeByPostId(publicPostId)
+      const removed = requestConfig
+        ? await favoriteService.removeByPostId(publicPostId, requestConfig)
+        : await favoriteService.removeByPostId(publicPostId)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
-      items.value = items.value.filter((f) => f.post_id !== postId)
-      if (typeof total.value === 'number') {
+      const key = publicIdKey(publicPostId)
+      items.value = items.value.filter((f) => publicIdKey(f.post_id) !== key)
+      if (removed && typeof total.value === 'number') {
         total.value = Math.max(0, total.value - 1)
       }
       rememberCheckedPost(postId, false)

@@ -1,5 +1,11 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
-import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import {
+  assertUuidV7String,
+  isUuidV7String,
+  publicIdKey,
+  type PublicResourceId,
+} from '@/types/publicId'
 
 export interface FavoriteCheckResponse {
   is_favorited: boolean
@@ -60,6 +66,27 @@ export interface ListFavoritesParams {
   folder_name?: string
   tag?: string
   tags?: string[]
+}
+
+function nextLookupCursor(
+  page: CursorCollectionResponse<FavoriteResponse>,
+  seen: Set<string>
+): string | null {
+  if (
+    !Array.isArray(page?.items) ||
+    !page.items.every((item) => isUuidV7String(item?.post_id)) ||
+    typeof page.has_more !== 'boolean'
+  ) {
+    throw new Error('Invalid favorite lookup response')
+  }
+  if (!page.has_more) return null
+
+  const next = page.next_cursor
+  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
+    throw new Error('Invalid favorite lookup cursor')
+  }
+  seen.add(next)
+  return next
 }
 
 export const favoriteService = {
@@ -136,22 +163,33 @@ export const favoriteService = {
     })
   },
 
-  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<void> {
-    const publicPostId = assertUuidV7String(postId, 'favorite post id')
-    let cursor: string | null = null
-    const limit = 100
+  /** Returns false only when a complete lookup confirms the favorite was already absent. */
+  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<boolean> {
+    const key = publicIdKey(assertUuidV7String(postId, 'favorite post id'))
+    config.signal?.throwIfAborted()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const unsubscribe = subscribeAuthSessionScope(cancel)
+    config.signal?.addEventListener('abort', cancel, { once: true })
 
-    while (true) {
-      const list = await this.list({ limit, cursor }, config)
-      const favorite = list.items.find((item) => item.post_id === publicPostId)
-
-      if (favorite) {
-        await this.remove(favorite.id, config)
-        return
-      }
-
-      if (!list.has_more || !list.next_cursor || list.items.length === 0) return
-      cursor = list.next_cursor
+    try {
+      const request = { ...config, signal: controller.signal }
+      const seen = new Set<string>()
+      let cursor: string | null = null
+      do {
+        const page = await this.list({ limit: 100, cursor }, request)
+        controller.signal.throwIfAborted()
+        cursor = nextLookupCursor(page, seen)
+        const favorite = page.items.find((item) => publicIdKey(item.post_id) === key)
+        if (favorite) {
+          await this.remove(favorite.id, request)
+          return true
+        }
+      } while (cursor !== null)
+      return false
+    } finally {
+      unsubscribe()
+      config.signal?.removeEventListener('abort', cancel)
     }
   },
 
