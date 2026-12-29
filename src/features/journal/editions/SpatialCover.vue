@@ -167,11 +167,12 @@ import { useI18n } from 'vue-i18n'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
 import { journalSourceLabel } from '../controlLabels'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { platforms, type JournalPost } from '../models'
 import { computed, nextTick, watch } from 'vue'
 import { useCoverPlayback } from './useCoverPlayback'
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const props = defineProps<{ posts: JournalPost[] }>()
 const settings = useSettingsStore()
 const {

@@ -308,7 +308,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef
 import { useI18n } from 'vue-i18n'
 import { journalKey } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { sourceGroups } from '../presentation'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
@@ -363,6 +363,7 @@ const emit = defineEmits<{
   save: [post: JournalPost, event: MouseEvent]
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
