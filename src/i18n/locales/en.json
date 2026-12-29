@@ -640,7 +640,9 @@
     }
   },
   "authors": {
-    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories."
+    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories.",
+    "cachedDirectory": "This list includes saved author information that may be out of date.",
+    "fallbackDirectory": "Showing the offline author directory."
   },
   "post": {
     "by": "by",

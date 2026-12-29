@@ -13,12 +13,33 @@
         <template #actions>
           <div class="page-hero-shell__actions">
             <ControlButton @click="goToExplore">{{ $t('nav.explore') }}</ControlButton>
-            <span v-if="isLoading && authors.length > 0" class="spinner spinner-sm" />
+            <span
+              v-if="isLoading && authors.length > 0"
+              class="spinner spinner-sm"
+              aria-hidden="true"
+            />
           </div>
         </template>
       </PageHeroShell>
 
       <h2 class="sr-only">{{ $t('nav.authors') }}</h2>
+
+      <div v-if="dataSource !== 'live'" class="authors-source-notice empty-surface">
+        <p class="authors-source-status" role="status">
+          {{
+            $t(
+              isLoading
+                ? 'common.loading'
+                : isUsingFallback
+                  ? 'authors.fallbackDirectory'
+                  : 'authors.cachedDirectory'
+            )
+          }}
+        </p>
+        <ControlButton class="authors-retry" :disabled="isLoading" @click="fetchAuthors()">
+          {{ $t('common.retry') }}
+        </ControlButton>
+      </div>
 
       <StateIndicator
         v-if="error && !isUsingFallback"
@@ -54,7 +75,7 @@
           <StateIndicator v-if="authors.length === 0" variant="empty" />
 
           <LoadMoreSection
-            v-if="hasMore"
+            v-if="hasMore && !isLoading"
             :count="authors.length"
             :has-more="hasMore"
             :loading="isLoadingMore"
@@ -128,6 +149,8 @@ const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 function abortFetchAuthors() {
   fetchAuthorsController?.abort()
   fetchAuthorsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function prefetchAuthorDetailPage() {
@@ -137,24 +160,18 @@ function prefetchAuthorDetailPage() {
 }
 
 async function fetchAuthors(reset = true): Promise<boolean> {
+  if (!isPageActive.value || isLoading.value || (!reset && isLoadingMore.value)) return false
   const hadData = authors.value.length > 0
 
   if (reset) {
     abortFetchAuthors()
     isLoading.value = true
-    if (!hadData) {
-      authors.value = []
-    }
-    nextCursor.value = null
-    hasMoreState.value = false
-    seenCursors.clear()
   } else {
-    if (isLoadingMore.value) return false
     isLoadingMore.value = true
+    paginationFailed.value = false
   }
 
   error.value = null
-  paginationFailed.value = false
 
   const params = buildAuthorsListParams({
     cursor: reset ? null : nextCursor.value,
@@ -175,7 +192,10 @@ async function fetchAuthors(reset = true): Promise<boolean> {
             ? (cached.meta['next_cursor'] as string | null)
             : null
         hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value)
+        seenCursors.clear()
         if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
+        paginationFailed.value = false
+        dataSource.value = 'cached'
       }
     }
 
@@ -196,13 +216,15 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     }
     if (reset) {
       authors.value = res.items
+      seenCursors.clear()
+      paginationFailed.value = false
+      dataSource.value = 'live'
     } else {
       authors.value = mergeUniqueAuthorsById(authors.value, res.items)
     }
     nextCursor.value = cursorState.nextCursor
     hasMoreState.value = cursorState.hasMore
     if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
-    dataSource.value = 'live'
     if (reset) {
       await authorCache.setList(params, res.items, res.items.length, undefined, {
         next_cursor: res.next_cursor ?? null,
@@ -234,7 +256,9 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         : mergeUniqueAuthorsById(authors.value, fallbackResult.items)
       nextCursor.value = cursorState.nextCursor
       hasMoreState.value = cursorState.hasMore
+      seenCursors.clear()
       if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
+      paginationFailed.value = false
       dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
       error.value = null
       return true
@@ -317,6 +341,21 @@ onUnmounted(() => {
   padding: var(--spacing-4) 0 var(--spacing-8);
   min-height: 100svh;
   min-height: 100dvh;
+}
+
+.authors-source-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-block-end: var(--spacing-4);
+  padding: var(--spacing-3) var(--spacing-4);
+}
+
+.authors-source-status {
+  margin: 0;
+  color: var(--color-text-secondary);
 }
 
 .authors-grid {

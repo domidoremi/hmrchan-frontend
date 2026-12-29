@@ -640,7 +640,9 @@
     }
   },
   "authors": {
-    "subtitle": "人物与来源"
+    "subtitle": "人物与来源",
+    "cachedDirectory": "列表包含之前保存的作者信息，可能不是最新。",
+    "fallbackDirectory": "正在显示离线作者列表。"
   },
   "post": {
     "by": "作者",
