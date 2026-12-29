@@ -247,6 +247,7 @@ const toastStore = useToastStore()
 const preferencesOpen = ref(false)
 const isMarkingAllRead = ref(false)
 const isArchivingRead = ref(false)
+let streamRetryRequest = 0
 
 const unreadDisplayCount = computed(() => notifStore.unreadDisplayCount ?? '0')
 const showMarkAllReadAction = computed(() => notifStore.unreadCount > 0)
@@ -368,6 +369,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  streamRetryRequest += 1
   notifStore.stopStream()
 })
 
@@ -427,7 +429,9 @@ async function handleArchiveRead() {
 }
 
 async function handleRetryStream() {
+  const request = ++streamRetryRequest
   const ok = await notifStore.retryStream()
+  if (request !== streamRetryRequest) return
   if (!ok) {
     toastStore.error(t(notifStore.streamError ?? 'notification.error.streamFailed'))
   }

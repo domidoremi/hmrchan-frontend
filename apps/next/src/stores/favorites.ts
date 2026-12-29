@@ -3,6 +3,7 @@ import { ref, computed, watch, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import {
   favoriteService,
+  type FavoriteCheckResponse,
   type FavoriteResponse,
   type FavoriteFolder,
   type FavoriteTagStats,
@@ -44,6 +45,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   const error = ref<string | null>(null)
 
   const checkedPosts = ref<Map<string, boolean>>(new Map())
+  const pendingChecks = new Map<string, Promise<FavoriteCheckResponse>>()
 
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
@@ -75,6 +77,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   function rememberCheckedPost(postId: string, value: boolean): void {
     const cache = checkedPosts.value
     const key = publicIdKey(postId)
+    pendingChecks.delete(key)
     if (cache.has(key)) {
       cache.delete(key)
     } else if (cache.size >= CHECKED_POST_CACHE_LIMIT) {
@@ -205,18 +208,31 @@ export const useFavoritesStore = defineStore('favorites', () => {
     }
   }
 
-  async function checkFavorited(postId: string): Promise<boolean> {
-    const cached = checkedPosts.value.get(publicIdKey(postId))
+  async function checkFavorited(postId: string, options?: { preserveUnknown?: boolean }) {
+    const key = publicIdKey(postId)
+    const cached = checkedPosts.value.get(key)
     if (cached !== undefined) return cached
 
+    const unknown = options?.preserveUnknown ? null : false
     const sessionVersion = restoreSessionVersion
+    let request = pendingChecks.get(key)
     try {
-      const res = await favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
-      if (sessionVersion !== restoreSessionVersion) return false
+      if (!request) {
+        request = favoriteService.check(assertUuidV7String(postId, 'favorite post id'))
+        pendingChecks.set(key, request)
+      }
+      const res = await request
+      if (sessionVersion !== restoreSessionVersion) return unknown
+      // A confirmed mutation or another waiter may have settled this post first.
+      if (pendingChecks.get(key) !== request) return checkedPosts.value.get(key) ?? unknown
       rememberCheckedPost(postId, res.is_favorited)
       return res.is_favorited
     } catch {
-      return false
+      return sessionVersion === restoreSessionVersion
+        ? (checkedPosts.value.get(key) ?? unknown)
+        : unknown
+    } finally {
+      if (pendingChecks.get(key) === request) pendingChecks.delete(key)
     }
   }
 
@@ -363,6 +379,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     isLoading.value = false
     error.value = null
     checkedPosts.value.clear()
+    pendingChecks.clear()
     currentFolder.value = undefined
     currentTag.value = undefined
   }

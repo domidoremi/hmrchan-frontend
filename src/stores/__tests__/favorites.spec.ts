@@ -46,6 +46,44 @@ describe('favorites store', () => {
     expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(302)
   })
 
+  it.each([true, false])(
+    'keeps a confirmed favorite=%s when an earlier read arrives late',
+    async (saved) => {
+      const store = useFavoritesStore()
+      const check = Promise.withResolvers<{ is_favorited: boolean }>()
+      favoriteServiceMocks.check.mockReturnValueOnce(check.promise)
+      const id = postId(1)
+      const pending = store.checkFavorited(id)
+      favoriteServiceMocks.create.mockResolvedValueOnce({ id: postId(2), post_id: id })
+      const change = saved ? await store.addFavorite(id) : await store.removeFavoriteByPostId(id)
+      expect(change.success).toBe(true)
+      check.resolve({ is_favorited: !saved })
+      expect(await pending).toBe(saved)
+      expect(await store.checkFavorited(id)).toBe(saved)
+      expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('shares only the active status read and can retry unknown or rejected results', async () => {
+    const store = useFavoritesStore()
+    const id = '019abcde-0000-7000-8000-000000000001'
+    const check = Promise.withResolvers<{ is_favorited: boolean }>()
+    favoriteServiceMocks.check
+      .mockReturnValueOnce(check.promise)
+      .mockRejectedValueOnce(new Error('Invalid favorite status'))
+      .mockResolvedValueOnce({ is_favorited: true })
+    const read = () => store.checkFavorited(id, { preserveUnknown: true })
+    const first = read()
+    const second = store.checkFavorited(id.toUpperCase())
+    check.reject(new Error('offline'))
+    expect(await Promise.all([first, second])).toEqual([null, false])
+    expect(favoriteServiceMocks.check).toHaveBeenCalledOnce()
+    expect(await read()).toBeNull()
+    expect(await read()).toBe(true)
+    expect(await store.checkFavorited(id.toUpperCase())).toBe(true)
+    expect(favoriteServiceMocks.check).toHaveBeenCalledTimes(3)
+  })
+
   it('rejects invalid identifiers before calling the API', async () => {
     const store = useFavoritesStore()
     expect(await store.checkFavorited('invalid')).toBe(false)
