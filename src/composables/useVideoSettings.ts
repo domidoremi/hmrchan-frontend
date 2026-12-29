@@ -52,17 +52,76 @@ const defaultSettings: VideoSettings = {
   subtitleAlign: 'center',
 }
 
+function isNumberWithinRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)
+}
+
+function isSubtitleShadowPreset(value: unknown): value is SubtitleShadowPreset {
+  return value === 'none' || value === 'outline' || value === 'drop-shadow' || value === 'raised'
+}
+
+function isSubtitleAlign(value: unknown): value is SubtitleAlign {
+  return value === 'left' || value === 'center' || value === 'right'
+}
+
 function loadSettings(): VideoSettings {
   try {
     const stored = optionalLocalStorage.getItem(STORAGE_KEY)
-    const parsed = stored ? safeJsonParse<Partial<VideoSettings>>(stored) : null
+    const parsedValue = stored ? safeJsonParse<unknown>(stored) : null
+    const parsed = isRecord(parsedValue) ? parsedValue : null
     const sessionBrightness = optionalSessionStorage.getItem(BRIGHTNESS_SESSION_KEY)
     const brightness = sessionBrightness !== null ? Number(sessionBrightness) : Number.NaN
+    const volume = parsed?.['volume']
+    const muted = parsed?.['muted']
+    const playbackRate = parsed?.['playbackRate']
+    const loop = parsed?.['loop']
+    const subtitleLanguage = parsed?.['subtitleLanguage']
+    const subtitleOffset = parsed?.['subtitleOffset']
+    const subtitleFontSize = parsed?.['subtitleFontSize']
+    const subtitleColor = parsed?.['subtitleColor']
+    const subtitleBgColor = parsed?.['subtitleBgColor']
+    const subtitleBgOpacity = parsed?.['subtitleBgOpacity']
+    const subtitleShadow = parsed?.['subtitleShadow']
+    const subtitleAlign = parsed?.['subtitleAlign']
 
     return {
-      ...defaultSettings,
-      ...(parsed || {}),
+      volume: isNumberWithinRange(volume, 0, 1) ? volume : defaultSettings.volume,
+      muted: typeof muted === 'boolean' ? muted : defaultSettings.muted,
+      playbackRate: isNumberWithinRange(playbackRate, 0.25, 2)
+        ? playbackRate
+        : defaultSettings.playbackRate,
+      loop: typeof loop === 'boolean' ? loop : defaultSettings.loop,
       brightness: Number.isFinite(brightness) ? brightness : defaultSettings.brightness,
+      subtitleLanguage:
+        subtitleLanguage === null || typeof subtitleLanguage === 'string'
+          ? subtitleLanguage
+          : defaultSettings.subtitleLanguage,
+      subtitleOffset:
+        Number.isInteger(subtitleOffset) && isNumberWithinRange(subtitleOffset, 0, 5)
+          ? subtitleOffset
+          : defaultSettings.subtitleOffset,
+      subtitleFontSize: isNumberWithinRange(subtitleFontSize, 0.75, 2)
+        ? subtitleFontSize
+        : defaultSettings.subtitleFontSize,
+      subtitleColor: isHexColor(subtitleColor) ? subtitleColor : defaultSettings.subtitleColor,
+      subtitleBgColor: isHexColor(subtitleBgColor)
+        ? subtitleBgColor
+        : defaultSettings.subtitleBgColor,
+      subtitleBgOpacity: isNumberWithinRange(subtitleBgOpacity, 0, 1)
+        ? subtitleBgOpacity
+        : defaultSettings.subtitleBgOpacity,
+      subtitleShadow: isSubtitleShadowPreset(subtitleShadow)
+        ? subtitleShadow
+        : defaultSettings.subtitleShadow,
+      subtitleAlign: isSubtitleAlign(subtitleAlign) ? subtitleAlign : defaultSettings.subtitleAlign,
     }
   } catch (error) {
     console.error('Failed to load video settings:', error)

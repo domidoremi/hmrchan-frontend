@@ -144,6 +144,21 @@ describe('publicSnapshotCache', () => {
     expect(storage.get).toHaveBeenCalledWith('meta', snapshotKey())
   })
 
+  it('distinguishes confirmed absence from a cache miss until the snapshot expires', async () => {
+    const detail = { id: 'event-1' }
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+
+    await setPublicSnapshot('schedule/detail', detail, null)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    memoryCache.clear()
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+
+    vi.advanceTimersByTime(CACHE_TTL.PUBLIC_SNAPSHOT - 1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+  })
+
   it('prefers a concurrent write over an older pending persistent read', async () => {
     const oldRecord = seedSnapshot(1_000, 'idb')
     let completeRead!: (record: PublicSnapshotRecord<Snapshot>) => void

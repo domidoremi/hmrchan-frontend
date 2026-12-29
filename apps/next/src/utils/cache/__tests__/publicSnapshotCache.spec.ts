@@ -81,6 +81,21 @@ describe('publicSnapshotCache', () => {
     }
   )
 
+  it('distinguishes confirmed absence from a cache miss until the snapshot expires', async () => {
+    const detail = { id: 'event-1' }
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+
+    await setPublicSnapshot('schedule/detail', detail, null)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    memoryCache.clear()
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+
+    vi.advanceTimersByTime(CACHE_TTL.PUBLIC_SNAPSHOT - 1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+  })
+
   it('preserves a concurrent write while an older IDB read is pending', async () => {
     await setPublicSnapshot(scope, params, snapshot)
     memoryCache.clear()
