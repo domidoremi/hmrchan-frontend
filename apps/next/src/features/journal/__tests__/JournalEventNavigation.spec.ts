@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick, reactive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
@@ -14,9 +14,15 @@ vi.mock('@/api/scheduleService', () => ({
   scheduleService: { calendar: vi.fn(), getById: vi.fn(), list: vi.fn() },
 }))
 vi.mock('@/stores', () => ({
-  useAuthStore: () => ({ isAuthenticated: false }),
+  useAuthStore: () => auth,
   useFavoritesStore: () => ({ items: [] }),
-  useToastStore: () => ({ toasts: [], error: vi.fn(), success: vi.fn() }),
+  useToastStore: () => ({
+    toasts: [],
+    addToast,
+    removeToast: vi.fn(),
+    error: vi.fn(),
+    success: vi.fn(),
+  }),
 }))
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: () => ({
@@ -83,6 +89,10 @@ const calendarQuery = {
   saved: '1',
   from: 'calendar',
 }
+const auth = reactive<{ isAuthenticated: boolean; user?: { id: string } }>({
+  isAuthenticated: false,
+})
+const addToast = vi.fn(() => 'reminder-notice')
 let wrapper: VueWrapper | undefined
 
 beforeEach(() => {
@@ -109,6 +119,8 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount()
+  delete auth.user
+  auth.isAuthenticated = false
   wrapper = undefined
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -116,7 +128,7 @@ afterEach(() => {
 })
 
 describe('Journal calendar event navigation', () => {
-  it('opens the quick view, loads the internal detail, and returns to the source calendar day', async () => {
+  async function openCalendar() {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -140,7 +152,50 @@ describe('Journal calendar event navigation', () => {
       expect(wrapper!.find(`button[data-event="${eventId}"]`).exists()).toBe(true)
     })
 
-    await wrapper.get(`button[data-event="${eventId}"]`).trigger('click')
+    return { router, i18n, page: wrapper }
+  }
+
+  it('removes cleared reminders from the saved filter and the open quick view', async () => {
+    const { page } = await openCalendar()
+    const eventButton = `button[data-event="${eventId}"]`
+    await page.get(eventButton).trigger('click')
+    const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(reminder.getAttribute('aria-pressed')).toBe('true')
+    vi.mocked(localStorage.getItem).mockReturnValue(null)
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    await nextTick()
+    expect(page.find(eventButton).exists()).toBe(false)
+    expect(reminder.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('reflects a local reminder removal in the saved filter without rereading stale data', async () => {
+    const { page, i18n } = await openCalendar()
+    const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+    await page.get(`button[data-remind="${eventId}"]`).trigger('click')
+    expect(save).toHaveBeenCalledWith('momichan-journal:reminders:guest', '[]')
+    expect(addToast).toHaveBeenCalledWith(
+      'info',
+      i18n.global.t('journal.toast.reminderRemoved'),
+      undefined,
+      {}
+    )
+    expect(page.find(`button[data-event="${eventId}"]`).exists()).toBe(false)
+  })
+
+  it('closes a guest reminder when session initialization signs the visitor in', async () => {
+    const { page } = await openCalendar()
+    await page.get(`button[data-event="${eventId}"]`).trigger('click')
+    const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
+    expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('.event-dialog-remind')?.getAttribute('aria-pressed')).toBe('true')
+    auth.user = { id: 'signed-in' }
+    auth.isAuthenticated = true
+    expect(dialog.open).toBe(false)
+  })
+
+  it('opens the quick view, loads the internal detail, and returns to the source calendar day', async () => {
+    const { router, i18n, page } = await openCalendar()
+    await page.get(`button[data-event="${eventId}"]`).trigger('click')
     const dialog = document.querySelector<HTMLDialogElement>('#app-dialog')!
     expect(dialog.open).toBe(true)
     expect(dialog.querySelector('#dialog-title')?.textContent).toBe(calendarEvent.title)
@@ -187,7 +242,7 @@ describe('Journal calendar event navigation', () => {
     internal.dispatchEvent(click)
     expect(click.defaultPrevented).toBe(true)
     await vi.waitFor(() => {
-      expect(wrapper!.find('.schedule-detail-article__title').text()).toBe(loadedEvent.title)
+      expect(page.find('.schedule-detail-article__title').text()).toBe(loadedEvent.title)
     })
     expect(scheduleService.getById).toHaveBeenCalledExactlyOnceWith(
       eventId,
@@ -196,17 +251,17 @@ describe('Journal calendar event navigation', () => {
     expect(router.currentRoute.value.name).toBe('schedule-detail')
     expect(router.currentRoute.value.params['id']).toBe(eventId)
     expect(router.currentRoute.value.query).toMatchObject(calendarQuery)
-    expect(wrapper.get('.schedule-date-stamp').attributes('datetime')).toBe('2026-07-01')
+    expect(page.get('.schedule-date-stamp').attributes('datetime')).toBe('2026-07-01')
     expect(dialog.open).toBe(false)
 
-    await wrapper.get('.schedule-detail-breadcrumb button').trigger('click')
+    await page.get('.schedule-detail-breadcrumb button').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper!.find('[data-journal-page="schedule"] [data-day="1"]').exists()).toBe(true)
+      expect(page.find('[data-journal-page="schedule"] [data-day="1"]').exists()).toBe(true)
     })
     expect(router.currentRoute.value.name).toBe('schedule')
     expect(router.currentRoute.value.query).toEqual(calendarQuery)
-    expect(wrapper.get('[data-day][aria-pressed="true"]').attributes('data-day')).toBe('1')
-    expect(wrapper.get(`button[data-event="${eventId}"]`).text()).toBe(calendarEvent.title)
+    expect(page.get('[data-day][aria-pressed="true"]').attributes('data-day')).toBe('1')
+    expect(page.get(`button[data-event="${eventId}"]`).text()).toBe(calendarEvent.title)
   })
 })
