@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const profileMocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -57,7 +58,7 @@ const authStoreState = reactive({
   user: {
     identity_provider: 'local',
     avatar_url: '',
-  },
+  } as { identity_provider: string; avatar_url: string } | null,
   logout: vi.fn(),
   fetchCurrentUser: vi.fn(),
 })
@@ -405,7 +406,8 @@ describe('ProfileSettingsPage', () => {
     toastStoreState.error.mockReset()
     authStoreState.logout.mockReset()
     authStoreState.fetchCurrentUser.mockReset()
-    authStoreState.user.avatar_url = ''
+    authStoreState.user = { identity_provider: 'local', avatar_url: '' }
+    transitionAuthSessionScope('profile-owner')
 
     profileMocks.getProfile.mockResolvedValue({ ...baseProfile })
     profileMocks.getDeletionStatus.mockResolvedValue({
@@ -433,6 +435,7 @@ describe('ProfileSettingsPage', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    transitionAuthSessionScope(null)
     document.body.innerHTML = ''
   })
 
@@ -584,7 +587,7 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/new.png')
-    expect(authStoreState.user.avatar_url).toBe('/avatars/new.png')
+    expect(authStoreState.user?.avatar_url).toBe('/avatars/new.png')
     expect(profileMocks.refreshAvatarCache).toHaveBeenCalledTimes(1)
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
     expect(toastStoreState.error).not.toHaveBeenCalled()
@@ -598,7 +601,7 @@ describe('ProfileSettingsPage', () => {
       ...baseProfile,
       avatar_url: '/avatars/old.png',
     })
-    authStoreState.user.avatar_url = '/avatars/old.png'
+    authStoreState.user!.avatar_url = '/avatars/old.png'
     profileMocks.uploadAvatar
       .mockRejectedValueOnce(new Error('upload unavailable'))
       .mockResolvedValueOnce({ url: '/avatars/retried.png' })
@@ -609,7 +612,7 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/old.png')
-    expect(authStoreState.user.avatar_url).toBe('/avatars/old.png')
+    expect(authStoreState.user?.avatar_url).toBe('/avatars/old.png')
     expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
     expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
     expect(toastStoreState.success).not.toHaveBeenCalled()
@@ -621,7 +624,7 @@ describe('ProfileSettingsPage', () => {
 
     expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
     expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/retried.png')
-    expect(authStoreState.user.avatar_url).toBe('/avatars/retried.png')
+    expect(authStoreState.user?.avatar_url).toBe('/avatars/retried.png')
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
   })
 
@@ -636,10 +639,51 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/confirmed.png')
-    expect(authStoreState.user.avatar_url).toBe('/avatars/confirmed.png')
+    expect(authStoreState.user?.avatar_url).toBe('/avatars/confirmed.png')
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
     expect(toastStoreState.error).not.toHaveBeenCalled()
     expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+  })
+
+  it.each(
+    [
+      { label: 'sign-out', principalId: null },
+      { label: 'account replacement', principalId: 'another-user' },
+      { label: 'a new session for the same account', principalId: 'profile-owner' },
+    ].flatMap((session) =>
+      (['success', 'failure'] as const).map((outcome) => ({ ...session, outcome }))
+    )
+  )('ignores a late avatar upload $outcome after $label', async ({ principalId, outcome }) => {
+    const pendingUpload = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar.mockReturnValueOnce(pendingUpload.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', new Blob(['cropped'], { type: 'image/png' }))
+    await flushPromises()
+
+    transitionAuthSessionScope(principalId)
+    const currentUser = principalId
+      ? { identity_provider: 'google', avatar_url: '/avatars/current-session.png' }
+      : null
+    authStoreState.user = currentUser
+    if (outcome === 'success') {
+      pendingUpload.resolve({ url: '/avatars/previous-session.png' })
+    } else {
+      pendingUpload.reject(new Error('previous session upload failed'))
+    }
+    await flushPromises()
+
+    expect(authStoreState.user).toEqual(
+      principalId
+        ? { identity_provider: 'google', avatar_url: '/avatars/current-session.png' }
+        : null
+    )
+    expect(wrapper.find('img.avatar-preview').exists()).toBe(false)
+    expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'SketchDropUploader' }).props('disabled')).toBe(false)
   })
 
   it('treats export and delete as accepted async account operations', async () => {

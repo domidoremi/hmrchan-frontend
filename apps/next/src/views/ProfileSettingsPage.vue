@@ -544,6 +544,10 @@ import {
 } from '@lucide/vue'
 import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
@@ -881,6 +885,7 @@ function closeCropper() {
 
 async function handleCroppedImage(blob: Blob) {
   if (isAvatarUploading.value) return
+  const session = captureAuthSessionSnapshot()
   isAvatarUploading.value = true
   closeCropper()
 
@@ -888,6 +893,7 @@ async function handleCroppedImage(blob: Blob) {
 
   try {
     const result = await userService.uploadAvatar(file)
+    if (!isAuthSessionSnapshotCurrent(session)) return
 
     const cleanUrl = result.url
 
@@ -902,6 +908,7 @@ async function handleCroppedImage(blob: Blob) {
 
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
+    if (!isAuthSessionSnapshotCurrent(session)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
