@@ -49,14 +49,18 @@ let routerRef: Pick<Router, 'currentRoute'> = appRouter
 
 let lastInteractionAt = Date.now()
 let lastKnownWaitingScriptUrl: string | null = null
-let pendingActivationMode: 'auto' | 'manual' | null = null
-let pendingActivationScriptUrl: string | null = null
+let pendingActivation: { worker: ServiceWorker; mode: 'auto' | 'manual' } | null = null
 let activatedScriptUrlPendingReload: string | null = null
 let autoReloadTimerId: number | null = null
-let updateToastId: string | null = null
+let updatePrompt: UpdatePrompt | null = null
 let lastPromptDowngradeKey: string | null = null
 let lastAutoReloadBlockedKey: string | null = null
 let showToastEnabled = true
+
+interface UpdatePrompt {
+  id: string
+  worker: ServiceWorker
+}
 
 export interface SwUpdateOptions {
   checkInterval?: number
@@ -130,9 +134,9 @@ function logDebug(message: string, extra?: unknown): void {
 }
 
 function dismissUpdateToast(): void {
-  if (!updateToastId) return
-  currentToastStore()?.removeToast(updateToastId)
-  updateToastId = null
+  if (!updatePrompt) return
+  currentToastStore()?.removeToast(updatePrompt.id)
+  updatePrompt = null
 }
 
 function clearAutoReloadTimer(): void {
@@ -142,8 +146,7 @@ function clearAutoReloadTimer(): void {
 }
 
 function resetActivationState(): void {
-  pendingActivationMode = null
-  pendingActivationScriptUrl = null
+  pendingActivation = null
   activatedScriptUrlPendingReload = null
   clearAutoReloadTimer()
 }
@@ -162,19 +165,22 @@ function updateTitle(): string {
   return String(i18n.global.t('appUpdate.title'))
 }
 
-function showAvailableToast(): void {
+function showAvailableToast(worker: ServiceWorker): void {
   const store = currentToastStore()
-  if (!store || updateToastId) return
+  if (!store || updatePrompt?.worker === worker) return
+  dismissUpdateToast()
 
-  updateToastId = store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
-    title: updateTitle(),
-    action: {
-      label: updateNowLabel(),
-      onClick: () => {
-        void handleManualUpdateAction()
+  const prompt: UpdatePrompt = {
+    worker,
+    id: store.info(String(i18n.global.t('appUpdate.availableMessage')), 0, {
+      title: updateTitle(),
+      action: {
+        label: updateNowLabel(),
+        onClick: () => handleManualUpdateAction(prompt),
       },
-    },
-  })
+    }),
+  }
+  updatePrompt = prompt
 }
 
 function showActivatedNextNavigationToast(): void {
@@ -326,23 +332,23 @@ function isInvalidStateError(error: unknown): boolean {
 }
 
 function activateWaitingWorker(
-  registration: ServiceWorkerRegistration,
+  worker: ServiceWorker,
   mode: 'auto' | 'manual',
   snapshot: AppUpdatePolicySnapshot
-): boolean {
-  if (!registration.waiting || !coordinator?.isLeader()) return false
+): void {
+  if (!coordinator?.isLeader() || pendingActivation?.worker === worker) return
 
-  const scriptUrl = registration.waiting.scriptURL || lastKnownWaitingScriptUrl || 'waiting'
-  if (pendingActivationScriptUrl === scriptUrl) {
-    return true
-  }
+  const scriptUrl = worker.scriptURL || lastKnownWaitingScriptUrl || 'waiting'
+  // A failed send must leave the current prompt available for another attempt.
+  worker.postMessage({ type: 'SKIP_WAITING' })
 
   lastKnownWaitingScriptUrl = scriptUrl
-  pendingActivationMode = mode
-  pendingActivationScriptUrl = scriptUrl
+  pendingActivation = { worker, mode }
   lastPromptDowngradeKey = null
   lastAutoReloadBlockedKey = null
-  dismissUpdateToast()
+  // ToastContainer restores focus and closes a successful manual action itself.
+  if (mode === 'manual') updatePrompt = null
+  else dismissUpdateToast()
   clearAutoReloadTimer()
 
   coordinator.publish({
@@ -363,13 +369,10 @@ function activateWaitingWorker(
       blockerIds: snapshot.blockerIds,
     }
   )
-
-  registration.waiting.postMessage({ type: 'SKIP_WAITING' })
-  return true
 }
 
 function handlePromptState(
-  scriptUrl: string,
+  worker: ServiceWorker,
   snapshot: AppUpdatePolicySnapshot,
   showToast: boolean
 ): void {
@@ -378,9 +381,9 @@ function handlePromptState(
     return
   }
 
-  reportPromptDowngrade(scriptUrl, snapshot)
+  reportPromptDowngrade(worker.scriptURL || 'waiting', snapshot)
   if (showToast) {
-    showAvailableToast()
+    showAvailableToast(worker)
   }
 }
 
@@ -458,11 +461,12 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
 async function checkForUpdates(showToast: boolean): Promise<void> {
   if (isChecking || !('serviceWorker' in navigator)) return
   isChecking = true
+  const token = initToken
 
   try {
-    const registration =
-      (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-    if (!registration) return
+    const container = navigator.serviceWorker
+    const registration = (await container.getRegistration()) || (await container.ready)
+    if (token !== initToken || !registration) return
     if (!registration.active && !registration.installing && !registration.waiting) return
 
     try {
@@ -475,12 +479,15 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
       throw error
     }
 
+    if (token !== initToken) return
     if (!registration.waiting) {
-      if (!pendingActivationMode) {
+      dismissUpdateToast()
+      if (!pendingActivation) {
         lastKnownWaitingScriptUrl = null
       }
       return
     }
+    if (pendingActivation?.worker === registration.waiting) return
 
     const scriptUrl = registration.waiting.scriptURL || 'waiting'
     const isFirstSeen = lastKnownWaitingScriptUrl !== scriptUrl
@@ -503,18 +510,19 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
 
       const snapshot = createPolicySnapshot()
       if (snapshot.shouldAutoActivate) {
-        activateWaitingWorker(registration, 'auto', snapshot)
+        activateWaitingWorker(registration.waiting, 'auto', snapshot)
       } else {
-        handlePromptState(scriptUrl, snapshot, showToast)
+        handlePromptState(registration.waiting, snapshot, showToast)
       }
     }
   } catch (error) {
+    if (token !== initToken) return
     if (SW_UPDATE_DEBUG) {
       console.error('[SW Update] Check failed:', error)
     }
     reportClientError('sw.update.check_failed', error)
   } finally {
-    isChecking = false
+    if (token === initToken) isChecking = false
   }
 }
 
@@ -524,15 +532,20 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
   await checkForUpdates(showToastEnabled)
 }
 
-async function handleManualUpdateAction(): Promise<void> {
-  if (!('serviceWorker' in navigator) || !coordinator?.isLeader()) return
+async function handleManualUpdateAction(prompt: UpdatePrompt): Promise<void> {
+  if (updatePrompt !== prompt || !coordinator?.isLeader()) return
 
-  const registration =
-    (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.ready)
-  if (!registration?.waiting) return
+  const registration = await navigator.serviceWorker.getRegistration()
+  if (updatePrompt !== prompt || !coordinator?.isLeader()) return
 
-  const snapshot = createPolicySnapshot()
-  activateWaitingWorker(registration, 'manual', snapshot)
+  // Different builds share /sw.js. The click belongs to this worker and prompt only.
+  if (registration?.waiting !== prompt.worker) {
+    dismissUpdateToast()
+    lastKnownWaitingScriptUrl = registration?.waiting?.scriptURL ?? null
+    if (registration?.waiting) showAvailableToast(registration.waiting)
+    return
+  }
+  activateWaitingWorker(prompt.worker, 'manual', createPolicySnapshot())
 }
 
 function attachReactiveReevaluation(showToast: boolean): void {
@@ -640,7 +653,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
   attachReactiveReevaluation(showToast)
 
   navigator.serviceWorker.ready
-    .then(() => {
+    .then((registration) => {
       if (!isInitialized || token !== initToken) return
 
       let observedController = navigator.serviceWorker.controller
@@ -651,27 +664,22 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
         const nextControllerScriptUrl = nextController?.scriptURL ?? null
         logDebug('controllerchange', {
           scriptUrl: nextControllerScriptUrl,
-          pendingActivationMode,
-          pendingActivationScriptUrl,
+          pendingActivationMode: pendingActivation?.mode,
+          pendingActivationScriptUrl: pendingActivation?.worker.scriptURL,
         })
 
-        const changedExistingController =
-          previousController && nextController && previousController !== nextController
-        if (!pendingActivationMode && !changedExistingController) {
-          return
-        }
+        if (!nextController || nextController === previousController) return
+        const requested = pendingActivation?.worker === nextController ? pendingActivation : null
+        if (!requested && !previousController) return
 
-        const mode = pendingActivationMode ?? 'auto'
-        const scriptUrl =
-          pendingActivationScriptUrl ||
-          nextControllerScriptUrl ||
-          lastKnownWaitingScriptUrl ||
-          'active'
+        const mode = requested?.mode ?? 'auto'
+        const scriptUrl = nextController.scriptURL || lastKnownWaitingScriptUrl || 'active'
 
-        pendingActivationMode = null
-        pendingActivationScriptUrl = null
-        lastKnownWaitingScriptUrl = null
-        dismissUpdateToast()
+        // A newer worker may already be waiting when this change reaches the page.
+        if (requested || pendingActivation?.worker !== registration.waiting)
+          pendingActivation = null
+        if (updatePrompt?.worker !== registration.waiting) dismissUpdateToast()
+        lastKnownWaitingScriptUrl = updatePrompt?.worker.scriptURL ?? null
 
         coordinator?.publish({
           type: 'activation-complete',
@@ -706,6 +714,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
       void checkForUpdates(showToast)
     })
     .catch((error) => {
+      if (token !== initToken) return
       reportClientError('sw.update.ready_failed', error, undefined, { severity: 'warn' })
     })
 }
