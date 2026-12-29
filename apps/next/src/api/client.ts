@@ -218,21 +218,6 @@ async function serializeRequestBody(body: BodyInit | null | undefined): Promise<
   throw new TypeError('Unsupported request body type')
 }
 
-async function retryAfterClientReinit<T>(
-  endpoint: string,
-  config: RequestConfig,
-  shouldRetry: boolean
-): Promise<T | null> {
-  if (!shouldRetry) return null
-
-  const { clientSecurityService } = await import('./clientSecurityService')
-  await clientSecurityService.init(true, { promptChallenge: false })
-  return request<T>(endpoint, {
-    ...config,
-    skipClientReinitRetry: true,
-  })
-}
-
 async function handleForbiddenResponse<T>(options: {
   endpoint: string
   config: RequestConfig
@@ -464,25 +449,28 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       triggerHardReloadGate()
     }
 
+    // A retry is a new HTTP request, but still the same logical submission.
+    const idempotencyKey = requestHeaders['Idempotency-Key']
+    const retryConfig =
+      !response.ok && idempotencyKey && config.idempotencyKey !== false
+        ? { ...config, idempotencyKey }
+        : config
+
     if (
       !response.ok &&
+      !skipClientReinitRetry &&
       isClientReinitRequired(response) &&
       errorMeta?.code !== 'PERMISSION_VERSION_STALE'
     ) {
-      const retried = await retryAfterClientReinit<T>(
-        endpoint,
-        {
-          ...config,
-          headers: requestHeaders,
-          body: body ?? null,
-          skipClientSignatureRetry,
-        },
-        !skipClientReinitRetry
-      )
-
-      if (retried !== null) {
-        return retried
-      }
+      const { clientSecurityService } = await import('./clientSecurityService')
+      await clientSecurityService.init(true, { promptChallenge: false })
+      return request<T>(endpoint, {
+        ...retryConfig,
+        headers: requestHeaders,
+        body: body ?? null,
+        skipClientSignatureRetry,
+        skipClientReinitRetry: true,
+      })
     }
 
     if (response.status === 304) {
@@ -502,7 +490,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       !skipUnauthorizedRetry
     ) {
       return request<T>(endpoint, {
-        ...config,
+        ...retryConfig,
         skipUnauthorizedRetry: true,
       })
     }
@@ -536,7 +524,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         return handleForbiddenResponse<T>({
           endpoint,
           config: {
-            ...config,
+            ...retryConfig,
             headers: requestHeaders,
             body: body ?? null,
             skipClientSignatureRetry,
