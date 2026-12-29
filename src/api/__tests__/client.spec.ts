@@ -562,6 +562,26 @@ describe('apiClient', () => {
   })
 
   describe('mutating requests', () => {
+    function reinitRequired() {
+      return jsonResponse(
+        { detail: 'Reinitialize' },
+        {
+          status: 403,
+          headers: { 'X-Client-Reinit-Required': 'true' },
+        }
+      )
+    }
+
+    function proxyRetryRequired() {
+      return jsonResponse(
+        { detail: 'Refresh complete' },
+        {
+          status: 401,
+          headers: { 'X-Bff-Auth-Retry-Required': 'true' },
+        }
+      )
+    }
+
     it.each(['post', 'put', 'patch'] as const)(
       'keeps %s binary view bytes and signed bytes identical',
       async (method) => {
@@ -584,6 +604,93 @@ describe('apiClient', () => {
         mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }))
         await apiClient[method]('/empty')
         expect(getLastRequestInit().body).toBeNull()
+      }
+    )
+
+    it('keeps one submission key across client reinitialization and proxy retries only', async () => {
+      const payload = { message: 'Follow up on my request' }
+      const options = Object.freeze({ skipErrorToast: true })
+      mockFetch
+        .mockResolvedValueOnce(reinitRequired())
+        .mockResolvedValueOnce(proxyRetryRequired())
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+
+      await expect(apiClient.post('/feedback', payload, options)).resolves.toEqual({ ok: true })
+      expect(mockFetch).toHaveBeenCalledTimes(3)
+      const attempts = mockFetch.mock.calls.map(
+        ([, init]) => new Headers((init as RequestInit).headers)
+      )
+      const key = attempts[0]?.get('Idempotency-Key')
+      expect(key).toBeTruthy()
+      expect(attempts.map((headers) => headers.get('Idempotency-Key'))).toEqual([key, key, key])
+      const requestIds = attempts.map((headers) => headers.get('X-Request-Id'))
+      expect(requestIds.every(Boolean)).toBe(true)
+      expect(new Set(requestIds).size).toBe(3)
+
+      await apiClient.post('/feedback', payload, options)
+      const nextKey = getLastRequestInit().headers['Idempotency-Key']
+      expect(nextKey).toBeTruthy()
+      expect(nextKey).not.toBe(key)
+    })
+
+    it('accepts a successful null result after reinitialization instead of reporting the first error', async () => {
+      mockFetch
+        .mockResolvedValueOnce(reinitRequired())
+        .mockResolvedValueOnce(jsonResponse({ success: true, data: null }))
+
+      await expect(
+        apiClient.post('/contact/send', { message: 'Example' }, { skipAuth: true })
+      ).resolves.toBeNull()
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops after one reinitialization if the second attempt is also rejected', async () => {
+      mockFetch.mockResolvedValueOnce(reinitRequired()).mockResolvedValueOnce(reinitRequired())
+
+      await expect(apiClient.post('/feedback', { message: 'Example' })).rejects.toMatchObject({
+        status: 403,
+      })
+      expect(mockClientSecurity.init).toHaveBeenCalledTimes(1)
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the export key when the user completes required verification', async () => {
+      mockEnsureVerificationToken.mockResolvedValueOnce('test-export-verification')
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { detail: 'Verification required' },
+            {
+              status: 403,
+              headers: { 'X-Verification-Required': 'true' },
+            }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ ok: true }))
+
+      await apiClient.post('/account/export-data', null, { verificationAction: 'export_data' })
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      const first = new Headers((mockFetch.mock.calls[0]?.[1] as RequestInit).headers)
+      const second = new Headers(getLastRequestInit().headers)
+      expect(first.get('Idempotency-Key')).toBeTruthy()
+      expect(second.get('Idempotency-Key')).toBe(first.get('Idempotency-Key'))
+      expect(second.get('X-Verification-Token')).toBe('test-export-verification')
+    })
+
+    it.each([false, 'feedback-queue-1'] as const)(
+      'honors the configured idempotency setting (%s) on a proxy retry',
+      async (idempotencyKey) => {
+        mockFetch
+          .mockResolvedValueOnce(proxyRetryRequired())
+          .mockResolvedValueOnce(jsonResponse({ ok: true }))
+        await apiClient.post('/feedback', { message: 'Example' }, { idempotencyKey })
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        for (const [, init] of mockFetch.mock.calls) {
+          expect(new Headers((init as RequestInit).headers).get('Idempotency-Key')).toBe(
+            idempotencyKey || null
+          )
+        }
       }
     )
 
