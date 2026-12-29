@@ -214,6 +214,43 @@ describe('offline replay in IndexedDB', () => {
     await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({ id: later })
   })
 
+  it('reports the newest outstanding favorite intent, including leases, across a reopen', async () => {
+    const { addOfflineAction, claimNextOfflineAction } = await import('../offlineQueue')
+    const first = await addOfflineAction('favorite', POST_ID.toUpperCase(), 'user-a')
+    const claim = await claimNextOfflineAction('user-a')
+    await addOfflineAction('unfavorite', POST_ID, 'user-b')
+    await addOfflineAction('like', POST_ID, 'user-a')
+    await addOfflineAction('unfavorite', OTHER_POST_ID, 'user-a')
+    vi.resetModules()
+    const { getQueuedFavoriteChange, completeClaimedAction, removeAction } =
+      await import('../offlineQueue')
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBe('favorite')
+    await expect(getQueuedFavoriteChange('user-b', POST_ID)).resolves.toBe('unfavorite')
+    const last = await addOfflineAction('unfavorite', POST_ID, 'user-a')
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBe('unfavorite')
+    await completeClaimedAction(first, claim!.leaseId!)
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBe('unfavorite')
+    await removeAction(last)
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBeUndefined()
+  })
+
+  it('keeps retryable failures visible but not exhausted changes or failed reads', async () => {
+    const { addOfflineAction, claimNextOfflineAction, failClaimedAction, getQueuedFavoriteChange } =
+      await import('../offlineQueue')
+    const id = await addOfflineAction('favorite', POST_ID, 'user-a')
+    const error = new DOMException('Queue unavailable', 'InvalidStateError')
+    vi.spyOn(IDBIndex.prototype, 'openCursor').mockImplementationOnce(() => {
+      throw error
+    })
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).rejects.toBe(error)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBe('favorite')
+      const claim = await claimNextOfflineAction('user-a')
+      await failClaimedAction(id, claim!.leaseId!)
+    }
+    await expect(getQueuedFavoriteChange('user-a', POST_ID)).resolves.toBeUndefined()
+  })
+
   it('allows the successor after the earlier change runs out of retries', async () => {
     const { addOfflineAction, claimNextOfflineAction, failClaimedAction } =
       await import('../offlineQueue')

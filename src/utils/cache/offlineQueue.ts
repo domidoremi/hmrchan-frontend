@@ -5,6 +5,7 @@ import {
   idbAddDurable,
   idbDelete,
   idbDeleteByField,
+  idbFindLast,
   idbGet,
   idbGetAll,
   idbMutate,
@@ -85,6 +86,26 @@ function getMutationGroup(action: OfflineAction): string | undefined {
   if (action.type === 'comment') return undefined
   const kind = action.type === 'like' || action.type === 'unlike' ? 'like' : 'favorite'
   return `${kind}:${publicIdKey(action.resourceId)}`
+}
+
+/** Include in-flight changes: a live lease is not a confirmation from the server. */
+export async function getQueuedFavoriteChange(
+  ownerId: string,
+  postId: string
+): Promise<'favorite' | 'unfavorite' | undefined> {
+  if (typeof indexedDB === 'undefined')
+    throw new DOMException('IndexedDB unavailable', 'NotSupportedError')
+  const group = 'favorite:' + publicIdKey(postId)
+  const latest = await idbFindLast<OfflineAction>(
+    QUEUE_STORE,
+    QUEUE_ORDER_INDEX,
+    (action) =>
+      action.ownerId === ownerId &&
+      action.retryCount < MAX_RETRY &&
+      getMutationGroup(action) === group,
+    5000
+  )
+  return latest?.type === 'favorite' || latest?.type === 'unfavorite' ? latest.type : undefined
 }
 
 export async function getPendingActions(

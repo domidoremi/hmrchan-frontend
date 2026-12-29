@@ -7,8 +7,17 @@ import { ApiError, ApiNetworkError, favoriteService } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
 import PostActionStrip from '../PostActionStrip.vue'
 
-const enqueue = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/cache/offlineQueue', () => ({ addOfflineAction: enqueue }))
+const { enqueue, queuedFavorite } = vi.hoisted(() => ({
+  enqueue: vi.fn(),
+  queuedFavorite: vi.fn(),
+}))
+vi.mock('@/utils/cache/offlineQueue', () => ({
+  addOfflineAction: enqueue,
+  getQueuedFavoriteChange: queuedFavorite,
+}))
+beforeEach(() => {
+  queuedFavorite.mockReset().mockResolvedValue(undefined)
+})
 enableAutoUnmount(afterEach)
 const POST_ID = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
 
@@ -32,6 +41,10 @@ async function setup() {
           offlineQueued: 'Queued for sync',
           checkingFavorite: 'Checking favorite status',
           retryFavoriteCheck: 'Retry favorite check',
+          favoritePending: 'Favorite pending',
+          unfavoritePending: 'Removal pending',
+          favoriteSyncWaiting: 'Waiting for sync',
+          favoriteQueueTimeout: 'Close other tabs and retry',
         },
       },
     },
@@ -74,6 +87,38 @@ describe('PostActionStrip favorite status and actions', () => {
     await flushPromises()
     expect(favoriteService.removeByPostId).toHaveBeenCalledTimes(1)
     expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('allows online favorites without storage permission when no pending change is known', async () => {
+    queuedFavorite.mockRejectedValueOnce(new DOMException('Storage disabled', 'SecurityError'))
+    const { wrapper } = await setup()
+    const button = wrapper.get('button')
+    expect(button.attributes('aria-pressed')).toBe('true')
+    await button.trigger('click')
+    await flushPromises()
+    expect(favoriteService.removeByPostId).toHaveBeenCalledOnce()
+    expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('offers recovery for a blocked queue without treating a server timeout as a storage issue', async () => {
+    const timeout = new DOMException('Timed out', 'TimeoutError')
+    queuedFavorite.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout)
+    const { wrapper, error } = await setup()
+    const button = wrapper.get('button')
+    expect(error).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenLastCalledWith('Close other tabs and retry')
+    expect(favoriteService.check).not.toHaveBeenCalled()
+    vi.mocked(favoriteService.check).mockRejectedValueOnce(timeout)
+    await button.trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenLastCalledWith('Could not check favorites')
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(favoriteService.removeByPostId).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('keeps the retry available after repeated failures without queuing a change', async () => {
@@ -262,6 +307,124 @@ describe('PostActionStrip durable queue confirmation', () => {
     expect(info).toHaveBeenCalledWith('Queued for sync')
     expect(error).not.toHaveBeenCalled()
     expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each(['favorite', 'unfavorite'] as const)(
+    'offers only a status check after an offline %s, even when connectivity returns',
+    async (action) => {
+      const removing = action === 'unfavorite'
+      vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: removing })
+      vi.spyOn(favoriteService, 'removeByPostId').mockRejectedValue(
+        new ApiNetworkError('Offline', 0)
+      )
+      const { wrapper, info, success } = await setup()
+      const button = wrapper.get('button')
+      await button.trigger('click')
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Queued for sync'))
+      const label = removing ? 'Removal pending' : 'Favorite pending'
+      queuedFavorite.mockResolvedValueOnce(action)
+      await button.trigger('click')
+      await flushPromises()
+      expect(favoriteService.create).toHaveBeenCalledTimes(removing ? 0 : 1)
+      expect(favoriteService.removeByPostId).toHaveBeenCalledTimes(removing ? 1 : 0)
+      expect(enqueue).toHaveBeenCalledOnce()
+      expect(button.text()).toContain(label)
+      expect(button.attributes('aria-label')).toContain(label)
+      expect(info).toHaveBeenLastCalledWith('Waiting for sync')
+      expect(button.attributes('aria-pressed')).toBeUndefined()
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(favoriteService.check).toHaveBeenCalledTimes(1)
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      vi.mocked(favoriteService.check).mockResolvedValueOnce({ is_favorited: !removing })
+      await button.trigger('click')
+      await flushPromises()
+      expect(favoriteService.check).toHaveBeenCalledTimes(2)
+      expect(button.attributes('aria-pressed')).toBe(String(!removing))
+      expect(favoriteService.create).toHaveBeenCalledTimes(removing ? 0 : 1)
+      expect(favoriteService.removeByPostId).toHaveBeenCalledTimes(removing ? 1 : 0)
+      expect(enqueue).toHaveBeenCalledOnce()
+      expect(success).not.toHaveBeenCalled()
+    }
+  )
+
+  it('reopens during an IndexedDB lease and checks the server after the entry disappears', async () => {
+    const { IDBFactory } = await import('fake-indexeddb')
+    const queue = await vi.importActual<typeof import('@/utils/cache/offlineQueue')>(
+      '@/utils/cache/offlineQueue'
+    )
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    try {
+      enqueue.mockImplementation(queue.addOfflineAction)
+      queuedFavorite.mockImplementation(queue.getQueuedFavoriteChange)
+      const first = await setup()
+      await vi.waitFor(() =>
+        expect(first.wrapper.get('button').attributes('aria-pressed')).toBe('false')
+      )
+      await first.wrapper.get('button').trigger('click')
+      await vi.waitFor(() => expect(first.info).toHaveBeenCalledWith('Queued for sync'))
+      first.wrapper.unmount()
+      const lease = await queue.claimNextOfflineAction('owner-a')
+      expect(lease).toMatchObject({ resourceId: POST_ID, type: 'favorite', status: 'syncing' })
+
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      const { wrapper, info } = await setup()
+      const button = wrapper.get('button')
+      await vi.waitFor(() => expect(button.text()).toContain('Favorite pending'))
+      await button.trigger('click')
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('Waiting for sync'))
+      expect(favoriteService.check).toHaveBeenCalledTimes(1)
+      await queue.completeClaimedAction(lease!.id, lease!.leaseId!)
+      await button.trigger('click')
+      await vi.waitFor(() => expect(button.attributes('aria-pressed')).toBe('false'))
+      expect(favoriteService.check).toHaveBeenCalledTimes(2)
+      expect(favoriteService.create).toHaveBeenCalledOnce()
+      expect(enqueue).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('restores an existing queue entry and never treats a failed read as a receipt', async () => {
+    queuedFavorite
+      .mockResolvedValueOnce('unfavorite')
+      .mockRejectedValueOnce(new DOMException('Storage disabled', 'SecurityError'))
+    const { wrapper, error } = await setup()
+    await wrapper.setProps({ variant: 'compact' })
+    const button = wrapper.get('button')
+    expect(queuedFavorite).toHaveBeenCalledWith('owner-a', POST_ID)
+    expect(button.attributes('aria-label')).toContain('Removal pending')
+    expect(button.attributes('title')).toContain('Removal pending')
+    await button.trigger('click')
+    await flushPromises()
+    expect(error).toHaveBeenCalledWith('Could not check favorites')
+    expect(button.attributes('aria-label')).toContain('Removal pending')
+    expect(button.attributes('aria-pressed')).toBeUndefined()
+    expect(favoriteService.check).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('ignores a delayed queue check after changing accounts', async () => {
+    const read = Promise.withResolvers<'favorite'>()
+    queuedFavorite.mockResolvedValueOnce('favorite').mockReturnValueOnce(read.promise)
+    const { wrapper, auth, info, error } = await setup()
+    const button = wrapper.get('button')
+    await button.trigger('click')
+    expect(button.attributes('aria-busy')).toBe('true')
+    expect(favoriteService.create).not.toHaveBeenCalled()
+    auth.user = { id: 'owner-b', username: 'other', email: 'other@example.test', created_at: '' }
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    read.resolve('favorite')
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(info).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('does not show a delayed queue result after leaving the post', async () => {
