@@ -53,7 +53,7 @@ describe('PostActionStrip favorite status and actions', () => {
   beforeEach(() => {
     enqueue.mockReset()
     vi.spyOn(favoriteService, 'check').mockResolvedValue({ is_favorited: true })
-    vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(undefined)
+    vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(true)
     vi.spyOn(favoriteService, 'create').mockRejectedValue(new Error('Unexpected create'))
   })
   afterEach(() => vi.restoreAllMocks())
@@ -113,8 +113,8 @@ describe('PostActionStrip favorite status and actions', () => {
   })
 
   it('does not let a previous post overwrite or unlock a newer removal', async () => {
-    const first = Promise.withResolvers<void>()
-    const second = Promise.withResolvers<void>()
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
     vi.mocked(favoriteService.removeByPostId)
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
@@ -128,12 +128,12 @@ describe('PostActionStrip favorite status and actions', () => {
     await flushPromises()
     await button.trigger('click')
     expect(favoriteService.removeByPostId).toHaveBeenCalledTimes(2)
-    first.resolve()
+    first.resolve(true)
     await flushPromises()
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.attributes('disabled')).toBeDefined()
     expect(success).not.toHaveBeenCalled()
-    second.resolve()
+    second.resolve(true)
     await flushPromises()
     expect(button.attributes('aria-pressed')).toBe('false')
     expect(button.attributes('disabled')).toBeUndefined()
@@ -142,7 +142,7 @@ describe('PostActionStrip favorite status and actions', () => {
 
   it('ignores an offline failure after switching away and back to the same account', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    const first = Promise.withResolvers<void>()
+    const first = Promise.withResolvers<boolean>()
     vi.mocked(favoriteService.removeByPostId).mockReturnValueOnce(first.promise)
     const { wrapper, auth, error, info } = await setup()
     await wrapper.get('button').trigger('click')

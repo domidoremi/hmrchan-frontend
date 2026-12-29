@@ -184,8 +184,8 @@ describe('offline replay in IndexedDB', () => {
     let finishRemove = () => {}
     vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          finishRemove = resolve
+        new Promise<boolean>((resolve) => {
+          finishRemove = () => resolve(true)
         })
     )
     await addOfflineAction('unfavorite', POST_ID, 'user-a')
