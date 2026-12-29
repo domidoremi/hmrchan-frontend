@@ -476,6 +476,63 @@ describe('ProfileSettingsPage', () => {
     expect(profileMocks.ensureVerificationToken).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { label: 'display name', full_name: '', bio: baseProfile.bio },
+    { label: 'bio', full_name: baseProfile.full_name, bio: '' },
+    { label: 'display name and bio', full_name: '', bio: '' },
+  ])('sends an explicit empty value when clearing $label', async ({ full_name, bio }) => {
+    profileMocks.updateProfile.mockResolvedValueOnce({ ...baseProfile, full_name, bio })
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    await wrapper.get('#full_name').setValue(full_name)
+    await wrapper.find('textarea').setValue(bio)
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith({
+      username: undefined,
+      full_name,
+      bio,
+    })
+    expect(toastStoreState.success).toHaveBeenCalledWith('profile.updateSuccess')
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe(full_name)
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe(bio)
+  })
+
+  it('preserves cleared fields after a failed save and retries them without duplicate requests', async () => {
+    const pendingSave = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile
+      .mockReturnValueOnce(pendingSave.promise)
+      .mockResolvedValueOnce({ ...baseProfile, full_name: '', bio: '' })
+    const wrapper = createWrapper()
+    await flushPromises()
+
+    await wrapper.get('#full_name').setValue('')
+    await wrapper.find('textarea').setValue('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+    pendingSave.reject(new Error('temporarily unavailable'))
+    await flushPromises()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(toastStoreState.error).toHaveBeenCalledWith('common.error')
+    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
+    expect(profileMocks.updateProfile).toHaveBeenLastCalledWith({
+      username: undefined,
+      full_name: '',
+      bio: '',
+    })
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+  })
+
   it('treats export and delete as accepted async account operations', async () => {
     profileMocks.exportData.mockResolvedValue(undefined)
     profileMocks.deleteAccount.mockResolvedValue(undefined)
