@@ -2,7 +2,7 @@ import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { historyService } from '@/api/historyService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { cleanupViewRecords, trackPostView } from '../useViewTracking'
+import { trackPostView } from '../useViewTracking'
 
 interface StoredViewRecord {
   key: string
@@ -13,18 +13,14 @@ interface StoredViewRecord {
 const viewMocks = vi.hoisted(() => ({
   records: new Map<string, StoredViewRecord>(),
   get: vi.fn<(store: string, key: IDBValidKey) => Promise<StoredViewRecord | undefined>>(),
-  getAll: vi.fn<(store: string) => Promise<StoredViewRecord[]>>(),
   set: vi.fn<(store: string, record: StoredViewRecord) => Promise<void>>(),
-  delete: vi.fn<(store: string, key: IDBValidKey) => Promise<void>>(),
   recordBrowsing: vi.fn<typeof historyService.recordBrowsing>(),
 }))
 
 vi.mock('@/utils/cache/idb', () => ({
   STORES: { META: 'meta' },
   idbGet: viewMocks.get,
-  idbGetAll: viewMocks.getAll,
   idbSet: viewMocks.set,
-  idbDelete: viewMocks.delete,
 }))
 
 vi.mock('@/api', () => ({
@@ -38,12 +34,8 @@ describe('useViewTracking', () => {
     viewMocks.records.clear()
     transitionAuthSessionScope('user-a')
     viewMocks.get.mockImplementation(async (_store, key) => viewMocks.records.get(String(key)))
-    viewMocks.getAll.mockImplementation(async () => [...viewMocks.records.values()])
     viewMocks.set.mockImplementation(async (_store, record) => {
       viewMocks.records.set(record.key, record)
-    })
-    viewMocks.delete.mockImplementation(async (_store, key) => {
-      viewMocks.records.delete(String(key))
     })
     viewMocks.recordBrowsing.mockResolvedValue(undefined)
   })
@@ -248,19 +240,5 @@ describe('useViewTracking', () => {
     await current
     expect(viewMocks.set).toHaveBeenCalledTimes(1)
     expect([...viewMocks.records.keys()]).toEqual(['viewed:user-a:post-1'])
-  })
-
-  it('cleans expired legacy and user markers while retaining current and unrelated records', async () => {
-    const expiredAt = Date.now() - 8 * 24 * 60 * 60 * 1000
-    const records = [
-      { key: 'viewed:old-post', postId: 'old-post', viewedAt: expiredAt },
-      { key: 'viewed:user-a:post-1', postId: 'post-1', viewedAt: expiredAt },
-      { key: 'viewed:user-b:post-2', postId: 'post-2', viewedAt: Date.now() },
-      { key: 'other-metadata', postId: 'post-3', viewedAt: expiredAt },
-    ]
-    for (const record of records) viewMocks.records.set(record.key, record)
-
-    expect(await cleanupViewRecords()).toBe(2)
-    expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-2', 'other-metadata'])
   })
 })

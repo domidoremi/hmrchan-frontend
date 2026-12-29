@@ -1,7 +1,8 @@
-import { idbGet, idbSet, STORES } from '@/utils/cache/idb'
+import { idbDeleteExpired, idbGet, idbSet, STORES } from '@/utils/cache/idb'
 import { historyService } from '@/api'
 import { captureAuthSessionSnapshot, createAuthSessionOperation } from '@/services/authSessionScope'
 
+const VIEW_RECORD_PREFIX = 'viewed:'
 const VIEW_RECORD_TTL = 7 * 24 * 60 * 60 * 1000
 const inFlightViews = new Set<string>()
 
@@ -31,7 +32,7 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
   const session = captureAuthSessionSnapshot()
   if (!session.principalId) return
 
-  const key = `viewed:${session.principalId}:${postId}`
+  const key = `${VIEW_RECORD_PREFIX}${session.principalId}:${postId}`
   const inFlightKey = `${session.epoch}:${key}`
   if (inFlightViews.has(inFlightKey)) return
 
@@ -54,22 +55,7 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
   }
 }
 
-export async function cleanupViewRecords(): Promise<number> {
-  try {
-    const { idbGetAll: getAllRecords, idbDelete: deleteRecord } = await import('@/utils/cache/idb')
-    const allRecords = await getAllRecords<ViewRecord>(STORES.META)
-    const expireTime = Date.now() - VIEW_RECORD_TTL
-    let cleaned = 0
-
-    for (const record of allRecords) {
-      if (record.key?.startsWith('viewed:') && record.viewedAt < expireTime) {
-        await deleteRecord(STORES.META, record.key)
-        cleaned++
-      }
-    }
-
-    return cleaned
-  } catch {
-    return 0
-  }
+export function cleanupViewRecords(): Promise<number> {
+  // hasViewed includes the seven-day boundary; timestamps are integer milliseconds.
+  return idbDeleteExpired(STORES.META, 'viewedAt', { [VIEW_RECORD_PREFIX]: VIEW_RECORD_TTL + 1 })
 }

@@ -389,12 +389,15 @@ export function idbDeleteExpired(
 
   return runCleanup(store, `Failed to delete expired from ${store}`, (objectStore, remove) => {
     const indexed = objectStore.indexNames.contains(indexName)
+    // A single unindexed prefix (e.g. view markers) is contiguous in primary key order.
+    const prefix = !indexed && rules.length === 1 ? rules[0]?.[0] : undefined
     const request = indexed
       ? objectStore.index(indexName).openKeyCursor(IDBKeyRange.upperBound(cutoff))
-      : objectStore.openCursor()
+      : objectStore.openCursor(prefix ? IDBKeyRange.lowerBound(prefix) : undefined)
     request.onsuccess = () => {
       const cursor = request.result
       if (!cursor) return
+      if (prefix && (typeof cursor.key !== 'string' || !cursor.key.startsWith(prefix))) return
       // Legacy databases without the index must inspect each value instead.
       const timestamp: unknown = indexed
         ? cursor.key
