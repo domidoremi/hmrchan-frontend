@@ -54,8 +54,9 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
+const preferredPageSize = ref(20)
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => ref(20),
+  usePreferredPageSize: () => preferredPageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -91,8 +92,69 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 import ProfileLikesTab from '../ProfileLikesTab.vue'
 
+const RemovalDialogStub = {
+  name: 'RemovalDialogStub',
+  props: ['isOpen'],
+  emits: ['confirm', 'update:isOpen'],
+  template:
+    '<div v-if="isOpen" role="alertdialog"><button type="button" class="refresh-confirm" @click="$emit(\'confirm\')">Confirm</button></div>',
+}
+
 describe('ProfileLikesTab', () => {
+  it.each(['removed', 'empty', 'retained', 'failed'] as const)(
+    'keeps the removal confirmation consistent when a refresh is %s',
+    async (result) => {
+      const first = {
+        id: 'comment-1',
+        comment_id: 'comment-1',
+        content: 'First comment',
+        created_at: '2026-04-14T00:00:00Z',
+        favorited_at: '2026-04-14T00:00:00Z',
+        liked_at: '2026-04-14T00:00:00Z',
+        post_id: 'post-1',
+      }
+      const sibling = { ...first, id: 'comment-2', comment_id: 'comment-2', content: 'Sibling' }
+      const page = (items: (typeof first)[]) => ({ items, has_more: false, next_cursor: null })
+      state.getMyLikes.mockResolvedValueOnce(page([first, sibling]))
+      if (result === 'failed') state.getMyLikes.mockRejectedValueOnce(new Error('offline'))
+      else
+        state.getMyLikes.mockResolvedValueOnce(
+          page(result === 'empty' ? [] : result === 'retained' ? [first, sibling] : [sibling])
+        )
+      state.getSummary.mockResolvedValue({ comments: 2, likes: 2, commentFavorites: 2 })
+      const wrapper = mount(ProfileLikesTab, {
+        attachTo: document.body,
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            ConfirmDialog: RemovalDialogStub,
+            AsyncComponentWrapper: RemovalDialogStub,
+          },
+        },
+      })
+      await flushPromises()
+      await wrapper.get('.unlike-btn').trigger('click')
+      wrapper.get<HTMLButtonElement>('.refresh-confirm').element.focus()
+      preferredPageSize.value = 30
+      await flushPromises()
+
+      const removed = result === 'removed' || result === 'empty'
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(!removed)
+      const target = removed
+        ? result === 'empty'
+          ? wrapper.element
+          : wrapper.get('.unlike-btn').element
+        : wrapper.get('.refresh-confirm').element
+      expect(document.activeElement).toBe(target)
+      wrapper.getComponent(RemovalDialogStub).vm.$emit('confirm')
+      await flushPromises()
+      expect(state.apiDelete).toHaveBeenCalledTimes(removed ? 0 : 1)
+      wrapper.unmount()
+    }
+  )
+
   beforeEach(() => {
+    preferredPageSize.value = 20
     state.routerPush.mockReset()
     state.apiDelete.mockReset()
     state.getMyLikes.mockReset()

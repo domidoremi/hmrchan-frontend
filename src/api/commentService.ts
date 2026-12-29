@@ -1,5 +1,6 @@
 import { apiClient, type RequestConfig } from './client'
 import type { Comment } from '@/types'
+import { isUuidV7String } from '@/types/publicId'
 
 export interface CommentImage {
   id: string
@@ -133,8 +134,19 @@ export const commentService = {
     return response.images
   },
 
-  async getImage(imageId: string): Promise<CommentImage> {
-    return apiClient.get<CommentImage>(`/comment-images/${imageId}`)
+  async getImage(
+    imageId: string,
+    config?: Pick<RequestConfig, 'skipErrorToast'>
+  ): Promise<CommentImage> {
+    const image = await apiClient.get<CommentImage | null>(`/comment-images/${imageId}`, config)
+    if (!image || typeof image.url !== 'string' || !image.url.trim()) {
+      throw new Error('Invalid comment image response')
+    }
+    const matchesId =
+      image.id === imageId ||
+      (isUuidV7String(image.id) && image.id.toLowerCase() === imageId.toLowerCase())
+    if (!matchesId) throw new Error('Unexpected comment image ID')
+    return image
   },
 
   async deleteImage(

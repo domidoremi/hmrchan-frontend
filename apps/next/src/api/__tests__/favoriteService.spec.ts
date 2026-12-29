@@ -16,16 +16,22 @@ vi.mock('../client', () => ({
   },
 }))
 
-import { favoriteService } from '../favoriteService'
+import { favoriteService, type FavoriteResponse } from '../favoriteService'
 
 const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
-const favorite = { id: '018F7D9F-7A22-7C8D-9B11-2D8C0E8C7A11', post_id: postId }
+const favorite: FavoriteResponse = {
+  id: assertUuidV7String('018F7D9F-7A22-7C8D-9B11-2D8C0E8C7A11'),
+  post_id: postId,
+  created_at: '2026-11-11',
+  folder_name: 'Watch later',
+  tags: ['live'],
+  notes: 'Resume at 12:30',
+}
 const other = { id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12', post_id: favorite.id }
 
 describe('favoriteService', () => {
   beforeEach(() => {
-    clientMocks.get.mockReset()
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it.each([true, false])('accepts a confirmed favorite status of %s', async (is_favorited) => {
@@ -72,7 +78,7 @@ describe('favoriteService', () => {
 
     await expect(
       favoriteService.removeByPostId(assertUuidV7String(postId.toUpperCase()), { timeout: 4200 })
-    ).resolves.toBe(true)
+    ).resolves.toBe(favorite)
     expect(clientMocks.get.mock.calls.map(([url]) => url)).toEqual([
       '/favorites?limit=100',
       '/favorites?limit=100&cursor=first',
@@ -84,9 +90,16 @@ describe('favoriteService', () => {
     )
   })
 
+  it('does not return a removal receipt when the delete fails', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [favorite], has_more: false })
+    const error = new Error('Expected delete failure')
+    clientMocks.delete.mockRejectedValueOnce(error)
+    await expect(favoriteService.removeByPostId(postId)).rejects.toBe(error)
+  })
+
   it('reports an already absent favorite only after a complete lookup', async () => {
     clientMocks.get.mockResolvedValueOnce({ items: [other], has_more: false })
-    await expect(favoriteService.removeByPostId(postId)).resolves.toBe(false)
+    await expect(favoriteService.removeByPostId(postId)).resolves.toBeUndefined()
     expect(clientMocks.delete).not.toHaveBeenCalled()
   })
 

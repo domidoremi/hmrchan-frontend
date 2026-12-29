@@ -318,7 +318,6 @@ const isUsingFallback = computed(() => dataSource.value === 'fallback')
 const nextCursor = ref<string | null>(null)
 const hasMoreFromCursor = ref(false)
 
-const total = ref(0)
 let fetchPostsToken = 0
 let fetchPostsController: AbortController | null = null
 let exploreFallbackModulePromise: Promise<typeof import('@/fallbacks/exploreFallback')> | null =
@@ -350,7 +349,6 @@ const {
   initialColumnCount: calculateColumnCount(),
 })
 
-const hasKnownTotal = computed(() => false)
 const hasMore = computed(() => hasMoreFromCursor.value)
 
 const skeletonColumnCount = computed(() => columnCount.value)
@@ -435,13 +433,7 @@ const heroBadgeLabel = computed(() => {
   return t('search.tab.posts')
 })
 const loadMoreTotal = computed(() =>
-  hasKnownTotal.value
-    ? total.value
-    : Math.max(
-        visiblePosts.value.length,
-        posts.value.length + (hasMore.value ? pageSize.value : 0),
-        1
-      )
+  Math.max(visiblePosts.value.length, posts.value.length + (hasMore.value ? pageSize.value : 0), 1)
 )
 
 const onGlobalKeydown = (event: KeyboardEvent) => {
@@ -551,6 +543,50 @@ function loadPublicFallbackModule() {
   return publicFallbackModulePromise
 }
 
+async function loadExplorePage(
+  reset: boolean,
+  signal?: AbortSignal
+): Promise<{
+  items: PostListItem[]
+  source: PublicPageDataSource
+  cursorState: ReturnType<typeof extractExploreCursorState>
+}> {
+  const cursor = reset ? null : nextCursor.value
+  const limit = pageSize.value
+
+  // Cached API pages still use server cursors; bundled pages use local offsets.
+  if (reset || !isUsingFallback.value) {
+    try {
+      const result = await getPublicPostList(
+        buildExploreListParams({ cursor, pageSize: limit }),
+        (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
+        signal ? { signal } : undefined
+      )
+      const meta = result.meta ?? {}
+      return {
+        items: result.data,
+        source: result.source === 'network' ? 'live' : 'cached',
+        cursorState: extractExploreCursorState({
+          next_cursor: typeof meta['next_cursor'] === 'string' ? meta['next_cursor'] : null,
+          has_more: Boolean(meta['has_more']),
+        }),
+      }
+    } catch (err) {
+      if (!reset || signal?.aborted || isAbortError(err)) throw err
+      const { isServiceUnavailableError } = await loadPublicFallbackModule()
+      if (signal?.aborted || !isServiceUnavailableError(err)) throw err
+    }
+  }
+
+  const { getFallbackExplorePosts } = await loadExploreFallbackModule()
+  const result = getFallbackExplorePosts({ cursor, limit })
+  return {
+    items: result.items,
+    source: 'fallback',
+    cursorState: extractExploreCursorState(result),
+  }
+}
+
 async function fetchPosts(reset = true, signal?: AbortSignal) {
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
@@ -568,7 +604,6 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
   if (reset) {
     isLoading.value = true
     isLoadingMore.value = false
-    total.value = 0
     nextCursor.value = null
     hasMoreFromCursor.value = false
     if (!hadData) {
@@ -582,31 +617,13 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
   error.value = null
 
   try {
-    const requestParams = buildExploreListParams({
-      cursor: reset ? null : nextCursor.value,
-      pageSize: pageSize.value,
-    })
-    const result = await getPublicPostList(
-      requestParams,
-      (params, config) => postService.listPosts(params, { ...config, skipErrorToast: true }),
-      requestSignal ? { signal: requestSignal } : undefined
-    )
-    const items = result.data as PostListItem[]
-    const meta = result.meta ?? {}
-    const cursorState = extractExploreCursorState({
-      next_cursor:
-        typeof meta['next_cursor'] === 'string' || meta['next_cursor'] === null
-          ? (meta['next_cursor'] as string | null)
-          : null,
-      has_more: Boolean(meta['has_more']),
-    })
+    const { items, source, cursorState } = await loadExplorePage(reset, requestSignal)
 
     if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
       return false
     }
 
-    dataSource.value = result.source === 'network' ? 'live' : 'cached'
-    total.value = result.total
+    dataSource.value = source
 
     if (reset) {
       posts.value = items
@@ -626,34 +643,6 @@ async function fetchPosts(reset = true, signal?: AbortSignal) {
   } catch (err) {
     if (requestSignal?.aborted || isAbortError(err) || requestToken !== fetchPostsToken) {
       return false
-    }
-
-    const publicFallbackModule = await loadPublicFallbackModule()
-    if (publicFallbackModule.isServiceUnavailableError(err)) {
-      const { getFallbackExplorePosts } = await loadExploreFallbackModule()
-      const fallbackResult = getFallbackExplorePosts({
-        cursor: reset ? null : nextCursor.value,
-        limit: pageSize.value,
-      })
-      const fallbackCursorState = extractExploreCursorState(fallbackResult)
-
-      dataSource.value = 'fallback'
-      error.value = null
-
-      if (reset) {
-        posts.value = fallbackResult.items
-      } else {
-        posts.value = mergeUniquePostsById(posts.value, fallbackResult.items)
-      }
-      nextCursor.value = fallbackCursorState.nextCursor
-      hasMoreFromCursor.value = fallbackCursorState.hasMore
-
-      await nextTick()
-      if (requestSignal?.aborted || requestToken !== fetchPostsToken) {
-        return false
-      }
-      applyVisiblePosts(reset)
-      return true
     }
 
     if (posts.value.length === 0) {

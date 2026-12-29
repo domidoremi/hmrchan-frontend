@@ -55,7 +55,9 @@ describe('release Git evidence', () => {
       write('src/views/MainUntracked.vue', 'untracked main change\n')
       write('apps/next/src/views/图层 0.vue', 'untracked next change\n')
 
-      expect(resolveChangedGitFiles({ cwd: appDir, diffRange: 'HEAD~1..HEAD' })).toEqual([
+      expect(
+        resolveChangedGitFiles({ cwd: appDir, diffRange: 'HEAD~1..HEAD', requireValidRange: true })
+      ).toEqual([
         'src/api/profile.ts',
         'src/stores/session.ts',
         'src/views/NextPage.vue',

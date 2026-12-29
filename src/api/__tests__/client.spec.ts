@@ -462,6 +462,30 @@ describe('apiClient', () => {
       window.removeEventListener('auth:logout', logoutHandler)
     })
 
+    it('ignores a cancelled identity check even if a missing-session response arrives later', async () => {
+      const controller = new AbortController()
+      const pending = Promise.withResolvers<Response>()
+      const sent = Promise.withResolvers<void>()
+      establishRuntimeSession()
+      mockFetch.mockImplementationOnce(() => {
+        sent.resolve()
+        return pending.promise
+      })
+      const result = apiClient.post('/auth/verify-identity', null, {
+        signal: controller.signal,
+        skipUnauthorizedRetry: true,
+        skipAuthLogoutOnUnauthorized: true,
+        skipErrorToast: true,
+      })
+      await sent.promise
+      controller.abort()
+      establishRuntimeSession(2)
+      pending.resolve(jsonResponse({ detail: 'Not authenticated' }, { status: 401 }))
+      await expect(result).rejects.toBe(controller.signal.reason)
+      expect(getAuthRuntimeSession()?.permissionVersion).toBe('2')
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
     it('dispatches logout for step-up verification 401 responses caused by a missing session', async () => {
       establishRuntimeSession()
       const logoutHandler = vi.fn()
@@ -944,6 +968,36 @@ describe('apiClient', () => {
       })
     })
 
+    it('cancels a requested verification retry when the page leaves', async () => {
+      const controller = new AbortController()
+      const entered = Promise.withResolvers<void>()
+      const confirmation = Promise.withResolvers<string>()
+      mockEnsureVerificationToken.mockImplementationOnce(() => {
+        entered.resolve()
+        return confirmation.promise
+      })
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse(
+          { detail: 'verification required' },
+          { status: 403, headers: { 'X-Verification-Required': 'true' } }
+        )
+      )
+      const result = apiClient.post('/account/export-data', null, {
+        verificationAction: 'export_data',
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+      await entered.promise
+      controller.abort()
+      confirmation.resolve('late')
+      await expect(result).rejects.toBe(controller.signal.reason)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockEnsureVerificationToken).toHaveBeenCalledExactlyOnceWith('export_data', {
+        forceRefresh: true,
+        signal: controller.signal,
+      })
+    })
+
     it('retries JSON requests after verification is required', async () => {
       mockEnsureVerificationToken.mockResolvedValueOnce('verification-token-1')
       mockFetch
@@ -964,6 +1018,7 @@ describe('apiClient', () => {
       expect(result).toEqual({ ok: true })
       expect(mockEnsureVerificationToken).toHaveBeenCalledWith('change_password', {
         resourceId: undefined,
+        forceRefresh: true,
       })
       expect(mockFetch).toHaveBeenCalledTimes(2)
       expect(mockFetch.mock.calls[1]?.[1]).toEqual(
@@ -971,6 +1026,26 @@ describe('apiClient', () => {
           body: JSON.stringify({ foo: 'bar', verification_token: 'verification-token-1' }),
         })
       )
+    })
+
+    it('replaces the declined account deletion header without adding a second confirmation to its body', async () => {
+      mockEnsureVerificationToken.mockResolvedValueOnce('first').mockResolvedValueOnce('renewed')
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { detail: 'verification required' },
+            { status: 403, headers: { 'X-Verification-Required': 'true' } }
+          )
+        )
+        .mockResolvedValueOnce(jsonResponse({ success: true }))
+      await userService.deleteAccount('request')
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+      expect(mockEnsureVerificationToken).toHaveBeenNthCalledWith(2, 'delete_account', {
+        forceRefresh: true,
+      })
+      const retry = mockFetch.mock.calls[1]?.[1] as RequestInit
+      expect(new Headers(retry.headers).get('X-Verification-Token')).toBe('renewed')
+      expect(retry.body).toBe(JSON.stringify({ confirm: true, reason: 'request' }))
     })
 
     it('retries DELETE requests with a verification header', async () => {
@@ -991,6 +1066,7 @@ describe('apiClient', () => {
       expect(result).toBeUndefined()
       expect(mockEnsureVerificationToken).toHaveBeenCalledWith('revoke_sessions', {
         resourceId: undefined,
+        forceRefresh: true,
       })
       expect(mockFetch.mock.calls[1]?.[1]).toEqual(
         expect.objectContaining({

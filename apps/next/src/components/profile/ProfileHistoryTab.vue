@@ -2,12 +2,24 @@
   <div class="history-tab" data-testid="profile-history-tab">
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.history')" :count="displayTotal">
       <template #actions>
-        <Button v-if="history.length > 0" variant="ghost" size="sm" @click="clearHistory">
+        <Button
+          v-if="history.length > 0"
+          variant="ghost"
+          size="sm"
+          :loading="isClearing"
+          @click="clearHistory"
+        >
           <Trash2 :size="14" />
           {{ $t('profile.clearHistory') }}
         </Button>
       </template>
     </ProfileTabHeader>
+    <div v-else-if="history.length > 0" class="history-actions">
+      <Button variant="ghost" size="sm" :loading="isClearing" @click="clearHistory">
+        <Trash2 :size="14" />
+        {{ $t('profile.clearHistory') }}
+      </Button>
+    </div>
 
     <StateIndicator v-if="error" variant="error" :description="error" @action="fetchHistory" />
 
@@ -128,7 +140,9 @@ const nextCursor = ref<string | null>(null)
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
+const isClearing = ref(false)
 let historyController: AbortController | null = null
+let summaryController: AbortController | null = null
 let historyRequestToken = 0
 
 const hasMoreState = ref(false)
@@ -233,15 +247,24 @@ async function loadMore() {
 }
 
 async function refreshHistorySummary() {
+  summaryController?.abort()
+  const controller = new AbortController()
+  summaryController = controller
+  const { signal } = controller
   try {
-    const stats = await historyService.getStats()
-    total.value = normalizeHistorySummaryCounts(stats).history
-    if (total.value === null) {
-      const summary = await historyService.getSummary()
-      total.value = normalizeHistorySummaryCounts(summary).history
+    const stats = await historyService.getStats({ signal })
+    if (signal.aborted) return
+    const count = normalizeHistorySummaryCounts(stats).history
+    if (count !== null) {
+      total.value = count
+      return
     }
+    const summary = await historyService.getSummary({ signal })
+    if (!signal.aborted) total.value = normalizeHistorySummaryCounts(summary).history
   } catch {
-    total.value = history.value.length > 0 ? history.value.length : null
+    if (!signal.aborted) total.value = history.value.length > 0 ? history.value.length : null
+  } finally {
+    if (summaryController === controller) summaryController = null
   }
 }
 
@@ -250,15 +273,27 @@ function clearHistory() {
 }
 
 async function confirmClearHistory() {
+  if (isClearing.value || history.value.length === 0) return
+  isClearing.value = true
   try {
     await historyService.clearBrowsingHistory()
+    historyRequestToken++
+    historyController?.abort()
+    historyController = null
+    summaryController?.abort()
+    summaryController = null
     history.value = []
     total.value = 0
     nextCursor.value = null
     hasMoreState.value = false
+    error.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+  } finally {
+    isClearing.value = false
   }
 }
 
@@ -283,13 +318,19 @@ watch(pageSize, () => {
 
 onUnmounted(() => {
   historyController?.abort()
-  historyController = null
+  summaryController?.abort()
 })
 </script>
 
 <style scoped>
 .history-tab {
   min-height: 20rem;
+}
+
+.history-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-block-end: var(--spacing-3);
 }
 
 /* ===== Skeleton ===== */

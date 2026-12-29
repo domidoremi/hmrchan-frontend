@@ -23,6 +23,14 @@ describe('discussionService', () => {
     vi.clearAllMocks()
   })
 
+  it('leaves deletion feedback to the current page without dropping verification', async () => {
+    await discussionService.delete('discussion-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/discussion-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
   it('builds cursor-based discussion list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

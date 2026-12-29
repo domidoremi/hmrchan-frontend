@@ -337,6 +337,30 @@ describe('CommentCard', () => {
     expect(onReplySubmitted).toHaveBeenCalledWith('root-1')
   })
 
+  it('keeps the nested reply draft when reopening its active form', async () => {
+    const { wrapper } = mountCommentCard({ props: { depth: 1, rootId: 'root-1' } })
+    const replyButton = wrapper.findAll('.action-btn')[1]!
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledExactlyOnceWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(1)
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.find('.cancel-reply-btn').trigger('click')
+    expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(2)
+    expect(state.replyFormSetContent).toHaveBeenLastCalledWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
+  })
+
   it('closes the reply form on cancel and keeps reply disabled for unauthenticated users', async () => {
     const { wrapper } = mountCommentCard()
 

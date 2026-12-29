@@ -5,7 +5,16 @@ import messages from '@/i18n/locales/zh-CN.json'
 import { getActiveUpdateBlockerIds } from '@/utils/app-update/updateBlockers'
 import ContactPage from '../ContactPage.vue'
 
-const mocks = vi.hoisted(() => ({ sendMessage: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  sendMessage: vi.fn(),
+  leaveGuard: undefined as (() => boolean) | undefined,
+}))
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  onBeforeRouteLeave: (guard: () => boolean) => {
+    mocks.leaveGuard = guard
+  },
+}))
 vi.mock('@/api/contactService', () => ({ contactService: { sendMessage: mocks.sendMessage } }))
 const setup = (attachTo?: HTMLElement) =>
   mount(ContactPage, {
@@ -34,6 +43,27 @@ function beforeUnloadPrevented() {
 }
 
 describe('ContactPage', () => {
+  it('confirms internal navigation only while a draft is protected', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const wrapper = setup()
+    try {
+      expect(mocks.leaveGuard?.()).toBe(true)
+      await fill(wrapper)
+      expect(mocks.leaveGuard?.()).toBe(false)
+      expect(confirm).toHaveBeenCalledWith(messages.contact.leaveDraft)
+      confirm.mockReturnValue(true)
+      expect(mocks.leaveGuard?.()).toBe(true)
+      mocks.sendMessage.mockResolvedValueOnce({ success: true })
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      confirm.mockClear()
+      expect(mocks.leaveGuard?.()).toBe(true)
+      expect(confirm).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('protects a nonblank draft until it is cleared or the form unmounts', async () => {
     const wrapper = setup()
     try {
@@ -53,33 +83,36 @@ describe('ContactPage', () => {
     expect(getActiveUpdateBlockerIds()).not.toContain('contact-form')
   })
 
-  it.each(['false', 1])('keeps a draft when the server returns success: %j', async (success) => {
-    const wrapper = setup()
-    try {
-      mocks.sendMessage.mockResolvedValueOnce({ success })
-      await fill(wrapper)
-      await wrapper.get('form').trigger('submit')
-      await flushPromises()
-      expect(wrapper.find('[role="status"]').exists()).toBe(false)
-      expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
-      expect(wrapper.get('#contact-message').element).toHaveProperty(
-        'value',
-        'A photo does not load.'
-      )
-      expect(beforeUnloadPrevented()).toBe(true)
-      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+  it.each(['false', 1, undefined])(
+    'keeps a draft when the server returns success: %j',
+    async (success) => {
+      const wrapper = setup()
+      try {
+        mocks.sendMessage.mockResolvedValueOnce({ success })
+        await fill(wrapper)
+        await wrapper.get('form').trigger('submit')
+        await flushPromises()
+        expect(wrapper.find('[role="status"]').exists()).toBe(false)
+        expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.unconfirmed)
+        expect(wrapper.get('#contact-message').element).toHaveProperty(
+          'value',
+          'A photo does not load.'
+        )
+        expect(beforeUnloadPrevented()).toBe(true)
+        expect(mocks.sendMessage).toHaveBeenCalledOnce()
 
-      mocks.sendMessage.mockResolvedValueOnce({ success: true })
-      await wrapper.get('form').trigger('submit')
-      await flushPromises()
-      expect(mocks.sendMessage.mock.calls[1]).toEqual(mocks.sendMessage.mock.calls[0])
-      expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
-      expect(beforeUnloadPrevented()).toBe(false)
-      expect(getActiveUpdateBlockerIds()).not.toContain('contact-form')
-    } finally {
-      wrapper.unmount()
+        mocks.sendMessage.mockResolvedValueOnce({ success: true })
+        await wrapper.get('form').trigger('submit')
+        await flushPromises()
+        expect(mocks.sendMessage.mock.calls[1]).toEqual(mocks.sendMessage.mock.calls[0])
+        expect(wrapper.get('[role="status"]').text()).toBe(messages.contact.success)
+        expect(beforeUnloadPrevented()).toBe(false)
+        expect(getActiveUpdateBlockerIds()).not.toContain('contact-form')
+      } finally {
+        wrapper.unmount()
+      }
     }
-  })
+  )
 
   it('reveals the whole message field after native focus scrolling', () => {
     const frames: FrameRequestCallback[] = []
@@ -155,7 +188,7 @@ describe('ContactPage', () => {
     await fill(wrapper)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+    expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.unconfirmed)
     expect((wrapper.get('#contact-message').element as HTMLTextAreaElement).value).toBe(
       'A photo does not load.'
     )
@@ -219,7 +252,9 @@ describe('ContactPage', () => {
       if (outcome === 'rejected') pending.reject(new Error('unavailable'))
       else pending.resolve({ success: false })
       await flushPromises()
-      expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+      expect(wrapper.get('[role="alert"]').text()).toBe(
+        outcome === 'rejected' ? messages.contact.unconfirmed : messages.contact.error
+      )
       expect(document.activeElement).toBe(control)
       expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
       expect(wrapper.get<HTMLTextAreaElement>('#contact-message').element.value).toBe(
@@ -262,7 +297,7 @@ describe('ContactPage', () => {
         }
         pending.reject(new Error('unavailable'))
         await flushPromises()
-        expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.error)
+        expect(wrapper.get('[role="alert"]').text()).toBe(messages.contact.unconfirmed)
         expect(restore).not.toHaveBeenCalled()
         expect(document.activeElement).toBe(document.body)
       } finally {

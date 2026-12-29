@@ -11,6 +11,8 @@ import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey } from '../context'
+import { journalFavoriteFeedback } from '../feedback'
+import type { JournalRuntime } from '../runtime'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
@@ -44,11 +46,13 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
+  showFavoriteCards: undefined as ((entries: IntersectionObserverEntry[]) => void) | undefined,
   favorites: {
     items: [] as { post_id: string }[],
     checkFavorited: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
+    restoreFavorite: vi.fn(),
   },
 }))
 
@@ -72,11 +76,13 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
-  createVisibilityObserver: () => ({
-    observe: vi.fn(),
-    unobserve: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+  createVisibilityObserver: (
+    callback: (entries: IntersectionObserverEntry[]) => void,
+    options?: IntersectionObserverInit
+  ) => {
+    if (options?.rootMargin === '100px') mocks.showFavoriteCards = callback
+    return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+  },
 }))
 vi.mock('../useJournalData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../useJournalData')>()
@@ -169,7 +175,12 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
   data.loading.value = false
 }
 
-async function renderPage(edition: Edition, path: string, data: ControlledData | null) {
+async function renderPage(
+  edition: Edition,
+  path: string,
+  data: ControlledData | null,
+  runtime: JournalRuntime | null = null
+) {
   mocks.edition = edition
   mocks.route.path = path
   mocks.route.name =
@@ -182,7 +193,7 @@ async function renderPage(edition: Edition, path: string, data: ControlledData |
     global: {
       plugins: [i18n],
       provide: {
-        [journalKey as symbol]: shallowRef(null),
+        [journalKey as symbol]: shallowRef(runtime),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: { remember: vi.fn() },
       },
@@ -251,10 +262,12 @@ beforeEach(() => {
   mocks.router.replace.mockReset()
   mocks.auth.user = undefined
   mocks.auth.isAuthenticated = false
+  mocks.showFavoriteCards = undefined
   mocks.favorites.items = []
-  mocks.favorites.checkFavorited.mockReset()
+  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
@@ -512,6 +525,129 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
     expect(button.attributes('aria-pressed')).toBe('false')
   })
+
+  it('keeps a confirmed favorite when an older card visibility check finishes', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    const check = deferred()
+    mocks.favorites.checkFavorited.mockReturnValueOnce(check.promise.then(() => false))
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const card = wrapper.get('.post-card').element
+    mocks.showFavoriteCards!([{ target: card, isIntersecting: true } as IntersectionObserverEntry])
+    expect(mocks.favorites.checkFavorited).toHaveBeenCalledExactlyOnceWith(id, {
+      preserveUnknown: true,
+    })
+
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    await nextTick()
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions button[aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-pressed')).toBe('true')
+    check.complete()
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('undoes a card removal with the server favorite even before the collection is loaded', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const removed = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id,
+      folder_name: 'Watch later',
+      tags: ['original tag'],
+      notes: 'Resume at 12:30',
+      created_at: '2026-11-08T20:30:00Z',
+    }
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.checkFavorited.mockResolvedValue(true)
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
+    const toast = vi.fn<JournalRuntime['UI']['toast']>()
+    const runtime = {
+      UI: { toast },
+      Experience: { savedFeedback: vi.fn() },
+      SpatialMotion: {
+        layout: async (_root: Element, update: () => void | Promise<void>) => update(),
+        stopPreview: vi.fn(),
+      },
+      mount: vi.fn(),
+    } as unknown as JournalRuntime
+    const { wrapper, i18n } = await renderPage(edition, '/explore', data, runtime)
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    await nextTick()
+    const label = i18n.global.t('journal.actions.removeFavorite', { title: post(id).title })
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions button[aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-label')).toBe(label)
+    await button.trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.favoriteRemoved'),
+      expect.objectContaining({ favoritePostId: id }),
+      { type: 'success' }
+    )
+    await toast.mock.calls.at(-1)![1]!.run()
+    await flushPromises()
+    expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it.each(['all', 'latest', '全部', 'week'])(
+    'keeps a favorite search term %s that matches another filter default',
+    async (term) => {
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.posts.value = [post(term), post('other')]
+      finishRequest(data, 'ready')
+      mocks.route.query['q'] = 'other'
+      const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+      const form = wrapper.get(edition === 'archive' ? '.archive-searchbar' : '.explore-search')
+      const input = form.get('input[type="search"]')
+      const row = (id: string) =>
+        wrapper.find(
+          edition === 'archive'
+            ? `.archive-result-row[data-select-post="${id}"]`
+            : `.editorial-grid > .post-card[data-post="${id}"]`
+        )
+      expect(row('other').exists()).toBe(true)
+      expect(row(term).exists()).toBe(false)
+
+      await input.setValue(term)
+      await form.trigger('submit')
+      await flushPromises()
+      expect(mocks.route.query['q']).toBe(term)
+      expect(row(term).exists()).toBe(true)
+      expect(row('other').exists()).toBe(false)
+
+      await input.setValue('')
+      await form.trigger('submit')
+      await flushPromises()
+      expect(mocks.route.query).not.toHaveProperty('q')
+      expect(row(term).exists()).toBe(true)
+      expect(row('other').exists()).toBe(true)
+    }
+  )
 
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
     mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {

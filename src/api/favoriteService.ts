@@ -163,8 +163,11 @@ export const favoriteService = {
     })
   },
 
-  /** Returns false only when a complete lookup confirms the favorite was already absent. */
-  async removeByPostId(postId: PublicResourceId, config: RequestConfig = {}): Promise<boolean> {
+  /** Returns the deleted favorite, or undefined when a complete lookup confirms its absence. */
+  async removeByPostId(
+    postId: PublicResourceId,
+    config: RequestConfig = {}
+  ): Promise<FavoriteResponse | undefined> {
     const key = publicIdKey(assertUuidV7String(postId, 'favorite post id'))
     config.signal?.throwIfAborted()
     const controller = new AbortController()
@@ -183,10 +186,10 @@ export const favoriteService = {
         const favorite = page.items.find((item) => publicIdKey(item.post_id) === key)
         if (favorite) {
           await this.remove(favorite.id, request)
-          return true
+          return favorite
         }
       } while (cursor !== null)
-      return false
+      return undefined
     } finally {
       unsubscribe()
       config.signal?.removeEventListener('abort', cancel)

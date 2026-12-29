@@ -484,6 +484,7 @@ function startDrag(e: MouseEvent | TouchEvent) {
   document.addEventListener('mouseup', stopDrag)
   document.addEventListener('touchmove', onDrag, { passive: false })
   document.addEventListener('touchend', stopDrag)
+  document.addEventListener('touchcancel', stopDrag)
 }
 
 function handleStageTouchStart(e: TouchEvent) {
@@ -583,6 +584,7 @@ function stopDrag() {
   document.removeEventListener('mouseup', stopDrag)
   document.removeEventListener('touchmove', onDrag)
   document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', stopDrag)
 }
 
 function handleKeydown(e: KeyboardEvent) {

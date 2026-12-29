@@ -55,18 +55,19 @@
       v-else-if="page === 'schedule'"
       :events="events"
       :month="month"
-      :selected-day="param('day', 'all')"
-      :view="param('calendar', 'week')"
+      :selected-day="param('day')"
+      :view="param('calendar')"
       :reminders="reminders"
       :saved-only="param('saved') === '1'"
-      :loading="loading"
+      :ready="resourceStates.events === 'ready'"
       @change="change"
-      ><template #state><JournalState :loading="false" :error="error" @retry="load()" /></template
-    ></JournalSchedule>
+    >
+      <template #state><JournalState :loading="loading" :error="error" @retry="load()" /></template>
+    </JournalSchedule>
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
-      :category="param('category', '全部')"
+      :category="param('category')"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
@@ -219,15 +220,25 @@ async function loadCommunityMore() {
     return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
-const param = (key: string, fallback = '') =>
-  typeof route.query[key] === 'string' ? (route.query[key] as string) : fallback
+const queryDefaults: Partial<Record<string, string>> = {
+  platform: 'all',
+  sort: 'latest',
+  type: '全部',
+  day: 'all',
+  calendar: 'week',
+  category: '全部',
+}
+const param = (key: string) => {
+  const value = route.query[key]
+  return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
+}
 const query = computed(() => param('q')),
-  platform = computed(() => param('platform', 'all')),
-  sort = computed(() => param('sort', 'latest'))
+  platform = computed(() => param('platform')),
+  sort = computed(() => param('sort'))
 const defaultLayout = computed(
   () => getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
 )
-const contentType = computed(() => param('type', '全部')),
+const contentType = computed(() => param('type')),
   layout = computed(() =>
     ['grid', 'list', 'wall'].includes(param('view')) ? param('view') : defaultLayout.value
   )
@@ -249,7 +260,7 @@ const visiblePosts = computed(() => {
 const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
-      (param('category', '全部') === '全部' || item.category === param('category')) &&
+      (param('category') === '全部' || item.category === param('category')) &&
       (!query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
@@ -293,7 +304,7 @@ watch(
 )
 function change(key: string, value: string) {
   const next: LocationQueryRaw = { ...route.query }
-  if (!value || ['all', 'latest', '全部', 'week'].includes(value)) delete next[key]
+  if (!value || value === queryDefaults[key]) delete next[key]
   else next[key] = value
   if (key === 'month') delete next['day']
   void router.replace({ path: route.path, query: next })
@@ -345,7 +356,6 @@ async function save(post: JournalPost, event: MouseEvent) {
       return
     }
     const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
-    const original = favorites.items[originalPosition]
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
@@ -356,33 +366,33 @@ async function save(post: JournalPost, event: MouseEvent) {
     }
     confirmFavorite(post.id, !wasSaved)
     if (button) runtime.value?.Experience.savedFeedback(button, post.id, !wasSaved)
+    const removed = wasSaved ? result.data : undefined
+    const action = {
+      label: t('spatial.undo'),
+      favoritePostId: post.id,
+      run: async () => {
+        if (!currentSession()) return
+        if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
+        pendingSaves.add(post.id)
+        try {
+          const restored = removed
+            ? await favorites.restoreFavorite(
+                removed,
+                Math.max(0, originalPosition),
+                journalFavoriteFeedback
+              )
+            : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
+          if (!currentSession()) return
+          if (!restored.success) throw new Error('journal-action-failed')
+          confirmFavorite(post.id, wasSaved)
+        } finally {
+          if (currentSession()) pendingSaves.delete(post.id)
+        }
+      },
+    }
     runtime.value?.UI.toast(
       t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
-      {
-        label: t('spatial.undo'),
-        favoritePostId: post.id,
-        run: async () => {
-          if (!currentSession()) return
-          if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-          pendingSaves.add(post.id)
-          try {
-            const restored = wasSaved
-              ? original
-                ? await favorites.restoreFavorite(
-                    original,
-                    Math.max(0, originalPosition),
-                    journalFavoriteFeedback
-                  )
-                : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-              : await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
-            if (!currentSession()) return
-            if (!restored.success) throw new Error('journal-action-failed')
-            confirmFavorite(post.id, wasSaved)
-          } finally {
-            if (currentSession()) pendingSaves.delete(post.id)
-          }
-        },
-      },
+      wasSaved && !removed ? undefined : action,
       { type: 'success' }
     )
   } finally {

@@ -72,6 +72,41 @@ function createWrapper(props: Record<string, unknown> = {}) {
 }
 
 describe('MediaLightbox', () => {
+  it.each(['touchcancel', 'unmount'] as const)(
+    'stops a zoomed touch drag after %s and releases its document listeners',
+    async (ending) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get<HTMLElement>('.media-stage')
+      await wrapper.get('input[type="range"]').setValue('2')
+      await stage.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+      expect(stage.element.style.cursor).toBe('grabbing')
+      const move = () =>
+        Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+          touches: [{ clientX: 140, clientY: 125 }],
+        })
+      const dragging = move()
+      document.dispatchEvent(dragging)
+      await wrapper.vm.$nextTick()
+      expect(dragging.defaultPrevented).toBe(true)
+      const transform = stage.element.style.transform
+
+      if (ending === 'unmount') wrapper.unmount()
+      else {
+        document.dispatchEvent(new Event('touchcancel'))
+        await wrapper.vm.$nextTick()
+      }
+      expect(stage.element.isConnected ? stage.element.style.cursor : null).toBe(
+        ending === 'unmount' ? null : 'grab'
+      )
+      const after = move()
+      document.dispatchEvent(after)
+      await wrapper.vm.$nextTick()
+      expect(after.defaultPrevented).toBe(false)
+      expect(stage.element.style.transform).toBe(transform)
+      if (ending !== 'unmount') wrapper.unmount()
+    }
+  )
+
   beforeEach(() => {
     vi.useFakeTimers()
     mediaMocks.getMediaStreamUrl.mockClear()

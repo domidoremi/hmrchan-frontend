@@ -86,6 +86,14 @@ body.site-body.app-dialog-open {
   display: flex;
   align-items: center;
 }
+.site-body #app-dialog .detail-video {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-block-size: min(68dvh, 43rem);
+  aspect-ratio: auto 16 / 9;
+  object-fit: contain;
+  background: #000;
+}
 .site-body #app-dialog .detail-photo-open {
   display: block;
   position: relative;

@@ -1,5 +1,5 @@
 <template>
-  <div class="comments-tab" data-testid="profile-comments-tab">
+  <div ref="listRoot" tabindex="-1" class="comments-tab" data-testid="profile-comments-tab">
     <StateIndicator v-if="error" variant="error" :description="error" @action="fetchComments" />
 
     <div v-else-if="isLoading && comments.length === 0" class="skeleton-timeline">
@@ -98,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, Trash2, ExternalLink } from '@lucide/vue'
@@ -131,6 +131,7 @@ const toastStore = useToastStore()
 
 const comments = ref<UserComment[]>([])
 const showConfirmDialog = ref(false)
+const listRoot = ref<HTMLElement | null>(null)
 const pendingDeleteId = ref<string | null>(null)
 const deletingId = ref<string | null>(null)
 const isLoading = ref(false)
@@ -250,6 +251,42 @@ function getUserCommentMemo(comment: UserComment) {
     comment.post_title ?? '',
   ]
 }
+
+watch(comments, (rows, previousRows) => {
+  const pendingId = pendingDeleteId.value
+  if (
+    !showConfirmDialog.value ||
+    pendingId === null ||
+    pendingId === undefined ||
+    rows.some((row) => String(row.id) === String(pendingId))
+  )
+    return
+  const pendingIndex = previousRows.findIndex((row) => String(row.id) === String(pendingId))
+  const previousRow = listRoot.value?.querySelectorAll('.timeline-item')[pendingIndex]
+  const active = document.activeElement
+  const restoreFocus =
+    active instanceof HTMLElement &&
+    Boolean(active.closest('[role="alertdialog"]') || previousRow?.contains(active))
+  const requestToken = commentsRequestToken
+  const controller = commentsController
+  pendingDeleteId.value = null
+  showConfirmDialog.value = false
+  void nextTick(() => {
+    const root = listRoot.value
+    if (
+      !restoreFocus ||
+      !root?.isConnected ||
+      showConfirmDialog.value ||
+      requestToken !== commentsRequestToken ||
+      controller?.signal.aborted ||
+      (document.activeElement !== active && document.activeElement !== document.body)
+    )
+      return
+    const buttons = root.querySelectorAll<HTMLButtonElement>('.delete-btn:not([disabled])')
+    const target = buttons[Math.min(Math.max(pendingIndex, 0), buttons.length - 1)] ?? root
+    target.focus({ preventScroll: true })
+  })
+})
 
 watch(pageSize, () => {
   if (comments.value.length === 0 && !isLoading.value) return

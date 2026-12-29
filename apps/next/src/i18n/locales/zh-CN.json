@@ -222,6 +222,7 @@
       "defaultDescription": "这项重要操作会使用当前密码确认账号归属。",
       "invalidPassword": "密码验证失败，请重新输入后再试。",
       "sessionExpired": "登录状态已失效，请重新登录后再试。",
+      "inProgress": "请先完成或取消当前身份验证，再重试此操作。",
       "reasons": {
         "updateSecuritySettings": "修改两步验证等安全设置时会进行密码确认。",
         "revokeSessions": "撤销设备或会话时会进行密码确认。",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "人物与来源"
+    "subtitle": "人物与来源",
+    "cachedDirectory": "列表包含之前保存的作者信息，可能不是最新。",
+    "fallbackDirectory": "正在显示离线作者列表。"
   },
   "post": {
     "by": "作者",
@@ -955,6 +958,8 @@
     "sending": "发送中...",
     "success": "消息已发送",
     "error": "发送失败",
+    "unconfirmed": "无法确认留言是否送达，已保留输入内容。再次发送可能产生重复留言。",
+    "leaveDraft": "要离开此页吗？未发送的留言可能会丢失。",
     "feedbackTitle": "问题反馈",
     "feedbackSubtitle": "告诉我们你遇到的问题、建议或想法。",
     "feedbackCategory": "反馈类型",
@@ -1150,6 +1155,12 @@
     "dataSummaryUnavailable": "暂时无法获取账号数据摘要，请稍后刷新重试。",
     "accountStatusLabel": "账号状态",
     "accountStatusLoadingHint": "正在同步账号状态，请稍候。",
+    "accountStatusUnavailable": "账号状态暂时未知",
+    "accountStatusUnavailableHint": "未能确认账号状态，请重试。",
+    "accountDeletionSubmittedHint": "申请已提交，状态尚未更新。请稍后重试，查询不会重复提交。",
+    "accountDeletionUnconfirmedHint": "暂时无法确认删除申请是否已提交。请稍后重试，查询不会重复提交。",
+    "accountRestoreUnavailableHint": "当前无法恢复账号。",
+    "accountRestoreAvailableHint": "你可以重新登录以撤销删除申请。",
     "accountActive": "正常使用中",
     "accountActiveHint": "你可以导出账号数据，或在确认后发起账号删除申请。",
     "accountDeletionPending": "删除申请处理中",
@@ -1388,6 +1399,7 @@
       "fetchFailed": "加载通知失败，请稍后重试",
       "summaryFailed": "通知统计更新失败",
       "preferencesFailed": "保存通知偏好失败",
+      "preferencesUnconfirmed": "暂时无法确认通知偏好是否已保存，请刷新后再修改。",
       "streamFailed": "实时通知连接失败",
       "streamDisconnected": "实时通知连接已断开",
       "streamDegraded": "实时通知暂时暂停"

@@ -755,6 +755,51 @@ describe('useSearchPageState', () => {
     wrapper.unmount()
   })
 
+  it('cancels stale author pages on query changes and unmount', async () => {
+    type AuthorPage = {
+      items: Array<{ id: string }>
+      next_cursor: string | null
+      has_more: boolean
+    }
+    const previousPage = deferred<AuthorPage>()
+    const currentPage = deferred<AuthorPage>()
+    mocks.searchAuthors.mockImplementation(
+      ({ q, cursor }: { q: string; cursor: string | null }) => {
+        if (cursor === 'previous-page') return previousPage.promise
+        if (cursor === 'current-page') return currentPage.promise
+        const isCurrentQuery = q === 'new'
+        return Promise.resolve({
+          items: [{ id: isCurrentQuery ? 'current-author' : 'previous-author' }],
+          next_cursor: isCurrentQuery ? 'current-page' : 'previous-page',
+          has_more: true,
+        })
+      }
+    )
+    const { state, wrapper } = mountSearchState()
+
+    await flushAsync()
+    const previousLoad = state.loadMoreAuthors()
+    const previousSignal = mocks.searchAuthors.mock.calls.at(-1)?.[1].signal as AbortSignal
+
+    routeState.query = { q: 'new' }
+    await flushAsync()
+    expect(previousSignal.aborted).toBe(true)
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+
+    const currentLoad = state.loadMoreAuthors()
+    const currentSignal = mocks.searchAuthors.mock.calls.at(-1)?.[1].signal as AbortSignal
+    previousPage.resolve({ items: [{ id: 'stale' }], next_cursor: null, has_more: false })
+    await previousLoad
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+    expect(state.isLoadingMoreAuthors.value).toBe(true)
+
+    wrapper.unmount()
+    expect(currentSignal.aborted).toBe(true)
+    currentPage.resolve({ items: [{ id: 'after-unmount' }], next_cursor: null, has_more: false })
+    await currentLoad
+    expect(state.authors.value.map((author) => author.id)).toEqual(['current-author'])
+  })
+
   it('replaces an in-flight discovery request when the page size changes', async () => {
     routeState.query = {}
     pageSizeState.value = 10
@@ -867,6 +912,126 @@ describe('useSearchPageState', () => {
       await flushAsync()
       expect(state.searchHistory.value.map((item) => item.id)).toEqual(['history-b'])
       expect(state.isHistoryLoading.value).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps search history usable while stats are pending and retries only failed stats', async () => {
+    routeState.query = {}
+    authState.value = true
+    const stats = deferred<never>()
+    mocks.getStats.mockReturnValueOnce(stats.promise)
+    mocks.getSearchHistory.mockResolvedValueOnce({ items: [{ id: 'h1', query: 'cats' }] })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+      expect(state.isHistoryLoading.value).toBe(false)
+      expect(state.isStatsLoading.value).toBe(true)
+      stats.reject(new Error('stats unavailable'))
+      await flushAsync()
+      expect(state.statsError.value).toBeTruthy()
+      expect(state.historyError.value).toBeNull()
+      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+
+      mocks.getStats.mockResolvedValueOnce({ top_searches: [], search_history_count: 1 })
+      await state.fetchSearchStats()
+      expect(state.searchStats.value?.search_history_count).toBe(1)
+      expect(state.statsError.value).toBeNull()
+      expect(mocks.getSearchHistory).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps stats available when recent history stalls or fails, including during retry', async () => {
+    routeState.query = {}
+    authState.value = true
+    const history = deferred<never>()
+    mocks.getSearchHistory.mockReturnValueOnce(history.promise)
+    mocks.getStats.mockResolvedValueOnce({ top_searches: [], search_history_count: 7 })
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      expect(state.searchStats.value?.search_history_count).toBe(7)
+      expect(state.isStatsLoading.value).toBe(false)
+      expect(state.isHistoryLoading.value).toBe(true)
+      history.reject(new Error('history unavailable'))
+      await flushAsync()
+      expect(state.historyError.value).toBe('search.historyLoadFailed')
+      expect(state.statsError.value).toBeNull()
+      expect(state.searchStats.value?.search_history_count).toBe(7)
+
+      mocks.getSearchHistory.mockResolvedValueOnce({ items: [{ id: 'h1', query: 'cats' }] })
+      await state.fetchSearchHistory()
+      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+      expect(state.historyError.value).toBeNull()
+      expect(mocks.getStats).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('releases history actions after a deletion without waiting for stats or restoring deleted data', async () => {
+    routeState.query = {}
+    authState.value = true
+    const stats = deferred<never>()
+    mocks.getSearchHistory
+      .mockResolvedValueOnce({ items: [{ id: 'h1', query: 'cats' }] })
+      .mockRejectedValueOnce(new Error('history unavailable'))
+    mocks.getStats
+      .mockResolvedValueOnce({
+        top_searches: [{ query: 'cats', count: 1 }],
+        search_history_count: 1,
+      })
+      .mockReturnValueOnce(stats.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      await flushAsync()
+      const mutation = state.deleteSearchHistoryItem('h1')
+      await flushAsync()
+      expect(state.isHistoryMutating.value).toBe(false)
+      expect(state.isStatsLoading.value).toBe(true)
+      expect(state.searchStats.value).toBeNull()
+      expect(state.accountHistoryTerms.value).toEqual([])
+      expect(state.topSearchQueries.value).toEqual([])
+      stats.reject(new Error('stats unavailable'))
+      await mutation
+      await flushAsync()
+      expect(state.statsError.value).toBeTruthy()
+      expect(state.historyError.value).toBeTruthy()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('discards late stats without unlocking the next account’s pending request', async () => {
+    routeState.query = {}
+    authState.value = true
+    transitionAuthSessionScope('user-a')
+    const oldStats = deferred<{ top_searches: []; search_history_count: number }>()
+    const newStats = deferred<{ top_searches: []; search_history_count: number }>()
+    mocks.getStats.mockReturnValueOnce(oldStats.promise).mockReturnValueOnce(newStats.promise)
+    const { state, wrapper } = mountSearchState()
+
+    try {
+      const signal = mocks.getStats.mock.calls[0]?.[0].signal as AbortSignal
+      transitionAuthSessionScope('user-b')
+      expect(signal.aborted).toBe(true)
+      await flushAsync()
+      oldStats.resolve({ top_searches: [], search_history_count: 8 })
+      await flushAsync()
+      expect(state.searchStats.value).toBeNull()
+      expect(state.isStatsLoading.value).toBe(true)
+      expect(state.statsError.value).toBeNull()
+      newStats.resolve({ top_searches: [], search_history_count: 3 })
+      await flushAsync()
+      expect(state.searchStats.value?.search_history_count).toBe(3)
+      expect(state.isStatsLoading.value).toBe(false)
     } finally {
       wrapper.unmount()
     }

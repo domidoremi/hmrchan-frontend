@@ -223,13 +223,31 @@ describe('owned performance directory cleanup', () => {
         })
         clearTimeout(readyTimer)
         const remove = fs.rm.bind(fs)
-        vi.spyOn(fs, 'rm').mockImplementationOnce((target, options) => {
-          releaseTimer = setTimeout(() => holder.stdin.end(), 150)
-          return remove(target, options)
+        let firstFailure: unknown
+        const removeAttempt = vi.spyOn(fs, 'rm').mockImplementationOnce(async (target, options) => {
+          try {
+            await remove(target, options)
+          } catch (error) {
+            firstFailure = error
+            holder.stdin.end()
+            await Promise.race([
+              closed,
+              new Promise<never>((_, reject) => {
+                releaseTimer = setTimeout(
+                  () => reject(new Error('Lock holder exit timed out')),
+                  2_000
+                )
+              }),
+            ])
+            clearTimeout(releaseTimer)
+            throw error
+          }
         })
 
         const result = await removeOwnedPerformanceDirectory(directory, await safeVerification())
 
+        expect(firstFailure).toMatchObject({ code: 'EBUSY' })
+        expect(removeAttempt).toHaveBeenCalledTimes(2)
         expect(result).toEqual({ path: directory.path, removed: true })
         await expect(fs.lstat(directory.path)).rejects.toMatchObject({ code: 'ENOENT' })
         expect(await fs.readFile(path.join(root, 'retained.txt'), 'utf8')).toBe('retained')

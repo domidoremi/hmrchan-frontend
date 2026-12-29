@@ -69,13 +69,21 @@ export const PROFILE_LIMITS = {
   BIO_MAX_LENGTH: 500,
 }
 
+function verifyAccountAction(
+  action: 'delete_account' | 'export_data',
+  signal: RequestConfig['signal']
+) {
+  signal?.throwIfAborted()
+  return signal ? ensureVerificationToken(action, { signal }) : ensureVerificationToken(action)
+}
+
 export const userService = {
   async getProfile(config?: RequestConfig): Promise<UserProfile> {
     return apiClient.get<UserProfile>('/users/me/profile', config)
   },
 
-  async updateProfile(data: UpdateProfileRequest): Promise<UserProfile> {
-    return apiClient.patch<UserProfile>('/users/me/profile', data)
+  async updateProfile(data: UpdateProfileRequest, config?: RequestConfig): Promise<UserProfile> {
+    return apiClient.patch<UserProfile>('/users/me/profile', data, config)
   },
 
   async changePassword(data: ChangePasswordRequest): Promise<void> {
@@ -84,8 +92,12 @@ export const userService = {
     })
   },
 
-  async deleteAccount(reason?: string): Promise<void> {
-    const verificationToken = await ensureVerificationToken('delete_account')
+  async deleteAccount(
+    reason?: string,
+    options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
+  ): Promise<void> {
+    const verificationToken = await verifyAccountAction('delete_account', options.signal)
+    options.signal?.throwIfAborted()
     await apiClient.post(
       '/account/delete',
       {
@@ -93,6 +105,7 @@ export const userService = {
         ...(reason ? { reason } : {}),
       },
       {
+        ...options,
         headers: {
           'X-Verification-Token': verificationToken,
         },
@@ -108,29 +121,34 @@ export const userService = {
     await apiClient.post('/account/restore', data, options)
   },
 
-  async getDeletionStatus(): Promise<{
+  async getDeletionStatus(options?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>): Promise<{
     is_deleted: boolean
     can_restore: boolean
     deleted_at?: string
     permanent_delete_at?: string
     days_remaining?: number
   }> {
-    return apiClient.get('/account/deletion-status')
+    return apiClient.get('/account/deletion-status', options)
   },
 
-  async getDataSummary(): Promise<Record<string, unknown>> {
-    return apiClient.get('/account/data-summary')
+  async getDataSummary(
+    options?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+  ): Promise<Record<string, unknown>> {
+    return apiClient.get('/account/data-summary', options)
   },
 
-  async exportData(): Promise<void> {
-    const verificationToken = await ensureVerificationToken('export_data')
+  async exportData(options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}): Promise<void> {
+    const verificationToken = await verifyAccountAction('export_data', options.signal)
+    options.signal?.throwIfAborted()
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
+      ...options,
       headers: {
         'X-Verification-Token': verificationToken,
       },
       verificationAction: 'export_data',
       responseType: 'blob',
     })
+    options.signal?.throwIfAborted()
     const downloadUrl = URL.createObjectURL(exportedFile)
     const downloadLink = document.createElement('a')
     downloadLink.href = downloadUrl
@@ -144,11 +162,14 @@ export const userService = {
     }
   },
 
-  async uploadAvatar(file: File): Promise<AvatarUploadResponse> {
+  async uploadAvatar(
+    file: File,
+    options?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+  ): Promise<AvatarUploadResponse> {
     const formData = new FormData()
     formData.append('file', file)
 
-    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData)
+    return apiClient.post<AvatarUploadResponse>('/upload/avatar', formData, options)
   },
 
   validateUsername(username: string): { valid: boolean; error?: string } {

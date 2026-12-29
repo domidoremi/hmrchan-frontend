@@ -470,18 +470,9 @@ let fetchPostToken = 0
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
-const { data: cachedPost, load: loadCachedPost } = useCachedPost<PostDetailResponse>(
-  postService.getPost,
-  {
-    onUpdate: () => {
-      if (cachedPost.value) {
-        post.value = cachedPost.value
-        syncPostMeta(cachedPost.value)
-      }
-    },
-    shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-  }
-)
+const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.getPost, {
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+})
 
 const activeMediaIndex = ref(0)
 const mediaTransitionName = ref('media-fade')
@@ -1051,40 +1042,33 @@ async function fetchPost(signal?: AbortSignal) {
     primeImageRequest(resolveThumbnailSrc(cachedThumb, 'large') || cachedThumb)
   }
 
+  let showedCachedPost = false
   try {
     const cached = await postCache.getPostEntity(currentPostId)
     if (signal?.aborted || requestToken !== fetchPostToken) return
 
     if (cached) {
       applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
-
+      showedCachedPost = true
       isLoading.value = false
-
       schedulePostViewTracking(currentPostId, requestToken)
-
-      void loadCachedPost(currentPostId, signal ? { signal } : undefined)
-        .then((result) => {
-          if (signal?.aborted || requestToken !== fetchPostToken) return
-          detailFetched.value = true
-          dataSource.value = result.fromCache ? 'cached' : 'live'
-        })
-        .catch((err) => {
-          if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken)
-            return
-          const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
-          if (fallbackPost) {
-            applyFallbackPost(fallbackPost)
-          }
-        })
-      return
     }
 
     const res = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
     if (signal?.aborted || requestToken !== fetchPostToken) return
 
-    applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
-
-    schedulePostViewTracking(currentPostId, requestToken)
+    if (showedCachedPost) {
+      // Refresh in place so browsing cached media does not jump back to the first item.
+      if (!res.fromCache) {
+        post.value = res.data
+        syncPostMeta(res.data)
+      }
+      detailFetched.value = true
+      dataSource.value = res.fromCache ? 'cached' : 'live'
+    } else {
+      applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
+      schedulePostViewTracking(currentPostId, requestToken)
+    }
   } catch (err) {
     if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken) return
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
@@ -1097,6 +1081,7 @@ async function fetchPost(signal?: AbortSignal) {
       isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
       getApiErrorMessage: (error) => (error instanceof ApiError ? error.message : null),
     })
+    if (showedCachedPost && fetchErrorOutcome.action !== 'not-found-redirect') return
 
     switch (fetchErrorOutcome.action) {
       case 'not-found-redirect':

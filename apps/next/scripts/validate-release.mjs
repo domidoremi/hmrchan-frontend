@@ -145,11 +145,6 @@ function readGitOutput(args, fallback = '') {
 }
 
 function resolveGitDiffRange(branch) {
-  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
-  if (explicitRange) {
-    return explicitRange
-  }
-
   const upstreamDiff = readGitOutput([
     'diff',
     '--relative',
@@ -173,12 +168,13 @@ function resolveGitDiffRange(branch) {
 function resolveGitContext() {
   const branch = readGitOutput(['rev-parse', '--abbrev-ref', 'HEAD'], 'unknown')
   const commitSha = readGitOutput(['rev-parse', 'HEAD'], 'unknown')
-  const diffRange = resolveGitDiffRange(branch)
+  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
+  const diffRange = explicitRange || resolveGitDiffRange(branch)
   return {
     branch,
     commitSha,
     diffRange,
-    changedFiles: resolveChangedGitFiles({ diffRange }),
+    changedFiles: resolveChangedGitFiles({ diffRange, requireValidRange: Boolean(explicitRange) }),
   }
 }
 

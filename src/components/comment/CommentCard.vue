@@ -498,9 +498,10 @@ function handleReply() {
     return
   }
 
+  const isOpening = !showReplyForm.value
   showReplyForm.value = true
   nextTick(() => {
-    if (props.depth > 0 && replyFormRef.value) {
+    if (isOpening && props.depth > 0 && replyFormRef.value) {
       const mentionText = `@${props.comment.user.username} `
       replyFormRef.value.setContent(mentionText)
     }

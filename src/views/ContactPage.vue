@@ -69,11 +69,11 @@
           />
         </div>
         <p
-          v-if="submissionResult === 'error'"
+          v-if="submissionResult === 'error' || submissionResult === 'unconfirmed'"
           class="contact-result contact-result--error"
           role="alert"
         >
-          {{ $t('contact.error') }}
+          {{ $t(submissionResult === 'unconfirmed' ? 'contact.unconfirmed' : 'contact.error') }}
         </p>
         <p v-else-if="submissionResult === 'success'" class="contact-result" role="status">
           {{ $t('contact.success') }}
@@ -99,7 +99,7 @@
 </template>
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -119,11 +119,12 @@ const topics = computed(() => [
 ])
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false)
-const submissionResult = ref<'success' | 'error' | null>(null)
+const submissionResult = ref<'success' | 'error' | 'unconfirmed' | null>(null)
 const needsProtection = computed(
   () => isSubmitting.value || Object.values(form).some((value) => value.trim())
 )
 useUpdateBlocker('contact-form', needsProtection)
+onBeforeRouteLeave(() => !needsProtection.value || window.confirm(t('contact.leaveDraft')))
 useEventListener(
   () => (needsProtection.value ? defaultWindow : null),
   'beforeunload',
@@ -176,16 +177,19 @@ async function handleSubmit(event: Event) {
       ...form,
       subject: topic + '｜' + form.subject,
     })
-    if (response?.success !== true) throw new Error('Contact submission failed')
+    if (response?.success !== true) {
+      submissionResult.value = response?.success === false ? 'error' : 'unconfirmed'
+      return
+    }
     submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    submissionResult.value = 'error'
+    submissionResult.value = 'unconfirmed'
   } finally {
     isSubmitting.value = false
     await nextTick()
     if (
-      submissionResult.value === 'error' &&
+      (submissionResult.value === 'error' || submissionResult.value === 'unconfirmed') &&
       focusedControl?.isConnected &&
       !focusController?.signal.aborted &&
       !focusedControl.matches(':disabled') &&

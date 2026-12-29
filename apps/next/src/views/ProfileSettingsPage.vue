@@ -6,16 +6,28 @@
         :subtitle="$t('profile.settingsSubtitle')"
       >
         <template #actions>
-          <Button variant="ghost" size="sm" type="button" @click="refreshSettingsData">
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            :loading="isLoading"
+            :disabled="isLoading || isSaving"
+            @click="refreshSettingsData"
+          >
             <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
             {{ $t('common.refresh') }}
           </Button>
         </template>
       </ProfileSubPageHeader>
 
-      <StateIndicator v-if="error" variant="error" :description="error" @action="fetchProfile" />
+      <StateIndicator
+        v-if="error && !profile"
+        variant="error"
+        :description="error"
+        @action="fetchProfile()"
+      />
 
-      <template v-else-if="isLoading">
+      <template v-else-if="isLoading && !profile">
         <div class="settings-skeleton">
           <div class="settings-section glass-surface--base">
             <div class="skeleton-header">
@@ -41,6 +53,18 @@
 
       <template v-else-if="profile">
         <div class="settings-dashboard">
+          <div v-if="error" class="field-hint-row" role="alert">
+            <p class="field-error">{{ error }}</p>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              :disabled="isSaving"
+              @click="fetchProfile()"
+            >
+              {{ $t('common.retry') }}
+            </Button>
+          </div>
           <section class="settings-overview glass-surface--editorial">
             <div class="settings-overview__copy">
               <p class="settings-overview__eyebrow">{{ $t('profile.summary') }}</p>
@@ -63,15 +87,7 @@
                 <span class="settings-overview__meta-label">{{
                   $t('profile.accountStatusLabel')
                 }}</span>
-                <strong class="settings-overview__meta-value">
-                  {{
-                    isDeletionStatusLoading
-                      ? $t('common.loading')
-                      : deletionStatus?.is_deleted
-                        ? $t('profile.accountDeletionPending')
-                        : $t('profile.accountActive')
-                  }}
-                </strong>
+                <strong class="settings-overview__meta-value">{{ accountStatusLabel }}</strong>
               </div>
             </div>
           </section>
@@ -255,7 +271,7 @@
                     </div>
 
                     <div class="form-actions">
-                      <Button type="submit" :disabled="isSaving">
+                      <Button type="submit" :disabled="isSaving || !hasProfileChanges">
                         <span v-if="isSaving" class="spinner spinner-sm" />
                         <AnimatedIcon v-else name="sparkle" :fallback-icon="Save" size="sm" />
                         {{ $t('common.save') }}
@@ -263,8 +279,8 @@
                       <Button
                         type="button"
                         variant="ghost"
-                        :disabled="isSaving"
-                        @click="fetchProfile"
+                        :disabled="isSaving || isLoading"
+                        @click="fetchProfile(true)"
                       >
                         <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                         {{ $t('common.reset') }}
@@ -337,28 +353,10 @@
                   </div>
 
                   <div class="account-status-card">
-                    <div class="account-status-copy">
+                    <div class="account-status-copy" role="status">
                       <p class="two-factor-status-label">{{ $t('profile.accountStatusLabel') }}</p>
-                      <p class="two-factor-status-value">
-                        {{
-                          isDeletionStatusLoading
-                            ? $t('common.loading')
-                            : deletionStatus?.is_deleted
-                              ? $t('profile.accountDeletionPending')
-                              : $t('profile.accountActive')
-                        }}
-                      </p>
-                      <p class="field-hint">
-                        {{
-                          isDeletionStatusLoading
-                            ? $t('profile.accountStatusLoadingHint')
-                            : deletionStatus?.is_deleted
-                              ? $t('profile.accountDeletionPendingHint', {
-                                  days: deletionStatus.days_remaining ?? 0,
-                                })
-                              : $t('profile.accountActiveHint')
-                        }}
-                      </p>
+                      <p class="two-factor-status-value">{{ accountStatusLabel }}</p>
+                      <p class="field-hint">{{ accountStatusHint }}</p>
                     </div>
 
                     <div class="account-actions">
@@ -366,24 +364,35 @@
                         type="button"
                         variant="ghost"
                         size="sm"
-                        :loading="isExportingData"
+                        :loading="!!exportController"
                         @click="exportAccountData"
                       >
                         <AnimatedIcon name="explore" :fallback-icon="Download" size="sm" />
                         {{ $t('profile.exportDataAction') }}
                       </Button>
                       <Button
-                        v-if="deletionStatus?.is_deleted"
+                        v-if="canRetryStatus"
                         type="button"
                         variant="secondary"
                         size="sm"
+                        @click="fetchDeletionStatus()"
+                      >
+                        <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
+                        {{ $t('common.retry') }}
+                      </Button>
+                      <Button
+                        v-else-if="canRestoreAccount"
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        :loading="isRestoringAccount"
                         @click="openRestoreAccountFlow"
                       >
                         <AnimatedIcon name="user" :fallback-icon="User" size="sm" />
                         {{ $t('profile.restoreAccountAction') }}
                       </Button>
                       <Button
-                        v-else
+                        v-else-if="canDeleteAccount"
                         type="button"
                         variant="danger"
                         size="sm"
@@ -479,7 +488,10 @@
       :title="$t('profile.deleteAccountConfirmTitle')"
       :description="$t('profile.deleteAccountConfirmDesc')"
       size="sm"
-      @update:isOpen="showDeleteAccountDialog = $event"
+      :show-close="!isDeletingAccount"
+      :close-on-overlay="!isDeletingAccount"
+      :close-on-escape="!isDeletingAccount"
+      @update:isOpen="closeDeleteAccountDialog"
     >
       <div class="report-form">
         <div class="form-group">
@@ -491,6 +503,7 @@
             <Textarea
               id="delete_account_reason"
               v-model="deleteAccountReason"
+              :disabled="isDeletingAccount"
               rows="3"
               :placeholder="$t('profile.deleteAccountReasonPlaceholder')"
             />
@@ -500,7 +513,13 @@
       </div>
 
       <template #footer>
-        <Button type="button" variant="ghost" size="sm" @click="showDeleteAccountDialog = false">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          :disabled="isDeletingAccount"
+          @click="closeDeleteAccountDialog"
+        >
           {{ $t('common.cancel') }}
         </Button>
         <Button
@@ -508,6 +527,7 @@
           variant="danger"
           size="sm"
           :loading="isDeletingAccount"
+          :disabled="!canDeleteAccount || isDeletingAccount"
           @click="confirmDeleteAccount"
         >
           {{ $t('profile.deleteAccountAction') }}
@@ -520,7 +540,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 // ... icons imports ...
@@ -538,15 +558,22 @@ import {
 } from '@lucide/vue'
 import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  subscribeAuthSessionScope,
+  type AuthSessionSnapshot,
+} from '@/services/authSessionScope'
 import type { UploadQueueItem } from '@/types'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { useAccountDeletion } from '@/views/profile-settings/useAccountDeletion'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, shallowRef } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -574,21 +601,33 @@ const profile = ref<UserProfile | null>(null)
 const isLoading = ref(false)
 const isSaving = ref(false)
 const error = ref<string | null>(null)
-const isDeletionStatusLoading = ref(false)
-const isExportingData = ref(false)
-const isDeletingAccount = ref(false)
+const exportController = shallowRef<AbortController | null>(null)
+const isRestoringAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 const showCropper = ref(false)
 const cropImageSrc = ref('')
 const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
-let profileFetchToken = 0
+let settingsSession = captureAuthSessionSnapshot()
+let disposed = false
 const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
-const showDeleteAccountDialog = ref(false)
-const deleteAccountReason = ref('')
-type AccountDeletionStatus = Awaited<ReturnType<typeof userService.getDeletionStatus>>
-const deletionStatus = ref<AccountDeletionStatus | null>(null)
+const {
+  accountStatusLabel,
+  accountStatusHint,
+  canDeleteAccount,
+  canRestoreAccount,
+  canRetryStatus,
+  isDeletingAccount,
+  showDeleteAccountDialog,
+  deleteAccountReason,
+  openDeleteAccountDialog,
+  closeDeleteAccountDialog,
+  confirmDeleteAccount,
+  fetchDeletionStatus,
+  resetAccountDeletion,
+} = useAccountDeletion(() => isCurrentSession(settingsSession), fetchDataSummary)
+let summaryController: AbortController | null = null
 type AccountDataSummary = Awaited<ReturnType<typeof userService.getDataSummary>> & {
   username?: string
   email?: string
@@ -634,11 +673,33 @@ const dataSummaryItems = computed(() => {
   }))
 })
 
-const form = ref({
-  username: '',
-  full_name: '',
-  bio: '',
+function editableFields(data: UserProfile | null) {
+  return { full_name: data?.full_name ?? '', bio: data?.bio ?? '' }
+}
+
+const form = ref(editableFields(null))
+const hasProfileChanges = computed(() => {
+  const saved = editableFields(profile.value)
+  return form.value.full_name !== saved.full_name || form.value.bio !== saved.bio
 })
+
+function isCurrentSession(session: AuthSessionSnapshot) {
+  return !disposed && session === settingsSession && session.principalId === authStore.user?.id
+}
+
+function applyProfile(
+  data: UserProfile,
+  baseline: ReturnType<typeof editableFields>,
+  previousAvatar: UserProfile['avatar_url']
+) {
+  const avatar = profile.value?.avatar_url
+  profile.value =
+    avatar !== undefined && avatar !== previousAvatar ? { ...data, avatar_url: avatar } : data
+  const saved = editableFields(data)
+  for (const field of ['full_name', 'bio'] as const) {
+    if (form.value[field] === baseline[field]) form.value[field] = saved[field]
+  }
+}
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({
@@ -651,12 +712,21 @@ const authSourceSummaryLabel = computed(() => {
   return t(resolveAuthSourceSummaryKey(normalizedIdentityProvider.value))
 })
 
-async function fetchProfile() {
+function cancelProfileFetch() {
   profileFetchController?.abort()
+  profileFetchController = null
+  isLoading.value = false
+}
+
+async function fetchProfile(reset = false) {
+  const session = settingsSession
+  if (!isCurrentSession(session) || isSaving.value) return
+  cancelProfileFetch()
   const controller = new AbortController()
   profileFetchController = controller
-  const requestToken = ++profileFetchToken
-
+  // Refresh only clean fields. Reset may replace the draft that existed at click time.
+  const baseline = reset ? { ...form.value } : editableFields(profile.value)
+  const previousAvatar = profile.value?.avatar_url
   isLoading.value = true
   error.value = null
 
@@ -665,55 +735,49 @@ async function fetchProfile() {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    profile.value = data
-    form.value = {
-      username: data.username,
-      full_name: data.full_name || '',
-      bio: data.bio || '',
-    }
+    if (controller.signal.aborted || !isCurrentSession(session)) return
+    applyProfile(data, baseline, previousAvatar)
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== profileFetchToken) return
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    if (controller.signal.aborted || !isCurrentSession(session)) return
+    error.value = err instanceof ApiError && err.message ? err.message : t('common.error')
   } finally {
-    if (requestToken === profileFetchToken) {
+    if (profileFetchController === controller) {
       isLoading.value = false
-      if (profileFetchController === controller) {
-        profileFetchController = null
-      }
+      profileFetchController = null
     }
   }
 }
 
-async function fetchDeletionStatus() {
-  isDeletionStatusLoading.value = true
-  try {
-    deletionStatus.value = await userService.getDeletionStatus()
-  } catch {
-    deletionStatus.value = null
-  } finally {
-    isDeletionStatusLoading.value = false
-  }
+function cancelDataSummary() {
+  summaryController?.abort()
+  summaryController = null
+  isDataSummaryLoading.value = false
 }
 
 async function fetchDataSummary(options: { silent?: boolean } = {}) {
-  const { silent = true } = options
+  const session = settingsSession
+  if (!isCurrentSession(session)) return
+  cancelDataSummary()
+  const controller = new AbortController()
+  summaryController = controller
   isDataSummaryLoading.value = true
 
   try {
-    const summary = await userService.getDataSummary()
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted || !isCurrentSession(session)) return
     dataSummary.value = summary as AccountDataSummary
   } catch {
+    if (controller.signal.aborted || !isCurrentSession(session)) return
     dataSummary.value = null
-    if (!silent) {
-      toastStore.error(t('common.error'))
-    }
+    if (options.silent === false) toastStore.error(t('common.error'))
   } finally {
-    isDataSummaryLoading.value = false
+    if (summaryController === controller) {
+      summaryController = null
+      isDataSummaryLoading.value = false
+    }
   }
 }
 
@@ -730,94 +794,67 @@ async function refreshSettingsData() {
 }
 
 async function saveProfile() {
-  if (isSaving.value) return
-
-  const validation = userService.validateUsername(form.value.username)
-  if (!validation.valid) {
-    toastStore.error(t(validation.error!))
+  const session = settingsSession
+  if (isSaving.value || !profile.value || !hasProfileChanges.value || !isCurrentSession(session))
     return
-  }
 
+  cancelProfileFetch()
+  const previousAvatar = profile.value.avatar_url
+  const saved = editableFields(profile.value)
+  const submitted = { ...form.value }
   isSaving.value = true
 
   try {
-    const updated = await userService.updateProfile({
-      username: form.value.username !== profile.value?.username ? form.value.username : undefined,
-      full_name: form.value.full_name || undefined,
-      bio: form.value.bio || undefined,
-    })
-    profile.value = updated
+    const updated = await userService.updateProfile(
+      {
+        ...(submitted.full_name !== saved.full_name ? { full_name: submitted.full_name } : {}),
+        ...(submitted.bio !== saved.bio ? { bio: submitted.bio } : {}),
+      },
+      { skipErrorToast: true }
+    )
+    if (!isCurrentSession(session)) return
+    applyProfile(updated, submitted, previousAvatar)
+    if (authStore.user) Object.assign(authStore.user, editableFields(updated))
+    error.value = null
     toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (!isCurrentSession(session)) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    isSaving.value = false
+    if (isCurrentSession(session)) isSaving.value = false
   }
-}
-
-function openDeleteAccountDialog() {
-  deleteAccountReason.value = ''
-  showDeleteAccountDialog.value = true
-}
-
-function buildRestoreAccountQuery(includeDeletedNotice = false) {
-  return buildRestoreAccountRouteQuery({
-    email: profile.value?.email,
-    username: profile.value?.username,
-    includeDeletedNotice,
-  })
 }
 
 async function openRestoreAccountFlow() {
-  await authStore.logout({
-    name: 'login',
-    query: buildRestoreAccountQuery(),
-    replace: true,
+  const session = settingsSession
+  if (!isCurrentSession(session) || !canRestoreAccount.value || isRestoringAccount.value) return
+  const query = buildRestoreAccountRouteQuery({
+    email: profile.value?.email,
+    username: profile.value?.username,
+    includeDeletedNotice: false,
   })
-}
-
-async function exportAccountData() {
-  if (isExportingData.value) return
-
-  isExportingData.value = true
+  isRestoringAccount.value = true
   try {
-    await userService.exportData()
-    toastStore.success(t('profile.exportDataSuccess'))
-  } catch (err) {
-    if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    await authStore.logout({ name: 'login', query, replace: true })
   } finally {
-    isExportingData.value = false
+    if (isCurrentSession(session)) isRestoringAccount.value = false
   }
 }
 
-async function confirmDeleteAccount() {
-  if (isDeletingAccount.value) return
+async function exportAccountData() {
+  const session = settingsSession
+  if (exportController.value || !isCurrentSession(session)) return
 
-  isDeletingAccount.value = true
+  const controller = new AbortController()
+  exportController.value = controller
   try {
-    await userService.deleteAccount(deleteAccountReason.value.trim() || undefined)
-    showDeleteAccountDialog.value = false
-    deleteAccountReason.value = ''
-    toastStore.success(t('profile.deleteAccountSuccess'))
-    await Promise.allSettled([fetchDeletionStatus(), fetchDataSummary({ silent: true })])
+    await userService.exportData({ signal: controller.signal, skipErrorToast: true })
+    if (isCurrentSession(session)) toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
-    if (isVerificationCancelledError(err)) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
+    if (!isCurrentSession(session) || isVerificationCancelledError(err)) return
+    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    isDeletingAccount.value = false
+    if (exportController.value === controller) exportController.value = null
   }
 }
 
@@ -850,8 +887,10 @@ function openAvatarCropper(file: File) {
     return
   }
 
+  const session = settingsSession
   const reader = new FileReader()
   reader.onload = (e) => {
+    if (!isCurrentSession(session)) return
     cropImageSrc.value = e.target?.result as string
     showCropper.value = true
   }
@@ -871,12 +910,20 @@ function closeCropper() {
 }
 
 async function handleCroppedImage(blob: Blob) {
-  showCropper.value = false
+  closeCropper()
+  const ownerId = authStore.user?.id
+  if (!ownerId) return
 
-  const file = new File([blob], 'avatar.png', { type: 'image/png' })
-
+  const operation = createAuthSessionOperation(ownerId)
+  const isCurrent = () => !disposed && operation.isCurrent()
   try {
-    const result = await userService.uploadAvatar(file)
+    if (!isCurrent()) return
+    const file = new File([blob], 'avatar.png', { type: 'image/png' })
+    const result = await userService.uploadAvatar(file, {
+      signal: operation.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent()) return
 
     const cleanUrl = result.url
 
@@ -890,23 +937,52 @@ async function handleCroppedImage(blob: Blob) {
     refreshAvatarCache()
 
     await authStore.fetchCurrentUser()
-    toastStore.success(t('profile.avatarUpdated'))
+    if (isCurrent()) toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
+    if (!isCurrent()) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
+  } finally {
+    operation.dispose()
   }
 }
 
-onMounted(() => {
-  void refreshSettingsData()
+const stopSessionObservation = subscribeAuthSessionScope((session) => {
+  settingsSession = session
+  cancelProfileFetch()
+  profile.value = null
+  form.value = editableFields(null)
+  error.value = null
+  isSaving.value = false
+  resetAccountDeletion()
+  cancelDataSummary()
+  dataSummary.value = null
+  exportController.value?.abort()
+  exportController.value = null
+  isRestoringAccount.value = false
+  closeCropper()
+  // The session changes before the auth store publishes its new user.
+  if (session.principalId) {
+    void nextTick(() => {
+      if (isCurrentSession(session)) void refreshSettingsData()
+    })
+  }
 })
 
-onUnmounted(() => {
-  profileFetchController?.abort()
-  profileFetchController = null
+onMounted(() => {
+  if (isCurrentSession(settingsSession)) void refreshSettingsData()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  stopSessionObservation()
+  exportController.value?.abort()
+  cancelProfileFetch()
+  cancelDataSummary()
+  resetAccountDeletion()
 })
 </script>
 

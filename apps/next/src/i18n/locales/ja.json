@@ -222,6 +222,7 @@
       "defaultDescription": "大切な操作を本人のものとして確認するため、現在のパスワードを使います。",
       "invalidPassword": "パスワード確認に失敗しました。もう一度お試しください。",
       "sessionExpired": "セッションの有効期限が切れました。もう一度ログインしてください。",
+      "inProgress": "現在の本人確認を完了またはキャンセルしてから、もう一度お試しください。",
       "reasons": {
         "updateSecuritySettings": "二段階認証などのセキュリティ設定の変更には、パスワード確認が添えられます。",
         "revokeSessions": "デバイスやセッションの取り消しには、パスワード確認が添えられます。",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "ひめりと高嶺のなでしこの思い出を綴る、みんなの便り。"
+    "subtitle": "ひめりと高嶺のなでしこの思い出を綴る、みんなの便り。",
+    "cachedDirectory": "保存済みの作者情報が含まれています。最新の情報と異なる場合があります。",
+    "fallbackDirectory": "オフラインの作者一覧を表示しています。"
   },
   "post": {
     "by": "作者",
@@ -955,6 +958,8 @@
     "sending": "送信中...",
     "success": "送信完了！",
     "error": "送信に失敗しました",
+    "unconfirmed": "送信結果を確認できませんでした。入力内容は残っています。再送すると重複する場合があります。",
+    "leaveDraft": "このページを離れますか？未送信のメッセージが失われる可能性があります。",
     "feedbackTitle": "フィードバック",
     "feedbackSubtitle": "不具合や改善案、気づいたことを教えてください。",
     "feedbackCategory": "種別",
@@ -1150,6 +1155,12 @@
     "dataSummaryUnavailable": "現在アカウントデータ概要を取得できません。しばらくしてから更新してください。",
     "accountStatusLabel": "アカウント状態",
     "accountStatusLoadingHint": "アカウント状態を同期しています。少々お待ちください。",
+    "accountStatusUnavailable": "アカウントの状態が不明です",
+    "accountStatusUnavailableHint": "アカウントの状態を確認できませんでした。もう一度お試しください。",
+    "accountDeletionSubmittedHint": "削除申請は受け付けられました。しばらくしてから再試行すると、申請を再送せずに状態を確認できます。",
+    "accountDeletionUnconfirmedHint": "削除申請が受け付けられたか確認できませんでした。再試行すると、申請を再送せずに状態を確認できます。",
+    "accountRestoreUnavailableHint": "現在、このアカウントは復元できません。",
+    "accountRestoreAvailableHint": "再ログインして削除申請を取り消せます。",
     "accountActive": "利用中",
     "accountActiveHint": "アカウントデータをエクスポートしたり、確認後に削除申請を行えます。",
     "accountDeletionPending": "削除申請中",
@@ -1381,6 +1392,7 @@
       "fetchFailed": "通知を読み込めませんでした。しばらくしてからもう一度お試しください",
       "summaryFailed": "通知件数を更新できませんでした",
       "preferencesFailed": "通知設定を保存できませんでした",
+      "preferencesUnconfirmed": "通知設定が保存されたか確認できません。再読み込みしてから変更してください。",
       "streamFailed": "リアルタイム通知に接続できませんでした",
       "streamDisconnected": "リアルタイム通知の接続が切れました",
       "streamDegraded": "リアルタイム通知は現在停止しています"

@@ -165,9 +165,8 @@ export const useCommentsStore = defineStore('comments', () => {
   ): Promise<CommentAttachment[]> {
     if (!imageIds?.length) return []
 
-    const { commentService } = await import('@/api/commentService')
     const settled = await Promise.allSettled(
-      imageIds.map((imageId) => commentService.getImage(imageId))
+      imageIds.map((imageId) => commentService.getImage(imageId, { skipErrorToast: true }))
     )
 
     return settled.flatMap((result) => {

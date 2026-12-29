@@ -132,15 +132,20 @@ function createDefaultSearchState() {
     isLoading: ref(false),
     isLoadingMore: ref(false),
     isLoadingAuthors: ref(false),
+    isLoadingMoreAuthors: ref(false),
     isDiscoverLoading: ref(false),
     isHistoryLoading: ref(false),
+    isStatsLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
     paginationFailed: ref(false),
     authorError: ref<string | null>(null),
+    authorLoadMoreError: ref<string | null>(null),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),
+    statsError: ref<string | null>(null),
     hasMore: ref(false),
+    hasMoreAuthors: ref(false),
     loadMoreTotal: ref(0),
     topSearchQueries: ref<Array<{ query: string; count: number }>>([]),
     mayHaveMoreResults: ref(false),
@@ -149,12 +154,15 @@ function createDefaultSearchState() {
     search: vi.fn(),
     searchAuthors: vi.fn(),
     loadMore: vi.fn(),
+    loadMoreAuthors: vi.fn(),
     goToPost: vi.fn(),
     goToAuthor: vi.fn(),
     goToLogin: vi.fn(),
     formatHistoryTime: vi.fn((value: string) => `relative:${value}`),
     runSearch: vi.fn(),
     fetchSearchInsights: vi.fn(),
+    fetchSearchHistory: vi.fn(),
+    fetchSearchStats: vi.fn(),
     deleteSearchHistoryItem: vi.fn(),
     clearSearchHistory: vi.fn(),
     getPostMemo: vi.fn((post: { id: string }) => [post.id]),
@@ -321,6 +329,7 @@ describe('SearchPage', () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
       searchHistory: ref([]),
+      searchStats: ref({ search_history_count: 0, browsing_history_count: 0 }),
       topSearchQueries: ref([]),
       discoverPosts: ref([]),
       discoverError: ref('search.discoverFailed'),
@@ -336,6 +345,10 @@ describe('SearchPage', () => {
       wrapper.find('.search-history-actions .control-button-stub').attributes('disabled')
     ).toBe('')
     expect(wrapper.text()).toContain('search.topSearchesEmpty')
+    expect(wrapper.findAll('.search-history-stat__value').map((value) => value.text())).toEqual([
+      '0',
+      '0',
+    ])
     const discoverIndicator = wrapper
       .findAll('.state-indicator-stub')
       .find((node) => node.text().includes('search.discoverFailed'))
@@ -356,6 +369,7 @@ describe('SearchPage', () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
       isHistoryLoading: ref(true),
+      searchStats: ref({ search_history_count: 7, browsing_history_count: 10 }),
       searchHistory: ref([]),
       historyError: ref(null),
       discoverPosts: ref([{ id: 'discover-1', thumbnail_url: null }]),
@@ -365,6 +379,7 @@ describe('SearchPage', () => {
     await flushPromises()
 
     expect(wrapper.findAll('.search-history-item--skeleton')).toHaveLength(4)
+    expect(wrapper.get('.search-history-stat__value').text()).toBe('7')
     expect(wrapper.findAll('.search-history-actions .control-button-stub')).toHaveLength(1)
 
     mocks.state.isHistoryLoading.value = false
@@ -376,7 +391,37 @@ describe('SearchPage', () => {
       .find((node) => node.text().includes('search.historyFailed'))
 
     expect(historyIndicator?.exists()).toBe(true)
+    expect(wrapper.get('.search-history-stat__value').text()).toBe('7')
+    expect(wrapper.text()).not.toContain('search.historyEmpty')
     await historyIndicator?.trigger('click')
-    expect(mocks.state.fetchSearchInsights).toHaveBeenCalledTimes(1)
+    expect(mocks.state.fetchSearchHistory).toHaveBeenCalledTimes(1)
+    expect(mocks.state.fetchSearchInsights).not.toHaveBeenCalled()
+    expect(mocks.state.fetchSearchStats).not.toHaveBeenCalled()
+  })
+
+  it('shows no invented zeros while stats are unavailable and keeps recent history actionable', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isStatsLoading: ref(true),
+      searchHistory: ref([{ id: 'h1', query: 'cats', created_at: '2026-04-15T00:00:00Z' }]),
+    })
+    const wrapper = mountSearchPage()
+    await flushPromises()
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('search.topSearchesEmpty')
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+
+    mocks.state.isStatsLoading.value = false
+    mocks.state.statsError.value = 'common.loadingFailed'
+    await flushPromises()
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('search.topSearchesEmpty')
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledWith('h1')
+    await wrapper.get('.search-history-section .state-indicator-stub').trigger('click')
+    expect(mocks.state.fetchSearchStats).toHaveBeenCalledTimes(1)
+    expect(mocks.state.fetchSearchHistory).not.toHaveBeenCalled()
+    expect(mocks.state.fetchSearchInsights).not.toHaveBeenCalled()
   })
 })

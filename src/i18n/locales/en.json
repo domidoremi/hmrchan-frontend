@@ -222,6 +222,7 @@
       "defaultDescription": "Your current password confirms that this important action belongs to you.",
       "invalidPassword": "Password verification failed. Please try again.",
       "sessionExpired": "Your session has expired. Please sign in again.",
+      "inProgress": "Finish or cancel the current verification before trying this action again.",
       "reasons": {
         "updateSecuritySettings": "A password check accompanies changes to two-factor authentication and other security settings.",
         "revokeSessions": "A password check accompanies device and session removal.",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories."
+    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories.",
+    "cachedDirectory": "This list includes saved author information that may be out of date.",
+    "fallbackDirectory": "Showing the offline author directory."
   },
   "post": {
     "by": "by",
@@ -955,6 +958,8 @@
     "sending": "Sending...",
     "success": "Message sent successfully!",
     "error": "Failed to send message",
+    "unconfirmed": "We could not confirm delivery. Your message is still here. Sending it again may create a duplicate.",
+    "leaveDraft": "Leave this page now? Your unsent message may be lost.",
     "feedbackTitle": "Product Feedback",
     "feedbackSubtitle": "Share bugs, ideas, and anything we should improve.",
     "feedbackCategory": "Feedback Type",
@@ -1150,6 +1155,12 @@
     "dataSummaryUnavailable": "Account data summary is unavailable right now. Please refresh and try again.",
     "accountStatusLabel": "Account status",
     "accountStatusLoadingHint": "Syncing your account status. Please wait a moment.",
+    "accountStatusUnavailable": "Account status unavailable",
+    "accountStatusUnavailableHint": "We couldn’t confirm your account status. Please try again.",
+    "accountDeletionSubmittedHint": "Your request was submitted. Retry later to check the status without submitting it again.",
+    "accountDeletionUnconfirmedHint": "We couldn’t confirm whether your deletion request was submitted. Retry to check the status without submitting it again.",
+    "accountRestoreUnavailableHint": "Account recovery is currently unavailable.",
+    "accountRestoreAvailableHint": "Sign in again to cancel the deletion request.",
     "accountActive": "Active",
     "accountActiveHint": "You can export your account data or request account deletion after confirmation.",
     "accountDeletionPending": "Deletion requested",
@@ -1388,6 +1399,7 @@
       "fetchFailed": "Failed to load notifications, please try again later",
       "summaryFailed": "Failed to update notification counts",
       "preferencesFailed": "Failed to save notification preferences",
+      "preferencesUnconfirmed": "We couldn’t confirm that your notification preferences were saved. Refresh before making more changes.",
       "streamFailed": "Live notifications could not connect",
       "streamDisconnected": "Live notifications disconnected",
       "streamDegraded": "Live notifications are paused for now"

@@ -19,6 +19,7 @@ let offlineResponse: Response
 let authResponse: Response
 let directResponse: Response
 let emptyResponse: Response
+let manualRedirectResponse: Response
 
 function navigationEvent(
   redirect: RequestRedirect,
@@ -112,14 +113,21 @@ describe('navigation response redirect compatibility', () => {
     origin = `http://127.0.0.1:${address.port}`
     const fetchFixture = (path: string) =>
       nativeFetch(new URL(path, origin), { redirect: 'follow' })
-    ;[indexResponse, offlineResponse, authResponse, directResponse, emptyResponse] =
-      await Promise.all([
-        fetchFixture('/index.html'),
-        fetchFixture('/offline.html'),
-        fetchFixture('/auth-redirect'),
-        fetchFixture('/'),
-        fetchFixture('/no-content'),
-      ] as const)
+    ;[
+      indexResponse,
+      offlineResponse,
+      authResponse,
+      directResponse,
+      emptyResponse,
+      manualRedirectResponse,
+    ] = await Promise.all([
+      fetchFixture('/index.html'),
+      fetchFixture('/offline.html'),
+      fetchFixture('/auth-redirect'),
+      fetchFixture('/'),
+      fetchFixture('/no-content'),
+      nativeFetch(new URL('/index.html', origin), { redirect: 'manual' }),
+    ] as const)
     for (const [response, path, status] of [
       [indexResponse, '/', 200],
       [offlineResponse, '/offline', 200],
@@ -256,6 +264,30 @@ describe('navigation response redirect compatibility', () => {
     expect(openCache).not.toHaveBeenCalled()
     expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
   })
+
+  it.each([
+    [
+      'opaque redirect',
+      // Node's Fetch exposes the 302; model the browser's filtered response separately.
+      () =>
+        Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' }) as Response,
+    ],
+    ['HTTP redirect', () => manualRedirectResponse.clone()],
+  ] as const)(
+    'passes the %s from the regular navigation fetch back to the browser',
+    async (_label, makeResponse) => {
+      const source = makeResponse()
+      expect(source.redirected).toBe(false)
+      fetchMock.mockResolvedValue(source)
+      cache.match.mockResolvedValue(indexResponse.clone())
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent('manual', '/index.html')
+
+      expect(await handleNavigationRequest(event)).toBe(source)
+      expect(openCache).not.toHaveBeenCalled()
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
+    }
+  )
 
   it.each(['preload', 'network'] as const)(
     'keeps the original public %s server error when only the offline page is cached',

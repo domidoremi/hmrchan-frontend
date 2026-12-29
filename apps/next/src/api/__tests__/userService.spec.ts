@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../client', () => ({
   apiClient: {
+    get: vi.fn(),
+    patch: vi.fn(),
     post: vi.fn(),
   },
 }))
@@ -13,6 +15,61 @@ vi.mock('../verificationBridge', () => ({
 import { apiClient } from '../client'
 import { ensureVerificationToken } from '../verificationBridge'
 import { normalizeAvatarUrl, userService } from '../userService'
+
+it('forwards intentional profile clears and caller error handling without adding untouched fields', async () => {
+  await userService.updateProfile({ bio: '' }, { skipErrorToast: true })
+  expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith(
+    '/users/me/profile',
+    { bio: '' },
+    { skipErrorToast: true }
+  )
+})
+
+describe('account status and deletion', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('forwards cancellation and suppresses duplicate feedback for account reads', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.getDeletionStatus(options)
+    await userService.getDataSummary(options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/account/deletion-status', options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(2, '/account/data-summary', options)
+  })
+
+  it('stops before posting when the caller leaves during deletion verification', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    const deletion = userService.deleteAccount('cleanup', { signal: controller.signal })
+    controller.abort()
+    verification.resolve('verified')
+    await expect(deletion).rejects.toBe(controller.signal.reason)
+    expect(ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('delete_account', {
+      signal: controller.signal,
+    })
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('passes the same cancellation and feedback options through a verified deletion', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('verified')
+    await userService.deleteAccount(undefined, options)
+    expect(ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('delete_account', {
+      signal: options.signal,
+    })
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/account/delete',
+      { confirm: true },
+      {
+        ...options,
+        headers: { 'X-Verification-Token': 'verified' },
+        verificationAction: 'delete_account',
+      }
+    )
+  })
+})
 
 describe('normalizeAvatarUrl', () => {
   beforeEach(() => {
@@ -117,6 +174,59 @@ describe('account data download', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('does not start verification if the export was already cancelled', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await expect(userService.exportData({ signal: controller.signal })).rejects.toBe(
+      controller.signal.reason
+    )
+    expect(ensureVerificationToken).not.toHaveBeenCalled()
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('cancels export verification and ignores a late verification result', async () => {
+    const controller = new AbortController()
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const request = userService.exportData({ signal: controller.signal, skipErrorToast: true })
+    controller.abort()
+    verification.resolve('verified')
+    await expect(request).rejects.toBe(controller.signal.reason)
+    expect(ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('export_data', {
+      signal: controller.signal,
+    })
+    expect(apiClient.post).not.toHaveBeenCalled()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('does not offer a download when a cancelled request still returns a file', async () => {
+    const controller = new AbortController()
+    const options = { signal: controller.signal, skipErrorToast: true }
+    const file = Promise.withResolvers<Blob>()
+    const started = Promise.withResolvers<void>()
+    vi.mocked(apiClient.post).mockImplementationOnce(() => {
+      started.resolve()
+      return file.promise
+    })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const request = userService.exportData(options)
+    await started.promise
+    controller.abort()
+    file.resolve(new Blob(['{}']))
+    await expect(request).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/account/export-data', null, {
+      ...options,
+      headers: { 'X-Verification-Token': 'export-token' },
+      verificationAction: 'export_data',
+      responseType: 'blob',
+    })
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(click).not.toHaveBeenCalled()
   })
 
   it('downloads the returned file and releases its URL', async () => {

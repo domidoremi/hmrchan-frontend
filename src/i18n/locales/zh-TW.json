@@ -233,6 +233,7 @@
       "defaultDescription": "這項重要操作會使用目前密碼確認帳號歸屬。",
       "invalidPassword": "密碼驗證失敗，請重新輸入後再試。",
       "sessionExpired": "登入狀態已失效，請重新登入後再試。",
+      "inProgress": "請先完成或取消目前的身分驗證，再重試此操作。",
       "reasons": {
         "updateSecuritySettings": "修改兩步驗證等安全設定時會進行密碼確認。",
         "revokeSessions": "撤銷裝置或工作階段時會進行密碼確認。",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "人物與來源"
+    "subtitle": "人物與來源",
+    "cachedDirectory": "列表包含先前儲存的作者資訊，可能不是最新。",
+    "fallbackDirectory": "正在顯示離線作者列表。"
   },
   "post": {
     "by": "作者",
@@ -955,6 +958,8 @@
     "sending": "傳送中...",
     "success": "訊息已送出",
     "error": "傳送失敗",
+    "unconfirmed": "無法確認留言是否送達，已保留輸入內容。再次傳送可能產生重複留言。",
+    "leaveDraft": "要離開此頁嗎？未傳送的留言可能會遺失。",
     "feedbackTitle": "問題回饋",
     "feedbackSubtitle": "告訴我們你遇到的問題、建議或想法。",
     "feedbackCategory": "回饋類型",
@@ -1277,6 +1282,12 @@
     "accountToolsHint": "管理帳號匯出、刪除申請與恢復狀態。",
     "accountStatusLabel": "帳號狀態",
     "accountStatusLoadingHint": "正在同步帳號狀態，請稍候。",
+    "accountStatusUnavailable": "帳號狀態暫時未知",
+    "accountStatusUnavailableHint": "無法確認帳號狀態，請重試。",
+    "accountDeletionSubmittedHint": "申請已送出，狀態尚未更新。請稍後重試，查詢不會重複送出申請。",
+    "accountDeletionUnconfirmedHint": "暫時無法確認刪除申請是否已送出。請稍後重試，查詢不會重複送出申請。",
+    "accountRestoreUnavailableHint": "目前無法恢復帳號。",
+    "accountRestoreAvailableHint": "你可以重新登入以撤銷刪除申請。",
     "accountActive": "正常使用中",
     "accountActiveHint": "你可以匯出帳號資料，或在確認後發起帳號刪除申請。",
     "accountDeletionPending": "刪除申請處理中",
@@ -1388,6 +1399,7 @@
       "fetchFailed": "載入通知失敗，請稍後再試",
       "summaryFailed": "通知統計更新失敗",
       "preferencesFailed": "儲存通知偏好失敗",
+      "preferencesUnconfirmed": "暫時無法確認通知偏好是否已儲存，請重新整理後再修改。",
       "streamFailed": "即時通知連線失敗",
       "streamDisconnected": "即時通知連線已中斷",
       "streamDegraded": "即時通知暫時暫停"
