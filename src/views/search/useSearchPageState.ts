@@ -164,6 +164,21 @@ export function useSearchPageState() {
     }
   }
 
+  async function fetchPostPage(cursor: string | null, signal?: AbortSignal) {
+    let visibility = searchVisibility.value
+    const page = await searchService.searchPosts(
+      { q: query.value, limit: pageSize.value, cursor },
+      {
+        ...(signal ? { signal } : undefined),
+        skipErrorToast: cursor !== null,
+        onResponseHeaders: (headers) => {
+          visibility = readPublicVisibilityHeaders(headers)
+        },
+      }
+    )
+    return { page, visibility }
+  }
+
   async function search(signal?: AbortSignal) {
     if (!query.value) return
 
@@ -183,20 +198,9 @@ export function useSearchPageState() {
     hasMoreState.value = false
 
     try {
-      const res = await searchService.searchPosts(
-        {
-          q: query.value,
-          limit: pageSize.value,
-          cursor: null,
-        },
-        {
-          ...(requestSignal ? { signal: requestSignal } : undefined),
-          onResponseHeaders: (headers) => {
-            searchVisibility.value = readPublicVisibilityHeaders(headers)
-          },
-        }
-      )
+      const { page: res, visibility } = await fetchPostPage(null, requestSignal)
       if (requestSignal?.aborted || requestToken !== postsRequestToken) return
+      searchVisibility.value = visibility
       results.value = res.items
       total.value = res.items.length
       nextCursor.value = res.next_cursor ?? null
@@ -230,20 +234,9 @@ export function useSearchPageState() {
     paginationFailed.value = false
 
     try {
-      const res = await searchService.searchPosts(
-        {
-          q: query.value,
-          cursor: nextCursor.value,
-          limit: pageSize.value,
-        },
-        {
-          signal: controller.signal,
-          onResponseHeaders: (headers) => {
-            searchVisibility.value = readPublicVisibilityHeaders(headers)
-          },
-        }
-      )
+      const { page: res, visibility } = await fetchPostPage(nextCursor.value, controller.signal)
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
+      searchVisibility.value = visibility
       const seen = new Set(results.value.map((post) => post.id))
       const merged = results.value.slice()
 
