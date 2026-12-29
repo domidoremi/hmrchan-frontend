@@ -276,6 +276,25 @@ describe('offline replay in IndexedDB', () => {
     await expect(getQueueStats()).resolves.toMatchObject({ total: 0 })
   })
 
+  it('reuses the original submission key after reopening and a failed sync', async () => {
+    const { addOfflineAction } = await import('../offlineQueue')
+    const key = 'original-favorite-submission'
+    const id = await addOfflineAction('favorite', POST_ID, 'user-a', undefined, key)
+    expect(id).not.toBe(key)
+    vi.resetModules()
+    const { getQueueStats } = await import('../offlineQueue')
+    const { syncOfflineActions } = await import('../syncManager')
+    const { transitionAuthSessionScope } = await import('@/services/authSessionScope')
+    const { favoriteService } = await import('@/api/favoriteService')
+    transitionAuthSessionScope('user-a')
+    const create = vi.mocked(favoriteService.create).mockClear()
+    create.mockRejectedValueOnce(new TypeError('Network interrupted'))
+    await expect(syncOfflineActions('user-a')).resolves.toMatchObject({ success: 0, failed: 1 })
+    await expect(syncOfflineActions('user-a')).resolves.toMatchObject({ success: 1, failed: 0 })
+    expect(create.mock.calls.map(([, , config]) => config?.idempotencyKey)).toEqual([key, key])
+    await expect(getQueueStats()).resolves.toMatchObject({ total: 0 })
+  })
+
   it('defers the opposite change after a failure without blocking another account or action', async () => {
     const { addOfflineAction, claimNextOfflineAction, failClaimedAction, completeClaimedAction } =
       await import('../offlineQueue')

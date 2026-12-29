@@ -5,6 +5,7 @@
 export {
   apiClient,
   ApiError,
+  ApiNetworkError,
   type RequestConfig,
   type ApiResponse,
   type CursorCollectionResponse,

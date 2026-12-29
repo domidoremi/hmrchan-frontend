@@ -45,7 +45,8 @@ export async function addOfflineAction(
   type: OfflineAction['type'],
   resourceId: string,
   ownerId: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  idempotencyKey?: string
 ): Promise<string> {
   if (!ownerId.trim()) {
     throw new Error('Offline actions require an authenticated owner')
@@ -55,7 +56,7 @@ export async function addOfflineAction(
 
   const action: OfflineAction = {
     id,
-    idempotencyKey: id,
+    idempotencyKey: idempotencyKey?.trim() || id,
     ownerId,
     type,
     resourceId,

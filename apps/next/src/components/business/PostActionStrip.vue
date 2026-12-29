@@ -71,6 +71,7 @@ import { Bookmark, ExternalLink, MessagesSquare, RefreshCw, Share2 } from '@luci
 import {
   favoriteService,
   ApiError,
+  ApiNetworkError,
   normalizePostExternalLinks,
   type PostExternalLink,
   type PostExternalLinkPlatform,
@@ -78,6 +79,7 @@ import {
 import { useAuthStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { generateUUID } from '@/utils/crypto'
 import { isUuidV7String, type PublicResourceId } from '@/types/publicId'
 
 const props = withDefaults(
@@ -187,12 +189,13 @@ async function queueFavoriteChange(
   action: 'favorite' | 'unfavorite',
   postId: PublicResourceId,
   ownerId: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  idempotencyKey?: string
 ) {
   try {
     const { addOfflineAction } = await import('@/utils/cache/offlineQueue')
     if (signal.aborted) return
-    await addOfflineAction(action, postId, ownerId)
+    await addOfflineAction(action, postId, ownerId, undefined, idempotencyKey)
     if (!signal.aborted) toastStore.info(t('post.offlineQueued'))
   } catch {
     if (!signal.aborted) toastStore.error(t('common.error'))
@@ -212,21 +215,23 @@ async function toggleFavorite() {
   }
 
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
+  let idempotencyKey: string | undefined
   isFavoriteLoading.value = true
   try {
     const config = { signal, skipErrorToast: true }
     if (actionType === 'unfavorite') {
       await favoriteService.removeByPostId(postId, config)
     } else {
-      await favoriteService.create(postId, {}, config)
+      idempotencyKey = generateUUID()
+      await favoriteService.create(postId, {}, { ...config, idempotencyKey })
     }
     if (signal.aborted) return
     favoriteStatus.value = actionType === 'favorite'
     toastStore.success(actionType === 'favorite' ? t('post.favorite') : t('post.unfavorite'))
   } catch (err) {
     if (signal.aborted) return
-    if (!navigator.onLine) {
-      await queueFavoriteChange(actionType, postId, ownerId, signal)
+    if (!navigator.onLine && err instanceof ApiNetworkError) {
+      await queueFavoriteChange(actionType, postId, ownerId, signal, idempotencyKey)
       return
     }
 
