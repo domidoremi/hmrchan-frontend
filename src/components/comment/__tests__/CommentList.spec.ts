@@ -5,6 +5,7 @@ import { nextTick, reactive, ref } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CommentList from '../CommentList.vue'
+import { getCommentScrollPosition } from '@/router/commentAnchor'
 
 const { fetchCommentsMock, loadMoreCommentsMock, getThread } = vi.hoisted(() => ({
   fetchCommentsMock: vi.fn(),
@@ -15,6 +16,7 @@ const { fetchCommentsMock, loadMoreCommentsMock, getThread } = vi.hoisted(() => 
 vi.mock('@/api/commentService', () => ({ commentService: { getCommentThread: getThread } }))
 
 const authState = ref(true)
+const scrollComment = vi.fn()
 const commentState = reactive({
   isLoading: false,
   readVersion: 0,
@@ -59,7 +61,16 @@ vi.mock('../CommentCard.vue', () => ({
   default: {
     name: 'CommentCard',
     props: ['comment'],
-    template: '<article class="comment-card-stub">{{ comment.id }}</article>',
+    setup: () => ({
+      bindAnchor(el: unknown) {
+        if (el instanceof HTMLElement) el.scrollIntoView = scrollComment
+      },
+    }),
+    template: `
+      <article :id="'comment-' + comment.id" :ref="bindAnchor" class="comment-card-stub">
+        {{ comment.id }}<article v-for="reply in comment.replies" :key="reply.id" :id="'comment-' + reply.id" :ref="bindAnchor" />
+      </article>
+    `,
   },
 }))
 
@@ -125,6 +136,7 @@ describe('CommentList', () => {
     fetchCommentsMock.mockReset()
     loadMoreCommentsMock.mockReset()
     getThread.mockReset()
+    scrollComment.mockClear()
   })
 
   const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
@@ -139,6 +151,54 @@ describe('CommentList', () => {
   function linkedRoute(hash = `#comment-${linkedId}`) {
     return reactive({ name: 'post-detail', params: { id: postId }, hash })
   }
+
+  it.each([
+    'resumed',
+    'early retry',
+    'reply',
+    'wheel',
+    'other hash',
+    'returned hash',
+    'other focus',
+  ] as const)(
+    'handles the linked first-page comment after an explicit retry: %s',
+    async (action) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const retry = Promise.withResolvers<ReturnType<typeof loaded>>()
+      fetchCommentsMock.mockResolvedValueOnce(failed).mockReturnValueOnce(retry.promise)
+      const route = linkedRoute()
+      const wrapper = mountList(postId, route)
+      try {
+        const initialScroll = getCommentScrollPosition(linkedId, 'instant')
+        await vi.advanceTimersByTimeAsync(action === 'early retry' ? 0 : 10_000)
+        const button = wrapper.get<HTMLButtonElement>('.comment-read-retry')
+        const other = wrapper.get<HTMLButtonElement>('.comment-form-submit-stub')
+        button.element.focus()
+        await button.trigger('click')
+        if (action === 'wheel') window.dispatchEvent(new WheelEvent('wheel'))
+        if (action === 'other hash' || action === 'returned hash') route.hash = ''
+        if (action === 'returned hash') route.hash = `#comment-${linkedId}`
+        if (action === 'other focus') other.element.focus()
+
+        retry.resolve(
+          loaded([
+            { id: 'first' },
+            action === 'reply' ? { id: 'parent', replies: [linked] } : linked,
+          ])
+        )
+        await flushPromises()
+        await expect(initialScroll).resolves.toBe(false)
+        const target = wrapper.get(`#comment-${linkedId}`).element
+        const resumed = action === 'resumed' || action === 'early retry' || action === 'reply'
+        expect(scrollComment.mock.contexts).toEqual(resumed ? [target] : [])
+        expect(document.activeElement).toBe(
+          resumed ? target : action === 'other focus' ? other.element : document.body
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('previews a shared comment outside the first page without counting it or changing page order', async () => {
     const first = Promise.withResolvers<ReturnType<typeof loaded>>()

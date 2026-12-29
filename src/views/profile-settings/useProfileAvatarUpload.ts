@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, userService } from '@/api'
 import { useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
+import { resolveAvatarSrc } from '@/utils/avatarPresentation'
 
 const MAX_FILE_SIZE_MB = 5
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
@@ -58,9 +59,14 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
     isUploadingAvatar.value = true
     failedAvatarFile.value = null
 
-    let uploaded: Awaited<ReturnType<typeof userService.uploadAvatar>>
+    let uploadedUrl: string
     try {
-      uploaded = await userService.uploadAvatar(file, { signal, skipErrorToast: true })
+      const uploaded = await userService.uploadAvatar(file, { signal, skipErrorToast: true })
+      const url = uploaded?.url
+      if (typeof url !== 'string' || !url.trim() || !resolveAvatarSrc(url)) {
+        throw new Error('Invalid avatar upload response')
+      }
+      uploadedUrl = url
     } catch (err) {
       if (signal.aborted) return
       failedAvatarFile.value = file
@@ -70,7 +76,7 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
       isUploadingAvatar.value = false
     }
 
-    if (!signal.aborted) onUploaded(uploaded.url)
+    if (!signal.aborted) onUploaded(uploadedUrl)
   }
 
   return {
