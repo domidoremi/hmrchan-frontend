@@ -128,9 +128,12 @@ describe('triggerClientSync', () => {
     vi.useFakeTimers()
     matchAll.mockResolvedValue([{ postMessage: vi.fn() }])
 
-    const rejection = await expect(triggerClientSync()).rejects.toThrow('timeout')
+    const result = triggerClientSync().catch((error: unknown) => error)
     await vi.advanceTimersByTimeAsync(15000)
-    await rejection
+    expect(await result).toEqual(
+      new Error('Offline action synchronization was not acknowledged: timeout')
+    )
+    expect(vi.getTimerCount()).toBe(0)
     const channel = channels[0]
     if (!channel) throw new Error('Missing synchronization channel')
     expect(channel.port1.onmessage).toBeNull()
