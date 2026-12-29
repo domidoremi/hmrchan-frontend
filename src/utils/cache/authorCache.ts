@@ -30,31 +30,32 @@ export interface CachedAuthorList {
   etag?: string | undefined
 }
 
+async function readAuthorRecord<T extends CachedAuthor | CachedAuthorList>(
+  key: string,
+  type: 'AUTHOR_DETAIL' | 'AUTHOR_LIST'
+): Promise<T | undefined> {
+  const startTime = performance.now()
+  let inMemory = memoryCache.get<T>(key)
+  const persisted = inMemory ? undefined : await idbGet<T>(STORES.META, key)
+  // A live response may have refreshed this key while IndexedDB was opening.
+  inMemory ??= memoryCache.get<T>(key)
+  const cached = inMemory ?? persisted
+
+  // Leave expired records to transactional cleanup: deleting by key here can erase a new write.
+  if (cached && Date.now() - cached.cached_at < CACHE_TTL[type]) {
+    if (!inMemory) memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)
+    cacheStats.recordHit(type)
+    cacheStats.recordResponseTime(type, performance.now() - startTime)
+    return cached
+  }
+  cacheStats.recordMiss(type)
+  cacheStats.recordResponseTime(type, performance.now() - startTime)
+  return undefined
+}
+
 export const authorCache = {
-  async getAuthor(id: string): Promise<CachedAuthor | undefined> {
-    const startTime = performance.now()
-    const memKey = `author:${id}`
-    const memCached = memoryCache.get<CachedAuthor>(memKey)
-    if (memCached) {
-      cacheStats.recordHit('AUTHOR_DETAIL')
-      cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-      return memCached
-    }
-
-    const idbCached = await idbGet<CachedAuthor>(STORES.META, `author:${id}`)
-    if (idbCached) {
-      if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_DETAIL) {
-        memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY_EXTENDED)
-        cacheStats.recordHit('AUTHOR_DETAIL')
-        cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-        return idbCached
-      }
-      await idbDelete(STORES.META, `author:${id}`)
-    }
-
-    cacheStats.recordMiss('AUTHOR_DETAIL')
-    cacheStats.recordResponseTime('AUTHOR_DETAIL', performance.now() - startTime)
-    return undefined
+  getAuthor(id: string): Promise<CachedAuthor | undefined> {
+    return readAuthorRecord<CachedAuthor>(`author:${id}`, 'AUTHOR_DETAIL')
   },
 
   async setAuthor(id: string, data: unknown, etag?: string): Promise<void> {
@@ -77,31 +78,11 @@ export const authorCache = {
     cacheStats.recordDelete('AUTHOR_DETAIL')
   },
 
-  async getList(params: object): Promise<CachedAuthorList | undefined> {
-    const startTime = performance.now()
-    const cacheKey = generateCacheKey('author_list', params)
-
-    const memCached = memoryCache.get<CachedAuthorList>(cacheKey)
-    if (memCached) {
-      cacheStats.recordHit('AUTHOR_LIST')
-      cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-      return memCached
-    }
-
-    const idbCached = await idbGet<CachedAuthorList>(STORES.META, cacheKey)
-    if (idbCached) {
-      if (Date.now() - idbCached.cached_at < CACHE_TTL.AUTHOR_LIST) {
-        memoryCache.set(cacheKey, idbCached, CACHE_TTL.MEMORY_EXTENDED)
-        cacheStats.recordHit('AUTHOR_LIST')
-        cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-        return idbCached
-      }
-      await idbDelete(STORES.META, cacheKey)
-    }
-
-    cacheStats.recordMiss('AUTHOR_LIST')
-    cacheStats.recordResponseTime('AUTHOR_LIST', performance.now() - startTime)
-    return undefined
+  getList(params: object): Promise<CachedAuthorList | undefined> {
+    return readAuthorRecord<CachedAuthorList>(
+      generateCacheKey('author_list', params),
+      'AUTHOR_LIST'
+    )
   },
 
   async setList(

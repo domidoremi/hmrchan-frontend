@@ -51,13 +51,13 @@
             />
           </div>
 
-          <StateIndicator v-if="authors.length === 0" variant="empty" />
+          <StateIndicator v-if="authors.length === 0 && !hasMore" variant="empty" />
 
           <LoadMoreSection
             v-if="hasMore"
             :count="authors.length"
             :has-more="hasMore"
-            :loading="isLoadingMore"
+            :loading="isLoading || isLoadingMore"
             :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
@@ -88,6 +88,7 @@ import AuthorCard from '@/components/business/AuthorCard.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { readAuthorCache, tryAuthorCache } from '@/views/authors/authorPageCache'
 import {
   buildAuthorsListParams,
   extractAuthorsCursorState,
@@ -122,12 +123,16 @@ const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
 
 let hasPrefetchedAuthorDetailPage = false
 let fetchAuthorsController: AbortController | null = null
-let fetchAuthorsToken = 0
+let directoryGeneration = 0
+let resumeRefresh = false
 const AUTHORS_LIST_SNAPSHOT_SCOPE = 'authors/list'
 
 function abortFetchAuthors() {
+  directoryGeneration++
   fetchAuthorsController?.abort()
   fetchAuthorsController = null
+  isLoading.value = false
+  isLoadingMore.value = false
 }
 
 function prefetchAuthorDetailPage() {
@@ -136,18 +141,23 @@ function prefetchAuthorDetailPage() {
   import('@/views/AuthorDetailPage.vue').catch(() => {})
 }
 
+async function previewAuthors(params: object, controller: AbortController) {
+  const cached = await readAuthorCache(controller.signal, () => authorCache.getList(params))
+  if (!cached || fetchAuthorsController !== controller) return
+  authors.value = cached.data as AuthorListItem[]
+  const cursor = cached.meta?.['next_cursor']
+  nextCursor.value = typeof cursor === 'string' ? cursor : null
+  hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value?.trim())
+  if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
+  dataSource.value = 'cached'
+}
+
 async function fetchAuthors(reset = true): Promise<boolean> {
-  const hadData = authors.value.length > 0
+  const hadData = authors.value.length > 0 || hasMore.value
 
   if (reset) {
     abortFetchAuthors()
     isLoading.value = true
-    if (!hadData) {
-      authors.value = []
-    }
-    nextCursor.value = null
-    hasMoreState.value = false
-    seenCursors.clear()
   } else {
     if (isLoadingMore.value) return false
     isLoadingMore.value = true
@@ -162,28 +172,15 @@ async function fetchAuthors(reset = true): Promise<boolean> {
   })
   const controller = new AbortController()
   fetchAuthorsController = controller
-  const requestToken = ++fetchAuthorsToken
+  const generation = directoryGeneration
+  const preview = reset && !hadData ? previewAuthors(params, controller) : undefined
 
   try {
-    if (reset && !hadData) {
-      const cached = await authorCache.getList(params)
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
-      if (cached) {
-        authors.value = cached.data as AuthorListItem[]
-        nextCursor.value =
-          typeof cached.meta?.['next_cursor'] === 'string' || cached.meta?.['next_cursor'] === null
-            ? (cached.meta['next_cursor'] as string | null)
-            : null
-        hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value)
-        if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
-      }
-    }
-
     const res = await authorService.listAuthors(params, {
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    if (controller.signal.aborted) return false
 
     const cursorState = extractAuthorsCursorState(res)
     if (
@@ -195,6 +192,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
     if (reset) {
+      seenCursors.clear()
       authors.value = res.items
     } else {
       authors.value = mergeUniqueAuthorsById(authors.value, res.items)
@@ -203,32 +201,43 @@ async function fetchAuthors(reset = true): Promise<boolean> {
     hasMoreState.value = cursorState.hasMore
     if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
     dataSource.value = 'live'
-    if (reset) {
-      await authorCache.setList(params, res.items, res.items.length, undefined, {
-        next_cursor: res.next_cursor ?? null,
-        has_more: Boolean(res.has_more),
-      })
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
-    }
-    await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
+    void tryAuthorCache(async () => {
+      if (reset) {
+        await authorCache.setList(params, res.items, res.items.length, undefined, {
+          next_cursor: res.next_cursor ?? null,
+          has_more: Boolean(res.has_more),
+        })
+        if (generation !== directoryGeneration) return
+      }
+      await setPublicSnapshot(AUTHORS_LIST_SNAPSHOT_SCOPE, params, res)
+    })
 
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    if (controller.signal.aborted) return false
 
     if (!reset) {
       paginationFailed.value = true
       return false
     }
 
-    if (isServiceUnavailableError(err) && authors.value.length === 0) {
-      const cachedSnapshot = await getPublicSnapshot<{
-        items: AuthorListItem[]
-        total?: number
-        next_cursor?: string | null
-        has_more?: boolean
-      }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
-      if (controller.signal.aborted || requestToken !== fetchAuthorsToken) return false
+    if (authors.value.length > 0 || hasMore.value) return false
+    // Start both fallback reads within one timeout window, but prefer a usable preview.
+    const snapshot = isServiceUnavailableError(err)
+      ? readAuthorCache(controller.signal, () =>
+          getPublicSnapshot<{
+            items: AuthorListItem[]
+            next_cursor?: string | null
+            has_more?: boolean
+          }>(AUTHORS_LIST_SNAPSHOT_SCOPE, params)
+        )
+      : undefined
+    await preview
+    if (controller.signal.aborted || authors.value.length > 0 || hasMore.value) return false
+
+    if (snapshot) {
+      const cachedSnapshot = await snapshot
+      if (controller.signal.aborted) return false
       const fallbackResult = cachedSnapshot ?? getFallbackAuthors(params)
       const cursorState = extractAuthorsCursorState({
         next_cursor: fallbackResult.next_cursor ?? null,
@@ -243,28 +252,19 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return true
     }
 
-    if (authors.value.length === 0) {
-      if (err instanceof ApiError) {
-        error.value = err.message
-      } else {
-        error.value = t('common.error')
-      }
-    }
-
+    error.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
-    if (requestToken === fetchAuthorsToken) {
+    if (fetchAuthorsController === controller) {
       isLoading.value = false
       isLoadingMore.value = false
-      if (fetchAuthorsController === controller) {
-        fetchAuthorsController = null
-      }
+      fetchAuthorsController = null
     }
   }
 }
 
 async function loadMore(): Promise<boolean> {
-  if (!hasMore.value || isLoading.value || isLoadingMore.value) return false
+  if (!isPageActive.value || !hasMore.value || isLoading.value || isLoadingMore.value) return false
 
   return fetchAuthors(false)
 }
@@ -294,14 +294,17 @@ onMounted(() => {
 })
 
 onActivated(() => {
+  if (isPageActive.value) return
   isPageActive.value = true
-  if (authors.value.length === 0) {
+  if (resumeRefresh || (authors.value.length === 0 && !hasMore.value)) {
+    resumeRefresh = false
     void fetchAuthors()
   }
 })
 
 onDeactivated(() => {
   isPageActive.value = false
+  resumeRefresh = isLoading.value
   abortFetchAuthors()
 })
 
