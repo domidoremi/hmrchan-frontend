@@ -162,16 +162,21 @@ export function installUI(runtime, environment) {
     dialogTrail = [],
     returning = false,
     outsideFocus
-  function dialogSnapshot() {
+  function dialogSnapshot(saveFields) {
     const content = document.querySelector('#dialog-content')
+    // A pending submission can change the draft while another view is open.
+    // Let its owner save and render the fields instead of replaying stale input.
+    saveFields?.()
     return {
       scroll: content.scrollTop,
       focus: focusSelector(document.activeElement),
-      fields: [...content.querySelectorAll('input,textarea,select')].map((el, index) => ({
-        index,
-        value: el.value,
-        checked: el.checked,
-      })),
+      fields: saveFields
+        ? []
+        : [...content.querySelectorAll('input,textarea,select')].map((el, index) => ({
+            index,
+            value: el.value,
+            checked: el.checked,
+          })),
     }
   }
   function openDialog(content, className = '', view) {
@@ -187,7 +192,7 @@ export function installUI(runtime, environment) {
     } else if (!returning && view && dialogView?.render && view.key !== dialogView.key) {
       const earlier = dialogTrail.findIndex((entry) => entry.key === view.key)
       if (earlier >= 0) dialogTrail = dialogTrail.slice(0, earlier)
-      else dialogTrail.push({ ...dialogView, snapshot: dialogSnapshot() })
+      else dialogTrail.push({ ...dialogView, snapshot: dialogSnapshot(dialogView.saveFields) })
       if (dialogTrail.length > 12) dialogTrail.shift()
     }
     document.dispatchEvent(new Event('dialogwillchange'))

@@ -295,7 +295,8 @@ export const discussionService = {
   async addComment(discussionId: string, data: CreateCommentRequest): Promise<DiscussionComment> {
     const response = await apiClient.post<DiscussionComment>(
       `/discussions/${discussionId}/comments`,
-      data
+      data,
+      { skipErrorToast: true }
     )
     return normalizeDiscussionComment(response)
   },

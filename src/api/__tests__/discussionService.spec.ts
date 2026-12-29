@@ -190,6 +190,19 @@ describe('discussionService', () => {
     )
   })
 
+  it('leaves reply error feedback to the submitting form and propagates the failure', async () => {
+    const error = new Error('offline')
+    clientMocks.post.mockRejectedValueOnce(error)
+    const data = { content: 'Message', parent_id: 'parent' }
+
+    await expect(discussionService.addComment('discussion-1', data)).rejects.toBe(error)
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/discussion-1/comments',
+      data,
+      { skipErrorToast: true }
+    )
+  })
+
   it('builds cursor-based discussion comment replies queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
