@@ -64,9 +64,16 @@
 
           <div class="sketch-uploader__status-row">
             <span class="sketch-uploader__status">
-              <LoaderCircle v-if="item.status === 'uploading'" :size="14" class="is-spinning" />
+              <LoaderCircle
+                v-if="item.status === 'uploading' || item.status === 'removing'"
+                :size="14"
+                class="is-spinning"
+              />
               <CircleCheckBig v-else-if="item.status === 'success'" :size="14" />
-              <AlertTriangle v-else-if="item.status === 'error'" :size="14" />
+              <AlertTriangle
+                v-else-if="item.status === 'error' || item.status === 'remove-error'"
+                :size="14"
+              />
               <Clock3 v-else :size="14" />
               <span>{{ resolveStatusLabel(item) }}</span>
             </span>
@@ -87,19 +94,47 @@
             v-if="item.status === 'uploading'"
             type="button"
             class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="`${t('common.cancel')}: ${item.name}`"
+            :title="t('common.cancel')"
             @click="cancelUpload(item.id)"
           >
             <X :size="16" />
           </button>
           <button
-            v-else-if="item.status === 'error' && Boolean(uploadFn)"
+            v-else-if="
+              item.status === 'remove-error' ||
+              ((item.status === 'error' || item.status === 'canceled') && canUpload)
+            "
             type="button"
             class="sketch-uploader__action"
-            @click="retryUpload(item.id)"
+            :disabled="disabled"
+            :aria-label="`${t('common.retry')}: ${item.name}`"
+            :title="t('common.retry')"
+            @click="item.status === 'remove-error' ? removeItem(item) : startUpload(item.id)"
           >
             <RotateCcw :size="16" />
           </button>
-          <button type="button" class="sketch-uploader__action" @click="removeItem(item.id)">
+          <button
+            v-if="item.status === 'remove-error'"
+            type="button"
+            class="sketch-uploader__action"
+            :disabled="disabled"
+            :aria-label="`${t('common.close')}: ${item.name}`"
+            :title="t('common.close')"
+            @click="discardItem(item)"
+          >
+            <X :size="16" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="sketch-uploader__action"
+            :disabled="disabled || item.status === 'removing'"
+            :aria-label="`${t('common.remove')}: ${item.name}`"
+            :title="t('common.remove')"
+            @click="removeItem(item)"
+          >
             <Trash2 :size="16" />
           </button>
         </div>
@@ -250,7 +285,8 @@ function formatFileSize(size: number): string {
 
 function resolveStatusLabel(item: UploadQueueItem): string {
   if (item.status === 'success') return t('uploader.status.success')
-  if (item.status === 'error') return t('uploader.status.error')
+  if (item.status === 'removing') return t('common.loading')
+  if (item.status === 'error' || item.status === 'remove-error') return t('uploader.status.error')
   if (item.status === 'uploading') return t('uploader.status.uploading')
   if (item.status === 'canceled') return t('uploader.status.canceled')
   return t('uploader.status.ready')
@@ -291,6 +327,7 @@ function handleDragLeave(event: DragEvent) {
 }
 
 async function queueFiles(fileList: FileList | File[]) {
+  if (props.disabled) return
   const files = Array.from(fileList)
   const nextItems = createValidatedItems(files)
   if (nextItems.length === 0) return
@@ -369,32 +406,36 @@ function cancelUpload(itemId: string) {
   })
 }
 
-function retryUpload(itemId: string) {
-  void startUpload(itemId)
+function discardItem(item: UploadQueueItem) {
+  if (!items.value.includes(item)) return
+  controllers.get(item.id)?.abort()
+  controllers.delete(item.id)
+  clearProgressTimer(item.id)
+  cleanupPreview(item)
+  updateQueue(items.value.filter((entry) => entry !== item))
+  emit('removed', item.id)
 }
 
-async function removeItem(itemId: string) {
-  const item = items.value.find((entry) => entry.id === itemId)
-  if (!item) return
-
-  controllers.get(itemId)?.abort()
-  controllers.delete(itemId)
-  clearProgressTimer(itemId)
-
-  if (item.status === 'success' && props.deleteFn) {
-    try {
-      await props.deleteFn(item)
-    } catch (error) {
-      emit(
-        'error',
-        error instanceof Error && error.message ? error.message : t('uploader.errors.removeFailed')
-      )
-    }
+async function removeItem(item: UploadQueueItem) {
+  if (props.disabled || item.status === 'removing' || !items.value.includes(item)) return
+  if (!props.deleteFn || (item.status !== 'success' && item.status !== 'remove-error')) {
+    discardItem(item)
+    return
   }
 
-  cleanupPreview(item)
-  updateQueue(items.value.filter((entry) => entry.id !== itemId))
-  emit('removed', itemId)
+  // The pending row belongs to this draft. Clearing the queue also invalidates the receipt.
+  const pending: UploadQueueItem = { ...item, status: 'removing', error: null }
+  updateQueue(items.value.map((entry) => (entry === item ? pending : entry)))
+  try {
+    await props.deleteFn(item)
+  } catch (error) {
+    if (!items.value.includes(pending)) return
+    const message = t('uploader.errors.removeFailed')
+    patchItem(item.id, { status: 'remove-error', error: message })
+    emit('error', error instanceof Error && error.message ? error.message : message)
+    return
+  }
+  discardItem(pending)
 }
 
 function clear() {

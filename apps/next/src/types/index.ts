@@ -170,7 +170,7 @@ export interface UploadQueueItem {
   name: string
   size: number
   mimeType: string
-  status: 'ready' | 'uploading' | 'success' | 'error' | 'canceled'
+  status: 'ready' | 'uploading' | 'success' | 'error' | 'canceled' | 'removing' | 'remove-error'
   progress: number
   previewUrl?: string | null
   remoteId?: string | null

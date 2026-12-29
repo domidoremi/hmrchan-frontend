@@ -14,6 +14,10 @@ export interface CommentImage {
   created_at: string
 }
 
+export class InvalidCommentImageUploadError extends Error {}
+
+type ImageUploadConfig = Pick<RequestConfig, 'signal' | 'skipErrorToast'>
+
 export interface CommentImageUploadResponse {
   id: string
   url: string
@@ -99,16 +103,15 @@ export const commentService = {
     })
   },
 
-  async uploadImage(file: File): Promise<CommentImageUploadResponse> {
-    const images = await commentService.uploadImages([file])
-    const image = images[0]
-    if (images.length !== 1 || !image) {
-      throw new Error('Expected one uploaded image')
-    }
-    return image
+  async uploadImage(file: File, config?: ImageUploadConfig): Promise<CommentImageUploadResponse> {
+    const images = await commentService.uploadImages([file], config)
+    return images[0]!
   },
 
-  async uploadImages(files: File[]): Promise<CommentImageUploadResponse[]> {
+  async uploadImages(
+    files: File[],
+    config: ImageUploadConfig = {}
+  ): Promise<CommentImageUploadResponse[]> {
     const formData = new FormData()
     for (const file of files) {
       formData.append('files', file)
@@ -116,8 +119,17 @@ export const commentService = {
     const response = await apiClient.post<{ images: CommentImageUploadResponse[] }>(
       '/comment-images',
       formData,
-      { headers: {} }
+      { ...config, headers: {} }
     )
+    if (
+      !Array.isArray(response?.images) ||
+      response.images.length !== files.length ||
+      response.images.some((image) => typeof image?.id !== 'string' || !image.id.trim())
+    ) {
+      throw new InvalidCommentImageUploadError(
+        files.length === 1 ? 'Expected one uploaded image' : 'Expected one uploaded image per file'
+      )
+    }
     return response.images
   },
 
@@ -125,8 +137,12 @@ export const commentService = {
     return apiClient.get<CommentImage>(`/comment-images/${imageId}`)
   },
 
-  async deleteImage(imageId: string): Promise<void> {
+  async deleteImage(
+    imageId: string,
+    config: Pick<RequestConfig, 'skipErrorToast'> = {}
+  ): Promise<void> {
     return apiClient.delete(`/comment-images/${imageId}`, {
+      ...config,
       verificationAction: 'delete_content',
     })
   },
