@@ -77,6 +77,19 @@ afterEach(() => {
 })
 
 describe('Journal discussion response contract', () => {
+  it('carries the closed status from a list response into the discussion dialog model', async () => {
+    mocks.get.mockResolvedValueOnce({
+      items: [{ ...rawDiscussion('closed'), is_closed: true }, rawDiscussion('open')],
+      has_more: false,
+    })
+    const { data } = await mountCommunity()
+
+    expect(data.discussions.value).toMatchObject([
+      { id: 'closed', closed: true },
+      { id: 'open', closed: false },
+    ])
+  })
+
   it.each([
     ['missing items', { has_more: false }],
     ['missing has_more', { items: [] }],

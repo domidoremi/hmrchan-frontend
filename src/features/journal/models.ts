@@ -39,6 +39,7 @@ export interface JournalDiscussion {
   replies: number
   time: string
   pinned?: boolean
+  closed?: boolean
   avatar: string
   tone: string
 }
@@ -146,6 +147,7 @@ export function discussionModel(item: Discussion): JournalDiscussion {
     replies: item.comments_count,
     time: formatRelativeTime(item.created_at),
     pinned: Boolean(item.is_pinned),
+    closed: Boolean(item.is_closed),
     avatar: item.author.username.slice(0, 1),
     tone: '',
   }
