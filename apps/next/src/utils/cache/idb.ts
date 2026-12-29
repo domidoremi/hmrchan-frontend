@@ -149,43 +149,50 @@ export async function idbDeleteMany(store: StoreName, keys: IDBValidKey[]): Prom
   )
 }
 
-export async function idbPruneByIndex(
+function runCleanup(
+  store: StoreName,
+  action: string,
+  scan: (objectStore: IDBObjectStore, remove: (key: IDBValidKey) => void) => void
+): Promise<number> {
+  return withStoreRecovery<number>(store, action, 0, (db) => {
+    return new Promise<number>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite')
+      const objectStore = tx.objectStore(store)
+      let deleted = 0
+      tx.oncomplete = () => resolve(deleted)
+      tx.onabort = () => reject(tx.error ?? new DOMException('Cache cleanup aborted', 'AbortError'))
+      scan(objectStore, (key) => {
+        objectStore.delete(key)
+        deleted++
+      })
+    })
+  })
+}
+
+export function idbPruneByIndex(
   store: StoreName,
   indexName: string,
   maxEntries: number
 ): Promise<number> {
-  const total = await idbCount(store)
-  if (total <= maxEntries) return 0
+  return runCleanup(store, `Failed to prune ${store}`, (objectStore, remove) => {
+    if (!objectStore.indexNames.contains(indexName)) return
 
-  return withStoreRecovery<number>(store, `Failed to prune ${store}`, 0, async (db) => {
-    return new Promise<number>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const objectStore = tx.objectStore(store)
-
-      if (!objectStore.indexNames.contains(indexName)) {
-        resolve(0)
-        return
+    // Count only indexed records, in the same transaction as eviction. Other
+    // writers and simultaneous prunes must see the committed result first.
+    const index = objectStore.index(indexName)
+    const count = index.count()
+    count.onsuccess = () => {
+      let excess = count.result - maxEntries
+      if (excess <= 0) return
+      const request = index.openKeyCursor()
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (!cursor) return
+        remove(cursor.primaryKey)
+        excess--
+        if (excess > 0) cursor.continue()
       }
-
-      const index = objectStore.index(indexName)
-      const toDelete = total - maxEntries
-      let deleted = 0
-
-      const request = index.openCursor()
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-        if (!cursor || deleted >= toDelete) {
-          return
-        }
-        objectStore.delete(cursor.primaryKey)
-        deleted++
-        cursor.continue()
-      }
-      request.onerror = () => reject(request.error)
-
-      tx.oncomplete = () => resolve(deleted)
-      tx.onerror = () => reject(tx.error)
-    })
+    }
   })
 }
 
@@ -362,61 +369,38 @@ export async function idbClear(store: StoreName): Promise<void> {
   })
 }
 
-export async function idbDeleteExpired(
+/** A shared store can give each key prefix its own lifetime; leave unmatched keys alone. */
+export function idbDeleteExpired(
   store: StoreName,
   indexName: string,
-  maxAge: number
+  maxAge: number | Readonly<Record<string, number>>
 ): Promise<number> {
-  const expireTime = Date.now() - maxAge
+  const now = Date.now()
+  const rules = typeof maxAge === 'number' ? [] : Object.entries(maxAge)
+  const minAge = typeof maxAge === 'number' ? maxAge : Math.min(...Object.values(maxAge))
+  const cutoff = now - minAge
 
-  return withStoreRecovery<number>(
-    store,
-    `Failed to delete expired from ${store}`,
-    0,
-    async (db) => {
-      return new Promise<number>((resolve, reject) => {
-        const tx = db.transaction(store, 'readwrite')
-        const objectStore = tx.objectStore(store)
-        let deleted = 0
+  function expired(key: IDBValidKey, timestamp: unknown): boolean {
+    if (typeof timestamp !== 'number') return false
+    if (typeof maxAge === 'number') return timestamp <= cutoff
+    if (typeof key !== 'string') return false
+    return rules.some(([prefix, ttl]) => key.startsWith(prefix) && now - timestamp >= ttl)
+  }
 
-        if (objectStore.indexNames.contains(indexName)) {
-          const index = objectStore.index(indexName)
-          const range = IDBKeyRange.upperBound(expireTime)
-          const request = index.openCursor(range)
-
-          request.onsuccess = (event) => {
-            const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-            if (cursor) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-              cursor.continue()
-            } else {
-              resolve(deleted)
-            }
-          }
-
-          request.onerror = () => reject(request.error)
-          return
-        }
-
-        // Fallback: full scan when index is missing
-        const request = objectStore.openCursor()
-        request.onsuccess = (event) => {
-          const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-          if (cursor) {
-            const value = cursor.value as Record<string, unknown>
-            const timestamp = value[indexName]
-            if (typeof timestamp === 'number' && timestamp <= expireTime) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-            }
-            cursor.continue()
-          } else {
-            resolve(deleted)
-          }
-        }
-        request.onerror = () => reject(request.error)
-      })
+  return runCleanup(store, `Failed to delete expired from ${store}`, (objectStore, remove) => {
+    const indexed = objectStore.indexNames.contains(indexName)
+    const request = indexed
+      ? objectStore.index(indexName).openKeyCursor(IDBKeyRange.upperBound(cutoff))
+      : objectStore.openCursor()
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      // Legacy databases without the index must inspect each value instead.
+      const timestamp: unknown = indexed
+        ? cursor.key
+        : (cursor as IDBCursorWithValue).value[indexName]
+      if (expired(cursor.primaryKey, timestamp)) remove(cursor.primaryKey)
+      cursor.continue()
     }
-  )
+  })
 }

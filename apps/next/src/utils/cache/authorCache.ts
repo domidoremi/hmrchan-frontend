@@ -113,7 +113,11 @@ export const authorCache = {
   },
 
   async cleanup(): Promise<number> {
-    return idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.AUTHOR_DETAIL)
+    return idbDeleteExpired(STORES.META, 'cached_at', {
+      'author_list:': CACHE_TTL.AUTHOR_LIST,
+      'author:': CACHE_TTL.AUTHOR_DETAIL,
+      'public_snapshot:': CACHE_TTL.PUBLIC_SNAPSHOT,
+    })
   },
 
   clearAll(): void {
