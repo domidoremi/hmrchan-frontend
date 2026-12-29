@@ -155,6 +155,21 @@ describe('offlineQueue', () => {
     expect(syncRegister).not.toHaveBeenCalled()
   })
 
+  it('reports a committed action even if reading the service worker fails synchronously', async () => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      get() {
+        throw new DOMException('Service worker unavailable', 'SecurityError')
+      },
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const id = await addOfflineAction('favorite', 'post-1', 'user-a')
+
+    expect(queueStore.has(id)).toBe(true)
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
   it('retains committed actions when background sync registration fails', async () => {
     syncRegister.mockRejectedValueOnce(new Error('Background sync unavailable'))
     vi.spyOn(console, 'warn').mockImplementation(() => {})

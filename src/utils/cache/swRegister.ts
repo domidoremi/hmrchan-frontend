@@ -1,4 +1,5 @@
 export const SW_PATH = '/sw.js'
+const SYNC_REGISTRATION_TIMEOUT_MS = 5000
 const isVitestRuntime =
   import.meta.env.MODE === 'test' ||
   Boolean((import.meta as ImportMeta & { vitest?: unknown }).vitest)
@@ -76,6 +77,48 @@ export async function registerServiceWorker(): Promise<SWRegistrationResult> {
     return { success: true, registration }
   } catch (error) {
     return { success: false, error: error as Error }
+  }
+}
+
+type BackgroundSyncRegistration = ServiceWorkerRegistration & {
+  sync: { register(tag: string): Promise<void> }
+}
+
+export function getSyncWorker(): ServiceWorkerContainer | undefined {
+  try {
+    return navigator.serviceWorker
+  } catch (error) {
+    console.warn('[Sync] Service worker access unavailable:', error)
+    return undefined
+  }
+}
+
+// Worker readiness can stay pending indefinitely. Limit the entire handoff,
+// and never start a late registration after the page has taken over.
+export async function registerOfflineSync(isCurrent?: () => boolean): Promise<boolean> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    if (
+      typeof ServiceWorkerRegistration === 'undefined' ||
+      !('sync' in ServiceWorkerRegistration.prototype)
+    ) {
+      return false
+    }
+    const worker = getSyncWorker()
+    if (!worker?.controller) return false
+    const expired = new Promise<null>((resolve) => {
+      timeout = setTimeout(() => resolve(null), SYNC_REGISTRATION_TIMEOUT_MS)
+    })
+    const registration = await Promise.race([worker.ready, expired])
+    if (!registration || (isCurrent && !isCurrent())) return false
+
+    const { sync } = registration as BackgroundSyncRegistration
+    return (await Promise.race([sync.register('sync-offline-actions'), expired])) !== null
+  } catch (error) {
+    console.warn('[Sync] Background sync registration failed:', error)
+    return false
+  } finally {
+    clearTimeout(timeout)
   }
 }
 
