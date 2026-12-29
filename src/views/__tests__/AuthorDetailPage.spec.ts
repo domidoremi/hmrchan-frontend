@@ -52,7 +52,7 @@ const setup = () =>
     },
   })
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   route.name = 'author-detail'
   route.params.id = 'author-one'
   route.path = '/author/author-one'
@@ -253,6 +253,196 @@ it('cancels a manual retry when navigating away from a cached author page', asyn
   }
 })
 
+describe('recovering only the first page of an author’s posts', () => {
+  it('accepts UUIDv7 case differences without changing the request or snapshot key', async () => {
+    const id = '018F0B7B-350B-7DC9-819A-09A80A397DAA'
+    route.params.id = id
+    route.path = '/author/' + id
+    const profile = { id: id.toLowerCase(), username: 'current' }
+    mocks.author.mockResolvedValueOnce(profile)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('current')
+      expect(mocks.author).toHaveBeenCalledWith(id, expect.any(Object))
+      expect(mocks.posts).toHaveBeenCalledWith(id, expect.any(Object), expect.any(Object))
+      expect(structuredClone(vi.mocked(setPublicSnapshot).mock.calls[0])).toEqual([
+        'author/detail',
+        { id },
+        { author: profile, posts: [{ id: 'post-one', title: 'First item' }] },
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows the live profile without waiting for posts and retries only the failed feed', async () => {
+    const first = Promise.withResolvers<unknown>()
+    const retry = Promise.withResolvers<unknown>()
+    mocks.posts.mockReset().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      expect(wrapper.get('.author-biography').text()).toBe('Current biography')
+      expect(vi.mocked(applyPageMeta).mock.lastCall?.[0]?.title).toBe('Author')
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+
+      first.reject(new Error('network error'))
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+      const button = wrapper.get('.author-load-more button')
+      expect(button.text()).toBe('common.retry')
+      await button.trigger('click')
+      expect(button.attributes('disabled')).toBeDefined()
+      await button.trigger('click')
+      expect(mocks.author).toHaveBeenCalledOnce()
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: null, limit: 24 },
+        expect.objectContaining({ skipErrorToast: true })
+      )
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+
+      const items = [{ id: 'recovered', title: 'Recovered item' }]
+      retry.resolve({ items, has_more: true, next_cursor: 'after-retry' })
+      await flushPromises()
+      expect(wrapper.get('.test-post').text()).toBe('Recovered item')
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.loadMore')
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+        'author/detail',
+        { id: 'author-one' },
+        {
+          author: expect.objectContaining({ id: 'author-one', display_name: 'Author' }),
+          posts: items,
+        }
+      )
+      mocks.posts.mockResolvedValueOnce({ items: [{ id: 'last', title: 'Last' }], has_more: false })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: 'after-retry', limit: 24 },
+        expect.any(Object)
+      )
+      expect(wrapper.findAll('.test-post')).toHaveLength(2)
+      expect(setPublicSnapshot).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps a live profile with matching offline posts until the feed is refreshed', async () => {
+    const slowAuthor = Promise.withResolvers<unknown>()
+    mocks.author.mockReturnValueOnce(slowAuthor.promise)
+    mocks.posts.mockReset().mockRejectedValueOnce(new Error('Service Unavailable'))
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+      author: { id: 'author-one', username: 'older' },
+      posts: [{ id: 'old', title: 'Earlier post' }],
+    })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      slowAuthor.resolve({ id: 'author-one', username: 'current' })
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('current')
+      expect(wrapper.get('.test-post').text()).toBe('Earlier post')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+      mocks.posts.mockResolvedValueOnce({ items: [], has_more: false })
+      await wrapper.get('.author-load-more button').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+      expect(mocks.author).toHaveBeenCalledOnce()
+      expect(setPublicSnapshot).toHaveBeenCalledWith(
+        'author/detail',
+        { id: 'author-one' },
+        {
+          author: { id: 'author-one', username: 'current' },
+          posts: [],
+        }
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('aborts a posts retry when switching authors and ignores its late result', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.posts
+      .mockReset()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(pending.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      const { signal } = mocks.posts.mock.lastCall![2]
+      expect(signal.aborted).toBe(false)
+      mocks.author.mockResolvedValueOnce({ id: 'author-two', username: 'second' })
+      mocks.posts.mockResolvedValueOnce({ items: [{ id: 'new', title: 'New' }], has_more: false })
+      route.params.id = 'author-two'
+      route.path = '/author/author-two'
+      await flushPromises()
+      expect(signal.aborted).toBe(true)
+      pending.resolve({
+        items: [{ id: 'late', title: 'Late post' }],
+        has_more: true,
+        next_cursor: 'late',
+      })
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('second')
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['New'])
+      expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      expect(setPublicSnapshot).toHaveBeenCalledExactlyOnceWith(
+        'author/detail',
+        { id: 'author-two' },
+        expect.objectContaining({ author: { id: 'author-two', username: 'second' } })
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not attribute another author’s live profile or cached posts to this route', async () => {
+    mocks.author.mockResolvedValueOnce({ id: 'author-two', username: 'wrong' })
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      expect(wrapper.find('h1').exists()).toBe(false)
+      expect(wrapper.find('.test-post').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator--error').exists()).toBe(true)
+      expect(applyPageMeta).not.toHaveBeenCalled()
+      expect(mocks.posts.mock.calls[0]![2].signal.aborted).toBe(true)
+      expect(authorCache.setAuthor).not.toHaveBeenCalled()
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+
+      mocks.posts.mockRejectedValueOnce(new Error('Service Unavailable'))
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
+        author: { id: 'author-two', username: 'wrong' },
+        posts: [{ id: 'other', title: 'Another author' }],
+      })
+      await wrapper.get('.state-indicator--error button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Author')
+      expect(wrapper.text()).not.toContain('Another author')
+      expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
 describe('author detail pagination', () => {
   it('aborts in-flight pagination when leaving for a different kind of page', async () => {
     const pending = Promise.withResolvers<unknown>()
@@ -375,6 +565,7 @@ describe('author detail pagination', () => {
     try {
       await flushPromises()
       expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['First'])
+      expect(setPublicSnapshot).not.toHaveBeenCalled()
       expect(wrapper.get('.author-load-more button').text()).toBe('common.retry')
       mocks.posts.mockResolvedValueOnce({
         items: [{ id: 'one', title: 'Updated' }],
