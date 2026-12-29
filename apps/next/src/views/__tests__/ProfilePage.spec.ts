@@ -3,6 +3,8 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
+type Summary = { data_counts: Record<string, number> }
+
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
   authStore: {
@@ -18,20 +20,7 @@ const state = vi.hoisted(() => ({
     fetchSummary: vi.fn().mockResolvedValue(undefined),
   },
   ensureProtectedPageReady: vi.fn().mockResolvedValue(true),
-  getDataSummary: vi.fn().mockResolvedValue({
-    data_counts: {
-      favorites: 5,
-      comments: 3,
-      followers: 11,
-      following: 7,
-      comment_favorites: 2,
-      browsing_history: 4,
-      likes: 9,
-      reports: 1,
-      notifications: 12,
-      blocked: 0,
-    },
-  }),
+  getDataSummary: vi.fn<(options?: { signal?: AbortSignal }) => Promise<Summary>>(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -113,14 +102,23 @@ const groupedProfileSectionRoutes = ['content', 'activity', 'network', 'account'
     }))
 )
 
+function mountOverview() {
+  return mount(ProfilePage, {
+    global: {
+      stubs: { RouterLink: RouterLinkStub },
+      mocks: { $t: (key: string) => key },
+    },
+  })
+}
+
 describe('ProfilePage', () => {
   beforeEach(() => {
     transitionAuthSessionScope(null)
     state.routerPush.mockReset()
     state.notificationsStore.fetchSummary.mockClear()
-    state.ensureProtectedPageReady.mockClear()
+    state.ensureProtectedPageReady.mockReset()
     state.ensureProtectedPageReady.mockResolvedValue(true)
-    state.getDataSummary.mockClear()
+    state.getDataSummary.mockReset()
     state.getDataSummary.mockResolvedValue({
       data_counts: {
         favorites: 5,
@@ -138,16 +136,7 @@ describe('ProfilePage', () => {
   })
 
   it('renders overview summary cards and section links for every profile child route', async () => {
-    const wrapper = mount(ProfilePage, {
-      global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountOverview()
 
     await flushPromises()
 
@@ -200,16 +189,7 @@ describe('ProfilePage', () => {
     const pendingNotificationSummary = Promise.withResolvers<boolean>()
     state.notificationsStore.fetchSummary.mockReturnValueOnce(pendingNotificationSummary.promise)
 
-    const wrapper = mount(ProfilePage, {
-      global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountOverview()
 
     try {
       await flushPromises()
@@ -227,19 +207,58 @@ describe('ProfilePage', () => {
     }
   })
 
+  it('aborts the old read before the next bootstrap and the replacement read on unmount', async () => {
+    const initial = Promise.withResolvers<Summary>()
+    const replacement = Promise.withResolvers<Summary>()
+    const ready = Promise.withResolvers<boolean>()
+    state.getDataSummary
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(replacement.promise)
+    const wrapper = mountOverview()
+
+    try {
+      await flushPromises()
+      const firstSignal = state.getDataSummary.mock.calls[0]?.[0]?.signal
+      expect(firstSignal?.aborted).toBe(false)
+      state.ensureProtectedPageReady.mockReturnValueOnce(ready.promise)
+      transitionAuthSessionScope('user-2')
+      expect(firstSignal?.aborted).toBe(true)
+      await flushPromises()
+      expect(state.getDataSummary).toHaveBeenCalledTimes(1)
+
+      ready.resolve(true)
+      await flushPromises()
+      const secondSignal = state.getDataSummary.mock.calls[1]?.[0]?.signal
+      initial.reject(new DOMException('Cancelled', 'AbortError'))
+      await flushPromises()
+      expect(secondSignal?.aborted).toBe(false)
+    } finally {
+      wrapper.unmount()
+      ready.resolve(false)
+      initial.resolve({ data_counts: {} })
+      replacement.resolve({ data_counts: {} })
+    }
+    expect(state.getDataSummary.mock.calls[1]?.[0]?.signal?.aborted).toBe(true)
+  })
+
+  it.each([true, false])('ignores bootstrap resolving to %s after leaving', async (result) => {
+    const ready = Promise.withResolvers<boolean>()
+    state.ensureProtectedPageReady.mockReturnValueOnce(ready.promise)
+    const wrapper = mountOverview()
+    await flushPromises()
+    wrapper.unmount()
+    ready.resolve(result)
+    await flushPromises()
+
+    expect(state.routerPush).not.toHaveBeenCalled()
+    expect(state.getDataSummary).not.toHaveBeenCalled()
+    expect(state.notificationsStore.fetchSummary).not.toHaveBeenCalled()
+  })
+
   it('redirects to login when protected bootstrap fails and routes edit button to profile settings', async () => {
     state.ensureProtectedPageReady.mockResolvedValueOnce(false)
 
-    const wrapper = mount(ProfilePage, {
-      global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountOverview()
 
     await flushPromises()
 
@@ -255,22 +274,13 @@ describe('ProfilePage', () => {
   })
 
   it('reloads the overview after an auth session change and ignores the previous response', async () => {
-    const oldSummary = Promise.withResolvers<{ data_counts: Record<string, number> }>()
-    const newSummary = Promise.withResolvers<{ data_counts: Record<string, number> }>()
+    const oldSummary = Promise.withResolvers<Summary>()
+    const newSummary = Promise.withResolvers<Summary>()
     state.getDataSummary
       .mockReturnValueOnce(oldSummary.promise)
       .mockReturnValueOnce(newSummary.promise)
 
-    const wrapper = mount(ProfilePage, {
-      global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = mountOverview()
 
     await flushPromises()
     transitionAuthSessionScope('user-2')
@@ -291,6 +301,7 @@ describe('ProfilePage', () => {
     await flushPromises()
 
     expect(summaryValues()).toEqual(['—', '—', '—', '—'])
+    expect(wrapper.text()).not.toContain('99')
 
     newSummary.resolve({
       data_counts: {

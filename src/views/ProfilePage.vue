@@ -211,10 +211,13 @@ function editProfile() {
 }
 
 let overviewRequestToken = 0
+let overviewController: AbortController | null = null
 let disposed = false
 
 async function loadProfileOverview() {
   const requestToken = ++overviewRequestToken
+  overviewController?.abort()
+  overviewController = null
   const session = captureAuthSessionSnapshot()
   const isCurrent = () =>
     !disposed && requestToken === overviewRequestToken && isAuthSessionSnapshotCurrent(session)
@@ -227,8 +230,13 @@ async function loadProfileOverview() {
     return
   }
 
+  const controller = new AbortController()
+  overviewController = controller
   void notifStore.fetchSummary()
-  const [summaryResult] = await Promise.allSettled([userService.getDataSummary()])
+  const [summaryResult] = await Promise.allSettled([
+    userService.getDataSummary({ signal: controller.signal }),
+  ])
+  if (overviewController === controller) overviewController = null
 
   if (!isCurrent()) return
 
@@ -243,14 +251,20 @@ onMounted(() => {
   void loadProfileOverview()
 })
 
-watch(sessionEpoch, () => {
-  dataSummary.value = null
-  void loadProfileOverview()
-})
+watch(
+  sessionEpoch,
+  () => {
+    dataSummary.value = null
+    void loadProfileOverview()
+  },
+  { flush: 'sync' }
+)
 
 onBeforeUnmount(() => {
   disposed = true
   overviewRequestToken += 1
+  overviewController?.abort()
+  overviewController = null
   unsubscribeSession()
 })
 </script>

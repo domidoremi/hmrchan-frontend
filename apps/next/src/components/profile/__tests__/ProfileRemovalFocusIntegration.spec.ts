@@ -125,7 +125,7 @@ describe.each([
     return wrapper
   }
 
-  async function confirm(wrapper: VueWrapper, index = 0) {
+  async function openConfirmation(wrapper: VueWrapper, index = 0) {
     const source = wrapper.findAll<HTMLButtonElement>(selector)[index]!
     source.element.focus()
     await source.trigger('click')
@@ -135,6 +135,11 @@ describe.each([
     const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
     expect(dialog.contains(document.activeElement)).toBe(true)
     const button = dialog.querySelectorAll<HTMLButtonElement>('.confirm-dialog__actions button')[1]!
+    return { source, button }
+  }
+
+  async function confirm(wrapper: VueWrapper, index = 0) {
+    const { source, button } = await openConfirmation(wrapper, index)
     button.focus()
     button.click()
     await nextTick()
@@ -142,6 +147,39 @@ describe.each([
   }
 
   const uuid = '019AB001-0000-7000-8000-000000000001'
+
+  it('dismisses an unconfirmed removal when the refreshed page no longer contains its target', async () => {
+    const wrapper = await render()
+    const { button } = await openConfirmation(wrapper, 1)
+    state.list.mockResolvedValueOnce(page(['1']))
+    pageSize.value = 10
+    await flushPromises()
+    await flushFrame()
+
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(1)
+    expect.soft(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect.soft(document.activeElement === wrapper.get(selector).element).toBe(true)
+    button.click()
+    await flushPromises()
+    expect(state.remove).not.toHaveBeenCalled()
+    expect(wrapper.get('.timeline-item').text()).toContain('Comment 1')
+  })
+
+  it('keeps an unconfirmed removal for the same UUID on the refreshed page', async () => {
+    state.list.mockResolvedValueOnce(page([uuid]))
+    const wrapper = await render()
+    const { button } = await openConfirmation(wrapper)
+    state.list.mockResolvedValueOnce(page([uuid.toLowerCase()]))
+    pageSize.value = 10
+    await flushPromises()
+    await flushFrame()
+    expect(button.isConnected).toBe(true)
+    button.click()
+    await flushPromises()
+    expect(state.remove.mock.calls.map(([id]) => id)).toEqual([uuid])
+    expect(wrapper.findAll('.timeline-item')).toHaveLength(0)
+  })
+
   it.each([
     { first: 'removal', original: uuid, refreshed: uuid.toLowerCase() },
     { first: 'refresh', original: uuid, refreshed: uuid.toLowerCase() },

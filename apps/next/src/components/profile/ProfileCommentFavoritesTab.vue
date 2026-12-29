@@ -282,14 +282,30 @@ async function fetchFavorites(reset = true): Promise<boolean> {
       .filter((item) => !removedIds.has(profileRowKey(item.id)))
     const rows = applyPage(res, items.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    const pendingKey =
+      showConfirmDialog.value && pendingUnfavoriteItem.value
+        ? profileRowKey(pendingUnfavoriteItem.value.id)
+        : null
+    const restoreConfirmation =
+      pendingKey !== null && !rows.some((item) => profileRowKey(item.id) === pendingKey)
+        ? removalFocus.prepareRemoval()
+        : null
+    const pendingIndex = restoreConfirmation
+      ? items.value.findIndex((item) => profileRowKey(item.id) === pendingKey)
+      : -1
+    if (restoreConfirmation) {
+      pendingUnfavoriteItem.value = null
+      pendingUnfavoriteScope = null
+      showConfirmDialog.value = false
+    }
     items.value = rows
     if (reset) {
       void refreshCommentFavoritesSummary()
     }
-    void restoreFocus?.(
-      () =>
-        isCurrent() && !controller.signal.aborted && requestToken === commentFavoritesRequestToken
-    )
+    const stillCurrent = () =>
+      isCurrent() && !controller.signal.aborted && requestToken === commentFavoritesRequestToken
+    void restoreConfirmation?.(pendingIndex, stillCurrent)
+    void restoreFocus?.(stillCurrent)
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentFavoritesRequestToken)

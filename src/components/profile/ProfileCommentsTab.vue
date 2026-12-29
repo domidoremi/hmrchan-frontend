@@ -262,13 +262,30 @@ async function fetchComments(reset = true): Promise<boolean> {
       .filter((comment) => !removedIds.has(profileRowKey(comment.id)))
     const rows = applyPage(res, comments.value, nextItems, reset)
     const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    const pendingKey =
+      showConfirmDialog.value && pendingDeleteId.value !== null
+        ? profileRowKey(pendingDeleteId.value)
+        : null
+    const restoreConfirmation =
+      pendingKey !== null && !rows.some((comment) => profileRowKey(comment.id) === pendingKey)
+        ? removalFocus.prepareRemoval()
+        : null
+    const pendingIndex = restoreConfirmation
+      ? comments.value.findIndex((comment) => profileRowKey(comment.id) === pendingKey)
+      : -1
+    if (restoreConfirmation) {
+      pendingDeleteId.value = null
+      pendingDeleteScope = null
+      showConfirmDialog.value = false
+    }
     comments.value = rows
     if (reset) {
       void refreshCommentsSummary()
     }
-    void restoreFocus?.(
-      () => isCurrent() && !controller.signal.aborted && requestToken === commentsRequestToken
-    )
+    const stillCurrent = () =>
+      isCurrent() && !controller.signal.aborted && requestToken === commentsRequestToken
+    void restoreConfirmation?.(pendingIndex, stillCurrent)
+    void restoreFocus?.(stillCurrent)
     return true
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
