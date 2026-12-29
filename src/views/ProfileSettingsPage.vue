@@ -156,10 +156,15 @@
                           :multiple="false"
                           :max-files="1"
                           :auto-upload="false"
+                          :disabled="isAvatarUploading"
+                          :aria-busy="isAvatarUploading"
                           :validate-fn="validateAvatarUpload"
                           @error="toastStore.error($event)"
                           @selected="handleAvatarQueueSelected"
                         />
+                        <p v-if="isAvatarUploading" class="field-hint" role="status">
+                          {{ $t('uploader.status.uploading') }}
+                        </p>
                         <div class="avatar-meta">
                           <span>{{ $t('profile.avatarMetaHint') }}</span>
                           <span class="meta-dot" />
@@ -575,6 +580,7 @@ const profile = ref<UserProfile | null>(null)
 // ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
+const isAvatarUploading = ref(false)
 const error = ref<string | null>(null)
 const isDeletionStatusLoading = ref(false)
 const isExportingData = ref(false)
@@ -861,6 +867,7 @@ function openAvatarCropper(file: File) {
 }
 
 function handleAvatarQueueSelected(items: UploadQueueItem[]) {
+  if (isAvatarUploading.value) return
   const selectedItem = items[0]
   if (!selectedItem) return
   openAvatarCropper(selectedItem.file)
@@ -873,7 +880,9 @@ function closeCropper() {
 }
 
 async function handleCroppedImage(blob: Blob) {
-  showCropper.value = false
+  if (isAvatarUploading.value) return
+  isAvatarUploading.value = true
+  closeCropper()
 
   const file = new File([blob], 'avatar.png', { type: 'image/png' })
 
@@ -891,7 +900,6 @@ async function handleCroppedImage(blob: Blob) {
 
     refreshAvatarCache()
 
-    await authStore.fetchCurrentUser()
     toastStore.success(t('profile.avatarUpdated'))
   } catch (err) {
     if (err instanceof ApiError) {
@@ -899,6 +907,8 @@ async function handleCroppedImage(blob: Blob) {
     } else {
       toastStore.error(t('common.error'))
     }
+  } finally {
+    isAvatarUploading.value = false
   }
 }
 

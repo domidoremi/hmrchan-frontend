@@ -264,8 +264,9 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
   return {
     default: defineComponent({
       name: 'SketchDropUploader',
-      props: ['modelValue'],
+      props: ['modelValue', 'disabled', 'selectLabel'],
       emits: ['update:modelValue', 'selected', 'error'],
+      methods: { clear: vi.fn() },
       template: '<div data-testid="uploader" />',
     }),
   }
@@ -274,6 +275,7 @@ vi.mock('@/components/ui/SketchDropUploader.vue', async () => {
 vi.mock('@/components/ui/ImageCropper.vue', async () => {
   const { defineComponent } = await import('vue')
   return {
+    __esModule: true,
     default: defineComponent({
       name: 'ImageCropper',
       props: ['imageSrc'],
@@ -294,11 +296,6 @@ function createWrapper() {
         },
         teleport: true,
         transition: false,
-        AsyncComponentWrapper: {
-          props: ['isOpen', 'action', 'targetEmail', 'verificationToken', 'imageSrc'],
-          template:
-            '<div data-testid="async-component-wrapper" :data-open="String(isOpen)" :data-action="action" :data-target-email="targetEmail" :data-token="verificationToken" :data-image-src="imageSrc" />',
-        },
       },
       mocks: {
         $t: (key: string) => key,
@@ -315,6 +312,22 @@ const baseProfile = {
   created_at: '2026-04-01T00:00:00.000Z',
   avatar_url: '',
   identity_provider: 'local',
+}
+
+async function selectAvatar(wrapper: ReturnType<typeof createWrapper>) {
+  const readFile = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (
+    this: FileReader
+  ) {
+    this.onload?.({
+      target: { result: 'data:image/png;base64,AA==' },
+    } as ProgressEvent<FileReader>)
+  })
+  wrapper
+    .getComponent({ name: 'SketchDropUploader' })
+    .vm.$emit('selected', [{ file: new File(['avatar'], 'photo.png', { type: 'image/png' }) }])
+  await flushPromises()
+  readFile.mockRestore()
+  return wrapper.getComponent({ name: 'ImageCropper' })
 }
 
 describe('ProfileSettingsPage', () => {
@@ -392,6 +405,7 @@ describe('ProfileSettingsPage', () => {
     toastStoreState.error.mockReset()
     authStoreState.logout.mockReset()
     authStoreState.fetchCurrentUser.mockReset()
+    authStoreState.user.avatar_url = ''
 
     profileMocks.getProfile.mockResolvedValue({ ...baseProfile })
     profileMocks.getDeletionStatus.mockResolvedValue({
@@ -418,6 +432,7 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     document.body.innerHTML = ''
   })
 
@@ -531,6 +546,100 @@ describe('ProfileSettingsPage', () => {
       bio: '',
     })
     expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+  })
+
+  it('uploads a cropped avatar once and blocks another selection until it finishes', async () => {
+    const pendingUpload = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar.mockReturnValueOnce(pendingUpload.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    const croppedImage = new Blob(['cropped'], { type: 'image/png' })
+
+    cropper.vm.$emit('crop', croppedImage)
+    cropper.vm.$emit('crop', croppedImage)
+    await flushPromises()
+
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
+    expect(profileMocks.uploadAvatar.mock.calls[0]?.[0]).toMatchObject({
+      name: 'avatar.png',
+      type: 'image/png',
+      size: croppedImage.size,
+    })
+    expect(wrapper.getComponent({ name: 'SketchDropUploader' }).props('disabled')).toBe(true)
+    expect(wrapper.get('[data-testid="uploader"]').attributes('aria-busy')).toBe('true')
+    expect(wrapper.get('#avatar-section [role="status"]').text()).toBe('uploader.status.uploading')
+    expect(wrapper.find('[data-testid="image-cropper"]').exists()).toBe(false)
+
+    wrapper
+      .getComponent({ name: 'SketchDropUploader' })
+      .vm.$emit('selected', [
+        { file: new File(['another avatar'], 'other.png', { type: 'image/png' }) },
+      ])
+    await flushPromises()
+    expect(wrapper.find('[data-testid="image-cropper"]').exists()).toBe(false)
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+
+    pendingUpload.resolve({ url: '/avatars/new.png' })
+    await flushPromises()
+
+    expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/new.png')
+    expect(authStoreState.user.avatar_url).toBe('/avatars/new.png')
+    expect(profileMocks.refreshAvatarCache).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'SketchDropUploader' }).props('disabled')).toBe(false)
+    expect(wrapper.get('[data-testid="uploader"]').attributes('aria-busy')).toBe('false')
+    expect(wrapper.find('#avatar-section [role="status"]').exists()).toBe(false)
+  })
+
+  it('keeps the previous avatar after an upload failure and allows a fresh attempt', async () => {
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      avatar_url: '/avatars/old.png',
+    })
+    authStoreState.user.avatar_url = '/avatars/old.png'
+    profileMocks.uploadAvatar
+      .mockRejectedValueOnce(new Error('upload unavailable'))
+      .mockResolvedValueOnce({ url: '/avatars/retried.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+    cropper.vm.$emit('crop', new Blob(['cropped'], { type: 'image/png' }))
+    await flushPromises()
+
+    expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/old.png')
+    expect(authStoreState.user.avatar_url).toBe('/avatars/old.png')
+    expect(profileMocks.refreshAvatarCache).not.toHaveBeenCalled()
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'SketchDropUploader' }).props('disabled')).toBe(false)
+
+    const retryCropper = await selectAvatar(wrapper)
+    retryCropper.vm.$emit('crop', new Blob(['retry'], { type: 'image/png' }))
+    await flushPromises()
+
+    expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/retried.png')
+    expect(authStoreState.user.avatar_url).toBe('/avatars/retried.png')
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+  })
+
+  it('confirms the returned avatar without a redundant session read that can fail', async () => {
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/avatars/confirmed.png' })
+    authStoreState.fetchCurrentUser.mockRejectedValueOnce(new Error('session read unavailable'))
+    const wrapper = createWrapper()
+    await flushPromises()
+    const cropper = await selectAvatar(wrapper)
+
+    cropper.vm.$emit('crop', new Blob(['cropped'], { type: 'image/png' }))
+    await flushPromises()
+
+    expect(wrapper.get('.avatar-preview').attributes('src')).toBe('/avatars/confirmed.png')
+    expect(authStoreState.user.avatar_url).toBe('/avatars/confirmed.png')
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
   })
 
   it('treats export and delete as accepted async account operations', async () => {
