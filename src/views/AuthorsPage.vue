@@ -7,11 +7,25 @@
             <h1 class="page-hero-shell__title">{{ $t('nav.authors') }}</h1>
             <span v-if="heroBadgeLabel" class="page-hero-shell__badge">{{ heroBadgeLabel }}</span>
           </div>
-          <p class="page-hero-shell__subtitle">{{ $t('authors.subtitle') }}</p>
+          <p class="page-hero-shell__subtitle" aria-live="polite">
+            {{
+              refreshFailed
+                ? $t(isLoading ? 'journal.browse.retrying' : 'journal.browse.errorKicker')
+                : $t('authors.subtitle')
+            }}
+          </p>
         </template>
 
         <template #actions>
           <div class="page-hero-shell__actions">
+            <ControlButton
+              v-if="refreshFailed"
+              class="authors-retry"
+              :disabled="isLoading || isLoadingMore"
+              @click="fetchAuthors()"
+            >
+              {{ $t('journal.states.retryNamed', { label: $t('nav.authors') }) }}
+            </ControlButton>
             <ControlButton @click="goToExplore">{{ $t('nav.explore') }}</ControlButton>
             <span v-if="isLoading && authors.length > 0" class="spinner spinner-sm" />
           </div>
@@ -20,12 +34,7 @@
 
       <h2 class="sr-only">{{ $t('nav.authors') }}</h2>
 
-      <StateIndicator
-        v-if="error && !isUsingFallback"
-        variant="error"
-        :description="error"
-        @action="fetchAuthors"
-      />
+      <StateIndicator v-if="error" variant="error" :description="error" @action="fetchAuthors()" />
 
       <template v-else>
         <div v-if="isLoading && authors.length === 0" class="authors-grid">
@@ -90,6 +99,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { readAuthorCache, tryAuthorCache } from '@/views/authors/authorPageCache'
 import {
+  type AuthorsCursorState,
   buildAuthorsListParams,
   extractAuthorsCursorState,
   mergeUniqueAuthorsById,
@@ -105,7 +115,7 @@ const isLoadingMore = ref(false)
 const error = ref<string | null>(null)
 const paginationFailed = ref(false)
 const dataSource = ref<PublicPageDataSource>('live')
-const isUsingFallback = computed(() => dataSource.value === 'fallback')
+const refreshFailed = ref(false)
 
 const nextCursor = ref<string | null>(null)
 const hasMoreState = ref(false)
@@ -114,6 +124,7 @@ const pageSize = 24
 const isPageActive = ref(true)
 
 const hasMore = computed(() => hasMoreState.value)
+const hasDirectory = computed(() => authors.value.length > 0 || hasMore.value)
 const heroBadgeLabel = computed(() =>
   authors.value.length > 0 ? String(authors.value.length) : ''
 )
@@ -141,30 +152,53 @@ function prefetchAuthorDetailPage() {
   import('@/views/AuthorDetailPage.vue').catch(() => {})
 }
 
+function applyPage(
+  items: AuthorListItem[],
+  cursor: AuthorsCursorState,
+  source: PublicPageDataSource,
+  reset = true
+) {
+  if (reset) seenCursors.clear()
+  authors.value = mergeUniqueAuthorsById(reset ? [] : authors.value, items)
+  nextCursor.value = cursor.nextCursor
+  hasMoreState.value = cursor.hasMore
+  if (cursor.hasMore && cursor.nextCursor) seenCursors.add(cursor.nextCursor)
+  dataSource.value = source
+}
+
+function showRefreshFailure(err?: unknown) {
+  if (hasDirectory.value) refreshFailed.value = true
+  else error.value = err instanceof ApiError ? err.message : t('common.loadingFailed')
+  return false
+}
+
 async function previewAuthors(params: object, controller: AbortController) {
   const cached = await readAuthorCache(controller.signal, () => authorCache.getList(params))
-  if (!cached || fetchAuthorsController !== controller) return
-  authors.value = cached.data as AuthorListItem[]
+  if (!cached || fetchAuthorsController !== controller || !Array.isArray(cached.data)) return
   const cursor = cached.meta?.['next_cursor']
-  nextCursor.value = typeof cursor === 'string' ? cursor : null
-  hasMoreState.value = Boolean(cached.meta?.['has_more'] && nextCursor.value?.trim())
-  if (hasMoreState.value && nextCursor.value) seenCursors.add(nextCursor.value)
-  dataSource.value = 'cached'
+  applyPage(
+    cached.data as AuthorListItem[],
+    extractAuthorsCursorState({
+      next_cursor: typeof cursor === 'string' ? cursor : null,
+      has_more: Boolean(cached.meta?.['has_more']),
+    }),
+    'cached'
+  )
 }
 
 async function fetchAuthors(reset = true): Promise<boolean> {
-  const hadData = authors.value.length > 0 || hasMore.value
+  if (!isPageActive.value || isLoading.value || isLoadingMore.value) return false
+  const hadData = hasDirectory.value
 
   if (reset) {
     abortFetchAuthors()
     isLoading.value = true
   } else {
-    if (isLoadingMore.value) return false
     isLoadingMore.value = true
+    paginationFailed.value = false
   }
 
   error.value = null
-  paginationFailed.value = false
 
   const params = buildAuthorsListParams({
     cursor: reset ? null : nextCursor.value,
@@ -184,23 +218,24 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 
     const cursorState = extractAuthorsCursorState(res)
     if (
-      !reset &&
       res.has_more &&
-      (!cursorState.nextCursor?.trim() || seenCursors.has(cursorState.nextCursor))
+      (!cursorState.nextCursor || (!reset && seenCursors.has(cursorState.nextCursor)))
     ) {
+      if (reset) {
+        // An incomplete first page can be read, but must not displace a usable continuation.
+        await preview
+        if (controller.signal.aborted) return false
+        if (!hasDirectory.value) applyPage(res.items, cursorState, 'live')
+        return showRefreshFailure()
+      }
       paginationFailed.value = true
       return false
     }
+    applyPage(res.items, cursorState, 'live', reset)
     if (reset) {
-      seenCursors.clear()
-      authors.value = res.items
-    } else {
-      authors.value = mergeUniqueAuthorsById(authors.value, res.items)
+      refreshFailed.value = false
+      paginationFailed.value = false
     }
-    nextCursor.value = cursorState.nextCursor
-    hasMoreState.value = cursorState.hasMore
-    if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
-    dataSource.value = 'live'
     void tryAuthorCache(async () => {
       if (reset) {
         await authorCache.setList(params, res.items, res.items.length, undefined, {
@@ -221,7 +256,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
       return false
     }
 
-    if (authors.value.length > 0 || hasMore.value) return false
+    if (hasDirectory.value) return showRefreshFailure(err)
     // Start both fallback reads within one timeout window, but prefer a usable preview.
     const snapshot = isServiceUnavailableError(err)
       ? readAuthorCache(controller.signal, () =>
@@ -233,7 +268,8 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         )
       : undefined
     await preview
-    if (controller.signal.aborted || authors.value.length > 0 || hasMore.value) return false
+    if (controller.signal.aborted) return false
+    if (hasDirectory.value) return showRefreshFailure(err)
 
     if (snapshot) {
       const cachedSnapshot = await snapshot
@@ -243,17 +279,9 @@ async function fetchAuthors(reset = true): Promise<boolean> {
         next_cursor: fallbackResult.next_cursor ?? null,
         has_more: Boolean(fallbackResult.has_more),
       })
-      authors.value = fallbackResult.items
-      nextCursor.value = cursorState.nextCursor
-      hasMoreState.value = cursorState.hasMore
-      if (cursorState.hasMore && cursorState.nextCursor) seenCursors.add(cursorState.nextCursor)
-      dataSource.value = cachedSnapshot ? 'cached' : 'fallback'
-      error.value = null
-      return true
+      applyPage(fallbackResult.items, cursorState, cachedSnapshot ? 'cached' : 'fallback')
     }
-
-    error.value = err instanceof ApiError ? err.message : t('common.error')
-    return false
+    return showRefreshFailure(err)
   } finally {
     if (fetchAuthorsController === controller) {
       isLoading.value = false
@@ -264,8 +292,7 @@ async function fetchAuthors(reset = true): Promise<boolean> {
 }
 
 async function loadMore(): Promise<boolean> {
-  if (!isPageActive.value || !hasMore.value || isLoading.value || isLoadingMore.value) return false
-
+  if (!hasMore.value) return false
   return fetchAuthors(false)
 }
 
@@ -296,7 +323,10 @@ onMounted(() => {
 onActivated(() => {
   if (isPageActive.value) return
   isPageActive.value = true
-  if (resumeRefresh || (authors.value.length === 0 && !hasMore.value)) {
+  if (
+    resumeRefresh ||
+    (!hasMore.value && (authors.value.length === 0 || dataSource.value !== 'live'))
+  ) {
     resumeRefresh = false
     void fetchAuthors()
   }

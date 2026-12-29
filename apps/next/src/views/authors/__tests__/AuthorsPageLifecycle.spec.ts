@@ -104,6 +104,174 @@ const visibleAuthors = (wrapper: ReturnType<typeof render>['wrapper']) =>
   wrapper.findAll('.authors-grid article').map((card) => card.text())
 
 describe('Author directory request lifecycle', () => {
+  it.each(['preview', 'snapshot', 'bundled'] as const)(
+    'offers a first-page retry without discarding the %s directory on another failure',
+    async (source) => {
+      const retry = Promise.withResolvers<Page>()
+      const cards = [author(source)]
+      if (source === 'preview') mocks.getList.mockResolvedValueOnce(cachedPage(cards, 'older'))
+      if (source === 'snapshot') mocks.getPublicSnapshot.mockResolvedValueOnce(page(cards))
+      mocks.listAuthors
+        .mockRejectedValueOnce(new Error('Service Unavailable'))
+        .mockReturnValueOnce(retry.promise)
+        .mockResolvedValueOnce(page([author('fresh')], 'new'))
+        .mockResolvedValueOnce(page([author('last')]))
+      const { wrapper, readSource } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual([source])
+      const button = wrapper.get('.authors-retry')
+      expect(button.text()).toBe('journal.states.retryNamed')
+      expect(wrapper.get('[aria-live="polite"]').text()).toBe('journal.browse.errorKicker')
+      await button.trigger('click')
+      await button.trigger('click')
+      expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+      expect(button.attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[aria-live="polite"]').text()).toBe('journal.browse.retrying')
+      expect(visibleAuthors(wrapper)).toEqual([source])
+      retry.reject(new Error('Still offline'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual([source])
+      expect(button.attributes('disabled')).toBeUndefined()
+      expect(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+      expect(mocks.getList).toHaveBeenCalledOnce()
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: null, limit: 24 },
+        expect.any(Object)
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['fresh'])
+      expect(wrapper.find('.authors-retry').exists()).toBe(false)
+      expect(readSource()).toBe('live')
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'new', limit: 24 },
+        expect.any(Object)
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['fresh', 'last'])
+    }
+  )
+
+  it('refreshes a terminal offline directory on return without clearing its cards or accepting stale requests', async () => {
+    const abandoned = Promise.withResolvers<Page>()
+    const resumed = Promise.withResolvers<Page>()
+    mocks.listAuthors
+      .mockRejectedValueOnce(new Error('Service Unavailable'))
+      .mockReturnValueOnce(abandoned.promise)
+      .mockReturnValueOnce(resumed.promise)
+    const { wrapper, leave, reopen } = render()
+    await flushPromises()
+    await leave()
+    await reopen()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+    expect(visibleAuthors(wrapper)).toEqual(['bundled'])
+    await leave()
+    await reopen()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
+    abandoned.resolve(page([author('abandoned')]))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['bundled'])
+    expect(mocks.setList).not.toHaveBeenCalled()
+    resumed.resolve(page([author('latest')]))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['latest'])
+    expect(wrapper.find('.authors-retry').exists()).toBe(false)
+  })
+
+  it.each([null, '   '])(
+    'keeps readable cards without persisting or following a bad first cursor %j',
+    async (cursor) => {
+      mocks.listAuthors
+        .mockResolvedValueOnce({
+          items: [author('first'), author('first')],
+          has_more: true,
+          next_cursor: cursor,
+        })
+        .mockResolvedValueOnce(page([author('updated')]))
+      const { wrapper } = render()
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['first'])
+      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(mocks.setList).not.toHaveBeenCalled()
+      expect(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+      await wrapper.get('.authors-retry').trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: null, limit: 24 },
+        expect.any(Object)
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['updated'])
+      expect(mocks.setList).toHaveBeenCalledOnce()
+      expect(wrapper.find('.authors-retry').exists()).toBe(false)
+    }
+  )
+
+  it('never replaces a usable preview or its continuation with an empty incomplete first page', async () => {
+    const incoming = Promise.withResolvers<Page>()
+    mocks.getList.mockResolvedValueOnce(cachedPage([author('preview')], 'resume'))
+    mocks.listAuthors
+      .mockReturnValueOnce(incoming.promise)
+      .mockResolvedValueOnce(page([author('next')]))
+    const { wrapper } = render()
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['preview'])
+    expect(wrapper.find('.authors-retry').exists()).toBe(false)
+    incoming.resolve({ items: [], has_more: true, next_cursor: null })
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['preview'])
+    expect(wrapper.find('.authors-retry').exists()).toBe(true)
+    expect(mocks.setList).not.toHaveBeenCalled()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+      { cursor: 'resume', limit: 24 },
+      expect.any(Object)
+    )
+    expect(visibleAuthors(wrapper)).toEqual(['preview', 'next'])
+  })
+
+  it.each([{ items: [] }, { items: [author('incomplete')] }])(
+    'keeps a late usable preview when an incomplete first page arrives before storage',
+    async ({ items }) => {
+      const preview = Promise.withResolvers<CachedAuthorList>()
+      mocks.getList.mockReturnValueOnce(preview.promise)
+      mocks.listAuthors
+        .mockResolvedValueOnce({ items, has_more: true, next_cursor: null })
+        .mockResolvedValueOnce(page([author('next')]))
+      const { wrapper, readSource } = render()
+      await flushPromises()
+      preview.resolve(cachedPage([author('preview')], 'resume'))
+      await flushPromises()
+      expect(visibleAuthors(wrapper)).toEqual(['preview'])
+      expect(readSource()).toBe('cached')
+      expect(wrapper.find('.authors-retry').exists()).toBe(true)
+      expect(mocks.setList).not.toHaveBeenCalled()
+      expect(mocks.setPublicSnapshot).not.toHaveBeenCalled()
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushPromises()
+      expect(mocks.listAuthors).toHaveBeenLastCalledWith(
+        { cursor: 'resume', limit: 24 },
+        expect.any(Object)
+      )
+      expect(visibleAuthors(wrapper)).toEqual(['preview', 'next'])
+    }
+  )
+
+  it('shows an error rather than an empty directory when no first page can be read', async () => {
+    mocks.listAuthors
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: null })
+      .mockResolvedValueOnce(page([]))
+    const { wrapper } = render()
+    await flushPromises()
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    await wrapper.get('.state-indicator--error button').trigger('click')
+    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+    expect(wrapper.find('.authors-retry').exists()).toBe(false)
+  })
+
   it('opens and paginates online without waiting for a blocked cache read or write', async () => {
     const preview = Promise.withResolvers<CachedAuthorList>()
     const write = Promise.withResolvers<void>()

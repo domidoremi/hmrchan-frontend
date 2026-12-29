@@ -19,7 +19,8 @@ export function buildAuthorsListParams(options: {
 export function extractAuthorsCursorState(
   response: Pick<CursorCollectionResponse<AuthorListItem>, 'next_cursor' | 'has_more'>
 ): AuthorsCursorState {
-  const nextCursor = response.next_cursor ?? null
+  const cursor = response.next_cursor
+  const nextCursor = typeof cursor === 'string' && cursor.trim() ? cursor : null
   return {
     nextCursor,
     hasMore: Boolean(response.has_more && nextCursor),
@@ -30,10 +31,6 @@ export function mergeUniqueAuthorsById(
   existing: AuthorListItem[],
   incoming: AuthorListItem[]
 ): AuthorListItem[] {
-  if (existing.length === 0) {
-    return incoming.slice()
-  }
-
   const seen = new Set(existing.map((author) => author.id))
   const merged = existing.slice()
 
