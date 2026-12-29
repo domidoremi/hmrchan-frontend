@@ -66,10 +66,12 @@ export interface ListFavoritesParams {
 export const favoriteService = {
   async check(postId: PublicResourceId, config?: RequestConfig): Promise<FavoriteCheckResponse> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
-    return apiClient.get<FavoriteCheckResponse>(`/favorites/check/${publicPostId}`, {
+    const result = await apiClient.get<FavoriteCheckResponse>(`/favorites/check/${publicPostId}`, {
       ...config,
       skipErrorToast: true,
     })
+    if (typeof result?.is_favorited !== 'boolean') throw new Error('Invalid favorite status')
+    return result
   },
 
   async create(
