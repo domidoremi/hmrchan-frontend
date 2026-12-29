@@ -209,7 +209,10 @@ const isLoading = computed(() => notifStore.isLoading)
 const error = computed(() => (notifStore.error ? t(notifStore.error) : null))
 const hasMore = computed(() => notifStore.hasMore)
 const firstPageRetryable = computed(
-  () => notifStore.hasInitialized && error.value !== null && !hasMore.value
+  () =>
+    (notifStore.hasInitialized || notifications.value.length > 0) &&
+    error.value !== null &&
+    !hasMore.value
 )
 const pendingPage = shallowRef<symbol | null>(null)
 const isRetryingFirstPage = ref(false)

@@ -641,7 +641,8 @@
     }
   },
   "authors": {
-    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories."
+    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories.",
+    "cachedPages": "Some results are from a saved copy. Retry for the latest directory."
   },
   "post": {
     "by": "by",
@@ -1755,6 +1756,7 @@
       "closed": "Discussion closed",
       "draft": "Draft",
       "replyLabel": "Reply text",
+      "discardReplies": "Closing will discard your reply drafts. Close anyway?",
       "all": "All",
       "general": "General",
       "question": "Questions",
