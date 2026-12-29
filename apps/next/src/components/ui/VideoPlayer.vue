@@ -144,13 +144,16 @@
               type="button"
               class="vp__btn vp__btn--cc"
               :class="{ 'is-active': !!selectedSubtitleLanguage }"
-              :aria-label="$t('video.subtitles')"
+              :aria-label="
+                selectedSubtitleFailed ? $t('video.subtitleLoadFailed') : $t('video.subtitles')
+              "
+              :title="selectedSubtitleFailed ? $t('video.subtitleLoadFailed') : undefined"
               :aria-pressed="!!selectedSubtitleLanguage"
               :aria-expanded="showSubtitlePicker"
               :aria-controls="subtitlePanelId"
               @click="toggleSubtitlePicker"
             >
-              CC
+              CC<span v-if="selectedSubtitleFailed" aria-hidden="true">!</span>
             </button>
 
             <!-- Settings -->
@@ -338,13 +341,14 @@
               {{ $t('video.subtitlesOff') }}
             </button>
             <button
-              v-for="track in normalizedSubtitles"
+              v-for="track in subtitleOptions"
               :key="`sub-${track.language}`"
               type="button"
               class="vp__chip"
               :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
               :aria-pressed="selectedSubtitleLanguage === track.language"
-              @click="setSubtitleLanguage(track.language)"
+              :aria-busy="track.status === 'loading' || undefined"
+              @click="selectSubtitle(track)"
             >
               {{ track.label }}
             </button>
@@ -570,13 +574,14 @@
           {{ $t('video.subtitlesOff') }}
         </button>
         <button
-          v-for="track in normalizedSubtitles"
+          v-for="track in subtitleOptions"
           :key="`pick-${track.language}`"
           type="button"
           class="vp__sub-item"
           :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
           :aria-pressed="selectedSubtitleLanguage === track.language"
-          @click="setSubtitleLanguage(track.language)"
+          :aria-busy="track.status === 'loading' || undefined"
+          @click="selectSubtitle(track)"
         >
           <span
             class="vp__sub-check"
@@ -767,7 +772,7 @@ let seekPendingTimeout: ReturnType<typeof setTimeout> | null = null
 let hintTimeout: ReturnType<typeof setTimeout> | null = null
 let activeCueTrack: TextTrack | null = null
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 const {
   settings: videoSettings,
@@ -841,7 +846,22 @@ const subtitleTracks = computed<NormalizedSubtitleTrack[]>(() =>
     videoSrc: props.src,
   })
 )
-const { normalizedSubtitles, ensureVttFallback } = useSubtitleFallback(subtitleTracks)
+const { normalizedSubtitles, subtitleStatus, retrySubtitle } = useSubtitleFallback(subtitleTracks)
+const subtitleOptions = computed(() =>
+  subtitleTracks.value.map((track) => {
+    const status = subtitleStatus(track.src)
+    const label = track.label
+    if (status === 'failed') return { ...track, status, label: t('video.subtitleRetry', { label }) }
+    if (status === 'loading')
+      return { ...track, status, label: t('video.subtitleRetrying', { label }) }
+    return { ...track, status }
+  })
+)
+const selectedSubtitleFailed = computed(() =>
+  subtitleOptions.value.some(
+    (track) => track.language === selectedSubtitleLanguage.value && track.status === 'failed'
+  )
+)
 
 function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
   if (!tracks.length) {
@@ -867,7 +887,6 @@ function applySubtitleMode() {
     activeCueTrack.removeEventListener('cuechange', onCueChange)
     activeCueTrack = null
   }
-  activeCueHtml.value = ''
 
   for (let i = 0; i < textTracks.length; i += 1) {
     const track = textTracks[i]
@@ -881,6 +900,8 @@ function applySubtitleMode() {
       track.mode = 'disabled'
     }
   }
+  // A different track may have finished loading mid-cue, without a new cuechange event.
+  onCueChange()
 }
 
 function onCueChange() {
@@ -1085,6 +1106,16 @@ function setQuality(quality: string) {
   showSettings.value = false
 }
 
+function selectSubtitle(track: NormalizedSubtitleTrack) {
+  if (subtitleStatus(track.src) === 'ready') {
+    setSubtitleLanguage(track.language)
+    return
+  }
+  // Keep the same button focused so a failed retry can be repeated without reopening the panel.
+  selectedSubtitleLanguage.value = track.language
+  retrySubtitle(track)
+}
+
 function setSubtitleLanguage(language: string | null) {
   selectedSubtitleLanguage.value = language
   showSubtitlePicker.value = false
@@ -1285,11 +1316,12 @@ watch(brightness, (val) => {
   if (videoRef.value) videoRef.value.style.filter = `brightness(${val})`
 })
 
+// A converted URL replaces a text track, but must not undo a later choice of Off.
+watch(subtitleTracks, syncSubtitleSelection, { immediate: true })
+
 watch(
   normalizedSubtitles,
-  (tracks) => {
-    syncSubtitleSelection(tracks)
-    tracks.forEach((track) => void ensureVttFallback(track))
+  () => {
     if (videoRef.value && videoRef.value.readyState >= HTMLMediaElement.HAVE_METADATA)
       applySubtitleMode()
   },
