@@ -54,7 +54,7 @@ describe('normalizeAvatarUrl', () => {
 
     await userService.deleteAccount('cleanup')
 
-    expect(ensureVerificationToken).toHaveBeenCalledWith('delete_account')
+    expect(ensureVerificationToken).toHaveBeenCalledWith('delete_account', { signal: undefined })
     expect(apiClient.post).toHaveBeenCalledWith(
       '/account/delete',
       {
@@ -86,6 +86,9 @@ describe('normalizeAvatarUrl', () => {
     vi.mocked(ensureVerificationToken).mockResolvedValueOnce('delete-token')
     const options = { signal: new AbortController().signal, skipErrorToast: true }
     await userService.deleteAccount(undefined, options)
+    expect(ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('delete_account', {
+      signal: options.signal,
+    })
     expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
       '/account/delete',
       { confirm: true },
@@ -152,7 +155,7 @@ describe('normalizeAvatarUrl', () => {
 
     await expect(userService.exportData()).rejects.toThrow('export unavailable')
 
-    expect(ensureVerificationToken).toHaveBeenCalledWith('export_data')
+    expect(ensureVerificationToken).toHaveBeenCalledWith('export_data', { signal: undefined })
     expect(apiClient.post).toHaveBeenCalledWith('/account/export-data', null, {
       headers: {
         'X-Verification-Token': 'export-token',
@@ -214,6 +217,9 @@ describe('account data download', () => {
     file.resolve(new Blob(['{}']))
 
     await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(ensureVerificationToken).toHaveBeenCalledExactlyOnceWith('export_data', {
+      signal: options.signal,
+    })
     expect(apiClient.post).toHaveBeenCalledWith(
       '/account/export-data',
       null,

@@ -610,6 +610,28 @@ describe('MediaLightbox', () => {
     expect(viewer.get('.zoom-indicator').text()).toBe('200%')
   })
 
+  it.each([1, 2])('does not start image panning with mouse button %i', async (button) => {
+    const wrapper = createWrapper()
+    const stage = wrapper.get<HTMLElement>('.media-stage')
+    await stage.trigger('dblclick')
+    const transform = stage.element.style.transform
+
+    await stage.trigger('mousedown', { button, clientX: 10, clientY: 20 })
+    const move = new MouseEvent('mousemove', { clientX: 60, clientY: 50, cancelable: true })
+    document.dispatchEvent(move)
+    await wrapper.vm.$nextTick()
+
+    expect(move.defaultPrevented).toBe(false)
+    expect(wrapper.get('img').classes()).not.toContain('is-dragging')
+    expect(stage.element.style.transform).toBe(transform)
+
+    await stage.trigger('mousedown', { button: 0, clientX: 10, clientY: 20 })
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 60, clientY: 50 }))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('img').classes()).toContain('is-dragging')
+    expect(stage.element.style.transform).toBe('translate(50px, 30px) scale(2)')
+  })
+
   it('ends panning on window blur without losing the zoom or position', async () => {
     const wrapper = createWrapper()
     const stage = wrapper.get<HTMLElement>('.media-stage')

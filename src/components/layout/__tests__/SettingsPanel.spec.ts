@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { reactive, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('pinia', async () => {
@@ -33,6 +33,12 @@ const panelMocks = vi.hoisted(() => ({
 const authStoreState = reactive({
   isAuthenticated: true,
 })
+
+const preferencesSyncState = {
+  hasLoadedPreferences: ref(true),
+  isLoadingPreferences: ref(false),
+  isSavingPreferences: ref(false),
+}
 
 const themeStoreState = reactive({
   theme: 'auto',
@@ -97,7 +103,7 @@ vi.mock('@/config/appearance', () => ({
 
 vi.mock('@/composables/usePreferencesSync', () => ({
   usePreferencesSync: () => ({
-    isSavingPreferences: ref(false),
+    ...preferencesSyncState,
     resetPreferences: panelMocks.resetPreferences,
     replacePreferences: panelMocks.replacePreferences,
   }),
@@ -205,6 +211,9 @@ describe('SettingsPanel', () => {
     }
 
     authStoreState.isAuthenticated = true
+    preferencesSyncState.hasLoadedPreferences.value = true
+    preferencesSyncState.isLoadingPreferences.value = false
+    preferencesSyncState.isSavingPreferences.value = false
     themeStoreState.theme = 'auto'
     themeStoreState.resolvedTheme = 'dark'
 
@@ -360,6 +369,24 @@ describe('SettingsPanel', () => {
     await findButtonByText(wrapper, 'settings.resetVideoSettings').trigger('click')
     expect(panelMocks.resetVideoSettings).toHaveBeenCalledTimes(1)
     expect(panelMocks.toastSuccess).toHaveBeenCalledWith('settings.videoSettingsReset')
+  })
+
+  it('disables remote preference actions while loading and blocks replace before load', async () => {
+    preferencesSyncState.isLoadingPreferences.value = true
+    const wrapper = createWrapper({
+      embedded: true,
+      allowedCategories: ['experience'],
+    })
+
+    expect(findButtonByText(wrapper, 'settings.replacePreferences').isDisabled()).toBe(true)
+    expect(findButtonByText(wrapper, 'settings.resetPreferences').isDisabled()).toBe(true)
+
+    preferencesSyncState.isLoadingPreferences.value = false
+    preferencesSyncState.hasLoadedPreferences.value = false
+    await nextTick()
+
+    expect(findButtonByText(wrapper, 'settings.replacePreferences').isDisabled()).toBe(true)
+    expect(findButtonByText(wrapper, 'settings.resetPreferences').isDisabled()).toBe(false)
   })
 
   it('allows selecting the current locale to cancel a pending locale change', async () => {

@@ -8,7 +8,11 @@
 
     <DiscussionCommentForm :discussion-id="discussionId" @submitted="handleCommentAdded" />
 
-    <div v-if="isLoading" class="loading-state">
+    <div
+      v-if="isLoading || (loadingPreview && !comments.length)"
+      class="loading-state"
+      role="status"
+    >
       <div class="spinner" />
       <span>{{ $t('common.loading') }}</span>
     </div>
@@ -21,7 +25,7 @@
     />
 
     <div
-      v-else-if="comments.length === 0 && !preview"
+      v-else-if="comments.length === 0 && !preview && !unavailableId"
       class="empty-state"
       :class="{ 'empty-state--guest': !isAuthenticated }"
     >
@@ -441,7 +445,7 @@ watch(
   { immediate: true }
 )
 
-const { preview, unavailableId } = useLinkedCommentPreview({
+const { preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
   routeName: 'discussion-detail',
   resourceId: () => props.discussionId,
   viewerId: () => authStore.user?.id,

@@ -79,6 +79,85 @@ describe('journal favorite presentation', () => {
     })
     expect(model.image).toContain('/thumbnail')
     expect(model.originalImage).toBeNull()
+    expect(model.videoSrc).toBe(`/api/v1/media/${favorite.post_id}/stream`)
+  })
+})
+
+describe('journal video sources', () => {
+  const video = {
+    id: '01a1b5a5-0c10-7d5d-9ba8-39318248b254',
+    file_type: 'video/mp4',
+    file_path: 'recording.mp4',
+    is_downloaded: true,
+    created_at: favorite.created_at,
+  }
+  const photo = {
+    ...video,
+    id: '01a1b5a5-0c10-7d5d-9ba8-39318248b256',
+    file_type: 'image',
+    file_path: 'photo.jpg',
+  }
+  const detail: PostDetailResponse = {
+    id: favorite.post_id,
+    platform: 'youtube',
+    view_count: 0,
+    like_count: 0,
+    comment_count: 0,
+    media_count: 1,
+    media_files: [video],
+    created_at: favorite.created_at,
+    external_links: [],
+  }
+  const poster = `/api/v1/media/${photo.id}/thumbnail`
+  const videoSrc = `/api/v1/media/${video.id}/stream`
+
+  it('restores the video from detail files even when the summary only carries a poster', () => {
+    expect(postModel(detail)).toMatchObject({ videoSrc, originalImage: null, type: '节目' })
+    const saved = favoriteModel(favorite, { ...detail, thumbnail_url: poster })
+    expect(saved.image).toContain(poster)
+    expect(saved).toMatchObject({ videoSrc, originalImage: null, type: '节目' })
+  })
+
+  it('uses the representative file and otherwise preserves the first photo of a mixed album', () => {
+    const album = {
+      ...detail,
+      media_count: 2,
+      media_files: [photo, { ...video, file_type: 'video' }],
+    }
+    expect(postModel({ ...album, media_id: video.id })).toMatchObject({ videoSrc, type: '节目' })
+    expect(postModel(album)).toMatchObject({
+      videoSrc: null,
+      originalImage: `/api/v1/media/${photo.id}/stream`,
+      type: '写真',
+    })
+  })
+
+  it('keeps playable streams without posters on both posts and favorite summaries', () => {
+    const post = {
+      id: favorite.post_id,
+      title: 'Recording',
+      media_type: 'video/mp4',
+      stream_url: 'uploads/recording.mp4',
+    }
+    const expected = {
+      videoSrc: '/uploads/recording.mp4',
+      image: null,
+      originalImage: null,
+      type: '节目',
+    }
+    expect(postModel({ ...detail, ...post, media_files: [] })).toMatchObject(expected)
+    expect(favoriteModel({ ...favorite, post })).toMatchObject(expected)
+  })
+
+  it('never uses a standalone thumbnail ID as a video source', () => {
+    const post = {
+      id: favorite.post_id,
+      title: 'Poster',
+      media_type: 'video',
+      thumbnail_url: poster,
+    }
+    expect(postModel({ ...detail, ...post, media_files: [] }).videoSrc).toBeNull()
+    expect(favoriteModel({ ...favorite, post }).videoSrc).toBeNull()
   })
 })
 

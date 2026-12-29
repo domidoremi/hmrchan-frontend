@@ -39,19 +39,38 @@ export type { ApiResponse, CursorCollectionResponse, RequestConfig }
 
 const textEncoder = new TextEncoder()
 const inflightRequests = new Map<string, Promise<unknown>>()
+const requestSignalIds = new WeakMap<AbortSignal, number>()
+let nextRequestSignalId = 0
+
+function getRequestSignalId(signal?: AbortSignal | null): number | null {
+  if (!signal) return null
+
+  let id = requestSignalIds.get(signal)
+  if (id === undefined) {
+    id = ++nextRequestSignalId
+    requestSignalIds.set(signal, id)
+  }
+  return id
+}
 
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeout: number,
   useTransportGuards = false
-): Promise<Response> {
+): Promise<{ response: Response; signal: AbortSignal; cleanup: () => void }> {
   const timeoutController = new AbortController()
   const externalSignal = init.signal
   const timeoutId = setTimeout(() => timeoutController.abort(), timeout)
-
+  let cleanedUp = false
   const forwardAbort = () => {
     timeoutController.abort()
+  }
+  const cleanup = () => {
+    if (cleanedUp) return
+    cleanedUp = true
+    clearTimeout(timeoutId)
+    externalSignal?.removeEventListener('abort', forwardAbort)
   }
 
   if (externalSignal) {
@@ -68,14 +87,13 @@ async function fetchWithTimeout(
       signal: timeoutController.signal,
     }
 
-    return useTransportGuards
+    const response = useTransportGuards
       ? await fetchWithTransportGuards(url, requestInit)
       : await fetch(url, requestInit)
-  } finally {
-    clearTimeout(timeoutId)
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', forwardAbort)
-    }
+    return { response, signal: timeoutController.signal, cleanup }
+  } catch (error) {
+    cleanup()
+    throw error
   }
 }
 
@@ -146,12 +164,18 @@ async function readErrorMeta(response: Response): Promise<{ code?: string; messa
   try {
     const body = await response.clone().json()
     return extractApiErrorMeta(body)
-  } catch {
+  } catch (error) {
+    if ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError') {
+      throw error
+    }
     return { message: '' }
   }
 }
 
-async function serializeRequestBody(body: BodyInit | null | undefined): Promise<{
+async function serializeRequestBody(
+  body: BodyInit | null | undefined,
+  signal?: AbortSignal | null
+): Promise<{
   body: BodyInit | null
   bodyBytes: Uint8Array<ArrayBuffer>
   contentType?: string
@@ -164,7 +188,7 @@ async function serializeRequestBody(body: BodyInit | null | undefined): Promise<
   }
 
   if (body instanceof FormData) {
-    const multipart = await buildMultipartRequestBody(body)
+    const multipart = await buildMultipartRequestBody(body, signal)
     return {
       body: multipart.body,
       bodyBytes: multipart.body,
@@ -219,15 +243,38 @@ async function serializeRequestBody(body: BodyInit | null | undefined): Promise<
   throw new TypeError('Unsupported request body type')
 }
 
+async function waitForClientSecurityRefresh(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  if (!isCredentialRefreshInProgress()) {
+    setCredentialRefreshInProgress(true)
+    void refreshClientSecurityCredentials().then(
+      () => {
+        setCredentialRefreshInProgress(false)
+        onCredentialsRefreshed()
+      },
+      (initError: unknown) => {
+        setCredentialRefreshInProgress(false)
+        const refreshError =
+          initError instanceof Error ? initError : new Error('Credential refresh failed')
+        onCredentialsRefreshFailed(refreshError)
+      }
+    )
+  }
+  await new Promise<void>((resolve, reject) => {
+    subscribeCredentialRefresh(resolve, reject, signal)
+  })
+  signal.throwIfAborted()
+}
+
 async function retryAfterClientReinit<T>(
   endpoint: string,
   config: RequestConfig,
-  shouldRetry: boolean
+  shouldRetry: boolean,
+  signal: AbortSignal
 ): Promise<T | null> {
   if (!shouldRetry) return null
 
-  const { clientSecurityService } = await import('./clientSecurityService')
-  await clientSecurityService.init(true, { promptChallenge: false })
+  await waitForClientSecurityRefresh(signal)
   return request<T>(endpoint, {
     ...config,
     skipClientReinitRetry: true,
@@ -238,6 +285,7 @@ async function handleForbiddenResponse<T>(options: {
   endpoint: string
   config: RequestConfig
   response: Response
+  signal: AbortSignal
   method: string
   body: BodyInit | null | undefined
   skipErrorToast: boolean
@@ -250,6 +298,7 @@ async function handleForbiddenResponse<T>(options: {
     endpoint,
     config,
     response,
+    signal,
     method,
     body,
     skipErrorToast,
@@ -261,6 +310,7 @@ async function handleForbiddenResponse<T>(options: {
 
   try {
     const errorBody = await response.clone().json()
+    signal.throwIfAborted()
     const { code: errorCode, message: errorMessage } = extractApiErrorMeta(errorBody)
     const verificationRequired =
       response.headers.get('X-Verification-Required')?.toLowerCase() === 'true'
@@ -285,7 +335,8 @@ async function handleForbiddenResponse<T>(options: {
 
       if (!skipChallengeRetry) {
         const { requestClientChallenge } = await import('./clientChallengeBridge')
-        const verified = await requestClientChallenge(siteKey)
+        const verified = await requestClientChallenge(siteKey, { signal })
+        signal.throwIfAborted()
 
         if (verified) {
           return request<T>(endpoint, {
@@ -304,7 +355,9 @@ async function handleForbiddenResponse<T>(options: {
       const { ensureVerificationToken } = await import('./verificationBridge')
       const verificationToken = await ensureVerificationToken(verificationAction, {
         ...(verificationResourceId === undefined ? {} : { resourceId: verificationResourceId }),
+        signal,
       })
+      signal.throwIfAborted()
       const { body: retryBody, headers: retryHeaders } = withVerificationToken(
         method,
         body,
@@ -324,31 +377,11 @@ async function handleForbiddenResponse<T>(options: {
       shouldRetrySignatureErrorResponse(method, errorCode, errorMessage) &&
       !config.skipClientSignatureRetry
     ) {
-      if (!isCredentialRefreshInProgress()) {
-        setCredentialRefreshInProgress(true)
-        try {
-          await refreshClientSecurityCredentials()
-          setCredentialRefreshInProgress(false)
-          onCredentialsRefreshed()
-          return request<T>(endpoint, {
-            ...config,
-            skipClientSignatureRetry: true,
-          })
-        } catch (initError) {
-          setCredentialRefreshInProgress(false)
-          const refreshError =
-            initError instanceof Error ? initError : new Error('Credential refresh failed')
-          onCredentialsRefreshFailed(refreshError)
-        }
-      } else {
-        await new Promise<void>((resolve, reject) => {
-          subscribeCredentialRefresh(resolve, reject)
-        })
-        return request<T>(endpoint, {
-          ...config,
-          skipClientSignatureRetry: true,
-        })
-      }
+      await waitForClientSecurityRefresh(signal)
+      return request<T>(endpoint, {
+        ...config,
+        skipClientSignatureRetry: true,
+      })
     }
 
     if (isAccessRestrictedMessage(errorMessage)) {
@@ -364,6 +397,7 @@ async function handleForbiddenResponse<T>(options: {
       throw new ApiError(errorMessage ?? 'Access temporarily restricted', 403, 'ACCESS_RESTRICTED')
     }
   } catch (error) {
+    signal.throwIfAborted()
     if (error instanceof ApiError) {
       throw error
     }
@@ -373,6 +407,7 @@ async function handleForbiddenResponse<T>(options: {
 }
 
 async function request<T>(endpoint: string, config: RequestConfig = {}): Promise<T> {
+  config.signal?.throwIfAborted()
   const {
     timeout = REQUEST_TIMEOUT,
     skipAuth = false,
@@ -403,7 +438,8 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
   const hasContentType = Object.keys(requestHeaders).some(
     (name) => name.toLowerCase() === 'content-type'
   )
-  const serializedBody = await serializeRequestBody(body)
+  const serializedBody = await serializeRequestBody(body, fetchConfig.signal)
+  fetchConfig.signal?.throwIfAborted()
   const hasAuthContext = Boolean(getAuthRuntimeSession())
   const requestId = applyRequestSecurityHeaders(requestHeaders, method, url, config)
 
@@ -428,6 +464,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
         url,
         hadToken: hasAuthContext,
         bodyBytes: serializedBody.bodyBytes,
+        signal: fetchConfig.signal,
       })
     } catch (error) {
       if (error instanceof ApiError && error.code === 'CHALLENGE_REQUIRED') {
@@ -446,8 +483,11 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     credentials: 'include',
   }
 
+  let cleanupResponseTimeout: (() => void) | undefined
   try {
-    const response = await fetchWithTimeout(url, requestInit, timeout, true)
+    const timedResponse = await fetchWithTimeout(url, requestInit, timeout, true)
+    cleanupResponseTimeout = timedResponse.cleanup
+    const response = timedResponse.response
 
     if (response.status === 429) {
       const retryAfter = response.headers.get('Retry-After')
@@ -460,6 +500,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     const errorMeta = response.ok ? null : await readErrorMeta(response)
+    timedResponse.signal.throwIfAborted()
 
     if (!response.ok && errorMeta?.code === 'CLIENT_CONTRACT_MISMATCH') {
       triggerHardReloadGate()
@@ -478,7 +519,8 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
           body: body ?? null,
           skipClientSignatureRetry,
         },
-        !skipClientReinitRetry
+        !skipClientReinitRetry,
+        timedResponse.signal
       )
 
       if (retried !== null) {
@@ -488,7 +530,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
     if (response.status === 304) {
       onResponseHeaders?.(response.headers)
-      return parseSuccessfulResponse<T>(response, responseType)
+      return await parseSuccessfulResponse<T>(response, responseType)
     }
 
     if (!response.ok && errorMeta?.code === 'PERMISSION_VERSION_STALE') {
@@ -534,7 +576,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
 
     if (!response.ok) {
       if (response.status === 403) {
-        return handleForbiddenResponse<T>({
+        return await handleForbiddenResponse<T>({
           endpoint,
           config: {
             ...config,
@@ -544,6 +586,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
             skipClientReinitRetry,
           },
           response,
+          signal: timedResponse.signal,
           method,
           body: body ?? null,
           skipErrorToast,
@@ -558,7 +601,7 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
     }
 
     onResponseHeaders?.(response.headers)
-    return parseSuccessfulResponse<T>(response, responseType)
+    return await parseSuccessfulResponse<T>(response, responseType)
   } catch (error) {
     if (error instanceof ApiError) {
       throw error
@@ -578,6 +621,8 @@ async function request<T>(endpoint: string, config: RequestConfig = {}): Promise
       }
     )
     return handleTransportError(error, skipErrorToast)
+  } finally {
+    cleanupResponseTimeout?.()
   }
 }
 
@@ -619,7 +664,10 @@ export const apiClient = {
       return request<T>(endpoint, requestConfig)
     }
 
-    const cacheKey = buildCacheKey('GET', JSON.stringify([url, dedupeKey]))
+    const cacheKey = buildCacheKey(
+      'GET',
+      JSON.stringify([url, dedupeKey, getRequestSignalId(requestConfig.signal)])
+    )
     const inflight = inflightRequests.get(cacheKey) as Promise<T> | undefined
 
     if (inflight) {

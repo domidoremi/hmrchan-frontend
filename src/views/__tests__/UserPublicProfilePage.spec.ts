@@ -90,6 +90,7 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 
 vi.mock('@/components/ui/StateIndicator.vue', () => ({
   default: {
+    name: 'StateIndicator',
     emits: ['action'],
     template: '<div class="state-indicator-stub" />',
   },
@@ -194,6 +195,41 @@ describe('UserPublicProfilePage', () => {
     expect(wrapper.text()).toContain('profile.unfollowAction')
     wrapper.unmount()
   })
+
+  it.each(['getUserProfile', 'getRelation'] as const)(
+    'cancels the remaining read when %s fails and allows retry',
+    async (failed) => {
+      const pending = Promise.withResolvers<unknown>()
+      const sibling = failed === 'getUserProfile' ? 'getRelation' : 'getUserProfile'
+      state.userRelationsService[failed].mockRejectedValueOnce(new Error('Unavailable'))
+      state.userRelationsService[sibling].mockReturnValueOnce(pending.promise)
+      const wrapper = mountPage()
+
+      try {
+        await flushPromises()
+        const signal = state.userRelationsService[sibling].mock.calls[0]?.[1]?.signal
+        expect(signal?.aborted).toBe(true)
+        expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+        expect(wrapper.find('.profile-hero').exists()).toBe(false)
+
+        wrapper.findComponent({ name: 'StateIndicator' }).vm.$emit('action')
+        await flushPromises()
+        expect(wrapper.get('h1').text()).toBe('alice')
+        expect(wrapper.find('.skeleton-stub').exists()).toBe(false)
+        expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+        expect(state.userRelationsService.getUserProfile).toHaveBeenCalledTimes(2)
+        expect(state.userRelationsService.getRelation).toHaveBeenCalledTimes(2)
+
+        pending.resolve(undefined)
+        await flushPromises()
+        expect(wrapper.get('h1').text()).toBe('alice')
+        expect(wrapper.text()).toContain('profile.followAction')
+      } finally {
+        pending.resolve(undefined)
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('clears actions on logout and waits for a viewer before requesting relations again', async () => {
     const pendingBlock = Promise.withResolvers<void>()

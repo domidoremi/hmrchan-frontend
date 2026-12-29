@@ -215,6 +215,10 @@ async function loadProfile() {
     relation.value = relationResponse
   } catch (err) {
     if (controller.signal.aborted || currentRequestToken !== requestToken) return
+    // A failed profile or relation read makes the paired request unusable for this view.
+    // Abort it before exposing the error so a late response cannot keep work alive.
+    controller.abort()
+    isLoading.value = false
     error.value = err instanceof ApiError ? err.message : t('common.error')
   } finally {
     if (profileRequestController === controller) {

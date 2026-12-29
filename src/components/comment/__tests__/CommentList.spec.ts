@@ -143,11 +143,16 @@ describe('CommentList', () => {
   it('previews a shared comment outside the first page without counting it or changing page order', async () => {
     const first = Promise.withResolvers<ReturnType<typeof loaded>>()
     fetchCommentsMock.mockReturnValueOnce(first.promise)
-    getThread.mockResolvedValueOnce({ post_id: postId, thread: [{ id: 'parent' }, linked] })
+    const thread = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(thread.promise)
     loadMoreCommentsMock.mockImplementationOnce(async () => appended([{ id: 'middle' }, linked]))
     const wrapper = mountList(postId, linkedRoute())
     expect(getThread).not.toHaveBeenCalled()
     first.resolve(loaded([{ id: 'first' }], 'next'))
+    await flushPromises()
+    expect(wrapper.get('.comments-list').text()).toBe('first')
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    thread.resolve({ post_id: postId, thread: [{ id: 'parent' }, linked] })
     await flushPromises()
 
     expect(getThread).toHaveBeenCalledExactlyOnceWith(linkedId, {
@@ -171,15 +176,48 @@ describe('CommentList', () => {
 
   it('does not announce an empty list alongside a shared comment', async () => {
     fetchCommentsMock.mockImplementationOnce(async () => loaded())
-    getThread.mockResolvedValueOnce({ post_id: postId, thread: [linked] })
+    const pending = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(pending.promise)
     const wrapper = mountList(postId, linkedRoute())
     await flushPromises()
 
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.spinner').exists()).toBe(true)
+    pending.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+
+    expect(wrapper.find('.spinner').exists()).toBe(false)
     expect(wrapper.get('.linked-comment-preview').text()).toBe(linkedId)
     expect(wrapper.text()).not.toContain('comment.empty')
     expect(wrapper.find('.empty-state').exists()).toBe(false)
     expect(wrapper.find('.comment-sort').exists()).toBe(false)
     expect(wrapper.find('.comments-list').exists()).toBe(false)
+  })
+
+  it('keeps loading the current shared comment when the previous request settles', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded())
+    const first = Promise.withResolvers<unknown>()
+    const second = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const route = linkedRoute()
+    const wrapper = mountList(postId, route)
+    await flushPromises()
+    route.hash = '#comment-' + postId
+    await flushPromises()
+    first.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    second.reject(new Error('unavailable'))
+    await flushPromises()
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('comment.sharedUnavailable')
+    expect(wrapper.get('[role="status"]').attributes('id')).toBe(`comment-${postId}`)
+    route.hash = ''
+    await flushPromises()
+    expect(wrapper.get('.empty-state').text()).toContain('comment.empty')
   })
 
   it('skips invalid anchors, loaded replies and loaded root comments', async () => {

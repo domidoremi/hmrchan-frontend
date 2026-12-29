@@ -182,9 +182,13 @@ export function splitInboxSseFrames(buffer: string): {
   frames: RawSseFrame[]
   remainder: string
 } {
-  const normalized = buffer.replace(/\r\n/g, '\n')
+  const normalized = buffer.replace(/\r\n|\r/g, '\n').replace(/^\n+/, '')
   const segments = normalized.split('\n\n')
-  const remainder = segments.pop() ?? ''
+  let remainder = segments.pop() ?? ''
+  // Preserve a possible split CRLF only while its frame is incomplete.
+  if (buffer.endsWith('\r') && remainder.endsWith('\n')) {
+    remainder = `${remainder.slice(0, -1)}\r`
+  }
   const frames: RawSseFrame[] = []
 
   for (const segment of segments) {

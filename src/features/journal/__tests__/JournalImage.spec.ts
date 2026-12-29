@@ -50,6 +50,21 @@ describe('journal images', () => {
     expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
     wrapper.unmount()
   })
+  it('upgrades a loaded thumbnail when its original URL arrives later', async () => {
+    vi.stubGlobal('devicePixelRatio', 2)
+    const wrapper = shallowMount(JournalImage, {
+      global: { plugins: [createJournalTestI18n()] },
+      props: { src: '/thumbnail.webp', alt: 'Photo', fit: 'contain' },
+    })
+    loaded(wrapper.get('img').element, 600, 680)
+    await wrapper.get('img').trigger('load')
+    expect(wrapper.get('img').attributes('src')).toBe('/thumbnail.webp')
+
+    await wrapper.setProps({ originalSrc: '/photo.jpg' })
+
+    expect(wrapper.get('img').attributes('src')).toBe('/photo.jpg')
+    wrapper.unmount()
+  })
   it('defers a background cover original until that cover becomes selected', async () => {
     vi.stubGlobal('devicePixelRatio', 2)
     const wrapper = shallowMount(JournalImage, {

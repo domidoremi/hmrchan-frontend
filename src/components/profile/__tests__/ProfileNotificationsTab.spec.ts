@@ -283,6 +283,31 @@ describe('ProfileNotificationsTab', () => {
     }
   )
 
+  it.each(['read', 'archive'] as const)(
+    'does not report a cancelled %s action after the auth session changes',
+    async (action) => {
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(pending.promise)
+      const { wrapper, store, toastStore } = await renderTab({
+        items: [{ ...message('previous-session'), is_read: false }],
+        has_more: false,
+      })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      await wrapper.get(`.notification-item__actions ${selector}`).trigger('click')
+      expect(operation).toHaveBeenCalledOnce()
+
+      transitionAuthSessionScope('next-user')
+      store.$reset()
+      expect(operation.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      pending.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(store.items).toHaveLength(0)
+    }
+  )
+
   it('keeps the focused button usable for retry and sends the same cursor after two failures', async () => {
     const { wrapper } = await renderTab()
     const original = wrapper.get<HTMLButtonElement>('.notifications-load-more button')

@@ -331,7 +331,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useUserAvatar, preloadUserAvatar } from '@/composables/useUserAvatar'
-import { prefetchExploreData, prefetchAuthorsData } from '@/utils/prefetch'
+import { prefetchAuthorsData } from '@/utils/prefetch'
 import { runWhenIdle, throttleRAF, scheduleDOMUpdate } from '@/utils/performance'
 import { resolveNavbarDropdownPosition } from '@/components/layout/navbarDropdownPosition'
 import { withProfileReturnTo } from '@/utils/profileReturnTo'
@@ -462,8 +462,7 @@ function runOncePrefetch(key: string, loader: () => void) {
 
 function prefetchExplorePage() {
   runOncePrefetch('explore', () => {
-    import('@/views/ExplorePage.vue').catch(() => {})
-    prefetchExploreData()
+    import('@/features/journal/JournalPage.vue').catch(() => {})
   })
 }
 

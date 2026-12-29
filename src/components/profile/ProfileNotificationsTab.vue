@@ -334,12 +334,13 @@ async function loadMore(event: MouseEvent) {
 async function handleMessageAction(messageId: string, action: 'read' | 'archive') {
   const pending = action === 'read' ? pendingReadIds : pendingArchiveIds
   if (pending.has(messageId)) return
+  const session = captureAuthSessionSnapshot()
   pending.add(messageId)
   try {
     const ok = await (action === 'read'
       ? notifStore.markAsRead(messageId)
       : notifStore.archiveMessage(messageId))
-    if (!ok && pending.has(messageId)) {
+    if (!ok && pending.has(messageId) && isAuthSessionSnapshotCurrent(session)) {
       toastStore.error(t('toast.actionFailed'), undefined, {
         title: t(action === 'read' ? 'profile.markAsRead' : 'profile.archiveAction'),
       })

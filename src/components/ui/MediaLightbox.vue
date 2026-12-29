@@ -52,7 +52,7 @@
               <div
                 class="media-stage"
                 :style="mediaStyle"
-                @mousedown="startDrag"
+                @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"

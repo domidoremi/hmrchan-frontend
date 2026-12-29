@@ -146,7 +146,58 @@ it('preserves fallback mouse double clicks', () => {
   expect(onTogglePlay).not.toHaveBeenCalled()
 })
 
+describe.each(['pointer', 'mouse'] as const)('%s button gestures', (mode) => {
+  it.each([
+    { button: 1, buttons: 4 },
+    { button: 2, buttons: 2 },
+  ])('ignores button $button without preventing the next primary click', ({ button, buttons }) => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode === 'pointer' ? 'pointer' : 'touch')
+    const surface = document.body.appendChild(wrapper!.element)
+    for (const phase of ['down', 'up']) {
+      const event = new MouseEvent(`${mode}${phase}`, {
+        bubbles: true,
+        button,
+        buttons: phase === 'down' ? buttons : 0,
+        clientX: 20,
+        clientY: 20,
+      })
+      if (mode === 'pointer') Object.defineProperty(event, 'pointerId', { value: 1 })
+      surface.dispatchEvent(event)
+    }
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).not.toHaveBeenCalled()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+
+    if (mode === 'pointer') {
+      send('start')
+      send('end')
+    } else {
+      sendMouseTap(surface)
+    }
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+  })
+})
+
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
+  it('ignores a button icon without preventing a later tap on the video surface', () => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    const button = document.createElement('button')
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    button.appendChild(icon)
+    wrapper!.element.appendChild(button)
+    send('start', 20, 20, 1, icon)
+    send('end', 20, 20, 1, icon)
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).not.toHaveBeenCalled()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+  })
+
   it.each([Number.NaN, 0, Number.POSITIVE_INFINITY])(
     'ignores horizontal swipes for duration %s without treating them as taps',
     (duration) => {

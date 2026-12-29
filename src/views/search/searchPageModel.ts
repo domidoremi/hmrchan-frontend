@@ -75,9 +75,13 @@ export function getPostMemo(post: PostListItem): (string | number)[] {
   ]
 }
 
-export function getAuthorMemo(author: AuthorListItem): (string | number | null | undefined)[] {
+export function getAuthorMemo(
+  author: AuthorListItem
+): (string | number | boolean | null | undefined)[] {
   return [
     author.id,
+    author.platform,
+    author.is_verified,
     author.updated_at ?? author.created_at ?? '',
     author.post_count ?? 0,
     author.follower_count ?? 0,

@@ -31,7 +31,7 @@
       class="comment-read-feedback"
       :class="{
         'empty-state': showEmptyState,
-        'sr-only': isReady && !showEmptyState,
+        'sr-only': isReady && !isLoading && !showEmptyState && !unavailableId,
       }"
     >
       <div v-if="isLoading" class="spinner" aria-hidden="true" />
@@ -44,7 +44,7 @@
         aria-hidden="true"
       />
       <p
-        :id="readStatusId"
+        :id="isReady && unavailableId ? `comment-${unavailableId}` : readStatusId"
         ref="readStatus"
         class="comment-read-status"
         role="status"
@@ -74,9 +74,6 @@
       :post-id="postId"
       shared-preview
     />
-    <p v-else-if="isReady && unavailableId" :id="`comment-${unavailableId}`" role="status">
-      {{ t('comment.sharedUnavailable') }}
-    </p>
 
     <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
       <CommentCard
@@ -179,9 +176,8 @@ const commentsCount = computed(() => {
   return commentsStore.getCommentsCount(props.postId)
 })
 
-const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
-const { preview, unavailableId } = useLinkedCommentPreview({
+const { preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
   routeName: 'post-detail',
   resourceId: () => props.postId,
   viewerId: () => authStore.user?.id,
@@ -193,7 +189,15 @@ const { preview, unavailableId } = useLinkedCommentPreview({
   },
 })
 const isEmpty = computed(() => isReady.value && comments.value.length === 0)
-const showEmptyState = computed(() => isEmpty.value && !preview.value)
+const isLoading = computed(
+  () =>
+    readState.value === 'loading' ||
+    readState.value === 'retrying' ||
+    (isEmpty.value && loadingPreview.value)
+)
+const showEmptyState = computed(
+  () => isEmpty.value && !loadingPreview.value && !preview.value && !unavailableId.value
+)
 const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
 const hasMore = computed(
   () =>
@@ -229,6 +233,7 @@ const pageStatusKey = computed(() => {
 const readStatusKey = computed(() => {
   if (isLoading.value) return 'common.loading'
   if (readState.value === 'failed') return 'comment.error.fetchFailed'
+  if (unavailableId.value) return 'comment.sharedUnavailable'
   return showEmptyState.value ? 'comment.empty' : 'comment.loaded'
 })
 

@@ -25,7 +25,8 @@ vi.mock('@/components/business/PostCard.vue', () => ({
 vi.mock('@/components/business/AuthorCard.vue', () => ({
   default: {
     props: ['author'],
-    template: '<article class="author-card-stub">{{ author.id }}</article>',
+    template:
+      '<article class="author-card-stub" :data-platform="author.platform" :data-verified="author.is_verified">{{ author.id }}</article>',
   },
 }))
 
@@ -259,6 +260,69 @@ it('refreshes the title of an existing result when the page size changes', async
     wrapper.unmount()
   }
 })
+
+it.each(['platform', 'is_verified'] as const)(
+  'refreshes an existing author card when only %s changes',
+  async (field) => {
+    get.mockReset()
+    const authorLimits: string[] = []
+    const author = {
+      id: 'same-author',
+      platform: 'tiktok',
+      username: 'creator',
+      display_name: 'Creator',
+      avatar_url: 'avatar.webp',
+      follower_count: 99,
+      post_count: 8,
+      is_verified: false,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+    }
+    const update = field === 'platform' ? { platform: 'youtube' } : { is_verified: true }
+    get.mockImplementation(async (endpoint) => {
+      const { pathname, searchParams } = new URL(endpoint, 'https://fixture.invalid')
+      const limit = searchParams.get('limit') ?? ''
+      if (pathname === '/search/posts') {
+        return { items: [] }
+      }
+      if (pathname !== '/search/authors') throw new Error(`Unexpected request: ${endpoint}`)
+      authorLimits.push(limit)
+      return { items: [limit === '10' ? { ...author, ...update } : author] }
+    })
+
+    const pinia = createPinia()
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/search', name: 'search', component: SearchPage }],
+    })
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      missingWarn: false,
+      fallbackWarn: false,
+    })
+    await router.push('/search?q=editorial')
+    await router.isReady()
+    const wrapper = mount(SearchPage, { global: { plugins: [router, pinia, i18n] } })
+    try {
+      await flushPromises()
+      await wrapper.findAll('.filter-tab')[1]?.trigger('click')
+      await flushPromises()
+      const card = wrapper.get('.author-card-stub')
+      expect(card.attributes('data-platform')).toBe('tiktok')
+      expect(card.attributes('data-verified')).toBe('false')
+
+      useSettingsStore(pinia).updateSetting('postsPerPage', 10)
+      await flushPromises()
+      expect(authorLimits).toEqual(['20', '10'])
+      expect(wrapper.get('.author-card-stub').element).toBe(card.element)
+      expect(card.attributes('data-platform')).toBe(field === 'platform' ? 'youtube' : 'tiktok')
+      expect(card.attributes('data-verified')).toBe(field === 'is_verified' ? 'true' : 'false')
+    } finally {
+      wrapper.unmount()
+    }
+  }
+)
 
 async function mountPaginatedSearch() {
   const router = createRouter({

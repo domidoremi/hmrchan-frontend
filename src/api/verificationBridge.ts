@@ -28,6 +28,7 @@ export interface VerificationRequest {
 export interface VerificationOptions extends VerificationRequest {
   forceRefresh?: boolean
   password?: string
+  signal?: AbortSignal | null | undefined
 }
 
 export interface VerificationResolution {
@@ -41,8 +42,7 @@ export interface VerificationResolution {
 
 const DEFAULT_TOKEN_TTL_SECONDS = 300
 
-let currentPromise: Promise<VerificationResolution | null> | null = null
-let settleCurrent: ((value: VerificationResolution | null) => void) | null = null
+const verificationWaiters = new Set<(value: VerificationResolution | null) => void>()
 
 const verificationTokenCache = new Map<string, { token: string; expiresAt: number }>()
 
@@ -90,10 +90,11 @@ function normalizeVerificationResponse(
   }
 }
 
-function cleanupVerificationState() {
+function settleVerificationRequests(result: VerificationResolution | null) {
+  for (const settle of verificationWaiters) {
+    settle(result)
+  }
   closeVerificationDialog()
-  currentPromise = null
-  settleCurrent = null
 }
 
 function createVerificationFailedError(action: VerificationAction, resourceId?: string) {
@@ -123,12 +124,15 @@ export function isUnauthenticatedVerificationError(error: ApiError): boolean {
 async function verifyWithPassword(
   action: VerificationAction,
   password: string,
-  resourceId?: string
+  resourceId?: string,
+  signal?: AbortSignal | null
 ): Promise<VerificationResolution> {
   try {
     const response = await authService.verifyIdentity(password, action, resourceId, {
       skipErrorToast: true,
+      ...(signal === undefined ? {} : { signal }),
     })
+    signal?.throwIfAborted()
     const result = normalizeVerificationResponse(response, {
       action,
       ...(resourceId === undefined ? {} : { resourceId }),
@@ -140,6 +144,7 @@ async function verifyWithPassword(
     })
     return result
   } catch (error) {
+    signal?.throwIfAborted()
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
         throw error
@@ -183,6 +188,7 @@ export async function ensureVerificationToken(
   action: VerificationAction,
   options: Omit<VerificationOptions, 'action'> = {}
 ): Promise<string> {
+  options.signal?.throwIfAborted()
   if (!options.forceRefresh) {
     const cachedToken = getCachedVerificationToken(action, options.resourceId)
     if (cachedToken) {
@@ -191,14 +197,17 @@ export async function ensureVerificationToken(
   }
 
   if (options.password?.trim()) {
-    const result = await verifyWithPassword(action, options.password.trim(), options.resourceId)
+    const result = await verifyWithPassword(
+      action,
+      options.password.trim(),
+      options.resourceId,
+      options.signal
+    )
     return result.verificationToken
   }
 
-  const result = await requestVerification({
-    action,
-    ...options,
-  })
+  const { signal, ...requestOptions } = options
+  const result = await requestVerification({ action, ...requestOptions }, { signal })
 
   if (!result) {
     throw new ApiError('Verification cancelled', 400, 'VERIFICATION_CANCELLED')
@@ -208,8 +217,14 @@ export async function ensureVerificationToken(
 }
 
 export function requestVerification(
-  request: VerificationRequest
+  request: VerificationRequest,
+  options: Pick<VerificationOptions, 'signal'> = {}
 ): Promise<VerificationResolution | null> {
+  const { signal } = options
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason)
+  }
+
   reportClientEvent(
     'verification.requested',
     {
@@ -218,31 +233,46 @@ export function requestVerification(
     },
     { severity: 'warn' }
   )
-  if (!currentPromise) {
-    openVerificationDialog(request)
-    currentPromise = new Promise<VerificationResolution | null>((resolve) => {
-      settleCurrent = resolve
-    })
-    return currentPromise
-  }
-
-  return currentPromise
+  return new Promise<VerificationResolution | null>((resolve, reject) => {
+    const cleanup = () => {
+      verificationWaiters.delete(settle)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const settle = (value: VerificationResolution | null) => {
+      cleanup()
+      resolve(value)
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(signal?.reason)
+      if (verificationWaiters.size === 0) {
+        closeVerificationDialog()
+      }
+    }
+    verificationWaiters.add(settle)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (verificationWaiters.size === 1) {
+      openVerificationDialog(request)
+    }
+  })
 }
 
 export function resolveVerification(result: VerificationResolution) {
+  if (verificationWaiters.size === 0) {
+    return
+  }
+
   reportClientEvent('verification.resolved', {
     action: result.action,
     hasResourceId: Boolean(result.resourceId),
   })
   cacheVerificationToken(result)
-  settleCurrent?.(result)
-  cleanupVerificationState()
+  settleVerificationRequests(result)
 }
 
 export function dismissVerification() {
   reportClientEvent('verification.dismissed', undefined, { severity: 'warn' })
-  settleCurrent?.(null)
-  cleanupVerificationState()
+  settleVerificationRequests(null)
 }
 
 export function isVerificationCancelledError(error: unknown): error is ApiError {

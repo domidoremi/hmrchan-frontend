@@ -17,6 +17,13 @@ const mocks = vi.hoisted(() => ({
   getPublicPostDetail: vi.fn(),
   homeViewLoaded: vi.fn(),
   exploreViewLoaded: vi.fn(),
+  journalViewLoaded: vi.fn(),
+  scheduleViewLoaded: vi.fn(),
+  communityLayoutLoaded: vi.fn(),
+  discussionDetailViewLoaded: vi.fn(),
+  profileLayoutLoaded: vi.fn(),
+  notificationsViewLoaded: vi.fn(),
+  securityViewLoaded: vi.fn(),
   searchViewLoaded: vi.fn(),
   postDetailViewLoaded: vi.fn(),
   authorsViewLoaded: vi.fn(),
@@ -67,6 +74,14 @@ vi.mock('@/utils/cache', () => ({
 
 vi.mock('@/views/HomePage.vue', () => {
   mocks.homeViewLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/ExplorePage.vue', () => {
+  mocks.exploreViewLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/SchedulePage.vue', () => {
+  mocks.scheduleViewLoaded()
   return { default: {} }
 })
 vi.mock('@/views/profile/ProfileSectionPage.vue', () => {
@@ -125,8 +140,35 @@ describe('prefetch utilities', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.doMock('@/features/journal/JournalPage.vue', () => {
-      mocks.exploreViewLoaded()
-      mocks.communityViewLoaded()
+      mocks.journalViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/layouts/CommunityLayout.vue', () => {
+      mocks.communityLayoutLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/DiscussionDetailPage.vue', () => {
+      mocks.discussionDetailViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/layouts/ProfileLayout.vue', () => {
+      mocks.profileLayoutLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfilePage.vue', () => {
+      mocks.profileViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileNotificationsPage.vue', () => {
+      mocks.notificationsViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileSecurityPage.vue', () => {
+      mocks.securityViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileSettingsPage.vue', () => {
+      mocks.settingsViewLoaded()
       return { default: {} }
     })
     vi.doMock('@/api/commentService', () => ({
@@ -159,6 +201,13 @@ describe('prefetch utilities', () => {
     )
     mocks.homeViewLoaded.mockClear()
     mocks.exploreViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
+    mocks.scheduleViewLoaded.mockClear()
+    mocks.communityLayoutLoaded.mockClear()
+    mocks.discussionDetailViewLoaded.mockClear()
+    mocks.profileLayoutLoaded.mockClear()
+    mocks.notificationsViewLoaded.mockClear()
+    mocks.securityViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
     mocks.postDetailViewLoaded.mockClear()
     mocks.authorsViewLoaded.mockClear()
@@ -177,6 +226,13 @@ describe('prefetch utilities', () => {
   afterEach(() => {
     vi.doUnmock('@/features/journal/JournalPage.vue')
     vi.doUnmock('@/api/commentService')
+    vi.doUnmock('@/layouts/CommunityLayout.vue')
+    vi.doUnmock('@/views/DiscussionDetailPage.vue')
+    vi.doUnmock('@/layouts/ProfileLayout.vue')
+    vi.doUnmock('@/views/ProfilePage.vue')
+    vi.doUnmock('@/views/ProfileNotificationsPage.vue')
+    vi.doUnmock('@/views/ProfileSecurityPage.vue')
+    vi.doUnmock('@/views/ProfileSettingsPage.vue')
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
@@ -346,17 +402,18 @@ describe('prefetch utilities', () => {
 
     prefetchCriticalRoutes()
 
-    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
 
     window.dispatchEvent(new Event('load'))
     await vi.runOnlyPendingTimersAsync()
     await flushMicrotasks()
 
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.journalViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.searchViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.postDetailViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.authorsViewLoaded).toHaveBeenCalledTimes(1)
-    expect(mocks.communityViewLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.communityLayoutLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
     expect(mocks.profileViewLoaded).toHaveBeenCalledTimes(1)
 
     await vi.runOnlyPendingTimersAsync()
@@ -580,10 +637,32 @@ describe('prefetch utilities', () => {
     expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseout', expect.any(Function))
   })
 
-  it('loads the journal for the favorites link', async () => {
+  it.each(['/explore', '/schedule'])(
+    'loads the journal for %s without loading a legacy page',
+    async (path) => {
+      const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+      const link = document.createElement('a')
+      link.href = `${path}?from=menu#saved`
+      document.body.append(link)
+      setupHoverPrefetch()
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+      disposeHoverPrefetch()
+
+      expect(mocks.journalViewLoaded).toHaveBeenCalledOnce()
+      expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.scheduleViewLoaded).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['/community', mocks.journalViewLoaded],
+    ['/community/discussions/discussion-one', mocks.discussionDetailViewLoaded],
+  ])('loads the community layout and the page for %s', async (path, viewLoaded) => {
     const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
     const link = document.createElement('a')
-    link.href = '/profile/favorites?from=menu#saved'
+    link.href = `${path}?from=menu#discussion`
     document.body.append(link)
     setupHoverPrefetch()
     link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
@@ -591,8 +670,31 @@ describe('prefetch utilities', () => {
     await vi.dynamicImportSettled()
     disposeHoverPrefetch()
 
+    expect(mocks.communityLayoutLoaded).toHaveBeenCalledOnce()
+    expect(viewLoaded).toHaveBeenCalledOnce()
+    expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['/profile', mocks.profileViewLoaded],
+    ['/profile/notifications', mocks.notificationsViewLoaded],
+    ['/profile/security', mocks.securityViewLoaded],
+    ['/profile/favorites', mocks.journalViewLoaded],
+    ['/profile/settings', mocks.settingsViewLoaded],
+  ])('loads the profile layout and the page for %s', async (path, viewLoaded) => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = `${path}?from=menu#saved`
+    document.body.append(link)
+    setupHoverPrefetch()
+    link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.dynamicImportSettled()
+    disposeHoverPrefetch()
+
+    expect(mocks.profileLayoutLoaded).toHaveBeenCalledOnce()
+    expect(viewLoaded).toHaveBeenCalledOnce()
     expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledOnce()
   })
 
   it.each(['leave', 'remove', 'replace', '2g', 'dispose'])(

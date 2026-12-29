@@ -253,7 +253,7 @@
           <button
             type="button"
             class="link-btn"
-            :disabled="isSavingPreferences"
+            :disabled="isSavingPreferences || isLoadingPreferences || !hasLoadedPreferences"
             @click="handleReplacePreferences"
           >
             <div class="link-btn-icon">
@@ -264,7 +264,7 @@
           <button
             type="button"
             class="link-btn"
-            :disabled="isSavingPreferences"
+            :disabled="isSavingPreferences || isLoadingPreferences"
             @click="handleResetPreferences"
           >
             <div class="link-btn-icon">
@@ -487,7 +487,13 @@ const themeStore = useThemeStore()
 const settingsStore = useSettingsStore()
 const toastStore = useToastStore()
 const { resetSettings: resetVideoPlayerSettings } = useVideoSettings()
-const { isSavingPreferences, resetPreferences, replacePreferences } = usePreferencesSync()
+const {
+  hasLoadedPreferences,
+  isLoadingPreferences,
+  isSavingPreferences,
+  resetPreferences,
+  replacePreferences,
+} = usePreferencesSync()
 
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)

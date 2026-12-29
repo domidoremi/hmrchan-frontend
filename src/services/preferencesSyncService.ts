@@ -1,9 +1,14 @@
-import { computed, ref, watch } from 'vue'
+import { computed, effectScope, ref, watch, type ComputedRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import i18n from '@/i18n'
 import { ApiError, preferencesService, type UserPreferences } from '@/api'
 import { useAuthStore, useSettingsStore, useToastStore } from '@/stores'
-import { createAuthSessionOperation, type AuthSessionOperation } from './authSessionScope'
+import {
+  captureAuthSessionSnapshot,
+  createAuthSessionOperation,
+  subscribeAuthSessionScope,
+  type AuthSessionOperation,
+} from './authSessionScope'
 
 const isLoadingPreferences = ref(false)
 const isSavingPreferences = ref(false)
@@ -14,9 +19,28 @@ let lastSyncedSnapshot = ''
 let syncTimer: ReturnType<typeof setTimeout> | null = null
 let suspendRemoteSync = false
 let installed = false
+const preferencesSyncScope = effectScope(true)
+let currentUserIdRef: ComputedRef<string | null> | null = null
+let localSnapshotRef: ComputedRef<string> | null = null
+let stopAuthSessionScopeSubscription: (() => void) | null = null
 let operationGeneration = 0
-let activePreferencesPush: { userId: string } | null = null
+let activePreferencesPush: { snapshot: string; userId: string } | null = null
 let queuedPreferencesPushUserId: string | null = null
+let activePreferencesLoad: {
+  generation: number
+  baseline: UserPreferences
+  changedKeys: Set<keyof UserPreferences>
+} | null = null
+let activePreferencesOperation: {
+  generation: number
+  operation: AuthSessionOperation
+  userId: string
+} | null = null
+let sessionRecovery: {
+  kind: 'load' | 'push' | 'reload'
+  pushSnapshot?: string
+  userId: string
+} | null = null
 
 function clearSyncTimer() {
   if (syncTimer === null) return
@@ -69,21 +93,62 @@ export function usePreferencesSyncService() {
   const toastStore = useToastStore()
 
   const { isAuthenticated, user } = storeToRefs(authStore)
-  const currentUserId = computed(() => user.value?.id ?? null)
-  const localSnapshot = computed(() => serializePreferences(settingsStore.exportPreferences()))
+  const serviceRefs = preferencesSyncScope.run(() => {
+    const currentUserId = (currentUserIdRef ??= computed(() => user.value?.id ?? null))
+    const localSnapshot = (localSnapshotRef ??= computed(() =>
+      serializePreferences(settingsStore.exportPreferences())
+    ))
+    return { currentUserId, localSnapshot }
+  })
+  if (!serviceRefs) throw new Error('Preferences sync scope is unavailable')
+  const { currentUserId, localSnapshot } = serviceRefs
 
   function beginOperation(userId: string): {
     generation: number
     operation: AuthSessionOperation
   } {
+    operationGeneration += 1
+    sessionRecovery = null
+    const previousOperation = activePreferencesOperation
+    activePreferencesOperation = null
+    activePreferencesLoad = null
+    if (previousOperation) {
+      isLoadingPreferences.value = false
+      isSavingPreferences.value = false
+    }
+    previousOperation?.operation.abort()
+    previousOperation?.operation.dispose()
+
+    if (activePreferencesPush && activePreferencesPush.userId !== userId) {
+      activePreferencesPush = null
+    }
+    if (queuedPreferencesPushUserId && queuedPreferencesPushUserId !== userId) {
+      queuedPreferencesPushUserId = null
+    }
     if (activePreferencesPush?.userId === userId) {
       activePreferencesPush = null
       queuedPreferencesPushUserId = null
     }
 
+    const operation = createAuthSessionOperation(userId)
+    activePreferencesOperation = {
+      generation: operationGeneration,
+      operation,
+      userId,
+    }
+
     return {
-      generation: ++operationGeneration,
-      operation: createAuthSessionOperation(userId),
+      generation: operationGeneration,
+      operation,
+    }
+  }
+
+  function clearActiveOperation(generation: number, operation: AuthSessionOperation) {
+    if (
+      activePreferencesOperation?.generation === generation &&
+      activePreferencesOperation.operation === operation
+    ) {
+      activePreferencesOperation = null
     }
   }
 
@@ -100,9 +165,31 @@ export function usePreferencesSyncService() {
     )
   }
 
+  function finishSavingPreferences(
+    userId: string,
+    generation: number,
+    operation: AuthSessionOperation,
+    saved: boolean
+  ) {
+    if (!isOperationCurrent(userId, generation, operation)) return
+    suspendRemoteSync = false
+    isSavingPreferences.value = false
+    const hasQueuedPush = queuedPreferencesPushUserId === userId
+    if (hasQueuedPush) queuedPreferencesPushUserId = null
+    if (hasQueuedPush || (saved && localSnapshot.value !== lastSyncedSnapshot)) {
+      schedulePreferencesSync(() => void pushPreferences())
+    }
+  }
+
   function resetSyncState() {
     operationGeneration += 1
+    sessionRecovery = null
     clearSyncTimer()
+    const activeOperation = activePreferencesOperation
+    activePreferencesOperation = null
+    activePreferencesLoad = null
+    activeOperation?.operation.abort()
+    activeOperation?.operation.dispose()
     activePreferencesPush = null
     queuedPreferencesPushUserId = null
     loadedUserId = null
@@ -124,22 +211,43 @@ export function usePreferencesSyncService() {
       return
     }
 
-    isLoadingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
+    isLoadingPreferences.value = true
     if (!operation.isCurrent()) {
+      clearActiveOperation(generation, operation)
       operation.dispose()
       resetSyncState()
       return
     }
 
+    const preferencesBeforeLoad = settingsStore.exportPreferences()
+    activePreferencesLoad = {
+      generation,
+      baseline: preferencesBeforeLoad,
+      changedKeys: new Set(),
+    }
+
     try {
       const remotePreferences = await preferencesService.get({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      const currentPreferences = settingsStore.exportPreferences()
+      const changedPreferences = Object.fromEntries(
+        Object.entries(currentPreferences).filter(
+          ([key, value]) =>
+            value !== preferencesBeforeLoad[key as keyof UserPreferences] ||
+            (activePreferencesLoad?.generation === generation &&
+              activePreferencesLoad.changedKeys.has(key as keyof UserPreferences))
+        )
+      )
       suspendRemoteSync = true
       settingsStore.applyPreferences(remotePreferences)
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      settingsStore.applyPreferences(changedPreferences)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      if (localSnapshot.value !== lastSyncedSnapshot) {
+        schedulePreferencesSync(() => void pushPreferences())
+      }
     } catch (error) {
       if (
         isOperationCurrent(userId, generation, operation) &&
@@ -149,6 +257,10 @@ export function usePreferencesSyncService() {
         toastStore.error(i18n.global.t('settings.preferencesLoadFailed'))
       }
     } finally {
+      if (activePreferencesLoad?.generation === generation) {
+        activePreferencesLoad = null
+      }
+      clearActiveOperation(generation, operation)
       if (isOperationCurrent(userId, generation, operation)) {
         suspendRemoteSync = false
         isLoadingPreferences.value = false
@@ -168,7 +280,7 @@ export function usePreferencesSyncService() {
       return
     }
 
-    if (activePreferencesPush?.userId === userId) {
+    if (activePreferencesOperation?.userId === userId && isSavingPreferences.value) {
       queuedPreferencesPushUserId = userId
       return
     }
@@ -179,13 +291,15 @@ export function usePreferencesSyncService() {
       return
     }
 
-    isSavingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
+    isSavingPreferences.value = true
     if (!operation.isCurrent()) {
+      clearActiveOperation(generation, operation)
       operation.dispose()
+      isSavingPreferences.value = false
       return
     }
-    const pushOperation = { userId }
+    const pushOperation = { snapshot, userId }
     activePreferencesPush = pushOperation
     clearSyncTimer()
     let saved = false
@@ -214,15 +328,8 @@ export function usePreferencesSyncService() {
       if (activePreferencesPush === pushOperation) {
         activePreferencesPush = null
       }
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-        const hasQueuedPush = queuedPreferencesPushUserId === userId
-        if (hasQueuedPush) queuedPreferencesPushUserId = null
-        if (hasQueuedPush || (saved && localSnapshot.value !== lastSyncedSnapshot)) {
-          schedulePreferencesSync(() => void pushPreferences())
-        }
-      }
+      finishSavingPreferences(userId, generation, operation, saved)
+      clearActiveOperation(generation, operation)
       operation.dispose()
     }
   }
@@ -239,24 +346,31 @@ export function usePreferencesSyncService() {
     }
 
     clearSyncTimer()
-    isSavingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
+    isSavingPreferences.value = true
     if (!operation.isCurrent()) {
+      clearActiveOperation(generation, operation)
       operation.dispose()
+      isSavingPreferences.value = false
       return
     }
+    const payload = settingsStore.exportPreferences()
+    const snapshot = serializePreferences(payload)
+    let saved = false
 
     try {
-      const remotePreferences = await preferencesService.replace(
-        settingsStore.exportPreferences(),
-        {
-          signal: operation.signal,
-        }
-      )
+      const remotePreferences = await preferencesService.replace(payload, {
+        signal: operation.signal,
+      })
       if (!isOperationCurrent(userId, generation, operation)) return
-      suspendRemoteSync = true
-      settingsStore.applyPreferences(remotePreferences)
-      lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      if (localSnapshot.value === snapshot) {
+        suspendRemoteSync = true
+        settingsStore.applyPreferences(remotePreferences)
+        lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      } else {
+        lastSyncedSnapshot = snapshot
+      }
+      saved = true
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
@@ -264,10 +378,8 @@ export function usePreferencesSyncService() {
       }
       throw error
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-      }
+      clearActiveOperation(generation, operation)
+      finishSavingPreferences(userId, generation, operation, saved)
       operation.dispose()
     }
   }
@@ -280,21 +392,39 @@ export function usePreferencesSyncService() {
     }
 
     clearSyncTimer()
-    isSavingPreferences.value = true
     const { generation, operation } = beginOperation(userId)
+    isSavingPreferences.value = true
     if (!operation.isCurrent()) {
+      clearActiveOperation(generation, operation)
       operation.dispose()
+      isSavingPreferences.value = false
       return
     }
+    const preferencesBeforeReset = settingsStore.exportPreferences()
+    let saved = false
 
     try {
       await preferencesService.reset({ signal: operation.signal })
       if (!isOperationCurrent(userId, generation, operation)) return
+      const currentPreferences = settingsStore.exportPreferences()
+      const changedPreferences = Object.fromEntries(
+        Object.entries(currentPreferences).filter(
+          ([key, value]) => value !== preferencesBeforeReset[key]
+        )
+      )
+      if (
+        Object.hasOwn(changedPreferences, 'analytics_enabled') ||
+        Object.hasOwn(changedPreferences, 'performance_cookies_enabled')
+      ) {
+        changedPreferences['cookie_consent'] = currentPreferences.cookie_consent
+      }
       suspendRemoteSync = true
       settingsStore.resetSettings()
       lastSyncedSnapshot = serializePreferences(settingsStore.exportPreferences())
+      settingsStore.applyPreferences(changedPreferences)
       loadedUserId = userId
       hasLoadedPreferences.value = true
+      saved = true
     } catch (error) {
       if (!isOperationCurrent(userId, generation, operation)) return
       if (!(error instanceof ApiError && [401, 403].includes(error.status))) {
@@ -302,45 +432,103 @@ export function usePreferencesSyncService() {
       }
       throw error
     } finally {
-      if (isOperationCurrent(userId, generation, operation)) {
-        suspendRemoteSync = false
-        isSavingPreferences.value = false
-      }
+      clearActiveOperation(generation, operation)
+      finishSavingPreferences(userId, generation, operation, saved)
       operation.dispose()
     }
   }
 
   if (!installed) {
     installed = true
-
-    watch(
-      [isAuthenticated, currentUserId],
-      ([authenticated, userId]) => {
-        if (!authenticated || !userId) {
-          resetSyncState()
+    preferencesSyncScope.run(() => {
+      const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+      stopAuthSessionScopeSubscription = subscribeAuthSessionScope((snapshot) => {
+        sessionEpoch.value = snapshot.epoch
+        const interruptedOperation = activePreferencesOperation
+        if (!interruptedOperation || interruptedOperation.operation.isCurrent()) {
+          if (sessionRecovery && sessionRecovery.userId !== snapshot.principalId) {
+            sessionRecovery = null
+          }
           return
         }
 
-        if (loadedUserId !== userId || !hasLoadedPreferences.value) {
-          void loadPreferences({ force: true, silent: true })
+        const samePrincipal = snapshot.principalId === interruptedOperation.userId
+        const interruptedLoad =
+          activePreferencesLoad?.generation === interruptedOperation.generation
+        const interruptedPush =
+          activePreferencesPush?.userId === interruptedOperation.userId
+            ? activePreferencesPush
+            : null
+        sessionRecovery = samePrincipal
+          ? {
+              kind: interruptedLoad ? 'load' : interruptedPush ? 'push' : 'reload',
+              ...(interruptedPush ? { pushSnapshot: interruptedPush.snapshot } : {}),
+              userId: interruptedOperation.userId,
+            }
+          : null
+
+        operationGeneration += 1
+        interruptedOperation.operation.dispose()
+        activePreferencesOperation = null
+        activePreferencesLoad = null
+        activePreferencesPush = null
+        queuedPreferencesPushUserId = null
+        suspendRemoteSync = false
+        isLoadingPreferences.value = false
+        isSavingPreferences.value = false
+      })
+
+      watch(
+        [isAuthenticated, currentUserId, sessionEpoch],
+        ([authenticated, userId]) => {
+          const recovery = sessionRecovery
+          sessionRecovery = null
+          if (!authenticated || !userId) {
+            resetSyncState()
+            return
+          }
+
+          if (loadedUserId !== userId || !hasLoadedPreferences.value) {
+            void loadPreferences({ force: true, silent: true })
+          } else if (recovery?.userId === userId) {
+            if (recovery.kind === 'load') {
+              void loadPreferences({ force: true, silent: true })
+            } else if (recovery.kind === 'reload') {
+              hasLoadedPreferences.value = false
+              void loadPreferences({ force: true, silent: true })
+            } else if (
+              localSnapshot.value !== lastSyncedSnapshot ||
+              localSnapshot.value !== recovery.pushSnapshot
+            ) {
+              schedulePreferencesSync(() => void pushPreferences())
+            }
+          }
+        },
+        { immediate: true }
+      )
+
+      watch(localSnapshot, (snapshot) => {
+        if (suspendRemoteSync) return
+        if (activePreferencesLoad) {
+          const currentPreferences = settingsStore.exportPreferences()
+          for (const key of Object.keys(currentPreferences) as (keyof UserPreferences)[]) {
+            if (currentPreferences[key] !== activePreferencesLoad.baseline[key]) {
+              activePreferencesLoad.changedKeys.add(key)
+            }
+          }
         }
-      },
-      { immediate: true }
-    )
+        if (!isAuthenticated.value || !hasLoadedPreferences.value) return
+        if (!currentUserId.value || loadedUserId !== currentUserId.value) return
+        if (
+          snapshot === lastSyncedSnapshot &&
+          activePreferencesPush?.userId !== currentUserId.value
+        ) {
+          clearSyncTimer()
+          return
+        }
 
-    watch(localSnapshot, (snapshot) => {
-      if (suspendRemoteSync) return
-      if (!isAuthenticated.value || !hasLoadedPreferences.value) return
-      if (!currentUserId.value || loadedUserId !== currentUserId.value) return
-      if (
-        snapshot === lastSyncedSnapshot &&
-        activePreferencesPush?.userId !== currentUserId.value
-      ) {
-        clearSyncTimer()
-        return
-      }
-
-      schedulePreferencesSync(() => void pushPreferences())
+        schedulePreferencesSync(() => void pushPreferences())
+      })
     })
   }
 
@@ -353,4 +541,12 @@ export function usePreferencesSyncService() {
     pushPreferences,
     replacePreferences,
   }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    stopAuthSessionScopeSubscription?.()
+    stopAuthSessionScopeSubscription = null
+    preferencesSyncScope.stop()
+  })
 }

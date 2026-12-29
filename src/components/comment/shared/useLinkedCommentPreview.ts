@@ -37,6 +37,7 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
 ) {
   const route = inject(routeLocationKey, null)
   const preview = shallowRef<T | null>(null)
+  const loadingPreview = ref(false)
   const unavailableId = ref<string | null>(null)
   const linkedId = computed(() => {
     if (route?.name !== options.routeName || route.params['id'] !== options.resourceId())
@@ -70,12 +71,14 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
           if (found) {
             // A normal page owns this ID from now on, even if the comment is later deleted.
             controller.abort()
+            loadingPreview.value = false
             preview.value = null
             unavailableId.value = null
             return
           }
           if (requested || controller.signal.aborted) return
           requested = true
+          loadingPreview.value = true
           try {
             const response = await options.load(resourceId, id, controller.signal)
             if (controller.signal.aborted) return
@@ -96,6 +99,8 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
             }
           } catch {
             if (!controller.signal.aborted) unavailableId.value = id
+          } finally {
+            if (!controller.signal.aborted) loadingPreview.value = false
           }
         },
         { immediate: true }
@@ -103,11 +108,12 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
 
       onCleanup(() => {
         controller.abort()
+        loadingPreview.value = false
         stop()
       })
     },
     { immediate: true }
   )
 
-  return { preview, unavailableId }
+  return { preview, unavailableId, loadingPreview }
 }

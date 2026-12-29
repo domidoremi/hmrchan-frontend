@@ -844,12 +844,17 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
 
   it('shows a read-only shared root until the normal discussion page contains it', async () => {
     const target = reply(sharedId, { discussion_id: discussionId, reply_count: 2 })
-    state.discussionService.getCommentThread.mockResolvedValueOnce({
+    const thread = Promise.withResolvers<unknown>()
+    state.discussionService.getCommentThread.mockReturnValueOnce(thread.promise)
+    const wrapper = await mountSharedDiscussion()
+    expect(wrapper.get('.comments-list').text()).toContain('first')
+    expect(wrapper.find('.loading-state').exists()).toBe(false)
+    thread.resolve({
       discussion_id: discussionId,
       root_comment: target,
       thread: [],
     })
-    const wrapper = await mountSharedDiscussion()
+    await flushPromises()
     expect(state.discussionService.getCommentThread).toHaveBeenCalledExactlyOnceWith(
       discussionId,
       sharedId,
@@ -869,13 +874,28 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
   })
 
   it('omits the empty state when only the shared discussion comment is visible', async () => {
-    state.discussionService.getCommentThread.mockResolvedValueOnce({
+    const pending = Promise.withResolvers<unknown>()
+    state.discussionService.getCommentThread.mockReturnValueOnce(pending.promise)
+    const wrapper = await mountSharedDiscussion(replyPage([]))
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.get('.loading-state').text()).toContain('common.loading')
+    pending.resolve({
       discussion_id: discussionId,
       thread: [reply(sharedId, { discussion_id: discussionId })],
     })
-    const wrapper = await mountSharedDiscussion(replyPage([]))
+    await flushPromises()
+    expect(wrapper.find('.loading-state').exists()).toBe(false)
     expect(wrapper.get(`#comment-${sharedId}`).text()).toContain('comment.sharedPreview')
     expect(wrapper.find('.empty-state').exists()).toBe(false)
+  })
+
+  it('only shows the unavailable message when the shared comment fails on an empty page', async () => {
+    state.discussionService.getCommentThread.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = await mountSharedDiscussion(replyPage([]))
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toContain('comment.sharedUnavailable')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.loading-state').exists()).toBe(false)
   })
 
   it('ignores the previous viewer’s pending thread after an account change', async () => {

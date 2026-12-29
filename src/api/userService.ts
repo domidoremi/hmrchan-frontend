@@ -92,7 +92,9 @@ export const userService = {
     options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
   ): Promise<void> {
     options.signal?.throwIfAborted()
-    const verificationToken = await ensureVerificationToken('delete_account')
+    const verificationToken = await ensureVerificationToken('delete_account', {
+      signal: options.signal,
+    })
     options.signal?.throwIfAborted()
     await apiClient.post(
       '/account/delete',
@@ -133,7 +135,9 @@ export const userService = {
 
   async exportData(options: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}): Promise<void> {
     options.signal?.throwIfAborted()
-    const verificationToken = await ensureVerificationToken('export_data')
+    const verificationToken = await ensureVerificationToken('export_data', {
+      signal: options.signal,
+    })
     options.signal?.throwIfAborted()
     const exportedFile = await apiClient.post<Blob>('/account/export-data', null, {
       ...options,

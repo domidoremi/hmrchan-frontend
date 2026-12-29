@@ -21,10 +21,14 @@ function normalizeFilename(value: string): string {
   return value.replace(/"/g, '%22')
 }
 
-export async function buildMultipartRequestBody(formData: FormData): Promise<{
+export async function buildMultipartRequestBody(
+  formData: FormData,
+  signal?: AbortSignal | null
+): Promise<{
   body: Uint8Array<ArrayBuffer>
   contentType: string
 }> {
+  signal?.throwIfAborted()
   const boundary = `----momi-${crypto.randomUUID()}`
   const chunks: Uint8Array[] = []
 
@@ -40,7 +44,9 @@ export async function buildMultipartRequestBody(formData: FormData): Promise<{
         )
       )
       chunks.push(encodeHeader(`Content-Type: ${contentType}\r\n\r\n`))
-      chunks.push(new Uint8Array(await value.arrayBuffer()))
+      const buffer = await value.arrayBuffer()
+      signal?.throwIfAborted()
+      chunks.push(new Uint8Array(buffer))
       chunks.push(encodeHeader('\r\n'))
       continue
     }

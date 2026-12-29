@@ -219,9 +219,33 @@ export function setCredentialRefreshInProgress(nextValue: boolean): void {
 
 export function subscribeCredentialRefresh(
   resolve: () => void,
-  reject: (error: Error) => void
+  reject: (error: Error) => void,
+  signal?: AbortSignal | null
 ): void {
-  credentialSubscribers.push({ resolve, reject })
+  if (signal?.aborted) {
+    reject(signal.reason)
+    return
+  }
+
+  const cleanup = () => signal?.removeEventListener('abort', onAbort)
+  const subscriber = {
+    resolve: () => {
+      cleanup()
+      resolve()
+    },
+    reject: (error: Error) => {
+      cleanup()
+      reject(error)
+    },
+  }
+  const onAbort = () => {
+    const index = credentialSubscribers.indexOf(subscriber)
+    if (index >= 0) credentialSubscribers.splice(index, 1)
+    cleanup()
+    reject(signal?.reason)
+  }
+  credentialSubscribers.push(subscriber)
+  signal?.addEventListener('abort', onAbort, { once: true })
 }
 
 export function onCredentialsRefreshed(): void {
@@ -241,14 +265,18 @@ export async function attachClientSecurityHeaders(
     url: string
     hadToken: boolean
     bodyBytes: Uint8Array<ArrayBuffer>
+    signal?: AbortSignal | null | undefined
   }
 ): Promise<void> {
-  const { method, url, hadToken, bodyBytes } = options
+  const { method, url, hadToken, bodyBytes, signal } = options
+  signal?.throwIfAborted()
   const { clientSecurityService, clientSecurityManager } = await import('../clientSecurityService')
+  signal?.throwIfAborted()
 
   const requiresIntegrity = shouldRequireRequestSignature(method, url, hadToken)
   if (requiresIntegrity && !clientSecurityManager.hasRequestIntegrityCredentials()) {
     await clientSecurityService.ensureRequestIntegrityCredentials()
+    signal?.throwIfAborted()
   }
 
   const clientToken = clientSecurityManager.getClientToken()
@@ -256,7 +284,9 @@ export async function attachClientSecurityHeaders(
     ;(headers as Record<string, string>)['X-Client-Token'] = clientToken
   }
 
-  applyFingerprintHeader(headers, await getDeviceFingerprint())
+  const fingerprint = await getDeviceFingerprint()
+  signal?.throwIfAborted()
+  applyFingerprintHeader(headers, fingerprint)
   await applySignedHeaders(headers, {
     method,
     url,
@@ -265,6 +295,7 @@ export async function attachClientSecurityHeaders(
     clientToken,
     hasAuthContext: hadToken,
   })
+  signal?.throwIfAborted()
 }
 
 export async function rebuildClientSecurityHeaders(

@@ -70,28 +70,135 @@ describe('inboxService', () => {
     )
   })
 
-  it('splits SSE frames and preserves incomplete remainder chunks', () => {
-    const { frames, remainder } = splitInboxSseFrames(
-      [
-        'event: heartbeat',
-        '',
-        'event: summary.updated',
-        'data: {"total":{"count":99,"is_capped":true},"categories":{"interaction":{"count":12,"is_capped":false},"security":{"count":2,"is_capped":false},"system":{"count":0,"is_capped":false}}}',
-        '',
-        'event: message.created',
-        'data: {"id":"uuid-1"',
-      ].join('\n')
-    )
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+    ['CR', '\r'],
+  ])(
+    'splits SSE frames using %s line endings and preserves incomplete remainder chunks',
+    (_lineEnding, lineEnding) => {
+      const { frames, remainder } = splitInboxSseFrames(
+        [
+          'event: heartbeat',
+          '',
+          'event: summary.updated',
+          'data: {"total":{"count":99,"is_capped":true},"categories":{"interaction":{"count":12,"is_capped":false},"security":{"count":2,"is_capped":false},"system":{"count":0,"is_capped":false}}}',
+          '',
+          'event: message.created',
+          'data: {"id":"uuid-1"',
+        ].join(lineEnding)
+      )
 
-    expect(frames).toEqual([
-      { event: 'heartbeat', data: '' },
-      {
-        event: 'summary.updated',
-        data: '{"total":{"count":99,"is_capped":true},"categories":{"interaction":{"count":12,"is_capped":false},"security":{"count":2,"is_capped":false},"system":{"count":0,"is_capped":false}}}',
-      },
-    ])
-    expect(remainder).toBe('event: message.created\ndata: {"id":"uuid-1"')
+      expect(frames).toEqual([
+        { event: 'heartbeat', data: '' },
+        {
+          event: 'summary.updated',
+          data: '{"total":{"count":99,"is_capped":true},"categories":{"interaction":{"count":12,"is_capped":false},"security":{"count":2,"is_capped":false},"system":{"count":0,"is_capped":false}}}',
+        },
+      ])
+      expect(remainder).toBe('event: message.created\ndata: {"id":"uuid-1"')
+    }
+  )
+
+  it('preserves a trailing CR when a CRLF separator spans helper calls', () => {
+    const first = splitInboxSseFrames('event: heartbeat\r')
+    expect(first.frames).toEqual([])
+    expect(first.remainder).toBe('event: heartbeat\r')
+
+    const second = splitInboxSseFrames(`${first.remainder}\n\r\n`)
+    expect(second.frames).toEqual([{ event: 'heartbeat', data: '' }])
+    expect(second.remainder).toBe('')
   })
+
+  it.each(['complete', 'incomplete'])(
+    'accepts a maximum-sized %s frame after a CRLF separator split across chunks',
+    (frameState) => {
+      const first = splitInboxSseFrames('event: heartbeat\r\n\r')
+      const header = 'event: heartbeat\n:'
+      const frame = header + 'x'.repeat(MAX_INBOX_SSE_FRAME_CHARS - header.length)
+      const ending = frameState === 'complete' ? '\r\n\r\n' : ''
+
+      expect(first.frames).toEqual([{ event: 'heartbeat', data: '' }])
+      const next = splitInboxSseFrames(`${first.remainder}\n${frame}${ending}`)
+
+      expect(next.frames).toEqual(
+        frameState === 'complete' ? [{ event: 'heartbeat', data: '' }] : []
+      )
+      expect(next.remainder).toBe(frameState === 'complete' ? '' : frame)
+    }
+  )
+
+  it.each([
+    ['LF', ['\n']],
+    ['CRLF', ['\r\n']],
+    ['CR', ['\r']],
+    ['mixed', ['\r\n', '\r', '\n']],
+  ])('parses byte-by-byte SSE chunks with %s line endings', async (_label, lineEndings) => {
+    const unread = { count: 1, is_capped: false }
+    const summary = {
+      total: unread,
+      categories: { interaction: unread, security: unread, system: unread },
+    }
+    const lines = [
+      'event: heartbeat',
+      '',
+      'event: summary.updated',
+      `data: ${JSON.stringify(summary)}`,
+      '',
+      'event: heartbeat',
+      '',
+    ]
+    const payload = lines
+      .map((line, index) => line + lineEndings[index % lineEndings.length])
+      .join('')
+    const bytes = new TextEncoder().encode(payload)
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let index = 0; index < bytes.length; index += 1) {
+            controller.enqueue(bytes.subarray(index, index + 1))
+            controller.enqueue(new Uint8Array())
+          }
+          controller.close()
+        },
+      })
+    )
+    const onEvent = vi.fn()
+
+    await consumeInboxStream(response, { onEvent })
+
+    expect(onEvent.mock.calls).toEqual([
+      [{ event: 'heartbeat', data: null }],
+      [{ event: 'summary.updated', data: summary }],
+      [{ event: 'heartbeat', data: null }],
+    ])
+    expect(response.body?.locked).toBe(false)
+  })
+
+  it.each(['\r\r', '\n\r', '\r\n\r'])(
+    'delivers a heartbeat ending in %j while the connection remains open',
+    async (lineEndings) => {
+      const cancel = vi.fn()
+      const response = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(`event: heartbeat${lineEndings}`))
+          },
+          cancel,
+        })
+      )
+      const controller = new AbortController()
+      const onEvent = vi.fn(() => controller.abort())
+
+      await expect(
+        consumeInboxStream(response, { signal: controller.signal, onEvent })
+      ).rejects.toMatchObject({ name: 'AbortError' })
+
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith({ event: 'heartbeat', data: null })
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(response.body?.locked).toBe(false)
+    }
+  )
 
   it('parses inbox SSE events from a fetch-readable stream', async () => {
     const encoder = new TextEncoder()
