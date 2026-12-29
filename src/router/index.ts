@@ -5,10 +5,13 @@
 import {
   createRouter,
   createWebHistory,
+  isNavigationFailure,
+  NavigationFailureType,
   type RouteLocationNormalized,
   type RouteRecordRaw,
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
+import { ApiError } from '@/api/client/error-mapping'
 import i18n from '@/i18n'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
@@ -17,10 +20,13 @@ import {
   type DataSensitivity,
   type SecurityLevel,
 } from '@/security/runtimeState'
+import { isRetryableSessionStatus } from '@/services/authSessionRetry'
+import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
+import { useToastStore } from '@/stores/toast'
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
 import {
-  buildLoginRedirect,
+  buildSessionUnavailableRedirect,
   resolveInvalidContractResourceRedirect,
   resolveRouteAuthStoreLoadPolicy,
   resolveRouteSecurityLevel,
@@ -36,6 +42,7 @@ declare module 'vue-router' {
     requiresAuth?: boolean
     guestOnly?: boolean
     securityLevel?: SecurityLevel
+    sensitiveSessionEpoch?: number
     dataSensitivity?: DataSensitivity
     appUpdateMode?: 'auto' | 'prompt'
     /** Show global footer on this route */
@@ -597,7 +604,10 @@ if (import.meta.env.DEV) {
   })
 }
 
-router.beforeEach(async (to) => {
+// Vue Router follows a guard redirect before checking whether a newer navigation won.
+let navigationId = 0
+router.beforeEach(async (to, from) => {
+  const id = ++navigationId
   const invalidContractResourceRedirect = resolveInvalidContractResourceRedirect(to)
   if (invalidContractResourceRedirect) return invalidContractResourceRedirect
 
@@ -606,7 +616,34 @@ router.beforeEach(async (to) => {
   const authStore = authLoadPolicy.load
     ? await ensureAuthStoreLoaded({ initialize: authLoadPolicy.initialize })
     : null
-  const isAuthenticated = authStore?.isAuthenticated ?? false
+  if (id !== navigationId) return true
+
+  let isAuthenticated = authStore?.isAuthenticated ?? false
+  if (authStore && isAuthenticated && securityLevel !== 'public') {
+    if (securityLevel === 'sensitive') {
+      if (getRiskMode() === 'degraded') return buildSensitiveReauthRedirect(to)
+      // Associate this check with the session that started it, even if the page loads later.
+      to.meta.sensitiveSessionEpoch = captureAuthSessionSnapshot().epoch
+    }
+
+    try {
+      const allowed = await authStore.ensureFreshAuthz(securityLevel)
+      if (id !== navigationId) return true
+      isAuthenticated = allowed && authStore.isAuthenticated
+    } catch (error) {
+      if (!(error instanceof ApiError) || !isRetryableSessionStatus(error.status)) throw error
+      if (id !== navigationId) return true
+
+      // Leaving an open settings form for the recovery page would discard unsaved fields.
+      if (from.meta.securityLevel === 'sensitive') {
+        useToastStore().warning(i18n.global.t('auth.sessionUnavailable.description'), undefined, {
+          title: i18n.global.t('auth.sessionUnavailable.title'),
+        })
+        return false
+      }
+      return buildSessionUnavailableRedirect(to.fullPath)
+    }
+  }
 
   const unauthenticatedRedirect = resolveUnauthenticatedRouteRedirect({
     route: to,
@@ -614,24 +651,6 @@ router.beforeEach(async (to) => {
     isInitialized: authStore?.isInitialized,
   })
   if (unauthenticatedRedirect) return unauthenticatedRedirect
-
-  if (securityLevel === 'authenticated' && authStore?.isAuthenticated) {
-    await authStore.ensureFreshAuthz('authenticated')
-  }
-
-  if (securityLevel === 'sensitive') {
-    if (!authStore?.isAuthenticated) {
-      return buildLoginRedirect(to.fullPath)
-    }
-    if (getRiskMode() === 'degraded') {
-      return buildSensitiveReauthRedirect(to)
-    }
-
-    const allowed = await authStore.ensureFreshAuthz('sensitive')
-    if (!allowed) {
-      return buildLoginRedirect(to.fullPath)
-    }
-  }
 
   if (
     shouldRedirectAuthenticatedGuestRoute({
@@ -647,6 +666,8 @@ router.beforeEach(async (to) => {
 })
 
 router.afterEach((to, _from, failure) => {
+  // Re-selecting the current route supersedes pending navigation but skips beforeEach.
+  if (isNavigationFailure(failure, NavigationFailureType.duplicated)) navigationId++
   if (failure) return
 
   setCurrentSecurityLevel(

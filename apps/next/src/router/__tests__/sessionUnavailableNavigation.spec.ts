@@ -4,7 +4,9 @@ import { ref } from 'vue'
 import { RouterView } from 'vue-router'
 import { onRequest as gateway } from '../../../functions/api/[[path]]'
 import { clearAuthRuntimeSession } from '@/api/client/auth-runtime'
+import { ApiError } from '@/api/client/error-mapping'
 import i18n from '@/i18n'
+import { enterRiskMode, resetRiskMode } from '@/security/runtimeState'
 import { createAuthSessionController } from '@/services/authSessionController'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import router from '../index'
@@ -14,7 +16,10 @@ vi.mock('vue-router', async (importOriginal) => {
   return { ...actual, createWebHistory: actual.createMemoryHistory }
 })
 
-vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
+vi.mock('@/services/authSurface', () => ({
+  ensureAuthStoreLoaded: vi.fn(),
+  useAuthSurface: () => ({ isAuthenticated: signedIn }),
+}))
 vi.mock('@/api/client/client-security', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client/client-security')>()),
   attachClientSecurityHeaders: vi.fn().mockResolvedValue(undefined),
@@ -24,9 +29,14 @@ vi.mock('@/features/journal/JournalPage.vue', () => ({
   default: { template: '<div id="saved" />' },
 }))
 vi.mock('@/views/AboutPage.vue', () => ({ default: { template: '<div>About</div>' } }))
+vi.mock('@/views/ProfileSecurityPage.vue', () => ({
+  default: { template: '<div id="security" />' },
+}))
 vi.mock('@/views/LoginPage.vue', () => ({ default: { template: '<div>Login</div>' } }))
 
 const destination = '/profile/favorites?from=offline#saved'
+const security = '/profile/security?from=offline#security'
+const signedIn = ref(false)
 type AuthStore = Awaited<ReturnType<typeof ensureAuthStoreLoaded>>
 const loadAuth = vi.mocked(ensureAuthStoreLoaded)
 
@@ -50,6 +60,7 @@ describe('session recovery through the app router', () => {
   }
 
   beforeEach(() => {
+    signedIn.value = false
     loadAuth.mockReset().mockResolvedValue(session(false))
   })
 
@@ -59,6 +70,77 @@ describe('session recovery through the app router', () => {
     clearAuthRuntimeSession()
     vi.unstubAllGlobals()
   })
+
+  it.each([
+    { target: security, status: 503, level: 'sensitive' },
+    { target: destination, status: 0, level: 'authenticated' },
+    { target: security, status: 408, level: 'sensitive' },
+  ])('recovers after a temporary authorization failure: %o', async ({ target, status, level }) => {
+    const store = session(true, true)
+    signedIn.value = true
+    loadAuth.mockResolvedValue(store)
+    const refresh = vi.mocked(store.ensureFreshAuthz)
+    const unavailable = new ApiError('Temporarily unavailable', status)
+    refresh.mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable)
+
+    await Promise.all([router.push(target), router.isReady()])
+    const page = mountRoute()
+    expect(router.currentRoute.value).toMatchObject({
+      name: 'session-unavailable',
+      query: { redirect: target },
+    })
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(level)
+    expect(page.find('#security, #saved').exists()).toBe(false)
+    expect(page.get('a').attributes('href')).toBe('/')
+
+    const retry = page.get('button')
+    await retry.trigger('click')
+    await vi.waitFor(() =>
+      expect(page.get('[role="status"]').text()).toBe(i18n.global.t('error.tryAgain'))
+    )
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.name).toBe('session-unavailable')
+    expect(page.find('#security, #saved').exists()).toBe(false)
+
+    await retry.trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(target))
+    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(refresh).toHaveBeenLastCalledWith(level)
+    expect(page.find(target === security ? '#security' : '#saved').exists()).toBe(true)
+  })
+
+  it('ignores a temporary failure that arrives after the user navigates away', async () => {
+    const store = session(true, true)
+    const refresh = Promise.withResolvers<boolean>()
+    vi.mocked(store.ensureFreshAuthz).mockReturnValueOnce(refresh.promise)
+    loadAuth.mockResolvedValue(store)
+    await router.push('/session-unavailable')
+    const navigation = router.push(security)
+    await vi.waitFor(() => expect(store.ensureFreshAuthz).toHaveBeenCalledOnce())
+    await router.push('/about')
+    refresh.reject(new ApiError('Offline', 0))
+    await navigation
+    expect(router.currentRoute.value.name).toBe('about')
+  })
+
+  it.each([new ApiError('Denied', 403), new Error('Unexpected error')])(
+    'does not disguise %s as a temporary session failure',
+    async (failure) => {
+      const store = session(true, true)
+      vi.mocked(store.ensureFreshAuthz).mockRejectedValueOnce(failure)
+      loadAuth.mockResolvedValue(store)
+      await router.push('/about')
+      const onError = vi.fn()
+      const remove = router.onError(onError)
+      try {
+        await expect(router.push(security)).rejects.toBe(failure)
+        expect(onError).toHaveBeenCalledOnce()
+        expect(router.currentRoute.value.name).toBe('about')
+      } finally {
+        remove()
+      }
+    }
+  )
 
   it('keeps one focusable retry when unconfirmed and returns to the complete path when confirmed', async () => {
     await router.push(destination)
@@ -133,6 +215,83 @@ describe('session recovery through the app router', () => {
       name: 'login',
       query: { redirect: destination },
     })
+  })
+
+  it.each([
+    { initialized: true, refreshed: false, target: 'login' },
+    { initialized: true, refreshed: true, target: 'login' },
+    { initialized: false, refreshed: false, target: 'session-unavailable' },
+  ])(
+    'rechecks the current session before opening favorites: %o',
+    async ({ initialized, refreshed, target }) => {
+      const store = session(true, true)
+      const refresh = Promise.withResolvers<boolean>()
+      vi.mocked(store.ensureFreshAuthz).mockReturnValueOnce(refresh.promise)
+      loadAuth.mockResolvedValue(store)
+      await router.push('/about')
+      const page = mountRoute()
+
+      const navigation = router.push(destination)
+      await vi.waitFor(() =>
+        expect(store.ensureFreshAuthz).toHaveBeenCalledExactlyOnceWith('authenticated')
+      )
+      Object.assign(store, { isAuthenticated: false, isInitialized: initialized })
+      refresh.resolve(refreshed)
+      await navigation
+
+      expect(router.currentRoute.value).toMatchObject({
+        name: target,
+        query: { redirect: destination },
+      })
+      expect(page.find('#saved').exists()).toBe(false)
+    }
+  )
+
+  it.each([destination, '/profile/security'])(
+    'does not redirect a later public visit when the check for %s expires',
+    async (path) => {
+      const store = session(true, true)
+      const refresh = Promise.withResolvers<boolean>()
+      vi.mocked(store.ensureFreshAuthz).mockReturnValueOnce(refresh.promise)
+      loadAuth.mockResolvedValue(store)
+      await router.push('/session-unavailable')
+      const navigation = router.push(path)
+      await vi.waitFor(() => expect(store.ensureFreshAuthz).toHaveBeenCalledOnce())
+      await router.push('/about')
+      Object.assign(store, { isAuthenticated: false })
+      refresh.resolve(false)
+      await navigation
+      expect(router.currentRoute.value.name).toBe('about')
+      expect(loadAuth).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('does not open the login page if a visitor stays on the current public page during session initialization', async () => {
+    const pending = Promise.withResolvers<AuthStore>()
+    loadAuth.mockReturnValueOnce(pending.promise)
+    await router.push('/about')
+    const navigation = router.push(destination)
+    await vi.waitFor(() => expect(loadAuth).toHaveBeenCalledOnce())
+    await router.push('/about')
+    pending.resolve(session(true))
+    await navigation
+    expect(router.currentRoute.value.name).toBe('about')
+  })
+
+  it('still requires explicit reauthentication for sensitive routes in degraded mode', async () => {
+    const store = session(true, true)
+    loadAuth.mockResolvedValue(store)
+    enterRiskMode('fixture')
+    try {
+      await router.push('/profile/security')
+      expect(router.currentRoute.value).toMatchObject({
+        name: 'login',
+        query: { redirect: '/profile/security', reauth: 'sensitive' },
+      })
+      expect(store.ensureFreshAuthz).not.toHaveBeenCalled()
+    } finally {
+      resetRiskMode()
+    }
   })
 
   it('redirects to login when retry confirms a visitor', async () => {

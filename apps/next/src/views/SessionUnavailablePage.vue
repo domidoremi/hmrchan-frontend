@@ -3,12 +3,12 @@
     <h1>{{ t('auth.sessionUnavailable.title') }}</h1>
     <p v-if="target">{{ t('auth.sessionUnavailable.description') }}</p>
     <div class="session-unavailable__actions">
-      <template v-if="target">
-        <Button :aria-disabled="busy || undefined" @click="retry">
-          {{ t('common.retry') }}
-        </Button>
-        <RouterLink :to="buildLoginRedirect(target)">{{ t('auth.loginButton') }}</RouterLink>
-      </template>
+      <Button v-if="target" :aria-disabled="busy || undefined" @click="retry">
+        {{ t('common.retry') }}
+      </Button>
+      <RouterLink v-if="target && !isAuthenticated" :to="buildLoginRedirect(target)">
+        {{ t('auth.loginButton') }}
+      </RouterLink>
       <RouterLink v-else to="/">{{ t('error.goHome') }}</RouterLink>
     </div>
     <p role="status">
@@ -23,10 +23,11 @@ import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, RouterLink, useRouter } from 'vue-router'
 import Button from '@/components/ui/Button.vue'
 import { buildLoginRedirect, resolveSessionRetryTarget } from '@/router/routeSecurityPolicy'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
+import { ensureAuthStoreLoaded, useAuthSurface } from '@/services/authSurface'
 
 const { t } = useI18n()
 const router = useRouter()
+const { isAuthenticated } = useAuthSurface()
 const busy = ref(false)
 const retryFailed = ref(false)
 let leaveVersion = 0

@@ -17,6 +17,7 @@ import {
   isAuthSessionSnapshotCurrent,
   transitionAuthSessionScope,
 } from './authSessionScope'
+import { isRetryableSessionStatus } from './authSessionRetry'
 
 const DEFAULT_AUTHZ_TTL_MS = 60 * 1000
 
@@ -40,10 +41,6 @@ interface AuthSessionState {
 }
 
 type SessionCheckResult = { hydration: Promise<void> } | { error: unknown } | undefined
-
-function isRetryableSessionStatus(status: number | undefined): boolean {
-  return status === 0 || status === 408 || (status !== undefined && status >= 500 && status <= 599)
-}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException
