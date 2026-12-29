@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAuthStore } from '../auth'
 import { authService, twoFactorService, ApiError } from '@/api'
-import { clientSecurityService } from '@/api/clientSecurityService'
+import { clientSecurityManager, clientSecurityService } from '@/api/clientSecurityService'
 import {
   clearPendingGoogleAuthRequest,
   exchangeGoogleHandoff,
@@ -152,6 +152,7 @@ describe('auth store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    mockClearOfflineActions.mockReset()
     vi.mocked(twoFactorService.verifyLogin).mockReset()
     vi.mocked(twoFactorService.beginWebAuthnLogin).mockReset()
     vi.mocked(twoFactorService.finishWebAuthnLogin).mockReset()
@@ -639,6 +640,85 @@ describe('auth store', () => {
     )
   })
 
+  it('hides private state before remote logout and waits for cleanup on every call', async () => {
+    const store = useAuthStore()
+    vi.mocked(authService.login).mockResolvedValueOnce(createSessionSummary())
+    await store.login('tester@example.com', 'test-login-fixture')
+    const remote = deferred<void>()
+    const queue = deferred<void>()
+    vi.mocked(authService.logout).mockReturnValueOnce(remote.promise)
+    mockClearOfflineActions.mockReturnValueOnce(queue.promise)
+
+    const first = store.logout()
+    const onSecondDone = vi.fn()
+    const second = store.logout('/').then(onSecondDone)
+    expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/login')
+    expect(store.isAuthenticated).toBe(false)
+    expect(store.runtimeAuthzCache).toBeNull()
+    expect(getAuthRuntimeSession()).toBeNull()
+    expect(store.isLoading).toBe(true)
+    expect(authService.logout).toHaveBeenCalledOnce()
+
+    remote.reject(new Error('network unavailable'))
+    await vi.waitFor(() => expect(mockClearOfflineActions).toHaveBeenCalledOnce())
+    expect(onSecondDone).not.toHaveBeenCalled()
+    expect(mockClearOfflineActions).toHaveBeenCalledWith('user-1')
+    expect(store.isLoading).toBe(true)
+    expect(await store.login('next@example.com', 'test-login-fixture')).toMatchObject({
+      status: 'error',
+      error: 'auth.error.inProgress',
+    })
+    expect(authService.login).toHaveBeenCalledOnce()
+    expect(await store.fetchCurrentUser()).toBeNull()
+    expect(authService.resolveSession).not.toHaveBeenCalled()
+
+    queue.reject(new Error('storage unavailable'))
+    await Promise.all([first, second])
+    expect(onSecondDone).toHaveBeenCalledOnce()
+    expect(clientSecurityManager.clear).toHaveBeenCalledOnce()
+    expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/login')
+    expect(store.isLoading).toBe(false)
+
+    const nextUser = createUser({ id: 'user-2' })
+    vi.mocked(authService.login).mockResolvedValueOnce(createSessionSummary({ user: nextUser }))
+    vi.mocked(authService.getCurrentUser).mockResolvedValueOnce(createMeResponse(nextUser))
+    await expect(store.login('next@example.com', 'test-login-fixture')).resolves.toMatchObject({
+      status: 'success',
+    })
+    expect(store.user?.id).toBe('user-2')
+  })
+
+  it('cancels a foreground login at logout even if the old response later succeeds', async () => {
+    const store = useAuthStore()
+    const loginResponse = deferred<ReturnType<typeof createSessionSummary>>()
+    const remote = deferred<void>()
+    vi.mocked(authService.login).mockReturnValueOnce(loginResponse.promise)
+    vi.mocked(authService.logout).mockReturnValueOnce(remote.promise)
+    const login = store.login('tester@example.com', 'test-login-fixture')
+    const signal = vi.mocked(authService.login).mock.calls[0]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    const logout = store.logout('/')
+    expect(signal?.aborted).toBe(true)
+    expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/')
+    loginResponse.resolve(createSessionSummary())
+    await expect(login).resolves.toMatchObject({ code: 'auth_flow_cancelled' })
+    expect(store.isLoading).toBe(true)
+    expect(store.isAuthenticated).toBe(false)
+    expect(authService.getCurrentUser).not.toHaveBeenCalled()
+    expect(await store.beginPasswordlessLogin(undefined, { background: true })).toMatchObject({
+      status: 'error',
+      error: 'auth.error.inProgress',
+    })
+    expect(authService.beginPasswordlessLogin).not.toHaveBeenCalled()
+    remote.resolve(undefined)
+    await logout
+    expect(mockClearOfflineActions).not.toHaveBeenCalled()
+    expect(clientSecurityManager.clear).toHaveBeenCalledOnce()
+    expect(store.isLoading).toBe(false)
+    expect(store.user).toBeNull()
+  })
+
   it('clears in-memory authz on logout', async () => {
     const store = useAuthStore()
     vi.mocked(authService.login).mockResolvedValueOnce(createSessionSummary())
@@ -649,7 +729,7 @@ describe('auth store', () => {
 
     expect(store.user).toBeNull()
     expect(store.runtimeAuthzCache).toBeNull()
-    expect(mockClearOfflineActions).toHaveBeenCalledTimes(1)
+    expect(mockClearOfflineActions).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(mockRouterPush).toHaveBeenCalledWith('/login')
   })
 

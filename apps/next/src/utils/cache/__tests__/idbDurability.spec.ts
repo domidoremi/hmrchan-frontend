@@ -82,6 +82,33 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     return { ...idb, ...database, write }
   }
 
+  it('does not resume a timed-out logout deletion after a blocked open succeeds', async () => {
+    const { requests } = installIndexedDB()
+    const { clearOfflineActions } = await import('../offlineQueue')
+    const { db } = makeDatabase()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const onFailure = vi.fn()
+      const cleanup = clearOfflineActions('user-a').catch(onFailure)
+      const opening = requests[0]!
+      opening.onblocked?.()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+      await cleanup
+
+      opening.result = db
+      opening.onsuccess?.()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(db.transaction).toHaveBeenCalledWith(STORES.OFFLINE_QUEUE)
+      expect(db.transaction.mock.calls.some((args: unknown[]) => args[1] === 'readwrite')).toBe(
+        false
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('waits for transaction commit, not request success, with strict durability', async () => {
     const { db, tx, request, write } = await beginWrite()
     const success = vi.fn()

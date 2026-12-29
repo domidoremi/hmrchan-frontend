@@ -94,7 +94,7 @@ vi.mock('@/services/authSurface', () => ({
     user: computed(() => authStoreState.user),
     isAuthenticated: computed(() => authStoreState.isAuthenticated),
   }),
-  logoutFromAuthSurface: () => authStoreState.logout(),
+  logoutFromAuthSurface: (to: string) => authStoreState.logout(to),
 }))
 
 vi.mock('@/stores/schedule', () => ({
@@ -544,6 +544,22 @@ describe('AppNavbar', () => {
     wrapper.unmount()
 
     expect(navbarMocks.idleTasks[0]?.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves later navigation alone when sign-out finishes', async () => {
+    authStoreState.isAuthenticated = true
+    authStoreState.user = { username: 'momo', email: 'momo@example.com' }
+    const { wrapper, router } = await createWrapper('/profile')
+    const logout = Promise.withResolvers<void>()
+    authStoreState.logout.mockReturnValueOnce(logout.promise)
+    await wrapper.get('.nav-user-btn').trigger('click')
+    await wrapper.get('#navbar-user-menu .dropdown-link--danger').trigger('click')
+    await router.push('/explore')
+    logout.resolve()
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/explore')
+    expect(authStoreState.logout).toHaveBeenCalledExactlyOnceWith('/')
   })
 
   it('uses deterministic profile return links inside the authenticated user menu', async () => {

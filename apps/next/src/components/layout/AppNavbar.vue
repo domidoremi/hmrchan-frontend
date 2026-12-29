@@ -702,9 +702,8 @@ function toggleUserMenu() {
 }
 
 async function handleLogout() {
-  await logoutFromAuthSurface()
   closeUserMenu()
-  await router.push('/')
+  await logoutFromAuthSurface('/')
 }
 
 function handleKeydown(event: KeyboardEvent) {

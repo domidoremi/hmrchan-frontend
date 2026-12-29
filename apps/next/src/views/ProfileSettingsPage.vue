@@ -523,7 +523,6 @@ defineOptions({ name: 'ProfileSettingsPage' })
 import { ref, computed, onMounted, onUnmounted, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
-import { useRouter } from 'vue-router'
 // ... icons imports ...
 import {
   User,
@@ -565,7 +564,6 @@ import {
 
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
 
-const router = useRouter()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -775,10 +773,10 @@ function buildRestoreAccountQuery(includeDeletedNotice = false) {
 }
 
 async function openRestoreAccountFlow() {
-  await authStore.logout()
-  await router.replace({
+  await authStore.logout({
     name: 'login',
     query: buildRestoreAccountQuery(),
+    replace: true,
   })
 }
 

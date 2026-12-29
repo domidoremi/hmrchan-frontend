@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { IDBFactory, IDBIndex } from 'fake-indexeddb'
+import { IDBCursor as FakeCursor, IDBFactory, IDBIndex } from 'fake-indexeddb'
 
 vi.mock('@/api/favoriteService', () => ({
   favoriteService: { create: vi.fn(), removeByPostId: vi.fn() },
@@ -36,6 +36,75 @@ describe('offline replay in IndexedDB', () => {
     expect(claim).toMatchObject({ id: earlier, idempotencyKey: earlier })
     await expect(completeClaimedAction(earlier, claim!.leaseId!)).resolves.toBe(true)
     await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({ id: later })
+  })
+
+  it('leaves storage alone if the current owner is blank', async () => {
+    const { clearOfflineActions } = await import('../offlineQueue')
+    const open = vi.spyOn(indexedDB, 'open')
+    await clearOfflineActions('   ')
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'removes only the departing account’s actions, including leases (owner index: %s)',
+    async (hasOwnerIndex) => {
+      if (!hasOwnerIndex) {
+        const { CACHE_DB_NAME, CACHE_DB_VERSION, STORES, upgradeCacheDatabase } =
+          await import('../idbSchema')
+        await new Promise<void>((resolve, reject) => {
+          const request = indexedDB.open(CACHE_DB_NAME, CACHE_DB_VERSION)
+          request.onupgradeneeded = () => {
+            upgradeCacheDatabase(request.result, request.transaction, 0)
+            request.transaction!.objectStore(STORES.OFFLINE_QUEUE).deleteIndex('ownerId')
+          }
+          request.onsuccess = () => {
+            request.result.close()
+            resolve()
+          }
+          request.onerror = () => reject(request.error)
+        })
+      }
+
+      const { addOfflineAction, claimNextOfflineAction, clearOfflineActions, failClaimedAction } =
+        await import('../offlineQueue')
+      const failed = await addOfflineAction('favorite', POST_ID, 'user-a')
+      const leased = await addOfflineAction('comment', POST_ID, 'user-a')
+      const other = await addOfflineAction('like', POST_ID, 'user-b')
+      const claim = await claimNextOfflineAction('user-a')
+      await failClaimedAction(failed, claim!.leaseId!)
+      await expect(
+        claimNextOfflineAction('user-a', { excludeIds: new Set([failed]) })
+      ).resolves.toMatchObject({ id: leased })
+      await addOfflineAction('like', POST_ID, 'user-a')
+      const otherClaim = await claimNextOfflineAction('user-b')
+      const pending = await addOfflineAction('unlike', POST_ID, 'user-b')
+
+      await clearOfflineActions('user-a')
+      vi.resetModules()
+      const { getQueueStats, completeClaimedAction, getPendingActions } =
+        await import('../offlineQueue')
+      await expect(getQueueStats()).resolves.toEqual({ total: 2, pending: 1, failed: 0 })
+      await expect(completeClaimedAction(other, otherClaim!.leaseId!)).resolves.toBe(true)
+      await expect(getPendingActions('user-b')).resolves.toMatchObject([
+        { id: pending, idempotencyKey: pending, retryCount: 0 },
+      ])
+    }
+  )
+
+  it('rolls back a partial logout cleanup and reports a transaction abort', async () => {
+    const { addOfflineAction, clearOfflineActions, getPendingActions } =
+      await import('../offlineQueue')
+    const first = await addOfflineAction('favorite', POST_ID, 'user-a')
+    const second = await addOfflineAction('comment', POST_ID, 'user-a')
+    const originalDelete = FakeCursor.prototype.delete
+    vi.spyOn(FakeCursor.prototype, 'delete').mockImplementationOnce(function (this: IDBCursor) {
+      const request = originalDelete.call(this)
+      request.onsuccess = () => request.transaction!.abort()
+      return request
+    })
+
+    await expect(clearOfflineActions('user-a')).rejects.toMatchObject({ name: 'AbortError' })
+    expect((await getPendingActions('user-a')).map(({ id }) => id)).toEqual([first, second])
   })
 
   it('keeps both changes in insertion order when time stands still or moves backwards', async () => {

@@ -238,6 +238,42 @@ export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
   })
 }
 
+/** Match and delete in one transaction; a failed commit must not look like a successful cleanup. */
+export async function idbDeleteByField(
+  store: StoreName,
+  field: string,
+  value: string,
+  openTimeoutMs: number
+): Promise<void> {
+  // A tab holding an older schema can block opening indefinitely. Only race the
+  // connection: a late open must never start a deletion after another login.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new DOMException('IndexedDB open timed out', 'TimeoutError'))
+    }, openTimeoutMs)
+  })
+  const db = await Promise.race([getDB(), timeout]).finally(() => clearTimeout(timer))
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite', { durability: 'strict' })
+    const objectStore = tx.objectStore(store)
+    // A repaired database may have the queue order index but no owner index.
+    const request = objectStore.indexNames.contains(field)
+      ? objectStore.index(field).openCursor(value)
+      : objectStore.openCursor()
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      const record = cursor.value as Record<string, unknown> | null
+      if (record?.[field] === value) cursor.delete()
+      cursor.continue()
+    }
+    tx.oncomplete = () => resolve()
+    tx.onabort = () =>
+      reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
+  })
+}
+
 /** Atomically updates the first record matching a synchronous predicate. */
 export async function idbUpdateFirst<T>(
   store: StoreName,

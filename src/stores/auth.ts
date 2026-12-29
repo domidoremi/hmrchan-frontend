@@ -1,9 +1,9 @@
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef } from 'vue'
 import type { SerializedPublicKeyCredential } from '@/utils/webauthn'
 import { defineStore } from 'pinia'
-import { useRouter } from 'vue-router'
+import { useRouter, type RouteLocationRaw } from 'vue-router'
 import { authService, ApiError, twoFactorService } from '@/api'
-import { clientSecurityService } from '@/api/clientSecurityService'
+import { clientSecurityManager, clientSecurityService } from '@/api/clientSecurityService'
 import type {
   AuthResponse,
   MfaRequiredResponse,
@@ -125,16 +125,17 @@ export const useAuthStore = defineStore('auth', () => {
   const runtimeAuthzCache = ref<RuntimeAuthzCache | null>(null)
   const sessionExpiresAt = ref<string | null>(null)
   const stepUpRequired = ref(false)
-  const isLoading = ref(false)
+  const requestLoading = ref(false)
+  const pendingLogout = shallowRef<Promise<void> | null>(null)
+  const isLoading = computed(() => requestLoading.value || pendingLogout.value !== null)
   const error = ref<string | null>(null)
-  const beginAuthRequest = createAuthRequestScope({ isLoading, error })
-  let isLoggingOut = false
+  const beginAuthRequest = createAuthRequestScope({ isLoading: requestLoading, error })
 
   const isInitialized = ref(false)
 
   const isAuthenticated = computed(() => !!user.value)
   const sessionController = createAuthSessionController({
-    canRestoreSession: () => !isLoading.value && !isLoggingOut,
+    canRestoreSession: () => !isLoading.value,
     onSessionTransition: resetPrivateSessionState,
     router,
     state: {
@@ -303,7 +304,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (isLoading.value) return { status: 'error', error: 'auth.error.inProgress' }
 
-    isLoading.value = true
+    requestLoading.value = true
     error.value = null
     sessionController.cancelSessionCheck()
 
@@ -319,7 +320,7 @@ export const useAuthStore = defineStore('auth', () => {
       error.value = errorResult.error
       return errorResult
     } finally {
-      isLoading.value = false
+      requestLoading.value = false
     }
   }
 
@@ -484,31 +485,34 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function logout() {
-    if (isLoggingOut) return
-    isLoggingOut = true
-    sessionController.cancelSessionCheck()
+  function logout(redirectTo: RouteLocationRaw = '/login'): Promise<void> {
+    if (pendingLogout.value) return pendingLogout.value
+
+    // Cancelling a foreground request releases its loading flag, not the logout lock.
+    const completion = finishLogout(user.value?.id).finally(() => {
+      pendingLogout.value = null
+    })
+    pendingLogout.value = completion
+    clearLocalSession()
+    void router.push(redirectTo)
+    return completion
+  }
+
+  async function finishLogout(ownerId: string | undefined) {
     try {
       await authService.logout()
     } catch {
-    } finally {
-      clearPendingGoogleAuthRequest()
-      try {
+      // Remote failure must not prevent local cleanup.
+    }
+    try {
+      if (ownerId) {
         const { clearOfflineActions } = await import('@/utils/cache/offlineQueue')
-        await clearOfflineActions()
-      } catch {
-        // ignore local queue cleanup failures
+        await clearOfflineActions(ownerId)
       }
-      sessionController.clearSession({ navigateToLogin: true })
-      error.value = null
-      try {
-        const { clientSecurityManager } = await import('@/api/clientSecurityService')
-        clientSecurityManager.clear()
-      } catch {
-        // ignore
-      } finally {
-        isLoggingOut = false
-      }
+    } catch {
+      // Local storage may be unavailable.
+    } finally {
+      clientSecurityManager.clear()
     }
   }
 
