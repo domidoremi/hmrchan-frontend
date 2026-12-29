@@ -200,6 +200,49 @@ describe('ProfileNotificationsPage', () => {
     expect(wrapper.text()).toContain('profile.notificationEmail')
   })
 
+  it.each(['unmount', 'newer retry'] as const)(
+    'does not show an obsolete reconnect error after %s',
+    async (action) => {
+      const pending = Promise.withResolvers<boolean>()
+      testState.store.retryStream.mockResolvedValue(true).mockReturnValueOnce(pending.promise)
+      testState.store.streamState = 'degraded'
+      const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+
+      try {
+        await wrapper.get('.notifications-live-pill__retry').trigger('click')
+        if (action === 'unmount') wrapper.unmount()
+        else await wrapper.get('.notifications-live-pill__retry').trigger('click')
+        await flushPromises()
+
+        pending.resolve(false)
+        await flushPromises()
+
+        expect(testState.toastStore.error).not.toHaveBeenCalled()
+        expect(testState.store.retryStream).toHaveBeenCalledTimes(action === 'unmount' ? 1 : 2)
+      } finally {
+        pending.resolve(false)
+        if (action !== 'unmount') wrapper.unmount()
+      }
+    }
+  )
+
+  it('shows the error when the current reconnect fails', async () => {
+    testState.store.retryStream.mockResolvedValueOnce(false)
+    testState.store.streamState = 'degraded'
+    const wrapper = mount(ProfileNotificationsPage, { global: globalConfig })
+
+    try {
+      await wrapper.get('.notifications-live-pill__retry').trigger('click')
+      await flushPromises()
+
+      expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith(
+        'notification.error.streamFailed'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('runs mark-all-read, archive-read, and retry actions from the page header', async () => {
     testState.store.streamState = 'degraded'
     testState.store.streamError = 'notification.error.streamDegraded'

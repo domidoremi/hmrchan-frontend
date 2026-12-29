@@ -784,6 +784,119 @@ describe('useNotificationsStore', () => {
     store.stopStream()
   })
 
+  it.each(['initialize', 'retryStream'] as const)(
+    'keeps the new live connection when an obsolete %s fails after reopening',
+    async (operation) => {
+      const pending = Promise.withResolvers<InboxListResponse>()
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      const store = useNotificationsStore()
+      const previous = store[operation]()
+      store.stopStream()
+      const ready = mockLiveInbox()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        await ready
+        const liveSignal = apiMocks.openInboxStreamResponse.mock.calls[0]?.[0]?.signal
+        expect(liveSignal?.aborted).toBe(false)
+
+        pending.reject(new Error('Obsolete inbox request failed'))
+        await expect(previous).resolves.toBe(false)
+
+        expect(store.streamState).toBe('live')
+        expect(store.streamError).toBeNull()
+        expect(liveSignal?.aborted).toBe(false)
+        expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+      } finally {
+        pending.resolve({ items: [], next_cursor: null, has_more: false })
+        store.stopStream()
+        await previous
+      }
+    }
+  )
+
+  it('keeps the stopped state when a pending manual reconnect fails', async () => {
+    const pending = Promise.withResolvers<InboxListResponse>()
+    apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+    const reconnect = store.retryStream()
+
+    try {
+      store.stopStream()
+      pending.reject(new Error('Inbox request failed after leaving the page'))
+      await expect(reconnect).resolves.toBe(false)
+
+      expect(store.streamState).toBe('idle')
+      expect(store.streamError).toBeNull()
+      expect(apiMocks.openInboxStreamResponse).not.toHaveBeenCalled()
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      store.stopStream()
+      await reconnect
+    }
+  })
+
+  it('does not replace a reopened live connection with an obsolete automatic reconnect', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<InboxListResponse>()
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      store.stopStream()
+
+      const ready = mockLiveInbox()
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      const liveSignal = apiMocks.openInboxStreamResponse.mock.calls[1]?.[0]?.signal
+      expect(liveSignal?.aborted).toBe(false)
+
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      await flushPromises()
+
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(liveSignal?.aborted).toBe(false)
+      expect(store.streamState).toBe('live')
+      expect(store.streamError).toBeNull()
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      store.stopStream()
+    }
+  })
+
+  it('replaces a scheduled automatic reconnect with a pending manual retry', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<InboxListResponse>()
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      const ready = mockLiveInbox()
+      const retry = store.retryStream()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      await expect(retry).resolves.toBe(true)
+      await ready
+      expect(store.streamState).toBe('live')
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      store.stopStream()
+    }
+  })
+
   it('stops automatic retries when each stream sends only its snapshot before closing', async () => {
     vi.useFakeTimers()
     const { consumeInboxStream } =
