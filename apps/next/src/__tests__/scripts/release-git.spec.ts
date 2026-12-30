@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -26,12 +26,23 @@ describe('release Git evidence', () => {
 
     try {
       git('init', '--initial-branch=main')
-      git('config', 'user.name', 'Release fixture')
-      git('config', 'user.email', 'release-fixture@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      git('config', 'core.longpaths', 'true')
-      git('config', 'core.autocrlf', 'false')
-      git('config', 'core.hooksPath', path.join(repositoryDir, 'fixture-hooks'))
+      appendFileSync(
+        path.join(repositoryDir, '.git', 'config'),
+        [
+          '',
+          '[user]',
+          '  name = Release fixture',
+          '  email = release-fixture@example.invalid',
+          '[commit]',
+          '  gpgsign = false',
+          '[core]',
+          '  longpaths = true',
+          '  autocrlf = false',
+          `  hooksPath = ${JSON.stringify(path.join(repositoryDir, 'fixture-hooks'))}`,
+          '',
+        ].join('\n'),
+        'utf8'
+      )
       for (const filePath of [
         'src/views/MainPage.vue',
         'apps/next/src/views/NextPage.vue',
@@ -64,7 +75,7 @@ describe('release Git evidence', () => {
         'src/views/图层 0.vue',
       ])
     } finally {
-      rmSync(repositoryDir, { recursive: true, force: true })
+      rmSync(repositoryDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
     }
   })
 })

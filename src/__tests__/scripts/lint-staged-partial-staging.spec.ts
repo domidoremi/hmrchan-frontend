@@ -2,6 +2,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  appendFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -128,16 +129,27 @@ function createFixture(initial = baseline) {
       throw new Error('Refusing to remove an unexpected fixture directory')
     }
     checkFixtureTree(root)
-    rmSync(root, { recursive: true })
+    rmSync(root, { recursive: true, maxRetries: 3, retryDelay: 100 })
   }
 
   try {
     git('init', '--quiet', '--initial-branch=main', `--template=${hooks}`)
-    git('config', 'user.name', 'Lint-staged fixture')
-    git('config', 'user.email', 'lint-staged-fixture@example.invalid')
-    git('config', 'commit.gpgsign', 'false')
-    git('config', 'core.autocrlf', 'false')
-    git('config', 'core.hooksPath', hooks)
+    appendFileSync(
+      join(root, '.git', 'config'),
+      [
+        '',
+        '[user]',
+        '  name = Lint-staged fixture',
+        '  email = lint-staged-fixture@example.invalid',
+        '[commit]',
+        '  gpgsign = false',
+        '[core]',
+        '  autocrlf = false',
+        `  hooksPath = ${JSON.stringify(hooks)}`,
+        '',
+      ].join('\n'),
+      'utf8'
+    )
     write(initial)
     git('add', '--', filename)
     git('commit', '--quiet', '-m', 'Fixture baseline')
