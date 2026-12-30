@@ -3,6 +3,7 @@ import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { useJournalDialogs } from '../useJournalDialogs'
+import { useJournalSaveScope } from '../context'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
@@ -101,7 +102,10 @@ function start() {
   wrapper = mount(
     defineComponent({
       setup() {
-        dialogs = useJournalDialogs(shallowRef(runtime))
+        dialogs = useJournalDialogs(
+          shallowRef(runtime),
+          useJournalSaveScope(() => mocks.auth.user?.id)
+        )
         return () => h('div')
       },
     }),

@@ -2026,6 +2026,28 @@ describe('JournalPage visible favorites', () => {
     }
   )
 
+  it.each(['editorial', 'archive'] as const)(
+    'can remove a confirmed favorite with an uppercase post ID in %s',
+    async (edition) => {
+      const id = second.toUpperCase()
+      const data = controlledData()
+      data.posts.value = [post(id)]
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, '/explore', data)
+      const button = wrapper.get(
+        edition === 'archive' ? '.preview-actions [aria-pressed]' : '.post-save'
+      )
+      expect(button.attributes('aria-pressed')).toBe('true')
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+        id,
+        journalFavoriteFeedback
+      )
+      expect(button.attributes('aria-pressed')).toBe('false')
+    }
+  )
+
   it('checks newly selected previews and only the remaining unseen gallery cards', async () => {
     const data = controlledData()
     const { wrapper } = await renderPage('archive', '/explore', data)
@@ -2261,6 +2283,25 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(mocks.ui.toast).not.toHaveBeenCalled()
     const { wrapper: current } = await openSavedCards()
     expect(current.get('.post-save').attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps the latest confirmation if another view updates a pending card', async () => {
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.removeFavoriteByPostId.mockReturnValueOnce(removal.promise)
+    const { wrapper, ids } = await openSavedCards()
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', {
+        detail: { id: ids[0]!.toUpperCase(), saved: true },
+      })
+    )
+    removal.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-busy')).toBeUndefined()
   })
 
   it('keeps a pending save on a reopened page and permits retry after failure', async () => {

@@ -1,11 +1,19 @@
+import type { FavoriteResponse } from '@/api/favoriteService'
 import type { useToastStore } from '@/stores/toast'
-import { publicIdKey } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import type { JournalFeedbackAdapter } from './runtime'
 import { useJournalOperationScope } from './useJournalOperationScope'
 
 // Only ordinary request feedback is delegated to the Journal owner.
 // Authentication, challenge, integrity, trust and rate handling stay in client.
 export const journalFavoriteFeedback = { skipErrorToast: true } as const
+
+export function favoriteForUndo(receipt: FavoriteResponse, cached: FavoriteResponse | undefined) {
+  if (!cached || !matchesPublicId(cached.post_id, receipt.post_id)) return receipt
+  // Only the post preview can be reused across different saves of the same post.
+  if (matchesPublicId(cached.id, receipt.id)) return { ...cached, ...receipt }
+  return cached.post && !receipt.post ? { ...receipt, post: cached.post } : receipt
+}
 
 export { announceFavorite, type FavoriteChange } from '@/services/favoriteChanges'
 
@@ -20,6 +28,7 @@ export function notifyFavoriteStatus(id: string, saved: boolean) {
 }
 
 export interface SessionJournalFeedbackAdapter extends JournalFeedbackAdapter {
+  dismissFavorite(postId: string): void
   reset(): void
   dispose(): void
   readonly active: boolean
@@ -68,6 +77,9 @@ export function createJournalFeedbackAdapter(
     get ownedIds() {
       prune()
       return [...source.toasts.keys()]
+    },
+    dismissFavorite(postId) {
+      prune(publicIdKey(postId))
     },
     show(message, action, options) {
       if (disposed) return

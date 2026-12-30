@@ -3,6 +3,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
+import { useJournalSaveScope } from '../context'
 import { journalFavoriteFeedback } from '../feedback'
 import type { JournalPost } from '../models'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
@@ -145,7 +146,10 @@ beforeEach(() => {
   wrapper = mount(
     defineComponent({
       setup() {
-        dialogs = useJournalDialogs(shallowRef(runtime))
+        dialogs = useJournalDialogs(
+          shallowRef(runtime),
+          useJournalSaveScope(() => mocks.auth.user?.id)
+        )
         return () => h('div')
       },
     }),
@@ -708,8 +712,15 @@ describe('imperative dialog language changes', () => {
 
   it('restores the actual removed favorite from the gallery, retaining the local post preview', async () => {
     const preview = { id, title: 'Cached preview' }
-    const cached = { post_id: id, post: preview, notes: 'Old', tags: ['old'] }
-    const removed = { id: favoriteId, post_id: id, notes: 'New', tags: ['live'], folder_name: 'A' }
+    const cached = {
+      id: '019ab001-0000-7000-8000-000000000003',
+      post_id: id.toUpperCase(),
+      post: preview,
+      notes: 'Old',
+      tags: ['old'],
+      folder_name: 'Old',
+    }
+    const removed = { id: favoriteId, post_id: id.toUpperCase(), notes: 'New', tags: ['live'] }
     mocks.favorites.items = [{ post_id: 'first' }, cached]
     mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
     mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
@@ -730,6 +741,21 @@ describe('imperative dialog language changes', () => {
       journalFavoriteFeedback
     )
     expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('keeps a confirmed mixed-case favorite change over an older dialog read', async () => {
+    const check = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(check.promise)
+    const opening = dialogs.openPost(post())
+    await flushPromises()
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id: id.toUpperCase(), saved: true } })
+    )
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    check.resolve(false)
+    await opening
     expect(button.getAttribute('aria-pressed')).toBe('true')
   })
 

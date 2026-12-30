@@ -128,6 +128,7 @@ import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
 import {
   announceFavorite,
+  favoriteForUndo,
   journalFavoriteFeedback,
   notifyFavoriteChange,
   notifyFavoriteStatus,
@@ -355,15 +356,14 @@ const favoriteKeys = computed(
 function isCardSaved(key: string) {
   return confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)
 }
-const savedPosts = computed(
-  () =>
-    new Set(
-      [
-        ...favorites.items.map((item) => item.post_id),
-        ...[...confirmedSaves.value].filter(([, saved]) => saved).map(([id]) => id),
-      ].filter((id) => confirmedSaves.value.get(publicIdKey(id)) !== false)
-    )
-)
+const savedPosts = computed(() => {
+  // Both editions look up the original ID rendered on each card or preview.
+  const saved = new Set<string>()
+  for (const { id } of posts.value) {
+    if (isCardSaved(publicIdKey(id))) saved.add(id)
+  }
+  return saved
+})
 const saves = inject(journalSavesKey)
 if (!saves) throw new Error('Journal save scope is required')
 const { pending: pendingSaves, capture: captureSaveSession, latestChanges } = saves
@@ -520,17 +520,13 @@ async function save(post: JournalPost, event: MouseEvent) {
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-    if (!currentSession()) return
+    if (!currentSession() || latestChanges.get(key) !== changeAtClick) return
     if (!result.success) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
     }
     const change = announceFavorite(post.id, requested)
     const receipt = result.data
-    const original =
-      wasSaved && receipt && cached && matchesPublicId(cached.id, receipt.id)
-        ? { ...cached, ...receipt }
-        : receipt
     if (
       !wasSaved &&
       (!matchesPublicId(receipt?.post_id, post.id) || !isUuidV7String(receipt?.id))
@@ -553,7 +549,7 @@ async function save(post: JournalPost, event: MouseEvent) {
             try {
               const restored = wasSaved
                 ? await favorites.restoreFavorite(
-                    original!,
+                    favoriteForUndo(receipt, cached),
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )

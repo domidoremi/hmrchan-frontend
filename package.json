@@ -1,6 +1,6 @@
 {
   "name": "frontend",
-  "version": "1.0.1-next.59",
+  "version": "1.0.1-next.60",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.5",
@@ -133,8 +133,9 @@
   },
   "overrides": {
     "glob@^13": "14.0.7",
-    "minimatch@^10": "11.0.10",
-    "minimatch@~10": "11.0.10",
+    "minimatch@^10": "11.0.25",
+    "minimatch@~10": "11.0.25",
+    "minimatch@^11": "11.0.25",
     "tinyexec": "1.4.0"
   }
 }
