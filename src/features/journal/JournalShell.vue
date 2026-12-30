@@ -169,7 +169,7 @@
       >
     </nav>
     <JournalAppearanceDialog v-if="appearanceOpen" @close="appearanceOpen = false" />
-    <dialog id="app-dialog" aria-labelledby="dialog-title">
+    <dialog id="app-dialog" ref="appDialog" aria-labelledby="dialog-title">
       <div class="dialog-head">
         <button class="icon-button" data-close :aria-label="t('common.close')">
           <JournalIcon name="x" />
@@ -199,6 +199,7 @@ import {
   provide,
   shallowRef,
   ref,
+  useTemplateRef,
   watch,
 } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
@@ -248,6 +249,15 @@ const authRoutes = new Set([
 ])
 const isAuthRoute = computed(() => authRoutes.has(String(route.name)))
 const runtime = shallowRef<JournalRuntime | null>(null)
+const appDialog = useTemplateRef<HTMLDialogElement>('appDialog')
+// A path change closes the dialog after unmounting the page that owns its drafts.
+const removeDialogGuard = router.beforeResolve((to, from) => {
+  if (to.path === from.path || to.name === 'login' || to.name === 'session-unavailable') return true
+  const dialog = appDialog.value
+  return (
+    !dialog?.open || dialog.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
+  )
+})
 const appearanceOpen = ref(false)
 const displayLifetime = new AbortController()
 const { menuOpen, menuButton, directory } = useJournalDirectory(
@@ -353,6 +363,7 @@ watch(
   }
 )
 onBeforeUnmount(() => {
+  removeDialogGuard()
   runtime.value?.dispose()
   feedback.dispose()
   displayLifetime.abort()

@@ -688,6 +688,32 @@ describe('discussion dialog language', () => {
     return input
   }
 
+  it('protects unsent replies on reload, including a failed copy behind another view', async () => {
+    const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    discussion.open(item())
+    await flushPromises()
+    expect(canLeave()).toBe(true)
+    await setReplyDraft('Draft')
+    expect(canLeave()).toBe(false)
+    await setReplyDraft('  ')
+    expect(canLeave()).toBe(true)
+    await failEditedReply('Keep this copy', '')
+    runtime.UI.openDialog('<h2 id="dialog-title">Another view</h2>', 'another-dialog', {
+      key: 'another-view',
+      render: vi.fn(),
+    })
+    await nextTick()
+    expect(canLeave()).toBe(false)
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    host.content.querySelector<HTMLButtonElement>('[data-clear-reply]')!.click()
+    await nextTick()
+    expect(canLeave()).toBe(true)
+    await setReplyDraft('Another draft')
+    expect(canLeave()).toBe(false)
+    wrapper.unmount()
+    expect(canLeave()).toBe(true)
+  })
+
   it('protects a failed reply copy even when the input is empty', async () => {
     discussion.open(item())
     await flushPromises()
@@ -1730,6 +1756,55 @@ describe('discussion dialog loading', () => {
       reply.content
     )
   })
+
+  it.each([
+    { first: 'failure', draft: 'Newer draft' },
+    { first: 'failure', draft: '' },
+    { first: 'closure', draft: 'Newer draft' },
+    { first: 'closure', draft: '' },
+  ])(
+    'keeps failed text available after closure ($first first, draft: "$draft")',
+    async ({ first, draft }) => {
+      const pending = Promise.withResolvers<typeof reply>()
+      const details = Promise.withResolvers<JournalDiscussion & { is_closed: boolean }>()
+      mocks.get.mockReturnValueOnce(details.promise)
+      mocks.addComment.mockReturnValueOnce(pending.promise)
+      discussion.open(item())
+      const { input } = submitReply()
+      await flushPromises()
+      await setReplyDraft(draft, input)
+      const fail = () => pending.reject(new Error('Reply rejected'))
+      const close = () => details.resolve({ ...item(), is_closed: true })
+      for (const finish of first === 'failure' ? [fail, close] : [close, fail]) {
+        finish()
+        await flushPromises()
+      }
+
+      const copies = host.content.querySelectorAll('[data-failed-reply] p')
+      expect(Array.from(copies, (copy) => copy.textContent)).toEqual([reply.content])
+      expect(host.content.querySelector('#comment-form, [data-edit-reply]')).toBeNull()
+      const newer = host.content.querySelector<HTMLInputElement>('[data-closed-draft] input')
+      expect(newer?.value).toBe(draft || undefined)
+      expect(newer?.readOnly).toBe(draft ? true : undefined)
+      expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+      const clear = host.content.querySelector<HTMLButtonElement>('[data-clear-reply]')!
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      runtime.UI.closeDialog()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(host.dialog.open).toBe(true)
+      clear.focus()
+      clear.click()
+      await nextTick()
+      expect(host.content.querySelector('[data-failed-reply]')).toBeNull()
+      expect(document.activeElement).toBe(newer ?? host.content.querySelector('#discussion-closed'))
+      expect(newer?.value).toBe(draft || undefined)
+      expect(getActiveUpdateBlockerIds()).toEqual(draft ? ['journal-discussion'] : [])
+      runtime.UI.closeDialog()
+      expect(confirm).toHaveBeenCalledTimes(draft ? 2 : 1)
+      expect(host.dialog.open).toBe(Boolean(draft))
+      expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: reply.content })
+    }
+  )
 
   it.each([true, false])('reconciles a pending reply on closure (edited: %s)', async (edited) => {
     const pending = Promise.withResolvers<typeof reply>()

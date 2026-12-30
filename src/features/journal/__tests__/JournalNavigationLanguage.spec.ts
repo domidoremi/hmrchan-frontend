@@ -242,6 +242,43 @@ describe.each(['editorial', 'archive'] as const)('%s public navigation language'
   })
 })
 
+it('respects a dialog veto before navigating away without closing it on query or hash changes', async () => {
+  const router = await routerAt('/community')
+  const wrapper = mount(JournalShell, {
+    attachTo: document.body,
+    global: { plugins: [router, createJournalTestI18n('en'), pinia], stubs: { JournalIcon: true } },
+  })
+  wrappers.push(wrapper)
+  const dialog = wrapper.get<HTMLDialogElement>('#app-dialog').element
+  dialog.open = true
+  const guard = vi.fn((event: Event) => event.preventDefault())
+  dialog.addEventListener('journalbeforeclose', guard)
+  const current = '/community?category=general#threads'
+  await router.push(current)
+  expect(guard).not.toHaveBeenCalled()
+
+  await router.push('/search?q=test')
+  expect(router.currentRoute.value.fullPath).toBe(current)
+  expect(dialog.open).toBe(true)
+  expect(guard).toHaveBeenCalledOnce()
+  guard.mockImplementationOnce(() => undefined)
+  await router.push('/search?q=test')
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=test')
+  expect(guard).toHaveBeenCalledTimes(2)
+  dialog.open = false
+  await router.push('/')
+  expect(router.currentRoute.value.path).toBe('/')
+  expect(guard).toHaveBeenCalledTimes(2)
+
+  // As with other draft guards, required account redirects must still be allowed.
+  dialog.open = true
+  for (const name of ['login', 'session-unavailable']) {
+    await router.push({ name })
+    expect(router.currentRoute.value.name).toBe(name)
+  }
+  expect(guard).toHaveBeenCalledTimes(2)
+})
+
 it('marks the author directory in both archive menus only on a matched destination', async () => {
   mocks.edition = 'archive'
   const router = await routerAt('/Authors/')
