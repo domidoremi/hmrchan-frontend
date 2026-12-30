@@ -1231,7 +1231,12 @@ describe('SchedulePage', () => {
     }
   )
 
-  it('returns to /schedule when the detail rail is closed', async () => {
+  it('returns to /schedule without reloading the same calendar month', async () => {
+    // A relative date can be in different months in the browser and the Taipei calendar.
+    scheduleApi.getById.mockResolvedValueOnce({
+      ...raceDetail('event-1', 'July live', 20),
+      start_date: '2026-07-20T04:00:00Z',
+    })
     const { wrapper, router } = await mountSchedule()
 
     expect(scheduleApi.calendar).toHaveBeenCalledOnce()
@@ -1239,8 +1244,27 @@ describe('SchedulePage', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.name).toBe('schedule')
+    expect(router.currentRoute.value.query).toMatchObject({ month: '2026-07', day: '20' })
     expect(scheduleApi.calendar).toHaveBeenCalledOnce()
     wrapper.unmount()
+  })
+
+  it('returns to the Taipei calendar day when a timed event crosses New Year in Tokyo', async () => {
+    scheduleApi.getById.mockResolvedValueOnce({
+      ...raceDetail('event-1', 'New Year live', 1),
+      start_date: '2027-01-01T00:30:00+09:00',
+    })
+    const { wrapper, router } = await mountSchedule('/schedule/event-1?category=live')
+
+    await wrapper.get('.schedule-detail-shell__close').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.name).toBe('schedule')
+    expect(router.currentRoute.value.query).toMatchObject({
+      month: '2026-12',
+      day: '31',
+      category: 'live',
+    })
   })
 
   it('ignores a pending detail while breadcrumb return is waiting for navigation', async () => {
