@@ -843,6 +843,32 @@ describe('imperative dialog language changes', () => {
     expect(nextZoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomIn'))
   })
 
+  it('updates a failed gallery image in place and restores zoom after a retry', async () => {
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const image = document.querySelector<HTMLImageElement>('.gallery-image')!
+    const zoom = document.querySelector<HTMLButtonElement>('[data-gallery-zoom]')!
+    zoom.focus()
+    zoom.click()
+    image.dispatchEvent(new Event('error'))
+    image.dispatchEvent(new Event('error'))
+    const retry = document.querySelector<HTMLButtonElement>('.dialog-image-error button')!
+    expect(document.activeElement).toBe(retry)
+    await language('ja')
+    expect(document.querySelector('.dialog-image-error [role="status"]')!.textContent).toBe(
+      i18n.global.t('journal.gallery.imageUnavailable')
+    )
+    expect(retry.textContent).toBe(i18n.global.t('common.retry'))
+    retry.click()
+    expect(document.activeElement).toBe(zoom)
+    expect(zoom.getAttribute('aria-pressed')).toBe('false')
+    expect(zoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomIn'))
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
   it('resumes an interrupted detail on back and keeps the loaded result on later returns', async () => {
     const first = Promise.withResolvers<JournalPost>()
     mocks.getPost.mockReturnValueOnce(first.promise)

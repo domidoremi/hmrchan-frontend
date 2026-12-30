@@ -354,8 +354,9 @@ function mountDetailPage(options?: {
             '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
         },
         MediaLightbox: {
+          name: 'DetailLightboxStub',
           props: ['isOpen', 'mediaList', 'initialIndex'],
-          emits: ['update:isOpen'],
+          emits: ['update:isOpen', 'close'],
           template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
         },
       },
@@ -1365,6 +1366,44 @@ describe('PostDetailPage', () => {
     expect(wrapper.findAll('.thumbnail-btn--placeholder')).toHaveLength(0)
   })
 
+  it.each([
+    { scenario: 'reordered image', id: 'second', type: 'image', expected: 'second' },
+    { scenario: 'removed image', id: 'gone', type: 'image', expected: 'first' },
+    { scenario: 'different type', id: 'second', type: 'video', expected: 'first' },
+  ])(
+    'returns to the viewed item after closing a lightbox with a $scenario',
+    async ({ id, type, expected }) => {
+      vi.useFakeTimers()
+      const gallery = (ids: string[]) => ({
+        ...basePost,
+        media_count: ids.length,
+        media_files: ids.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<{ data: ReturnType<typeof gallery>; fromCache: boolean }>()
+      mockCachedPost(gallery(['first', 'second', 'gone']), () => refresh.promise)
+      const wrapper = mountDetailPage({ attachToBody: true })
+      await flushPromises()
+      const opener = wrapper.get<HTMLButtonElement>('.media-viewer-expand')
+      opener.element.focus()
+      await opener.trigger('click')
+      refresh.resolve({ data: gallery(['second', 'first', 'third']), fromCache: false })
+      await flushPromises()
+      const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
+      lightbox.vm.$emit('update:isOpen', false)
+      lightbox.vm.$emit('close', { id, file_type: type })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + expected + '/large.jpg'
+      )
+      expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toBe(
+        '/media/' + expected + '/small.jpg?resolved=1'
+      )
+      expect(wrapper.get('.media-viewer-expand').element).toBe(opener.element)
+      await opener.trigger('click')
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe(expected)
+    }
+  )
+
   it('uses the same visual files in the viewer, thumbnails and lightbox after refreshing', async () => {
     vi.useFakeTimers()
     const cover = { id: 'cover', file_type: 'thumbnail' }
@@ -1396,6 +1435,9 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-lightbox-stub').attributes('data-count')).toBe('2')
     expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('clip')
     await wrapper.get('.media-lightbox-stub').trigger('click')
+    wrapper
+      .getComponent({ name: 'DetailLightboxStub' })
+      .vm.$emit('close', { id: 'clip', file_type: 'video' })
 
     refresh.resolve({
       data: { ...cached, media_files: [captions, video, cover, image] },
@@ -2042,6 +2084,41 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
     await vi.advanceTimersByTimeAsync(1)
     expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+  })
+
+  it.each([
+    { left: 80, expected: 100 },
+    { left: 150, expected: 120 },
+    { left: 290, expected: 182 },
+  ])(
+    'reveals the viewed thumbnail at $left without scrolling the page',
+    async ({ left, expected }) => {
+      const wrapper = await mountAutoPlayGallery()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      const rail = wrapper.get<HTMLElement>('.media-thumbnails').element
+      const target = wrapper.findAll('.thumbnail-btn')[1]!.element
+      rail.scrollLeft = 120
+      vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 400, 200, 80))
+      vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 410, 72, 72))
+      const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
+      lightbox.vm.$emit('update:isOpen', false)
+      lightbox.vm.$emit('close', { id: 'media-2', file_type: 'image' })
+      await flushPromises()
+      expect(rail.scrollLeft).toBe(expected)
+    }
+  )
+
+  it('gives the image chosen in the lightbox the full manual pause before autoplay resumes', async () => {
+    const wrapper = await mountAutoPlayGallery()
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    await vi.advanceTimersByTimeAsync(8000)
+    const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
+    lightbox.vm.$emit('update:isOpen', false)
+    lightbox.vm.$emit('close', { id: 'media-2', file_type: 'image' })
+    await vi.advanceTimersByTimeAsync(7499)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
   })
 
   it('keeps the current slide while reading the full post and restarts the interval on close', async () => {

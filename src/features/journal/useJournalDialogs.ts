@@ -320,6 +320,60 @@ export function useJournalDialogs(
     const busy = pendingLikes.has(post.id) ? ' aria-busy="true"' : ''
     return `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}"${busy} aria-label="${esc(t('journal.actions.likePost'))}" aria-describedby="dialog-like-count" aria-pressed="${state?.active ?? post.liked ?? false}">${icon('heart')}<span id="dialog-like-count">${state?.count ?? post.communityLikes ?? post.likes}</span></button>`
   }
+  function bindDialogImage(image: HTMLImageElement, source: string, preview: string) {
+    const container = image.closest<HTMLElement>('.detail-media, .gallery-image-area')!
+    const zoom = container
+      .closest('#app-dialog')
+      ?.querySelector<HTMLButtonElement>('[data-gallery-zoom]')
+    const fallback = new URL(preview, document.baseURI).href
+    function handleError() {
+      const dialog = image.closest('#app-dialog[open]')
+      if (!dialog) return
+      if (image.src !== fallback) {
+        image.addEventListener('error', handleError, { once: true })
+        image.src = preview
+        return
+      }
+      // Place retry beside the photo opener, never inside another button.
+      const panel = document.createElement('div')
+      panel.className = 'dialog-image-error'
+      const message = document.createElement('span')
+      message.setAttribute('role', 'status')
+      message.textContent = t('journal.gallery.imageUnavailable')
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'button button-outline button-small'
+      retry.textContent = t('common.retry')
+      panel.append(message, retry)
+      container.append(panel)
+      image.classList.add('dialog-image-failed')
+      if (zoom) {
+        if (document.activeElement === zoom) retry.focus({ preventScroll: true })
+        zoom.disabled = true
+        zoom.setAttribute('aria-pressed', 'false')
+        zoom.setAttribute('aria-label', t('common.zoomIn'))
+        dialog.classList.remove('gallery-zoomed')
+      }
+      retry.addEventListener(
+        'click',
+        () => {
+          if (!panel.closest('#app-dialog[open]')) return
+          if (zoom) zoom.disabled = false
+          if (document.activeElement === retry) {
+            const target =
+              zoom ?? container.querySelector<HTMLButtonElement>('[data-dialog-gallery]')
+            target?.focus({ preventScroll: true })
+          }
+          panel.remove()
+          image.classList.remove('dialog-image-failed')
+          image.addEventListener('error', handleError, { once: true })
+          image.src = source
+        },
+        { once: true }
+      )
+    }
+    image.addEventListener('error', handleError, { once: true })
+  }
   function renderPost(post: JournalPost, restore?: () => void) {
     remember([post])
     const video = post.videoSrc ? detailVideo(post.videoSrc, post.image) : null
@@ -341,6 +395,8 @@ export function useJournalDialogs(
       }
     )
     if (video) document.querySelector('#app-dialog .detail-media')?.append(video)
+    const photo = document.querySelector<HTMLImageElement>('#app-dialog .detail-photo')
+    if (photo && post.image) bindDialogImage(photo, post.originalImage || post.image, post.image)
     dialogPosts.set(post.id, post)
     hydratePortraits()
   }
@@ -406,14 +462,20 @@ export function useJournalDialogs(
       }
     )
     dialogPosts.set(post.id, post)
-    const img = document.querySelector<HTMLImageElement>('.gallery-image')
-    img?.addEventListener(
-      'error',
-      () => {
-        if (img.src !== new URL(item.thumb, location.href).href) img.src = item.thumb
-      },
-      { once: true }
-    )
+    const img = document.querySelector<HTMLImageElement>('#app-dialog .gallery-image')
+    if (img) bindDialogImage(img, item.src, item.thumb)
+    for (const thumb of document.querySelectorAll<HTMLImageElement>(
+      '#app-dialog .gallery-filmstrip img'
+    )) {
+      thumb.addEventListener(
+        'error',
+        () => {
+          const button = thumb.parentElement
+          if (button) button.textContent = String(Number(button.dataset['realGalleryIndex']) + 1)
+        },
+        { once: true }
+      )
+    }
     if (focus) document.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
     document
       .querySelector('.gallery-filmstrip .active')
@@ -700,6 +762,8 @@ export function useJournalDialogs(
     }
     refreshPostTimes(root)
     refreshSaves()
+    text('.dialog-image-error [role="status"]', t('journal.gallery.imageUnavailable'))
+    text('.dialog-image-error button', t('common.retry'))
     if (active('detail-dialog')) {
       text('.detail-photo-label', t('journal.gallery.open'))
       root

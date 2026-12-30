@@ -111,15 +111,6 @@
                   >
                     {{ t('common.loading') }}
                   </span>
-                  <button
-                    ref="expandImageRef"
-                    type="button"
-                    class="media-viewer-expand"
-                    :aria-label="t('common.clickToEnlarge')"
-                    @click.stop="openLightbox()"
-                  >
-                    <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
-                  </button>
                 </div>
                 <div
                   v-else-if="activeMedia?.file_type === 'video' && activeMedia.id"
@@ -137,14 +128,6 @@
                     :subtitles="activeMedia.subtitles ?? null"
                     @ready="onMediaLoad"
                   />
-                  <button
-                    type="button"
-                    class="media-viewer-expand media-viewer-expand--video"
-                    :aria-label="t('common.clickToEnlarge')"
-                    @click.stop="openLightbox()"
-                  >
-                    <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
-                  </button>
                 </div>
                 <div
                   v-else
@@ -155,6 +138,21 @@
                 </div>
               </Transition>
 
+              <!-- Keep the focus return target mounted while the selected media changes. -->
+              <button
+                v-if="
+                  activeMedia?.file_type === 'image' ||
+                  (activeMedia?.file_type === 'video' && activeMedia.id)
+                "
+                ref="expandImageRef"
+                type="button"
+                class="media-viewer-expand"
+                :class="{ 'media-viewer-expand--video': activeMedia.file_type === 'video' }"
+                :aria-label="t('common.clickToEnlarge')"
+                @click.stop="openLightbox()"
+              >
+                <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
+              </button>
               <button
                 v-if="showMediaNavButtons"
                 type="button"
@@ -374,6 +372,7 @@
       :media-list="post?.media_files ?? []"
       :initial-index="lightboxInitialIndex"
       :alt="post?.title || ''"
+      @close="restoreLightboxSelection"
     />
   </div>
 </template>
@@ -1235,6 +1234,21 @@ function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaId
       (file) => matchesPublicId(file.id, media.id) && file.file_type === media.file_type
     ) ?? -1
   )
+}
+
+async function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
+  if (!post.value) return
+  const index = findGalleryMediaIndex(post.value, media)
+  if (index < 0 || index === activeMediaIndex.value) return
+  selectMedia(index)
+  await nextTick()
+  // Reveal only the thumbnail, without moving the page away from the viewer.
+  const rail = stageRef.value?.querySelector<HTMLElement>('.media-thumbnails')
+  const selected = rail?.querySelector('.thumbnail-btn.active')?.getBoundingClientRect()
+  if (!rail || !selected) return
+  const bounds = rail.getBoundingClientRect()
+  if (selected.left < bounds.left) rail.scrollLeft += selected.left - bounds.left
+  else if (selected.right > bounds.right) rail.scrollLeft += selected.right - bounds.right
 }
 
 function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {

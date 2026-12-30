@@ -234,8 +234,34 @@ describe('MediaLightbox', () => {
     expect(wrapper.text()).toContain('1 / 2')
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toEqual([[{ id: 'img-1', file_type: 'image' }]])
     expect(wrapper.emitted('update:isOpen')?.[0]).toEqual([false])
+  })
+
+  it('returns the last viewed item without exposing URLs or relying on its old position', async () => {
+    const video = { id: 'clip', file_type: 'video', stream_url: '/clip.mp4' }
+    const wrapper = createWrapper({ mediaList: [mediaList[0]!, video] })
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await wrapper.setProps({ mediaList: [video, mediaList[0]!] })
+    await wrapper.get('[aria-label="common.close"]').trigger('click')
+    expect(wrapper.emitted('close')).toEqual([[{ id: 'clip', file_type: 'video' }]])
+  })
+
+  it('keeps the viewed UUID through a reorder and a case change', async () => {
+    const id = '019ab001-0000-7000-8000-0000000000ab'
+    const photo = { id, file_type: 'image' }
+    const wrapper = createWrapper({ mediaList: [photo, mediaList[0]!] })
+    await wrapper.setProps({ mediaList: [mediaList[0]!, { ...photo, id: id.toUpperCase() }] })
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 2')
+    await wrapper.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('close')).toEqual([[{ id: id.toUpperCase(), file_type: 'image' }]])
+  })
+
+  it('does not publish a selection when its parent closes the viewer', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    await wrapper.setProps({ isOpen: false })
+    expect(wrapper.emitted('close')).toBeUndefined()
   })
 
   it.each([1, 2, 3])('warms each visible or adjacent image once in a %i-image gallery', (count) => {
@@ -1024,7 +1050,8 @@ describe('MediaLightbox', () => {
       await wrapper.vm.$nextTick()
 
       expect(wrapper.get('.lightbox-count').text()).toBe(count)
-      expect(wrapper.emitted('close') ?? []).toHaveLength(closes)
+      const expected = closes ? [[{ id: 'img-1', file_type: 'image' }]] : []
+      expect(wrapper.emitted('close') ?? []).toEqual(expected)
     }
   )
 
