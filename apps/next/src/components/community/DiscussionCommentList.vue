@@ -161,7 +161,8 @@ const commentSection = useTemplateRef<HTMLElement>('commentSection')
 const paginationStatus = useTemplateRef<HTMLElement>('paginationStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
 const seenCursors = new Set<string>()
-const unconfirmedReplyIds = new Set<string>()
+const unconfirmedReplies = new Map<string, 'submitted' | 'draft'>()
+const draftReplyIds = new Set<string>()
 const deletedCommentIds = new Set<string>()
 let latestFetchId = 0
 let fetchCommentsController: AbortController | null = null
@@ -401,7 +402,7 @@ function handleReplySubmitted({
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
     if (existingReplies.some((reply) => matchesPublicId(reply.id, comment.id))) return item
-    unconfirmedReplyIds.add(publicIdKey(comment.id))
+    unconfirmedReplies.set(publicIdKey(comment.id), 'submitted')
     const updatedReplies = [...existingReplies, comment]
     const existingCount = item.reply_count ?? item.replies_count ?? existingReplies.length
     const updatedCount = Math.max(existingCount + 1, updatedReplies.length)
@@ -420,7 +421,7 @@ function handleReplySubmitted({
 function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
-  unconfirmedReplyIds.delete(publicIdKey(commentId))
+  unconfirmedReplies.delete(publicIdKey(commentId))
   deletedCommentIds.add(publicIdKey(commentId))
   comments.value = sortPinnedFirst(updated.items)
 }
@@ -448,11 +449,11 @@ function handleRepliesLoaded(payload: {
     const currentById = new Map(currentReplies.map((reply) => [publicIdKey(reply.id), reply]))
     const merged = new Map<string, DiscussionComment>()
 
-    // Keep server order across pages; locally submitted rows stay at the end until echoed.
+    // Keep server order, followed by local replies and active editors not yet in a page.
     if (payload.append) {
       for (const reply of currentReplies) {
-        if (!unconfirmedReplyIds.has(publicIdKey(reply.id)))
-          merged.set(publicIdKey(reply.id), reply)
+        const id = publicIdKey(reply.id)
+        if (!unconfirmedReplies.has(id)) merged.set(id, reply)
       }
     }
     for (const reply of payload.replies) {
@@ -460,10 +461,19 @@ function handleRepliesLoaded(payload: {
       const id = publicIdKey(reply.id)
       if (!currentById.has(id)) firstAddedId ??= reply.id
       if (!merged.has(id)) merged.set(id, currentById.get(id) ?? reply)
-      unconfirmedReplyIds.delete(id)
+      unconfirmedReplies.delete(id)
     }
     for (const reply of currentReplies) {
-      if (unconfirmedReplyIds.has(publicIdKey(reply.id))) merged.set(publicIdKey(reply.id), reply)
+      const id = publicIdKey(reply.id)
+      if (merged.has(id)) continue
+      if (unconfirmedReplies.get(id) !== 'submitted') {
+        if (!draftReplyIds.has(id)) {
+          unconfirmedReplies.delete(id)
+          continue
+        }
+        unconfirmedReplies.set(id, 'draft')
+      }
+      merged.set(id, reply)
     }
     const replies = [...merged.values()]
     const existingCount = item.reply_count ?? item.replies_count ?? currentReplies.length
@@ -486,6 +496,11 @@ provide(discussionCommentTreeContextKey, {
   get closed() {
     return props.closed
   },
+  trackReplyDraft(commentId) {
+    const id = publicIdKey(commentId)
+    draftReplyIds.add(id)
+    return () => draftReplyIds.delete(id)
+  },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
   onLikeUpdated: handleLikeUpdated,
@@ -498,7 +513,8 @@ watch(
     comments.value = []
     commentsKnown.value = false
     requestError.value = null
-    unconfirmedReplyIds.clear()
+    unconfirmedReplies.clear()
+    draftReplyIds.clear()
     deletedCommentIds.clear()
     const controller = new AbortController()
     void fetchComments(true, controller.signal)

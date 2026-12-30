@@ -55,7 +55,7 @@
         <Textarea
           :key="draftGeneration"
           ref="textareaRef"
-          v-model="content"
+          :model-value="content"
           class="comment-textarea"
           :placeholder="placeholder"
           :disabled="isSubmitting"
@@ -63,7 +63,7 @@
           :maxlength="maxLength"
           :error="Boolean(validationError)"
           :aria-describedby="validationError?.id"
-          @update:modelValue="autoResize"
+          @update:model-value="editContent"
         />
       </div>
 
@@ -126,6 +126,7 @@ import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 interface Props {
   discussionId: string
   parentId?: string
+  replyToId?: string
   replyToUsername?: string
 }
 
@@ -147,7 +148,7 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
 const draftGeneration = ref(0)
-const replyPrefill = ref('')
+const isReplyPrefill = ref(false)
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -170,8 +171,7 @@ const composerSubtitle = computed(() =>
 
 const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
 const hasDraft = computed(
-  () =>
-    isSubmitting.value || (content.value !== replyPrefill.value && content.value.trim().length > 0)
+  () => isSubmitting.value || (!isReplyPrefill.value && content.value.trim().length > 0)
 )
 const updateBlockerId = computed(
   () => `discussion-comment-form:${props.discussionId}:${props.parentId ?? 'root'}`
@@ -183,6 +183,9 @@ const canSubmit = computed(
 
 useUpdateBlocker(updateBlockerId, hasDraft)
 useCommentDraft(hasDraft, () => props.parentId, isSubmitting)
+watch([hasDraft, () => props.replyToId], ([dirty, target], _, onCleanup) => {
+  if (dirty && target && thread) onCleanup(thread.trackReplyDraft(target))
+})
 
 function abortSubmission() {
   submitController.value?.abort()
@@ -192,7 +195,7 @@ function abortSubmission() {
 function resetDraft() {
   abortSubmission()
   draftGeneration.value++
-  replyPrefill.value = ''
+  isReplyPrefill.value = false
   content.value = ''
   autoResize()
 }
@@ -206,6 +209,7 @@ watch(
   [
     () => props.discussionId,
     () => props.parentId,
+    () => props.replyToId,
     () => (isAuthenticated.value ? user.value?.id : null),
   ],
   resetDraft,
@@ -218,6 +222,12 @@ onBeforeUnmount(() => {
   unregisterSessionReset()
   stopSessionObservation()
 })
+
+function editContent(text = '') {
+  isReplyPrefill.value = false
+  content.value = text
+  autoResize()
+}
 
 function autoResize() {
   nextTick(() => {
@@ -248,8 +258,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionStart,
     textarea?.selectionEnd
   )
-  content.value = result.value
-  autoResize()
+  editContent(result.value)
   focusSelection(result.caretStart, result.caretEnd)
 }
 
@@ -273,7 +282,7 @@ async function handleSubmit() {
   const controller = new AbortController()
   const submittedContent = content.value
   submitController.value = controller
-  replyPrefill.value = ''
+  isReplyPrefill.value = false
 
   try {
     const newComment = await discussionService.addComment(
@@ -308,7 +317,9 @@ function focus() {
 }
 
 function setContent(text: string) {
-  replyPrefill.value = props.parentId && text === `@${props.replyToUsername} ` ? text : ''
+  isReplyPrefill.value = Boolean(
+    props.parentId && props.replyToUsername && text === `@${props.replyToUsername} `
+  )
   content.value = text
   autoResize()
 }

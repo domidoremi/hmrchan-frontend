@@ -1,5 +1,12 @@
 <template>
+  <Textarea
+    v-if="thread?.closed && hasDraft"
+    :model-value="content"
+    :aria-label="props.parentId ? t('comment.reply') : t('comment.title')"
+    readonly
+  />
   <form
+    v-else-if="!thread?.closed"
     class="discussion-comment-form"
     data-testid="discussion-comment-composer"
     @submit.prevent="handleSubmit"
@@ -45,15 +52,15 @@
 
       <div class="form-editor">
         <Textarea
-          :key="user?.id ?? 'anonymous'"
+          :key="draftGeneration"
           ref="textareaRef"
-          v-model="content"
+          :model-value="content"
           class="comment-textarea"
           :placeholder="placeholder"
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
-          @update:modelValue="autoResize"
+          @update:model-value="editContent"
         />
       </div>
 
@@ -81,7 +88,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
@@ -98,14 +105,18 @@ import Textarea from '@/components/ui/Textarea.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import { CommentComposerShell } from '@/components/comment/shared'
+import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
+import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 
 interface Props {
   discussionId: string
   parentId?: string
+  replyToId?: string
   replyToUsername?: string
 }
 
 const props = defineProps<Props>()
+const thread = inject(discussionCommentTreeContextKey, null)
 
 const emit = defineEmits<{
   cancel: []
@@ -121,6 +132,8 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
+const draftGeneration = ref(0)
+const isReplyPrefill = ref(false)
 const isSubmitting = ref(false)
 let activeSubmission: AbortController | null = null
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -145,19 +158,23 @@ const userAvatarFallbackLabel = computed(() => {
   const source = user.value?.username?.trim() || '?'
   return source.slice(0, 1).toUpperCase() || '?'
 })
-const shouldBlockUpdate = computed(() => {
-  return isSubmitting.value || content.value.trim().length > 0
-})
+const hasDraft = computed(
+  () => isSubmitting.value || (!isReplyPrefill.value && content.value.trim().length > 0)
+)
 const updateBlockerId = computed(
   () => `discussion-comment-form:${props.discussionId}:${props.parentId ?? 'root'}`
 )
 
 const canSubmit = computed(() => {
   const validation = validateComment(content.value)
-  return isAuthenticated.value && validation.valid && !isSubmitting.value
+  return !thread?.closed && isAuthenticated.value && validation.valid && !isSubmitting.value
 })
 
-useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+useUpdateBlocker(updateBlockerId, hasDraft)
+useCommentDraft(hasDraft, () => props.parentId, isSubmitting)
+watch([hasDraft, () => props.replyToId], ([dirty, target], _, onCleanup) => {
+  if (dirty && target && thread) onCleanup(thread.trackReplyDraft(target))
+})
 
 function cancelSubmission() {
   const previous = activeSubmission
@@ -166,27 +183,43 @@ function cancelSubmission() {
   isSubmitting.value = false
 }
 
-function handleCancel() {
+function resetDraft() {
   cancelSubmission()
+  draftGeneration.value++
+  isReplyPrefill.value = false
+  content.value = ''
+}
+
+function handleCancel() {
+  resetDraft()
   emit('cancel')
 }
 
-const stopSessionSubscription = subscribeAuthSessionScope(cancelSubmission)
-watch([() => props.discussionId, () => props.parentId], cancelSubmission, {
-  flush: 'sync',
+const stopSessionSubscription = subscribeAuthSessionScope(({ principalId }) => {
+  if (principalId && principalId === user.value?.id) cancelSubmission()
+  else resetDraft()
 })
 watch(
-  [isAuthenticated, () => user.value?.id],
-  () => {
-    cancelSubmission()
-    content.value = ''
-  },
+  [
+    () => props.discussionId,
+    () => props.parentId,
+    () => props.replyToId,
+    isAuthenticated,
+    () => user.value?.id,
+  ],
+  resetDraft,
   { flush: 'sync' }
 )
 onBeforeUnmount(() => {
   stopSessionSubscription()
   cancelSubmission()
 })
+
+function editContent(text = '') {
+  isReplyPrefill.value = false
+  content.value = text
+  autoResize()
+}
 
 function autoResize() {
   nextTick(() => {
@@ -221,8 +254,7 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     toastStore.error(t('comment.validation.tooLong'))
     return
   }
-  content.value = result.value
-  autoResize()
+  editContent(result.value)
   focusSelection(result.caretStart, result.caretEnd)
 }
 
@@ -245,6 +277,7 @@ async function handleSubmit() {
 
   const controller = new AbortController()
   activeSubmission = controller
+  isReplyPrefill.value = false
   const submittedContent = content.value
   const isCurrent = () => activeSubmission === controller && !controller.signal.aborted
   isSubmitting.value = true
@@ -285,6 +318,9 @@ function focus() {
 }
 
 function setContent(text: string) {
+  isReplyPrefill.value = Boolean(
+    props.parentId && props.replyToUsername && text === `@${props.replyToUsername} `
+  )
   content.value = text
   autoResize()
 }

@@ -4,7 +4,10 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
 
-const { addComment } = vi.hoisted(() => ({ addComment: vi.fn() }))
+const { addComment, getCommentReplies } = vi.hoisted(() => ({
+  addComment: vi.fn(),
+  getCommentReplies: vi.fn(),
+}))
 const auth = reactive({
   isAuthenticated: true,
   user: { id: 'viewer', username: 'viewer' },
@@ -34,7 +37,11 @@ vi.mock('@/api', () => ({
   ApiError: class extends Error {},
   discussionService: {
     addComment,
-    getComments: async () => ({ items: [{ ...root, replies: [child] }], next_cursor: null }),
+    getCommentReplies,
+    getComments: async () => ({
+      items: [{ ...root, replies: [child], reply_count: 2 }],
+      next_cursor: null,
+    }),
   },
 }))
 vi.mock('@/composables/useUserAvatar', () => ({
@@ -102,6 +109,7 @@ describe('discussion comment navigation', () => {
     auth.isAuthenticated = true
     discussions.currentDiscussion.is_closed = false
     addComment.mockReset()
+    getCommentReplies.mockReset()
   })
 
   it.each([true, false])(
@@ -219,6 +227,9 @@ describe('discussion comment navigation', () => {
     expect(replies).toHaveLength(2)
     expect(replies[1]!.element.value).toBe('@author ')
     expect(canUnload()).toBe(true)
+    await replies[1]!.setValue('')
+    await replies[1]!.setValue('@author ')
+    expect(canUnload()).toBe(false)
     await replies[0]!.setValue('First reply')
     await replies[1]!.setValue('Second reply')
     const leave = router.push('/community')
@@ -234,6 +245,84 @@ describe('discussion comment navigation', () => {
     expect(canUnload()).toBe(true)
     await router.push('/community')
     expect(router.currentRoute.value.path).toBe('/community')
+  })
+
+  it.each(['editing', 'sending', 'canceled'])(
+    'preserves only active nested replies across a different first page and server echo (%s)',
+    async (state) => {
+      const other = { ...child, id: 'other', content: 'Another reply' }
+      const receipt = Promise.withResolvers<typeof child>()
+      addComment.mockReturnValueOnce(receipt.promise)
+      getCommentReplies
+        .mockResolvedValueOnce({ items: [other], has_more: true, next_cursor: 'more' })
+        .mockResolvedValueOnce({
+          items: [{ ...child, id: 'middle' }, child],
+          has_more: false,
+          next_cursor: null,
+        })
+      const { wrapper, router } = await mountDiscussion()
+      await router.push(detail + '#comment-' + child.id)
+      await flushPromises()
+      const target = '#comment-' + child.id
+      await wrapper.get(target + ' .action-btn[aria-expanded]').trigger('click')
+      const field = target + ' .reply-form-wrapper textarea'
+      const editor = wrapper.get<HTMLTextAreaElement>(field)
+      await editor.setValue('Draft for the linked reply')
+      if (state === 'sending') await wrapper.get(target + ' form').trigger('submit')
+      if (state === 'canceled') {
+        await wrapper.get(target + ' .form-actions button[type="button"]').trigger('click')
+      }
+
+      await wrapper.get('.load-more-replies').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#comment-other').text()).toContain(other.content)
+      const canceled = state === 'canceled'
+      expect(canUnload()).toBe(canceled)
+      expect(wrapper.find(target).exists()).toBe(!canceled)
+      expect(wrapper.findAll(field)[0]?.element).toBe(canceled ? undefined : editor.element)
+      await wrapper.get('.load-more-replies').trigger('click')
+      await flushPromises()
+      expect(
+        wrapper.findAll('.replies-list [id^="comment-"]').map((row) => row.attributes('id'))
+      ).toEqual(['comment-other', 'comment-middle', 'comment-' + child.id])
+      expect(wrapper.findAll<HTMLTextAreaElement>(field)[0]?.element.value).toBe(
+        canceled ? undefined : 'Draft for the linked reply'
+      )
+      expect(canUnload()).toBe(canceled)
+      receipt.resolve({ ...child, id: 'published', content: 'Draft for the linked reply' })
+      await flushPromises()
+      const sent = state === 'sending'
+      expect(
+        wrapper.findAll('#comment-published .comment-copy').map((item) => item.text())
+      ).toEqual(sent ? ['Draft for the linked reply'] : [])
+      expect(canUnload()).toBe(canceled || sent)
+      expect(addComment).toHaveBeenCalledTimes(sent ? 1 : 0)
+    }
+  )
+
+  it('drops an unlisted reply on the next page once its draft is canceled', async () => {
+    getCommentReplies
+      .mockResolvedValueOnce({
+        items: [{ ...child, id: 'first' }],
+        has_more: true,
+        next_cursor: 'more',
+      })
+      .mockResolvedValueOnce({ items: [{ ...child, id: 'last' }], has_more: false })
+    const { wrapper, router } = await mountDiscussion()
+    await router.push(detail + '#comment-' + child.id)
+    await flushPromises()
+    const target = '#comment-' + child.id
+    await wrapper.get(target + ' .action-btn[aria-expanded]').trigger('click')
+    await wrapper.get(target + ' textarea').setValue('Draft to cancel')
+    await wrapper.get('.load-more-replies').trigger('click')
+    await flushPromises()
+    await wrapper.get(target + ' .form-actions button[type="button"]').trigger('click')
+    expect(canUnload()).toBe(true)
+    await wrapper.get('.load-more-replies').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.findAll('.replies-list [id^="comment-"]').map((row) => row.attributes('id'))
+    ).toEqual(['comment-first', 'comment-last'])
   })
 
   it('preserves a failed submission and lets a successful retry finish pending navigation', async () => {

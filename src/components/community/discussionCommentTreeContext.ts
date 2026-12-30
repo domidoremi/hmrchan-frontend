@@ -3,6 +3,7 @@ import type { DiscussionComment } from '@/api'
 
 export interface DiscussionCommentTreeContext {
   readonly closed: boolean
+  trackReplyDraft: (commentId: string) => () => void
   onDeleted: (commentId: string) => void
   onReplySubmitted: (payload: { parentId: string; comment: DiscussionComment }) => void
   onLikeUpdated: (payload: { commentId: string; isLiked: boolean; likeCount: number }) => void

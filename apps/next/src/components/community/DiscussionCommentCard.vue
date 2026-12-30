@@ -108,6 +108,7 @@
               ref="replyFormRef"
               :discussion-id="discussionId"
               :parent-id="replyParentId"
+              :reply-to-id="comment.id"
               :reply-to-username="comment.user.username"
               @cancel="closeReplyForm"
               @submitted="handleReplySubmitted"
