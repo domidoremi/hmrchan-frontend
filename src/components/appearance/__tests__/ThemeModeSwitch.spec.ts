@@ -12,10 +12,16 @@ vi.mock('motion-v', () => {
     })
 
   return {
-    motion: {
+    m: {
       div: createMotionStub('div'),
       span: createMotionStub('span'),
     },
+    domAnimation: {},
+    LazyMotion: defineComponent({
+      setup(_, { slots }) {
+        return () => slots['default']?.()
+      },
+    }),
     useReducedMotion: () => ref(false),
   }
 })

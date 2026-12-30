@@ -36,6 +36,11 @@ import type { JournalResourceStates } from '../resourceState'
 import { prepareJournalDialogHost } from './journalDialogHost'
 import { createJournalTestI18n } from './journalTestI18n'
 
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  'scrollIntoView'
+)
+
 type Edition = 'editorial' | 'archive'
 type ControlledData = {
   posts: Ref<JournalPost[]>
@@ -376,6 +381,11 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
   mocks.data = null
   mocks.useRealData = false
   mocks.usedPages.length = 0
@@ -1918,6 +1928,9 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   vi.useRealTimers()
   vi.unstubAllEnvs()
+  if (originalScrollIntoView)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')
   localStorage.removeItem('momichan:discussion-draft:v1:reader')

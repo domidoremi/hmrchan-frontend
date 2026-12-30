@@ -768,8 +768,8 @@ import {
   getScheduleCategoryColor,
   getTodayScheduleEvents,
   getUpcomingScheduleEvents,
-  isSameScheduleDate,
-  linkifyScheduleDescriptionLine,
+  isSameScheduleDate as isSameDay,
+  linkifyScheduleDescriptionLine as linkify,
   parseScheduleDateJumpValue,
   parseScheduleDescription,
   resolveScheduleAgendaJumpTargetDate,
@@ -1273,10 +1273,6 @@ function formatTimeOnly(dateStr: string): string {
   return d.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
-function isSameDay(a: string, b: string): boolean {
-  return isSameScheduleDate(a, b)
-}
-
 // Route and locale updates can replace the event metadata with route defaults.
 watch(
   [() => route.fullPath, detailEvent, locale, () => getLocaleMessage(locale.value)],
@@ -1295,10 +1291,6 @@ watch(
 const parsedDescription = computed<ScheduleDescriptionSection[]>(() =>
   parseScheduleDescription(detailEvent.value?.description)
 )
-
-function linkify(text: string): string {
-  return linkifyScheduleDescriptionLine(text)
-}
 
 function scrollDetailPanelIntoView() {
   if (typeof window === 'undefined' || window.innerWidth > 768) return

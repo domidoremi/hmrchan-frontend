@@ -1,8 +1,9 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createPinia, disposePinia } from 'pinia'
 import { defineComponent, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import ja from '@/i18n/locales/ja.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
@@ -10,7 +11,10 @@ import zhTW from '@/i18n/locales/zh-TW.json'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import ErrorBoundary from '../ErrorBoundary.vue'
 
-vi.mock('@/utils/modernAPIs', () => ({ copyToClipboard: vi.fn() }))
+vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/modernAPIs')>()),
+  copyToClipboard: vi.fn(),
+}))
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.resetAllMocks())
@@ -19,6 +23,8 @@ const messages = { en, ja, 'zh-CN': zhCN, 'zh-TW': zhTW }
 const localeSequence = ['zh-CN', 'zh-TW', 'ja', 'en'] as const
 
 async function mountFailedBoundary(options: { thrown?: unknown; fallbackMessage?: string } = {}) {
+  const pinia = createPinia()
+  onTestFinished(() => disposePinia(pinia))
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/', component: { render: () => null } }],
@@ -40,7 +46,7 @@ async function mountFailedBoundary(options: { thrown?: unknown; fallbackMessage?
     },
     slots: { default: child },
     global: {
-      plugins: [router, i18n],
+      plugins: [pinia, router, i18n],
       stubs: { AnimatedIcon: { template: '<span />' } },
     },
   })
@@ -139,26 +145,41 @@ describe('ErrorBoundary message language', () => {
     expect(copyToClipboard).not.toHaveBeenCalled()
   })
 
-  it('localizes a missing message even when a fallback prop is supplied after capture', async () => {
+  it('updates a later fallback and restores the localized generic message when it is cleared', async () => {
     const { wrapper, i18n } = await mountFailedBoundary({ thrown: undefined })
+    const details = wrapper.get('.error-stack').element.textContent
+    const timestamp = wrapper.get('.error-meta span:last-child').text()
+    const event = wrapper.emitted('error')?.[0]
     await wrapper.setProps({ fallbackMessage: 'A later fallback' })
     i18n.global.locale.value = 'zh-CN'
     await nextTick()
 
+    expect(wrapper.get('.error-message').text()).toBe('A later fallback')
+    await wrapper.setProps({ fallbackMessage: '' })
     expect(wrapper.get('.error-message').text()).toBe(messages['zh-CN'].common.error)
+    expect(wrapper.get('.error-stack').element.textContent).toBe(details)
+    expect(wrapper.get('.error-meta span:last-child').text()).toBe(timestamp)
     expect(wrapper.emitted('error')).toHaveLength(1)
+    expect(wrapper.emitted('error')?.[0]).toBe(event)
   })
 
-  it('keeps the fallback captured with the error across prop and language changes', async () => {
+  it('updates an explicit fallback across languages without rewriting the captured report', async () => {
     const fallbackMessage = '  common.error  '
     const { wrapper, i18n } = await mountFailedBoundary({ thrown: undefined, fallbackMessage })
+    const details = wrapper.get('.error-stack').element.textContent
+    const timestamp = wrapper.get('.error-meta span:last-child').text()
+    const event = wrapper.emitted('error')?.[0]
+    expect(wrapper.get('.error-message').element.textContent).toBe(fallbackMessage)
     await wrapper.setProps({ fallbackMessage: 'A later fallback' })
 
     for (const locale of localeSequence) {
       i18n.global.locale.value = locale
       await nextTick()
-      expect(wrapper.get('.error-message').element.textContent).toBe(fallbackMessage)
+      expect(wrapper.get('.error-message').element.textContent).toBe('A later fallback')
+      expect(wrapper.get('.error-stack').element.textContent).toBe(details)
+      expect(wrapper.get('.error-meta span:last-child').text()).toBe(timestamp)
       expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.emitted('error')?.[0]).toBe(event)
     }
     expect(copyToClipboard).not.toHaveBeenCalled()
   })
@@ -175,8 +196,10 @@ describe('ErrorBoundary message language', () => {
     await flushPromises()
 
     expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith(
-      [messages.ja.common.error, details, 'Time: ' + timestamp].join('\n')
+      [messages.ja.common.error, details, 'Time: ' + timestamp].join('\n'),
+      expect.any(AbortSignal)
     )
+    expect(vi.mocked(copyToClipboard).mock.calls[0]?.[1]?.aborted).toBe(false)
     expect(details).toContain('Error: An unexpected error occurred')
     expect(wrapper.get('.error-stack').element.textContent).toBe(details)
     expect(wrapper.emitted('error')).toHaveLength(1)
@@ -230,8 +253,10 @@ describe('ErrorBoundary report language', () => {
       expect(copyButton.text()).toBe(messages.en.error[key])
       expect(wrapper.emitted('error')).toHaveLength(1)
       expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('The page could not render')
+        expect.stringContaining('The page could not render'),
+        expect.any(AbortSignal)
       )
+      expect(vi.mocked(copyToClipboard).mock.calls[0]?.[1]?.aborted).toBe(false)
     }
   )
 })
