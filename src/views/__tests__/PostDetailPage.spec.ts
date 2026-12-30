@@ -334,6 +334,7 @@ function enablePostNavigation(ids = [basePost.id, nextPostId]) {
 
 function mountDetailPage(options?: {
   commentList?: object
+  realLightbox?: boolean
   attachToBody?: boolean
   errorHandler?: (error: unknown) => void
 }) {
@@ -354,12 +355,15 @@ function mountDetailPage(options?: {
           template:
             '<div class="post-action-strip-stub" :data-media="shareMedia?.id" :data-links="JSON.stringify(externalLinks)" />',
         },
-        MediaLightbox: {
-          name: 'DetailLightboxStub',
-          props: ['isOpen', 'mediaList', 'initialIndex'],
-          emits: ['update:isOpen', 'close'],
-          template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
-        },
+        ...(options?.realLightbox && { teleport: true }),
+        MediaLightbox: options?.realLightbox
+          ? false
+          : {
+              name: 'DetailLightboxStub',
+              props: ['isOpen', 'mediaList', 'initialIndex'],
+              emits: ['update:isOpen', 'close'],
+              template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
+            },
       },
       mocks: {
         $t: (key: string, params?: Record<string, unknown>) => {
@@ -2225,6 +2229,40 @@ describe('PostDetailPage', () => {
       expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
         '/media/' + selected + '/large.jpg'
       )
+    }
+  )
+
+  it.each([false, true])(
+    'ignores lightbox auto-replacement when the opening image disappears (manual navigation: %s)',
+    async (manual) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute.query = { mediaId: 'third' }
+      const gallery = (ids: string[]) => ({
+        ...basePost,
+        media_count: ids.length,
+        media_files: ids.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(gallery(['first', 'second']), () => refresh.promise)
+      const wrapper = mountDetailPage({ realLightbox: true, attachToBody: true })
+      await flushPromises()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2'))
+      refresh.resolve({ data: gallery(['second', 'third']), fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe('third')
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      if (manual) {
+        await wrapper.get('.lightbox-nav.next').trigger('click')
+        await wrapper.get('.lightbox-nav.prev').trigger('click')
+      }
+      await wrapper.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+      await vi.advanceTimersByTimeAsync(100)
+      const selected = manual ? 'second' : 'third'
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + selected + '/large.jpg'
+      )
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe(selected)
     }
   )
 

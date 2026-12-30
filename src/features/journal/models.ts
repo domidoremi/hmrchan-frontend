@@ -84,21 +84,22 @@ function mediaKind(type?: string | null) {
 function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse['post']) {
   const files = post && 'media_files' in post ? post.media_files : undefined
   const primaryKind = mediaKind(post?.media_type)
+  const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
+  const sourceStream = stream && !isMediaThumbnailUrl(stream) ? stream : null
+  const requestedId = extractMediaIdFromUrl(sourceStream) || post?.media_id?.trim()
   const file = files?.find((candidate) => {
     const kind = mediaKind(candidate.file_type)
     return (
       kind &&
-      (!post?.media_id || matchesPublicId(candidate.id, post.media_id)) &&
+      (!requestedId || matchesPublicId(candidate.id, requestedId)) &&
       (!primaryKind || kind === primaryKind)
     )
   })
   const kind = primaryKind || mediaKind(file?.file_type)
-  const mediaId = file?.id || post?.media_id
-  const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
+  const mediaId = file?.id || requestedId
   // A standalone thumbnail can have its own ID unrelated to any video file.
   const sourceId = mediaId || (kind === 'image' ? extractMediaIdFromUrl(post?.thumbnail_url) : null)
-  const source =
-    stream && !isMediaThumbnailUrl(stream) ? stream : sourceId ? getMediaStreamUrl(sourceId) : null
+  const source = sourceStream || (sourceId ? getMediaStreamUrl(sourceId) : null)
   const image =
     normalizeToThumbnailUrl(post?.thumbnail_url, 'large') ||
     (mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null)

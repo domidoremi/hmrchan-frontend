@@ -256,6 +256,45 @@ describe('profile post preview adapters', () => {
     })
   })
 
+  it.each([
+    { stream_url: '/api/v1/media/newer/stream' },
+    { thumbnail_url: '/api/v1/media/newer/thumbnail' },
+    { media_id: 'newer' },
+  ])('keeps the newer history preview and target together for %j', (media) => {
+    const record = buildHistoryPostPreview({
+      id: '10',
+      content_type: 'post',
+      content_uuid: 'post-photo',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: 'older',
+      post_media_type: 'image',
+      post_stream_url: '/api/v1/media/older/stream',
+      post_thumbnail_url: '/api/v1/media/older/thumbnail',
+      content_preview: { media_type: 'image', ...media },
+    })
+    expect(record.preview).toMatchObject({
+      mediaId: 'newer',
+      thumbnailUrl: expect.stringContaining('/media/newer/stream'),
+      target: '/post/post-photo?mediaId=newer',
+    })
+  })
+
+  it('does not select a separate video poster as the history target', () => {
+    const record = buildHistoryPostPreview({
+      id: '11',
+      content_type: 'post',
+      content_uuid: 'post-video',
+      created_at: '2026-04-14T12:00:00Z',
+      content_preview: { media_type: 'video', thumbnail_url: '/api/v1/media/cover/thumbnail' },
+    })
+    expect(record.preview).toMatchObject({
+      mediaId: null,
+      streamUrl: null,
+      thumbnailUrl: '/api/v1/media/cover/thumbnail',
+      target: '/post/post-video',
+    })
+  })
+
   it('falls back to top-level history media fields when nested values are blank', () => {
     const record = buildHistoryPostPreview({
       id: '11',

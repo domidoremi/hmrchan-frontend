@@ -1,7 +1,12 @@
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
 import { matchesPublicId } from '@/types/publicId'
-import { resolveMediaSources, type MediaSourceLike } from '@/utils/mediaOptimizer'
+import {
+  isMediaStreamUrl,
+  normalizeMediaUrl,
+  resolveMediaSources,
+  type MediaSourceLike,
+} from '@/utils/mediaOptimizer'
 import { postMediaPath } from '@/utils/postMediaLink'
 
 export interface ProfilePreviewModel {
@@ -34,11 +39,15 @@ function buildPostTarget(
   media: MediaSourceLike
 ): Pick<PostPreviewModel, 'target' | 'mediaId' | 'mediaType' | 'streamUrl' | 'thumbnailUrl'> {
   const resolved = resolveMediaSources(media)
+  // A video's separate cover is useful for the card, not a link to the video.
+  const posterOnly =
+    resolved.kind === 'video' && !media.media_id?.trim() && !isMediaStreamUrl(media.stream_url)
+  const mediaId = posterOnly ? null : resolved.mediaId
   return {
-    target: postMediaPath(postId, resolved.mediaId),
-    mediaId: resolved.mediaId,
+    target: postMediaPath(postId, mediaId),
+    mediaId,
     mediaType: media.media_type ?? null,
-    streamUrl: resolved.streamUrl,
+    streamUrl: posterOnly ? normalizeMediaUrl(media.stream_url) : resolved.streamUrl,
     thumbnailUrl: resolved.displayUrl,
   }
 }
@@ -104,12 +113,25 @@ export function buildHistoryPostPreview(
   const postId = item.content_uuid || item.post_id || ''
   const title = normalizeTitle(item.content_preview?.title ?? item.post_title, fallbackTitle)
   const authorName = item.content_preview?.author_name ?? item.author_name ?? undefined
-  const mediaTarget = buildPostTarget(postId, {
-    media_id: item.content_preview?.media_id?.trim() || item.post_media_id,
-    media_type: item.content_preview?.media_type?.trim() || item.post_media_type,
-    stream_url: item.content_preview?.stream_url?.trim() || item.post_stream_url,
-    thumbnail_url: item.content_preview?.thumbnail_url?.trim() || item.post_thumbnail_url,
-  })
+  // Mixing two previews field by field can pair a new image with an old target.
+  const preview = item.content_preview
+  const media = {
+    media_id: preview?.media_id?.trim(),
+    media_type: preview?.media_type?.trim() || item.post_media_type,
+    stream_url: preview?.stream_url?.trim(),
+    thumbnail_url: preview?.thumbnail_url?.trim(),
+  }
+  const mediaTarget = buildPostTarget(
+    postId,
+    media.media_id || media.stream_url || media.thumbnail_url
+      ? media
+      : {
+          media_id: item.post_media_id,
+          media_type: media.media_type,
+          stream_url: item.post_stream_url,
+          thumbnail_url: item.post_thumbnail_url,
+        }
+  )
 
   return {
     id,

@@ -145,6 +145,37 @@ describe('journal video sources', () => {
     })
   })
 
+  it('uses the displayed stream rather than the first file when there is no representative ID', () => {
+    const stream = '/api/v1/media/' + photo.id.toUpperCase() + '/stream?size=original'
+    const album = {
+      ...detail,
+      media_type: 'image',
+      media_count: 2,
+      media_files: [{ ...photo, id: 'first' }, photo],
+      stream_url: stream,
+    }
+    for (const preview of [postModel(album), favoriteModel(favorite, album)]) {
+      expect(preview.originalImage).toBe(stream)
+      expect(preview.mediaId).toBe(photo.id)
+      expect(preview.image).toContain('/media/' + photo.id + '/thumbnail')
+    }
+    expect(
+      favoriteModel({
+        ...favorite,
+        post: {
+          id: favorite.post_id,
+          title: 'Stream only',
+          stream_url: videoSrc,
+          media_type: 'video',
+          thumbnail_url: poster,
+        },
+      })
+    ).toMatchObject({
+      mediaId: video.id,
+      videoSrc,
+    })
+  })
+
   it('keeps playable streams without posters on both posts and favorite summaries', () => {
     const post = {
       id: favorite.post_id,
