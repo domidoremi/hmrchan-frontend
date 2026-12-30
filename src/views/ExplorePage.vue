@@ -78,7 +78,7 @@
         v-if="error && !isUsingFallback"
         variant="error"
         title-tag="h2"
-        :description="error.message ?? t('common.error')"
+        :description="error.message?.trim() ? error.message : t('common.error')"
         @action="fetchPosts"
       />
 
@@ -218,7 +218,9 @@
             :total="loadMoreTotal"
             :has-more="hasMoreForUi"
             :loading="isLoading || isLoadingMore"
-            :error-message="failedLoadMode ? t('journal.browse.moreRetryHint') : null"
+            :error-message="
+              failedLoadMode && !hasMoreToRender ? t('journal.browse.moreRetryHint') : null
+            "
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -271,6 +273,7 @@ import {
   extractMediaIdFromUrl,
   getMediaStreamUrl,
   getMediaThumbnailUrl,
+  normalizeMediaKind,
 } from '@/utils/mediaOptimizer'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -367,7 +370,7 @@ const {
 })
 
 const hasKnownTotal = computed(() => false)
-const hasMore = computed(() => nextCursor.value !== null)
+const hasMore = computed(() => nextCursor.value !== null || failedLoadMode.value !== null)
 
 const skeletonColumnCount = computed(() => columnCount.value)
 const skeletonPerColumn = computed(() => Math.ceil(12 / skeletonColumnCount.value))
@@ -387,9 +390,7 @@ const activeEditorialFilter = computed({
   get: () => browse.value.source,
   set: (value) => updateBrowse('source', value),
 })
-const editorialImageSources = shallowReactive(
-  new Map<string, { key: string; src: string | null }>()
-)
+const editorialImages = shallowReactive(new Map<string, { key: string; candidates: string[] }>())
 const editorialFilters = computed<Array<{ id: ExploreEditorialFilter; label: string }>>(() => [
   { id: 'latest', label: t('spatial.all') },
   { id: 'youtube', label: 'YouTube' },
@@ -402,7 +403,7 @@ const filteredLoadedPosts = computed(() => {
   const items = posts.value.filter(
     (post) =>
       (activeEditorialFilter.value === 'latest' ||
-        (post.platform.toLowerCase() === 'twitter' ? 'x' : post.platform.toLowerCase()) ===
+        (post.platform?.toLowerCase() === 'twitter' ? 'x' : post.platform?.toLowerCase()) ===
           activeEditorialFilter.value) &&
       (!query ||
         `${post.title ?? ''} ${post.author_name ?? ''}`.toLocaleLowerCase().includes(query))
@@ -410,7 +411,9 @@ const filteredLoadedPosts = computed(() => {
   if (feedSort.value === 'popular')
     items.sort(
       (left, right) =>
-        right.like_count + right.view_count * 0.02 - (left.like_count + left.view_count * 0.02)
+        (right.like_count ?? 0) +
+        (right.view_count ?? 0) * 0.02 -
+        ((left.like_count ?? 0) + (left.view_count ?? 0) * 0.02)
     )
   return items
 })
@@ -430,11 +433,17 @@ const editorialRailPosts = computed(() => filteredVisiblePosts.value.slice(3, 7)
 const masonryVisiblePosts = computed(() => filteredVisiblePosts.value.slice(7))
 
 watch(
-  () => [editorialLeadPost.value, ...editorialSupportPosts.value],
+  () =>
+    feedLayout.value === 'wall'
+      ? filteredVisiblePosts.value
+          .slice(0, 3)
+          .map((post) => ({ post, key: getEditorialImageResolutionKey(post) }))
+      : [],
   (editorialPosts) => {
-    editorialPosts.forEach((post) => {
-      if (post) void resolveEditorialImageSource(post)
-    })
+    for (const id of editorialImages.keys()) {
+      if (!editorialPosts.some(({ post }) => post.id === id)) editorialImages.delete(id)
+    }
+    for (const { post, key } of editorialPosts) void resolveEditorialImageSource(post, key)
   },
   { immediate: true }
 )
@@ -488,66 +497,36 @@ function goToSearch() {
   router.push({ name: 'search' })
 }
 
-function editorialImageKey(post: PostListItem): string {
-  return JSON.stringify([post.thumbnail_url, post.media_type?.toLowerCase()])
+function getEditorialImageResolutionKey(post: PostListItem): string {
+  return JSON.stringify([post.thumbnail_url, normalizeMediaKind(post.media_type)])
 }
 
 function resolveEditorialImage(post: PostListItem): string {
-  const resolved = editorialImageSources.get(post.id)
-  if (resolved?.key === editorialImageKey(post) && resolved.src) return resolved.src
-
-  const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
-  if (mediaId && post.media_type?.toLowerCase() === 'image') {
-    return getMediaStreamUrl(mediaId)
-  }
-  if (mediaId && post.media_type?.toLowerCase() === 'video') {
-    return getMediaThumbnailUrl(mediaId, 'large')
-  }
-
-  return EDITORIAL_IMAGE_FALLBACK
+  return editorialImages.get(post.id)?.candidates[0] ?? EDITORIAL_IMAGE_FALLBACK
 }
 
-async function resolveEditorialImageSource(post: PostListItem): Promise<void> {
+async function resolveEditorialImageSource(post: PostListItem, key: string): Promise<void> {
+  if (editorialImages.get(post.id)?.key === key) return
   const thumbnailUrl = post.thumbnail_url
-  if (!thumbnailUrl) return
-
-  const key = editorialImageKey(post)
-  if (editorialImageSources.get(post.id)?.key === key) return
-  const pending = { key, src: null }
-  editorialImageSources.set(post.id, pending)
-
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
-  const mediaType = post.media_type?.toLowerCase()
-  const resolvedSource = !mediaId
-    ? thumbnailUrl
-    : mediaType === 'image'
-      ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : ((await resolveOriginalImageStream(thumbnailUrl)) ??
-          getMediaThumbnailUrl(mediaId, 'large'))
+  const kind = normalizeMediaKind(post.media_type)
+  const poster = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : thumbnailUrl
+  const candidates = poster ? [poster] : []
+  if (mediaId && kind === 'image') candidates.unshift(getMediaStreamUrl(mediaId))
+  const entry = shallowReactive({ key, candidates })
+  editorialImages.set(post.id, entry)
+  if (!mediaId || !thumbnailUrl || kind !== 'unknown') return
 
-  if (editorialImageSources.get(post.id) !== pending) return
-  const current = posts.value.find((item) => item.id === post.id)
-  if (!current || editorialImageKey(current) !== key) {
-    editorialImageSources.delete(post.id)
-    return
+  const stream = await resolveOriginalImageStream(thumbnailUrl)
+  if (stream && editorialImages.get(post.id) === entry) {
+    entry.candidates = [stream, ...entry.candidates]
   }
-
-  editorialImageSources.set(post.id, { key, src: resolvedSource })
 }
 
 function handleEditorialImageError(post: PostListItem): void {
-  const currentSource = resolveEditorialImage(post)
-  if (currentSource === EDITORIAL_IMAGE_FALLBACK) return
-  const mediaId = extractMediaIdFromUrl(post.thumbnail_url)
-  editorialImageSources.set(post.id, {
-    key: editorialImageKey(post),
-    src:
-      currentSource.includes('/stream') && mediaId
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : EDITORIAL_IMAGE_FALLBACK,
-  })
+  const entry = editorialImages.get(post.id)
+  if (!entry?.candidates.length) return
+  entry.candidates = entry.candidates.slice(1)
 }
 
 function formatEditorialMeta(post: PostListItem): string {
@@ -591,23 +570,30 @@ function loadPublicFallbackModule() {
   return publicFallbackModulePromise
 }
 
-function applyExplorePage(items: PostListItem[], state: ExploreCursorState, reset: boolean) {
-  const next = state.hasMore && state.nextCursor?.trim() ? state.nextCursor : null
-  if (next && seenCursors.has(next)) {
-    failedLoadMode.value = 'more'
+function applyExplorePage(
+  items: PostListItem[],
+  state: ExploreCursorState,
+  reset: boolean,
+  hasMore = state.hasMore
+) {
+  const next =
+    typeof state.nextCursor === 'string' && state.nextCursor.trim() ? state.nextCursor : null
+  if (hasMore && (!next || seenCursors.has(next))) {
+    failedLoadMode.value = reset ? 'refresh' : 'more'
+    if (reset && !posts.value.length) posts.value = items
     return false
   }
-
   posts.value = reset ? items : mergeUniquePostsById(posts.value, items)
-  nextCursor.value = next
-  if (next) seenCursors.add(next)
-  else seenCursors.clear()
+  nextCursor.value = state.hasMore ? next : null
+  if (next && state.hasMore) seenCursors.add(next)
   return true
 }
 
 async function fetchPosts(reset = true) {
+  if (!reset && (isLoadingMore.value || isLoading.value)) return false
   const requestToken = ++fetchPostsToken
   const hadData = posts.value.length > 0
+  const retryingRefresh = reset && failedLoadMode.value === 'refresh'
   const controller = new AbortController()
   const requestSignal = controller.signal
 
@@ -641,7 +627,15 @@ async function fetchPosts(reset = true) {
       limit: pageSize.value,
     })
 
-    if (!applyExplorePage(snapshot.items, extractExploreCursorState(snapshot), reset)) return false
+    if (
+      !applyExplorePage(
+        snapshot.items,
+        extractExploreCursorState(snapshot),
+        reset,
+        snapshot.has_more
+      )
+    )
+      return false
     dataSource.value = 'fallback'
 
     await nextTick()
@@ -677,7 +671,7 @@ async function fetchPosts(reset = true) {
       return false
     }
 
-    if (!applyExplorePage(items, cursorState, reset)) return false
+    if (!applyExplorePage(items, cursorState, reset, Boolean(meta['has_more']))) return false
     dataSource.value = result.source === 'network' ? 'live' : 'cached'
     total.value = result.total
 
@@ -698,6 +692,10 @@ async function fetchPosts(reset = true) {
       return false
     }
 
+    if (hadData || retryingRefresh) {
+      failedLoadMode.value = 'refresh'
+      return false
+    }
     const publicFallbackModule = await loadPublicFallbackModule()
     if (requestSignal.aborted || requestToken !== fetchPostsToken) return false
     if (publicFallbackModule.isServiceUnavailableError(err)) {
@@ -724,8 +722,6 @@ async function fetchPosts(reset = true) {
 
 async function loadMore(): Promise<boolean> {
   if (isLoading.value || isLoadingMore.value) return false
-  if (failedLoadMode.value === 'refresh') return fetchPosts()
-
   if (hasMoreToRender.value) {
     revealNextBatch()
     await nextTick()
@@ -733,9 +729,16 @@ async function loadMore(): Promise<boolean> {
     return true
   }
 
+  if (failedLoadMode.value === 'refresh') return fetchPosts()
   if (!hasMore.value) return false
 
+  const context = route.fullPath
   const ok = await fetchPosts(false)
+  if (ok && route.fullPath === context && hasMoreToRender.value) {
+    revealNextBatch()
+    await nextTick()
+    applyVisiblePosts(false)
+  }
   return ok
 }
 
@@ -746,7 +749,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     hasMoreForUi.value &&
     !isLoading.value &&
     !isLoadingMore.value &&
-    !failedLoadMode.value,
+    !(failedLoadMode.value && !hasMoreToRender.value),
 })
 
 function calculateColumnCount(): number {
@@ -946,6 +949,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  editorialImages.clear()
   isActive.value = false
   abortFetchPostsRequest()
   fetchPostsToken += 1

@@ -128,7 +128,7 @@ function makeContext(options: {
     request: new Request(options.url, {
       method,
       headers,
-      body: options.body,
+      ...(options.body !== undefined ? { body: options.body } : {}),
     }),
     env: {
       API_BASE_URL: BACKEND_ORIGIN,

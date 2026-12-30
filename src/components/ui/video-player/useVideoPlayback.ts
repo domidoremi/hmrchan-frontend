@@ -1,5 +1,7 @@
 import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
+const RETRY_TIMEOUT_MS = 30_000
+
 interface VideoPlaybackOptions {
   source: () => string
   suspended: () => boolean
@@ -14,6 +16,8 @@ interface VideoPlaybackOptions {
     ready: () => void
     timeupdate: (time: number) => void
     canplay: () => void
+    seeking: () => void
+    seeked: () => void
   }
 }
 
@@ -34,6 +38,19 @@ export function useVideoPlayback({
   const bufferedPercent = ref(0)
   let playAttempt = 0
   let lastPlaybackTime = 0
+
+  function forCurrentSource(handler: () => void) {
+    return (event: Event) => {
+      const element = video.value
+      if (
+        !element ||
+        event.currentTarget !== element ||
+        (element.currentSrc && element.currentSrc !== element.src)
+      )
+        return
+      handler()
+    }
+  }
 
   function updateBufferedPercent() {
     const ranges = video.value?.buffered
@@ -164,6 +181,19 @@ export function useVideoPlayback({
     resetView()
   })
 
+  // A stalled stream may never settle play() or emit a media error.
+  watch(
+    recovery,
+    (state, _, onCleanup) => {
+      if (state !== 'retrying') return
+      const timer = setTimeout(() => {
+        onMediaError()
+        video.value?.pause()
+      }, RETRY_TIMEOUT_MS)
+      onCleanup(() => clearTimeout(timer))
+    },
+    { flush: 'sync' }
+  )
   watch(suspended, (inactive) => {
     if (!inactive) return
     playAttempt += 1
@@ -208,17 +238,19 @@ export function useVideoPlayback({
     togglePlay,
     retryPlayback,
     mediaEvents: {
-      progress: updateBufferedPercent,
-      error: onMediaError,
-      playing: onPlaying,
-      play: onPlay,
-      pause: onPause,
-      ended: onEnded,
-      loadedmetadata: onLoadedMetadata,
-      durationchange: updateDuration,
-      timeupdate: onTimeUpdate,
-      waiting: onWaiting,
-      canplay: onCanPlay,
+      progress: forCurrentSource(updateBufferedPercent),
+      error: forCurrentSource(onMediaError),
+      playing: forCurrentSource(onPlaying),
+      play: forCurrentSource(onPlay),
+      pause: forCurrentSource(onPause),
+      ended: forCurrentSource(onEnded),
+      loadedmetadata: forCurrentSource(onLoadedMetadata),
+      durationchange: forCurrentSource(updateDuration),
+      timeupdate: forCurrentSource(onTimeUpdate),
+      waiting: forCurrentSource(onWaiting),
+      canplay: forCurrentSource(onCanPlay),
+      seeking: forCurrentSource(playbackEvents.seeking),
+      seeked: forCurrentSource(playbackEvents.seeked),
     },
   }
 }

@@ -263,9 +263,15 @@ describe('ImageCropper', () => {
   })
 
   it('keeps keyboard changes in bounds and leaves system shortcuts alone', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return this.parentElement
+    })
     const wrapper = createWrapper()
     await loadImage(wrapper, 20, 10)
     const box = wrapper.get<HTMLElement>('.crop-overlay')
+    box.element.focus()
     const keydown = (key: string, options: KeyboardEventInit = {}) =>
       box.element.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true, ...options }))
 
@@ -469,6 +475,60 @@ describe('ImageCropper', () => {
     await square.trigger('click')
     expect(wrapper.get('.crop-overlay').classes()).not.toContain('circular')
   })
+
+  it('resets adjustments for a replacement image and ignores events from the old image', async () => {
+    const wrapper = createWrapper()
+    await loadImage(wrapper)
+    const oldImage = wrapper.get<HTMLImageElement>('img').element
+    const [zoom, rotation] = wrapper.findAll<HTMLInputElement>('input[type=range]')
+    await zoom!.setValue('2')
+    await rotation!.setValue('45')
+
+    await wrapper.setProps({ imageSrc: 'replacement.png' })
+    expect(wrapper.get('img').element).not.toBe(oldImage)
+    expect(zoom!.element.value).toBe('1')
+    expect(rotation!.element.value).toBe('0')
+    oldImage.dispatchEvent(new Event('load'))
+    oldImage.dispatchEvent(new Event('error'))
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    expect(wrapper.find('.crop-overlay').exists()).toBe(false)
+
+    await loadImage(wrapper)
+    expect(
+      wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child').element.disabled
+    ).toBe(false)
+  })
+
+  it.each(['resize', 'output-size'] as const)(
+    'invalidates the pending export after a %s change',
+    async (change) => {
+      const { callbacks, toBlob } = stubCanvas()
+      const wrapper = createWrapper()
+      const bounds = new DOMRect(0, 0, 320, 320)
+      await loadImage(wrapper, 640, 480, bounds)
+      const confirm = wrapper.get<HTMLButtonElement>('.cropper-footer button:last-child')
+      await confirm.trigger('click')
+
+      if (change === 'resize') {
+        bounds.width = 160
+        window.dispatchEvent(new Event('resize'))
+        await wrapper.vm.$nextTick()
+      } else {
+        await wrapper.setProps({ outputSize: 512 })
+      }
+      callbacks[0]!(new Blob(['old crop'], { type: 'image/png' }))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.emitted('crop')).toBeUndefined()
+      expect(confirm.element.disabled).toBe(false)
+
+      await confirm.trigger('click')
+      expect(toBlob).toHaveBeenCalledTimes(2)
+      const blob = new Blob(['current crop'], { type: 'image/png' })
+      callbacks[1]!(blob)
+      expect(wrapper.emitted('crop')).toEqual([[blob]])
+    }
+  )
 
   it('stops active dragging and blocks new resizing while exporting', async () => {
     const { callbacks } = stubCanvas()

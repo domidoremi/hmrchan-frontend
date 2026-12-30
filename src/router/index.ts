@@ -5,10 +5,14 @@
 import {
   createRouter,
   createWebHistory,
+  isNavigationFailure,
+  NavigationFailureType,
   type RouteLocationNormalized,
   type RouteRecordRaw,
+  type RouterScrollBehavior,
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
+import { ApiError } from '@/api/client/error-mapping'
 import i18n from '@/i18n'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
@@ -17,8 +21,12 @@ import {
   type DataSensitivity,
   type SecurityLevel,
 } from '@/security/runtimeState'
+import { isRetryableSessionStatus } from '@/services/authSessionRetry'
+import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
+import { useToastStore } from '@/stores/toast'
 import { getPreferredScrollBehavior } from '@/utils/performance'
+import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
 import {
   cancelPendingCommentScroll,
   getCommentScrollPosition,
@@ -27,7 +35,7 @@ import {
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
 import { listenForScrollIntent } from './scrollIntent'
 import {
-  buildLoginRedirect,
+  buildSessionUnavailableRedirect,
   getContractResourceRouteId,
   resolveInvalidContractResourceRedirect,
   resolveRouteAuthStoreLoadPolicy,
@@ -44,6 +52,7 @@ declare module 'vue-router' {
     requiresAuth?: boolean
     guestOnly?: boolean
     securityLevel?: SecurityLevel
+    sensitiveSessionEpoch?: number
     dataSensitivity?: DataSensitivity
     appUpdateMode?: 'auto' | 'prompt'
     /** Show global footer on this route */
@@ -54,6 +63,8 @@ declare module 'vue-router' {
     preserveScrollOnIntraViewNav?: boolean
     /** Allow page content to render directly under the navbar without shell padding/background */
     extendContentUnderNavbar?: boolean
+    deferredAnchor?: string | ((hash: string) => string | undefined)
+    onAnchorMounted?: (element: HTMLElement) => void
   }
 }
 
@@ -76,6 +87,15 @@ function shouldPreserveIntraViewNavigation(
     to.path === from.path &&
     to.hash === from.hash &&
     ['/explore', '/schedule', '/profile/favorites'].includes(to.path)
+  )
+    return true
+
+  if (
+    to.path &&
+    to.path === from.path &&
+    !to.hash &&
+    from.hash &&
+    from.hash === to.meta.deferredAnchor
   )
     return true
 
@@ -241,6 +261,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSecurityPage.vue')),
         meta: {
           title: 'profile.securityHubTitle',
+          deferredAnchor: (hash) => findSecurityPanelByHash(hash)?.hash,
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -264,6 +285,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSettingsPage.vue')),
         meta: {
           title: 'nav.profileSettings',
+          deferredAnchor: '#basic-info',
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -553,12 +575,12 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-let cancelSavedScroll: (() => void) | undefined
-
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-  scrollBehavior(to, from, savedPosition) {
+export function createScrollBehavior(): RouterScrollBehavior {
+  let cancelSavedScroll: (() => void) | undefined
+  let cancelDeferredAnchor: (() => void) | undefined
+  return (to, from, savedPosition) => {
+    cancelDeferredAnchor?.()
+    cancelDeferredAnchor = undefined
     cancelSavedScroll?.()
     cancelPendingCommentScroll()
     const smoothBehavior = getPreferredScrollBehavior()
@@ -605,10 +627,40 @@ const router = createRouter({
       if (commentId) return getCommentScrollPosition(commentId, smoothBehavior)
     }
     if (to.hash && to.name !== 'not-found') {
-      return { el: to.hash, behavior: smoothBehavior }
+      const anchor = to.meta.deferredAnchor
+      const deferred =
+        typeof anchor === 'function' ? anchor(to.hash) : anchor === to.hash ? anchor : undefined
+      const hash = deferred ?? to.hash
+      const id = hash.slice(1)
+      const focused = document.activeElement
+      if (
+        to.path === from.path &&
+        focused?.matches('[role="tab"][aria-selected="true"]') &&
+        focused.getAttribute('aria-controls') === id
+      )
+        return false
+      if (deferred && !document.getElementById(id)) {
+        const onMounted = (element: HTMLElement) => {
+          if (element.id !== id) return
+          delete to.meta.onAnchorMounted
+          element.scrollIntoView({ behavior: smoothBehavior, block: 'start' })
+        }
+        to.meta.onAnchorMounted = onMounted
+        cancelDeferredAnchor = () => {
+          if (to.meta.onAnchorMounted === onMounted) delete to.meta.onAnchorMounted
+        }
+        return false
+      }
+      return { el: hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
-  },
+  }
+}
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: createScrollBehavior(),
 })
 
 if (import.meta.env.DEV) {
@@ -619,7 +671,10 @@ if (import.meta.env.DEV) {
   })
 }
 
-router.beforeEach(async (to) => {
+// Vue Router follows a guard redirect before checking whether a newer navigation won.
+let navigationId = 0
+router.beforeEach(async (to, from) => {
+  const id = ++navigationId
   const invalidContractResourceRedirect = resolveInvalidContractResourceRedirect(to)
   if (invalidContractResourceRedirect) return invalidContractResourceRedirect
 
@@ -628,7 +683,34 @@ router.beforeEach(async (to) => {
   const authStore = authLoadPolicy.load
     ? await ensureAuthStoreLoaded({ initialize: authLoadPolicy.initialize })
     : null
-  const isAuthenticated = authStore?.isAuthenticated ?? false
+  if (id !== navigationId) return true
+
+  let isAuthenticated = authStore?.isAuthenticated ?? false
+  if (authStore && isAuthenticated && securityLevel !== 'public') {
+    if (securityLevel === 'sensitive') {
+      if (getRiskMode() === 'degraded') return buildSensitiveReauthRedirect(to)
+      // Associate this check with the session that started it, even if the page loads later.
+      to.meta.sensitiveSessionEpoch = captureAuthSessionSnapshot().epoch
+    }
+
+    try {
+      const allowed = await authStore.ensureFreshAuthz(securityLevel)
+      if (id !== navigationId) return true
+      isAuthenticated = allowed && authStore.isAuthenticated
+    } catch (error) {
+      if (!(error instanceof ApiError) || !isRetryableSessionStatus(error.status)) throw error
+      if (id !== navigationId) return true
+
+      // Leaving an open settings form for the recovery page would discard unsaved fields.
+      if (from.meta.securityLevel === 'sensitive') {
+        useToastStore().warning(i18n.global.t('auth.sessionUnavailable.description'), undefined, {
+          title: i18n.global.t('auth.sessionUnavailable.title'),
+        })
+        return false
+      }
+      return buildSessionUnavailableRedirect(to.fullPath)
+    }
+  }
 
   const unauthenticatedRedirect = resolveUnauthenticatedRouteRedirect({
     route: to,
@@ -636,24 +718,6 @@ router.beforeEach(async (to) => {
     isInitialized: authStore?.isInitialized,
   })
   if (unauthenticatedRedirect) return unauthenticatedRedirect
-
-  if (securityLevel === 'authenticated' && authStore?.isAuthenticated) {
-    await authStore.ensureFreshAuthz('authenticated')
-  }
-
-  if (securityLevel === 'sensitive') {
-    if (!authStore?.isAuthenticated) {
-      return buildLoginRedirect(to.fullPath)
-    }
-    if (getRiskMode() === 'degraded') {
-      return buildSensitiveReauthRedirect(to)
-    }
-
-    const allowed = await authStore.ensureFreshAuthz('sensitive')
-    if (!allowed) {
-      return buildLoginRedirect(to.fullPath)
-    }
-  }
 
   if (
     shouldRedirectAuthenticatedGuestRoute({
@@ -671,6 +735,8 @@ router.beforeEach(async (to) => {
 let finishPostVisit: ((leftAt: number) => void) | undefined
 
 router.afterEach((to, from, failure) => {
+  // Re-selecting the current route supersedes pending navigation but skips beforeEach.
+  if (isNavigationFailure(failure, NavigationFailureType.duplicated)) navigationId++
   if (failure) return
 
   setCurrentSecurityLevel(

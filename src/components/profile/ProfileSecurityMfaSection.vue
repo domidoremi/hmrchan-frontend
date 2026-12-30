@@ -199,7 +199,7 @@
                 type="button"
                 size="sm"
                 variant="ghost"
-                :loading="passkeyBusyId === credential.id"
+                :loading="pendingPasskeyIds.has(credential.id)"
                 :disabled="!canRenamePasskey(credential)"
                 @click="handleRenamePasskey(credential)"
               >
@@ -209,7 +209,7 @@
                 type="button"
                 size="sm"
                 variant="danger"
-                :loading="passkeyBusyId === credential.id"
+                :loading="pendingPasskeyIds.has(credential.id)"
                 @click="handleDeletePasskey(credential)"
               >
                 {{ $t('common.delete') }}
@@ -249,7 +249,11 @@
             />
           </div>
 
-          <Button type="submit" :loading="isRegeneratingBackupCodes" :disabled="!canSubmitRecovery">
+          <Button
+            type="submit"
+            :loading="isRegeneratingBackupCodes"
+            :disabled="isUpdatingMfaRecovery || !canSubmitRecovery"
+          >
             {{ $t('profile.twoFactorRegenerateAction') }}
           </Button>
         </form>
@@ -286,7 +290,7 @@
             type="submit"
             variant="danger"
             :loading="isDisablingMfa"
-            :disabled="!canDisableMfa"
+            :disabled="isUpdatingMfaRecovery || !canDisableMfa"
           >
             {{ $t('profile.twoFactorDisableAction') }}
           </Button>
@@ -297,13 +301,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
 import { Shield } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
-import { copyToClipboard as copyTextToClipboard } from '@/utils/modernAPIs'
 import {
   type UserProfile,
   type UserResponse,
@@ -311,7 +314,9 @@ import {
   twoFactorService,
   ApiError,
 } from '@/api'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { copyToClipboard as copyTextToClipboard } from '@/utils/modernAPIs'
 import {
   createWebAuthnCredential,
   isWebAuthnSupported,
@@ -357,6 +362,7 @@ const props = withDefaults(
 )
 
 const { t, locale } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
 
 const status = ref<Awaited<ReturnType<typeof twoFactorService.getStatus>> | null>(null)
@@ -367,10 +373,6 @@ const statusError = computed(() => {
   return error.kind === 'raw' ? error.message : t('common.error')
 })
 const isRefreshingStatus = ref(false)
-let statusRequestController: AbortController | null = null
-let statusRequestToken = 0
-let disposed = false
-const clipboardController = new AbortController()
 const isSettingUpTotp = ref(false)
 const isVerifyingTotp = ref(false)
 const isRegisteringPasskey = ref(false)
@@ -387,7 +389,71 @@ const recoveryCode = ref('')
 const recoveryPassword = ref('')
 const passkeyDeviceName = ref('')
 const passkeyDraftNames = ref<Record<string, string>>({})
-const passkeyBusyId = ref<string | null>(null)
+const pendingPasskeyIds = shallowReactive(new Set<string>())
+let registrationController: AbortController | null = null
+let statusController: AbortController | null = null
+let totpSetupController: AbortController | null = null
+let totpVerifyController: AbortController | null = null
+let disposed = false
+let mfaScopeVersion = 0
+let clipboardController = new AbortController()
+
+function cancelPasskeyRegistration() {
+  registrationController?.abort()
+  registrationController = null
+  isRegisteringPasskey.value = false
+}
+
+function cancelMfaRequests() {
+  mfaScopeVersion += 1
+  clipboardController.abort()
+  clipboardController = new AbortController()
+  cancelPasskeyRegistration()
+  totpSetupController?.abort()
+  totpSetupController = null
+  isSettingUpTotp.value = false
+  totpVerifyController?.abort()
+  totpVerifyController = null
+  isVerifyingTotp.value = false
+  statusController?.abort()
+  statusController = null
+  isRefreshingStatus.value = false
+  pendingPasskeyIds.clear()
+  isRegeneratingBackupCodes.value = false
+  isDisablingMfa.value = false
+}
+
+function resetMfaAccountState() {
+  status.value = null
+  statusErrorState.value = null
+  totpSetup.value = null
+  showTotpSetup.value = false
+  totpVerificationCode.value = ''
+  backupCodes.value = []
+  disableCode.value = ''
+  disablePassword.value = ''
+  recoveryCode.value = ''
+  recoveryPassword.value = ''
+  passkeyDeviceName.value = ''
+  passkeyDraftNames.value = {}
+}
+
+function handleMfaAccountChange() {
+  cancelMfaRequests()
+  resetMfaAccountState()
+  if (authStore.user?.id && !authStore.isLoggingOut) void fetchStatus()
+}
+
+watch([() => authStore.user?.id, () => authStore.isLoggingOut], handleMfaAccountChange, {
+  flush: 'sync',
+})
+const stopSessionObservation = subscribeAuthSessionScope(cancelMfaRequests)
+
+onBeforeUnmount(() => {
+  disposed = true
+  cancelMfaRequests()
+  stopSessionObservation()
+})
 
 const linkedProvidersLabel = computed(() =>
   buildLinkedIdentityProviderLabel({
@@ -425,6 +491,10 @@ const mfaStatusHint = computed(() =>
     enabledHint: (values) => t('profile.twoFactorEnabledHint', values),
     disabledHint: t('profile.twoFactorDisabledHint'),
   })
+)
+
+const isUpdatingMfaRecovery = computed(
+  () => isRegeneratingBackupCodes.value || isDisablingMfa.value
 )
 
 const canDisableMfa = computed(() =>
@@ -492,23 +562,26 @@ function canRenamePasskey(credential: WebAuthnCredentialSummary): boolean {
 }
 
 async function fetchStatus() {
-  if (disposed) return
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut) return
 
-  statusRequestController?.abort()
+  statusController?.abort()
   const controller = new AbortController()
-  statusRequestController = controller
-  const requestToken = ++statusRequestToken
+  statusController = controller
   const isCurrent = () =>
-    statusRequestController === controller &&
-    requestToken === statusRequestToken &&
+    !disposed &&
+    statusController === controller &&
     !controller.signal.aborted &&
-    !disposed
-
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRefreshingStatus.value = true
   statusErrorState.value = null
 
   try {
-    const nextStatus = await twoFactorService.getStatus({ signal: controller.signal })
+    const nextStatus = await twoFactorService.getStatus({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
     if (!isCurrent()) return
     status.value = nextStatus
     for (const credential of status.value.webauthn_credentials ?? []) {
@@ -527,56 +600,78 @@ async function fetchStatus() {
     statusErrorState.value =
       error instanceof ApiError ? { kind: 'raw', message: error.message } : { kind: 'generic' }
   } finally {
-    if (isCurrent()) {
+    if (statusController === controller) {
+      statusController = null
       isRefreshingStatus.value = false
-      statusRequestController = null
     }
   }
 }
 
 async function handleRenamePasskey(credential: WebAuthnCredentialSummary) {
+  if (pendingPasskeyIds.has(credential.id)) return
   const nextName = buildPasskeyRenamePayload(credential, passkeyDraftNames.value)
   if (!nextName) return
 
-  passkeyBusyId.value = credential.id
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+  pendingPasskeyIds.add(credential.id)
   statusErrorState.value = null
 
   try {
     await twoFactorService.updateWebAuthnCredential(credential.id, nextName)
+    if (!isCurrent()) return
     toastStore.success(t('profile.passkeyRenameSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    passkeyBusyId.value = null
+    if (isCurrent()) pendingPasskeyIds.delete(credential.id)
   }
 }
 
 async function handleDeletePasskey(credential: WebAuthnCredentialSummary) {
+  if (pendingPasskeyIds.has(credential.id)) return
   if (!window.confirm(t('profile.passkeyDeleteConfirm'))) {
     return
   }
 
-  passkeyBusyId.value = credential.id
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+  pendingPasskeyIds.add(credential.id)
   statusErrorState.value = null
 
   try {
     await twoFactorService.deleteWebAuthnCredential(credential.id)
+    if (!isCurrent()) return
     passkeyDraftNames.value = removePasskeyDraftName(passkeyDraftNames.value, credential.id)
     toastStore.success(t('profile.passkeyDeleteSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    passkeyBusyId.value = null
+    if (isCurrent()) pendingPasskeyIds.delete(credential.id)
   }
 }
 
 async function copyToClipboard(text: string, successMessage: string) {
   if (disposed || !canCopyMfaClipboardText(text)) return
-
+  const operationVersion = mfaScopeVersion
   const copied = await copyTextToClipboard(text, clipboardController.signal)
-  if (disposed) return
+  if (disposed || operationVersion !== mfaScopeVersion) return
   if (copied) toastStore.success(successMessage)
   else toastStore.error(t('common.error'))
 }
@@ -613,18 +708,37 @@ function cancelTotpSetup() {
 }
 
 async function handleSetupTotp() {
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || totpSetupController) return
+
+  const controller = new AbortController()
+  totpSetupController = controller
+  const isCurrent = () =>
+    !disposed &&
+    totpSetupController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+
   isSettingUpTotp.value = true
   statusErrorState.value = null
 
   try {
-    totpSetup.value = await twoFactorService.setup()
+    const setup = await twoFactorService.setup({ signal: controller.signal })
+    if (!isCurrent()) return
+    totpSetup.value = setup
     showTotpSetup.value = true
     toastStore.success(t('profile.twoFactorSetupReady'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isSettingUpTotp.value = false
+    if (totpSetupController === controller) {
+      totpSetupController = null
+      isSettingUpTotp.value = false
+    }
   }
 }
 
@@ -635,11 +749,24 @@ async function handleVerifyTotpSetup() {
     return
   }
 
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || totpVerifyController) return
+
+  const controller = new AbortController()
+  totpVerifyController = controller
+  const isCurrent = () =>
+    !disposed &&
+    totpVerifyController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
+
   isVerifyingTotp.value = true
   statusErrorState.value = null
 
   try {
-    const response = await twoFactorService.verify(code)
+    const response = await twoFactorService.verify(code, { signal: controller.signal })
+    if (!isCurrent()) return
     const nextState = buildTotpVerificationSuccessState(response.backup_codes)
     backupCodes.value = nextState.backupCodes
     totpVerificationCode.value = nextState.verificationCode
@@ -648,53 +775,91 @@ async function handleVerifyTotpSetup() {
     toastStore.success(t('profile.twoFactorSetupSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('auth.error.twoFactorInvalid'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('auth.error.twoFactorInvalid'))
+    }
   } finally {
-    isVerifyingTotp.value = false
+    if (totpVerifyController === controller) {
+      totpVerifyController = null
+      isVerifyingTotp.value = false
+    }
   }
 }
 
 async function handleRegisterPasskey() {
+  const userId = authStore.user?.id
+  if (disposed || !userId || authStore.isLoggingOut || registrationController) return
   if (!isWebAuthnSupported()) {
     toastStore.error(t('auth.error.webauthnUnsupported'))
     return
   }
 
+  const controller = new AbortController()
+  registrationController = controller
+  const isCurrent = () =>
+    !disposed &&
+    registrationController === controller &&
+    !controller.signal.aborted &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRegisteringPasskey.value = true
   statusErrorState.value = null
 
   try {
     const deviceName = buildPasskeyRegistrationDeviceName(passkeyDeviceName.value)
-    const options = await twoFactorService.beginWebAuthnRegistration(deviceName)
-    const credential = await createWebAuthnCredential(options.options)
-    if (!(credential instanceof PublicKeyCredential)) {
+    const options = await twoFactorService.beginWebAuthnRegistration(deviceName, {
+      signal: controller.signal,
+    })
+    if (!isCurrent()) return
+    const credential = await createWebAuthnCredential(options.options, {
+      signal: controller.signal,
+    })
+    if (!isCurrent()) return
+    if (
+      typeof PublicKeyCredential === 'undefined' ||
+      !(credential instanceof PublicKeyCredential)
+    ) {
       throw new Error('Failed to create WebAuthn credential')
     }
 
     await twoFactorService.finishWebAuthnRegistration(
       options.ceremony_id,
       serializePublicKeyCredential(credential),
-      deviceName
+      deviceName,
+      { signal: controller.signal }
     )
+    if (!isCurrent()) return
 
     passkeyDeviceName.value = buildPasskeyRegistrationSuccessState().deviceName
     toastStore.success(t('profile.passkeyAddSuccess'))
     await fetchStatus()
   } catch (error) {
+    if (!isCurrent()) return
     toastStore.error(
       error instanceof ApiError ? error.message : t('auth.error.webauthnRegistrationFailed')
     )
   } finally {
-    isRegisteringPasskey.value = false
+    if (registrationController === controller) {
+      registrationController = null
+      isRegisteringPasskey.value = false
+    }
   }
 }
 
 async function handleRegenerateBackupCodes() {
+  if (isUpdatingMfaRecovery.value) return
   if (!canSubmitRecovery.value) {
     toastStore.warning(t('profile.twoFactorRecoveryVerificationRequired'))
     return
   }
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isRegeneratingBackupCodes.value = true
   statusErrorState.value = null
 
@@ -704,6 +869,7 @@ async function handleRegenerateBackupCodes() {
       password: recoveryPassword.value,
     })
     const response = await twoFactorService.regenerateBackupCodes(payload.code, payload.password)
+    if (!isCurrent()) return
     const nextState = buildMfaBackupCodeRegenerationSuccessState(response.backup_codes)
     backupCodes.value = nextState.backupCodes
     recoveryCode.value = nextState.code
@@ -711,18 +877,30 @@ async function handleRegenerateBackupCodes() {
     toastStore.success(t('profile.twoFactorBackupCodesRegenerated'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isRegeneratingBackupCodes.value = false
+    if (isCurrent()) {
+      isRegeneratingBackupCodes.value = false
+    }
   }
 }
 
 async function handleDisableMfa() {
+  if (isUpdatingMfaRecovery.value) return
   if (!canDisableMfa.value) {
     toastStore.warning(t('profile.twoFactorRecoveryVerificationRequired'))
     return
   }
 
+  const operationVersion = mfaScopeVersion
+  const userId = authStore.user?.id
+  const isCurrent = () =>
+    !disposed &&
+    operationVersion === mfaScopeVersion &&
+    authStore.user?.id === userId &&
+    !authStore.isLoggingOut
   isDisablingMfa.value = true
   statusErrorState.value = null
 
@@ -732,6 +910,7 @@ async function handleDisableMfa() {
       password: disablePassword.value,
     })
     await twoFactorService.disable(payload.code, payload.password)
+    if (!isCurrent()) return
     const nextState = buildMfaDisableSuccessState()
     disableCode.value = nextState.code
     disablePassword.value = nextState.password
@@ -741,19 +920,15 @@ async function handleDisableMfa() {
     toastStore.success(t('profile.twoFactorDisabledSuccess'))
     await fetchStatus()
   } catch (error) {
-    toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(error instanceof ApiError ? error.message : t('common.error'))
+    }
   } finally {
-    isDisablingMfa.value = false
+    if (isCurrent()) {
+      isDisablingMfa.value = false
+    }
   }
 }
 
 watch(() => props.profile, fetchStatus, { immediate: true })
-
-onBeforeUnmount(() => {
-  disposed = true
-  clipboardController.abort()
-  statusRequestToken += 1
-  statusRequestController?.abort()
-  statusRequestController = null
-})
 </script>

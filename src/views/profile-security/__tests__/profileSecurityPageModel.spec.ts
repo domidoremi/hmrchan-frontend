@@ -148,7 +148,11 @@ describe('profileSecurityPageModel', () => {
       securityEventsCount: null,
     })
 
-    expect(cards[0].metaValue).toBe('Not found')
+    const firstCard = cards[0]
+    if (!firstCard) {
+      throw new Error('Security panel cards must include the credentials panel')
+    }
+    expect(firstCard.metaValue).toBe('Not found')
     expect(resolveActiveSecurityPanelCard({ cards, activePanel: 'activity' })?.id).toBe('activity')
     expect(
       resolveActiveSecurityPanelCard({

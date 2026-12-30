@@ -96,7 +96,7 @@
                 : number + ' / ' + activeDay
             }}
           </h2>
-          <span class="meta-count">{{ countsKnown ? visible.length : '—' }}</span>
+          <span v-if="countsKnown" class="meta-count">{{ visible.length }}</span>
         </div>
         <article v-for="event in visible" :key="event.id" class="calendar-inspector-event">
           <div>
@@ -128,9 +128,9 @@
           <JournalIcon name="calendar" />
           <h3 tabindex="-1">{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
+        <slot name="state" />
       </section>
     </div>
-    <slot name="state" />
   </div>
 </template>
 <script setup lang="ts">

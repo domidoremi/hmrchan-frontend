@@ -47,7 +47,11 @@ function mountHost(
 
   const Host = defineComponent({
     setup() {
-      useInfiniteScroll(sentinelAsGetter ? () => sentinel.value : sentinel, loadMore, { enabled })
+      useInfiniteScroll(
+        sentinelAsGetter ? () => sentinel.value : sentinel,
+        loadMore,
+        enabled === undefined ? {} : { enabled }
+      )
       return () => h('div', [h('div', { ref: sentinel, 'data-testid': 'sentinel' })])
     },
   })
@@ -68,7 +72,7 @@ function mountSwitchingSentinelHost(
       useInfiniteScroll(
         () => (useSecondarySentinel.value ? secondarySentinel.value : primarySentinel.value),
         loadMore,
-        { enabled }
+        enabled === undefined ? {} : { enabled }
       )
 
       return () =>
@@ -281,11 +285,11 @@ describe('useInfiniteScroll', () => {
   })
 
   it('loadMore 进行中时不应重复触发', async () => {
-    let resolveLoadMore: ((value: void | boolean) => void) | null = null
+    const pendingLoad: { resolve?: (value: void | boolean) => void } = {}
     const loadMore = vi.fn(
       () =>
         new Promise<void | boolean>((resolve) => {
-          resolveLoadMore = resolve
+          pendingLoad.resolve = resolve
         })
     )
     const wrapper = mountHost(loadMore, true)
@@ -301,7 +305,7 @@ describe('useInfiniteScroll', () => {
 
     expect(loadMore).toHaveBeenCalledTimes(1)
 
-    resolveLoadMore?.(true)
+    pendingLoad.resolve?.(true)
     await Promise.resolve()
     await Promise.resolve()
 

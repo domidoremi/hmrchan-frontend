@@ -32,6 +32,7 @@
       <div v-show="cropError !== 'load'" class="cropper-body">
         <div class="crop-container" ref="containerRef">
           <img
+            :key="imageSrc"
             ref="imageRef"
             :src="imageSrc"
             :alt="$t('common.cropPreview')"
@@ -242,23 +243,61 @@ const imageTransform = computed(
 )
 
 function resetCropState() {
-  cropAttempt += 1
+  invalidateCrop()
   stopDrag()
   imageLoaded = false
   cropError.value = null
   isImageReady.value = false
+}
+
+function invalidateCrop() {
+  cropAttempt += 1
   isCropping.value = false
 }
 
-watch(() => props.imageSrc, resetCropState)
+watch(
+  [
+    zoom,
+    rotation,
+    shape,
+    () => cropBox.value.x,
+    () => cropBox.value.y,
+    () => cropBox.value.size,
+    () => props.outputSize,
+  ],
+  invalidateCrop,
+  { flush: 'sync' }
+)
 
-function onImageError() {
+watch(
+  () => props.imageSrc,
+  () => {
+    resetCropState()
+    resetAdjustments()
+  },
+  { flush: 'sync' }
+)
+
+function getCurrentImage(event: Event) {
+  const image = imageRef.value
+  return image && event.currentTarget === image && image.getAttribute('src') === props.imageSrc
+    ? image
+    : null
+}
+
+function onImageError(event: Event) {
+  if (!getCurrentImage(event)) return
   resetCropState()
   cropError.value = 'load'
 }
 
-function onImageLoad() {
-  if (!imageRef.value?.naturalWidth || !imageRef.value.naturalHeight) return
+function onImageLoad(event: Event) {
+  const image = getCurrentImage(event)
+  if (!image) return
+  if (image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+    onImageError(event)
+    return
+  }
   imageLoaded = true
   updateCropLayout()
 }
@@ -269,7 +308,12 @@ function updateCropLayout() {
   if (!imageLoaded || !img || !container) return
 
   const containerRect = container.getBoundingClientRect()
-  if (!containerRect.width || !containerRect.height) return
+  if (!containerRect.width || !containerRect.height) {
+    isImageReady.value = false
+    invalidateCrop()
+    stopDrag()
+    return
+  }
   const scale = Math.min(
     containerRect.width / img.naturalWidth,
     containerRect.height / img.naturalHeight,

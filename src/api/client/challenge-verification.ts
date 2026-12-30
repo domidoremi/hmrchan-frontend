@@ -7,8 +7,16 @@ export function withVerificationToken(
   const nextHeaders = { ...(requestHeaders as Record<string, string>) }
   const normalizedMethod = requestMethod.toUpperCase()
 
-  if (normalizedMethod === 'DELETE' || !requestBody || requestBody instanceof FormData) {
-    nextHeaders['X-Verification-Token'] = verificationToken
+  const verificationHeader = Object.keys(nextHeaders).find(
+    (name) => name.toLowerCase() === 'x-verification-token'
+  )
+  if (
+    verificationHeader ||
+    normalizedMethod === 'DELETE' ||
+    !requestBody ||
+    requestBody instanceof FormData
+  ) {
+    nextHeaders[verificationHeader ?? 'X-Verification-Token'] = verificationToken
     return { body: requestBody, headers: nextHeaders }
   }
 

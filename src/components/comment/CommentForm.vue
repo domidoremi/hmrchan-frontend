@@ -86,11 +86,8 @@
             <span class="composer-chip">
               {{ successfulImageIds.length }} / {{ maxImages }} {{ t('comment.toolbar.media') }}
             </span>
-            <span v-if="isUploadingImages" class="form-footer__note">
-              {{ t('uploader.status.uploading') }}
-            </span>
-            <span v-else-if="hasIncompleteUploads" class="form-footer__note">
-              {{ t('uploader.status.error') }}
+            <span v-if="attachmentStatus" class="form-footer__note">
+              {{ attachmentStatus }}
             </span>
           </div>
 
@@ -115,8 +112,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onScopeDispose, ref, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
@@ -138,6 +135,7 @@ import Textarea from '@/components/ui/Textarea.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
+import { useCommentDraft as useSavedCommentDraft } from './useCommentDraft'
 import CommentComposerShell from '@/components/comment/shared/CommentComposerShell.vue'
 
 interface Props {
@@ -154,6 +152,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const commentsStore = useCommentsStore()
@@ -161,10 +160,19 @@ const toastStore = useToastStore()
 
 const { user, isAuthenticated } = storeToRefs(authStore)
 
-const content = ref('')
+const draft = useSavedCommentDraft(props, () => [
+  user.value?.id,
+  isAuthenticated.value,
+  commentsStore.commentReadVersion,
+])
+const content = computed({
+  get: () => draft.value.content,
+  set: (value: string) => {
+    draft.value.content = value
+  },
+})
 const replyPrefill = ref('')
-const pendingSubmission = shallowRef<AbortController | null>(null)
-const isSubmitting = computed(() => pendingSubmission.value !== null)
+const isSubmitting = computed(() => draft.value.isSubmitting)
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
@@ -195,12 +203,15 @@ const successfulImageIds = computed(() =>
   )
 )
 
-const isUploadingImages = computed(() =>
-  attachmentItems.value.some((item) => item.status === 'uploading')
-)
 const hasIncompleteUploads = computed(
   () => successfulImageIds.value.length !== attachmentItems.value.length
 )
+const attachmentStatus = computed(() => {
+  if (attachmentItems.value.some((item) => item.status === 'uploading'))
+    return t('uploader.status.uploading')
+  if (attachmentItems.value.some((item) => item.status === 'removing')) return t('common.loading')
+  return hasIncompleteUploads.value ? t('uploader.status.error') : ''
+})
 const hasDraft = computed(
   () =>
     isSubmitting.value ||
@@ -233,33 +244,28 @@ function clearDraft() {
   autoResize()
 }
 
-function abortSubmission() {
-  pendingSubmission.value?.abort()
-  pendingSubmission.value = null
-}
-
-function resetDraft() {
-  abortSubmission()
-  clearDraft()
-}
-
+let uiRevision = 0
 function cancelReply() {
-  resetDraft()
+  uiRevision++
+  clearDraft()
   emit('cancel')
 }
 
+let disposed = false
+onScopeDispose(() => {
+  disposed = true
+})
 watch(
-  [
-    () => props.postId,
-    () => props.replyTo,
-    () => (isAuthenticated.value ? user.value?.id : null),
-    () => commentsStore.commentReadVersion,
-  ],
-  resetDraft,
+  draft,
+  () => {
+    replyPrefill.value = ''
+    uploaderRef.value?.clear()
+    attachmentItems.value = []
+    showUploader.value = false
+  },
   { flush: 'sync' }
 )
-
-onBeforeUnmount(abortSubmission)
+watch(content, autoResize, { immediate: true })
 
 function autoResize() {
   nextTick(() => {
@@ -282,11 +288,11 @@ function focusSelection(start?: number, end?: number) {
 }
 
 function goToLogin() {
-  router.push('/login')
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
 }
 
 function goToRegister() {
-  router.push('/register')
+  router.push({ path: '/register', query: { redirect: route.fullPath } })
 }
 
 function validateCommentImage(file: File, queuedItems: UploadQueueItem[]): string | null {
@@ -348,42 +354,34 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 
 async function handleSubmit() {
   if (!canSubmit.value) return
-
-  const request = new AbortController()
-  pendingSubmission.value = request
+  const submitted = draft.value
+  const submittedRevision = uiRevision
+  submitted.isSubmitting = true
+  const submittedContent = submitted.content
   replyPrefill.value = ''
-
   try {
-    const result = await commentsStore.addComment(
-      props.postId,
-      {
-        content: content.value,
-        image_ids: successfulImageIds.value,
-        ...(props.replyTo ? { parent_id: props.replyTo } : {}),
-      },
-      { signal: request.signal }
-    )
-
-    if (pendingSubmission.value !== request) return
-
+    // Once sent, a write must settle even when this form is closed or remounted.
+    const result = await commentsStore.addComment(props.postId, {
+      content: submittedContent,
+      image_ids: successfulImageIds.value,
+      ...(props.replyTo ? { parent_id: props.replyTo } : {}),
+    })
+    if (result.success && submitted.content === submittedContent) submitted.content = ''
+    if (disposed || submitted !== draft.value || uiRevision !== submittedRevision) return
     if (result.success) {
       clearDraft()
       toastStore.success(t('comment.submitSuccess'))
       emit('submitted')
       return
     }
-
-    const errorKey = result.error || 'comment.error.addFailed'
     if (result.remainingSeconds) {
       toastStore.error(t('comment.error.rateLimitedWithTime', { seconds: result.remainingSeconds }))
-    } else {
-      toastStore.error(t(errorKey))
-    }
+    } else toastStore.error(t(result.error || 'comment.error.addFailed'))
   } catch {
-    if (pendingSubmission.value !== request) return
-    toastStore.error(t('comment.error.addFailed'))
+    if (!disposed && submitted === draft.value && uiRevision === submittedRevision)
+      toastStore.error(t('comment.error.addFailed'))
   } finally {
-    if (pendingSubmission.value === request) pendingSubmission.value = null
+    submitted.isSubmitting = false
   }
 }
 

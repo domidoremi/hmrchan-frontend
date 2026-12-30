@@ -14,6 +14,18 @@ const mediaMocks = vi.hoisted(() => ({
 
 vi.mock('@/utils/mediaOptimizer', () => ({
   getMediaStreamUrl: mediaMocks.getMediaStreamUrl,
+  resolveMediaSources: (
+    media: {
+      media_id: string
+      file_type: string
+      stream_url?: string
+      thumbnail_url?: string
+    } | null
+  ) => ({
+    kind: media?.file_type ?? 'unknown',
+    streamUrl: media?.stream_url || (media ? mediaMocks.getMediaStreamUrl(media.media_id) : null),
+    posterUrl: media?.thumbnail_url || null,
+  }),
 }))
 
 vi.mock('@/utils/performance', () => ({
@@ -24,6 +36,11 @@ import MediaLightbox from '../MediaLightbox.vue'
 
 const mediaList = [
   { id: 'img-1', file_type: 'image' },
+  { id: 'img-2', file_type: 'image' },
+]
+const mixedMediaList = [
+  { id: 'img-1', file_type: 'image' },
+  { id: 'video-1', file_type: 'video' },
   { id: 'img-2', file_type: 'image' },
 ]
 
@@ -63,7 +80,12 @@ function createWrapper(
           emits: ['click'],
           template: '<button type="button" @click="$emit(\'click\', $event)"><slot /></button>',
         },
-        VideoPlayer: renderVideo ? false : { template: '<div data-testid="video-player" />' },
+        VideoPlayer: renderVideo
+          ? false
+          : {
+              template:
+                '<div class="vp" data-testid="video-player"><button type="button" data-testid="video-player-control">Play</button></div>',
+            },
       },
     },
   })
@@ -81,6 +103,104 @@ function dispatchTouchEvent(
 }
 
 describe('MediaLightbox', () => {
+  it.each([
+    { button: 1, buttons: 4 },
+    { button: 2, buttons: 2 },
+  ])(
+    'ignores non-primary drag button $button while preserving left-button panning',
+    async (init) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get<HTMLElement>('.media-stage')
+      await wrapper.get('input[type="range"]').setValue('2')
+      const transform = stage.element.style.transform
+      await stage.trigger('mousedown', { ...init, clientX: 100, clientY: 100 })
+      expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+      const ignoredMove = new MouseEvent('mousemove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 140,
+        clientY: 125,
+      })
+      document.dispatchEvent(ignoredMove)
+      await wrapper.vm.$nextTick()
+      expect(ignoredMove.defaultPrevented).toBe(false)
+      expect(stage.element.style.transform).toBe(transform)
+
+      await stage.trigger('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 100 })
+      expect(wrapper.get('img.lightbox-media').classes()).toContain('is-dragging')
+      const draggingMove = new MouseEvent('mousemove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 140,
+        clientY: 125,
+      })
+      document.dispatchEvent(draggingMove)
+      await wrapper.vm.$nextTick()
+      expect(draggingMove.defaultPrevented).toBe(true)
+      document.dispatchEvent(new MouseEvent('mouseup'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-dragging')
+    }
+  )
+
+  it.each([NaN, Infinity, -Infinity, 0.9])('normalizes the initial index %s', (initialIndex) => {
+    const wrapper = createWrapper({ initialIndex })
+    expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toContain('img-1')
+  })
+
+  it('uses explicit streams and resets the current image when its URL changes in place', async () => {
+    const media = reactive({ id: 'img-1', file_type: 'image', stream_url: '/first.jpg' })
+    const wrapper = createWrapper({ mediaList: [media] })
+    const original = wrapper.get('img.lightbox-media')
+    expect(original.attributes('src')).toBe('/first.jpg')
+    await original.trigger('load')
+    await wrapper.get('input[type="range"]').setValue('2')
+    media.stream_url = '/replacement.jpg'
+    await wrapper.vm.$nextTick()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(wrapper.get('img.lightbox-media').element).not.toBe(original.element)
+    expect(wrapper.get('img.lightbox-media').attributes('src')).toBe('/replacement.jpg')
+    expect(wrapper.get('img.lightbox-media').classes()).not.toContain('is-loaded')
+    expect(wrapper.get<HTMLInputElement>('input[type="range"]').element.value).toBe('1')
+    await original.trigger('error')
+    expect(wrapper.find('.media-error').exists()).toBe(false)
+  })
+  it.each(['touchcancel', 'unmount'] as const)(
+    'stops a zoomed touch drag after %s and releases its document listeners',
+    async (ending) => {
+      const wrapper = createWrapper()
+      const stage = wrapper.get<HTMLElement>('.media-stage')
+      await wrapper.get('input[type="range"]').setValue('2')
+      await stage.trigger('touchstart', { touches: [{ clientX: 100, clientY: 100 }] })
+      expect(stage.element.style.cursor).toBe('grabbing')
+      const move = () =>
+        Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+          touches: [{ clientX: 140, clientY: 125 }],
+        })
+      const dragging = move()
+      document.dispatchEvent(dragging)
+      await wrapper.vm.$nextTick()
+      expect(dragging.defaultPrevented).toBe(true)
+      const transform = stage.element.style.transform
+
+      if (ending === 'unmount') wrapper.unmount()
+      else {
+        document.dispatchEvent(new Event('touchcancel'))
+        await wrapper.vm.$nextTick()
+      }
+      expect(stage.element.isConnected ? stage.element.style.cursor : null).toBe(
+        ending === 'unmount' ? null : 'grab'
+      )
+      const after = move()
+      document.dispatchEvent(after)
+      await wrapper.vm.$nextTick()
+      expect(after.defaultPrevented).toBe(false)
+      expect(stage.element.style.transform).toBe(transform)
+      if (ending !== 'unmount') wrapper.unmount()
+    }
+  )
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
@@ -161,6 +281,22 @@ describe('MediaLightbox', () => {
     await slider.trigger('keydown', { key: 'Escape' })
     expect(wrapper.emitted('close')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('leaves arrow keys on focused video controls to the video player', async () => {
+    const wrapper = createWrapper({ mediaList: mixedMediaList, initialIndex: 1 })
+    expect(wrapper.get('.lightbox-count').text()).toBe('2 / 3')
+
+    const control = wrapper.get<HTMLButtonElement>('[data-testid="video-player-control"]')
+    control.element.focus()
+
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      control.element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      await wrapper.vm.$nextTick()
+
+      expect(wrapper.get('.lightbox-count').text()).toBe('2 / 3')
+      expect(document.activeElement).toBe(control.element)
+    }
   })
 
   it('handles Escape without closing another overlay listening on the window', async () => {

@@ -56,9 +56,7 @@ function normalizeCspReport(payload: unknown): Record<string, unknown> | null {
   return Object.keys(report).length > 0 ? report : null
 }
 
-export async function onRequest(
-  context: EventContext<unknown, string, unknown>
-): Promise<Response> {
+export async function onRequest(context: { request: Request }): Promise<Response> {
   const { request } = context
 
   if (request.method !== 'POST') {

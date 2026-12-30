@@ -36,6 +36,7 @@ const securityPageState = vi.hoisted(() => ({
     last_password_change: '2026-04-21T00:00:00.000Z',
   }),
   authUser: {
+    id: 'reader',
     username: 'domi',
     email: 'domi@example.com',
     identity_provider: 'local',
@@ -48,6 +49,7 @@ const revokingSessionIds = ref(new Set<string>())
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) => key,
+    locale: ref('en'),
   }),
 }))
 
@@ -55,6 +57,8 @@ vi.mock('@/composables/useSessionManagement', () => ({
   useSessionManagement: () => ({
     sessions: computed(() => securityPageState.sessions),
     isLoading: computed(() => securityPageState.isLoading),
+    fetchFailed: ref(false),
+    resetSessionState: vi.fn(),
     isRevoking,
     revokingSessionIds,
     otherSessionsCount: computed(() => securityPageState.otherSessionsCount),
@@ -102,9 +106,19 @@ vi.mock('@/components/profile/ProfileSecurityTab.vue', () => ({
 
 vi.mock('@/components/profile/DeviceManagement.vue', () => ({
   default: {
-    props: ['management'],
+    name: 'DeviceManagement',
+    props: ['sessionManagement'],
     template:
-      '<div data-testid="profile-security-devices" :data-count="management.sessions.value.length" :data-loading="String(management.isLoading.value)" />',
+      '<div data-testid="profile-security-devices" :data-count="sessionManagement.sessions.value.length" :data-loading="String(sessionManagement.isLoading.value)" />',
+  },
+}))
+
+vi.mock('@/components/ui/Button.vue', () => ({
+  default: {
+    props: ['disabled', 'loading'],
+    emits: ['click'],
+    template:
+      '<button type="button" :disabled="disabled || loading" :aria-busy="loading ? \'true\' : undefined" @click="$emit(\'click\')"><slot /></button>',
   },
 }))
 
@@ -187,7 +201,7 @@ describe('ProfileSecurityPage', () => {
 
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="profile-security-page"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-security-page"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('profile.securityHubTitle')
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(4)
     expect(wrapper.find('[data-testid="profile-security-workspace"]').exists()).toBe(true)
@@ -294,8 +308,11 @@ describe('ProfileSecurityPage', () => {
       '2'
     )
     expect(
-      wrapper.findComponent({ name: 'DeviceManagement' }).props('management').fetchSessions
-    ).toBe(securityPageState.fetchSessions)
+      wrapper.getComponent({ name: 'DeviceManagement' }).props('sessionManagement')
+    ).toMatchObject({
+      fetchSessions: securityPageState.fetchSessions,
+      revokeAllOthers: securityPageState.revokeAllOthers,
+    })
 
     const revokeButton = wrapper.get<HTMLButtonElement>('.security-section-actions button')
     revokingSessionIds.value.add('other')

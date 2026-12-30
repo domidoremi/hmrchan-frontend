@@ -1,7 +1,11 @@
+import { publicIdKey } from '@/types/publicId'
+import { QUEUE_ORDER_INDEX } from './idbSchema'
+import { requestOfflineSync } from './swRegister'
 import {
-  idbClear,
   idbAddDurable,
   idbDelete,
+  idbDeleteByField,
+  idbFindLast,
   idbGetAll,
   idbMutate,
   idbUpdateFirst,
@@ -27,6 +31,19 @@ const MAX_RETRY = 3
 export const OFFLINE_ACTION_LEASE_MS = 2 * 60 * 1000
 let fallbackIdSequence = 0
 
+type SyncFallback = (ownerId: string) => Promise<void>
+let syncFallback: SyncFallback | null = null
+
+export function setOfflineSyncFallback(handler: SyncFallback | null): void {
+  syncFallback = handler
+}
+
+async function scheduleReplay(ownerId: string): Promise<void> {
+  const fallback = syncFallback && navigator.onLine !== false ? syncFallback : null
+  const scheduled = await requestOfflineSync()
+  if (!scheduled && fallback && fallback === syncFallback) await fallback(ownerId)
+}
+
 function createOfflineActionId(type: OfflineAction['type'], resourceId: string): string {
   const timestamp = Date.now()
   const suffix =
@@ -40,7 +57,8 @@ export async function addOfflineAction(
   type: OfflineAction['type'],
   resourceId: string,
   ownerId: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  idempotencyKey?: string
 ): Promise<string> {
   if (!ownerId.trim()) {
     throw new Error('Offline actions require an authenticated owner')
@@ -50,7 +68,7 @@ export async function addOfflineAction(
 
   const action: OfflineAction = {
     id,
-    idempotencyKey: id,
+    idempotencyKey: idempotencyKey?.trim() || id,
     ownerId,
     type,
     resourceId,
@@ -60,25 +78,47 @@ export async function addOfflineAction(
     status: 'pending',
   }
 
-  await idbAddDurable(QUEUE_STORE, action)
-
-  if (
-    'serviceWorker' in navigator &&
-    typeof ServiceWorkerRegistration !== 'undefined' &&
-    'sync' in ServiceWorkerRegistration.prototype &&
-    navigator.serviceWorker.controller
-  ) {
-    void navigator.serviceWorker.ready
-      .then(async (registration) => {
-        // @ts-expect-error - Background Sync API not fully typed
-        await registration.sync.register('sync-offline-actions')
-      })
-      .catch((error: unknown) => {
-        console.warn('[OfflineQueue] Background sync registration failed:', error)
-      })
-  }
+  await idbAddDurable(QUEUE_STORE, action, QUEUE_ORDER_INDEX)
+  void scheduleReplay(ownerId).catch((error: unknown) => {
+    console.error('[Sync] Post-enqueue sync failed:', error)
+  })
 
   return id
+}
+
+function isReady(action: OfflineAction, now: number): boolean {
+  return (
+    action.status === 'pending' ||
+    action.status === 'failed' ||
+    (action.status === 'syncing' &&
+      (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))
+  )
+}
+
+function getMutationGroup(action: OfflineAction): string | undefined {
+  if (action.type === 'comment') return undefined
+  const kind = action.type === 'like' || action.type === 'unlike' ? 'like' : 'favorite'
+  return `${kind}:${publicIdKey(action.resourceId)}`
+}
+
+/** Include in-flight changes: a live lease is not a confirmation from the server. */
+export async function getQueuedFavoriteChange(
+  ownerId: string,
+  postId: string
+): Promise<'favorite' | 'unfavorite' | undefined> {
+  if (typeof indexedDB === 'undefined')
+    throw new DOMException('IndexedDB unavailable', 'NotSupportedError')
+  const group = 'favorite:' + publicIdKey(postId)
+  const latest = await idbFindLast<OfflineAction>(
+    QUEUE_STORE,
+    QUEUE_ORDER_INDEX,
+    (action) =>
+      action.ownerId === ownerId &&
+      action.retryCount < MAX_RETRY &&
+      getMutationGroup(action) === group,
+    5000
+  )
+  return latest?.type === 'favorite' || latest?.type === 'unfavorite' ? latest.type : undefined
 }
 
 export async function getPendingActions(
@@ -86,15 +126,12 @@ export async function getPendingActions(
   now = Date.now()
 ): Promise<OfflineAction[]> {
   const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
-  return actions.filter(
-    (action) =>
-      action.ownerId === ownerId &&
-      action.retryCount < MAX_RETRY &&
-      (action.status === 'pending' ||
-        action.status === 'failed' ||
-        (action.status === 'syncing' &&
-          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now)))
-  )
+  return actions
+    .filter(
+      (action) =>
+        action.ownerId === ownerId && action.retryCount < MAX_RETRY && isReady(action, now)
+    )
+    .sort((a, b) => a.timestamp - b.timestamp)
 }
 
 export async function claimNextOfflineAction(
@@ -112,7 +149,8 @@ export async function claimNextOfflineAction(
     QUEUE_STORE,
     (action) => {
       if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
-      if (blockedResources.has(action.resourceId)) return false
+      const resource = getMutationGroup(action)
+      if (resource && blockedResources.has(resource)) return false
 
       const claimable =
         action.status === 'pending' ||
@@ -120,7 +158,7 @@ export async function claimNextOfflineAction(
         (action.status === 'syncing' &&
           (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))
       if (excludedIds.has(action.id) || !claimable) {
-        blockedResources.add(action.resourceId)
+        if (resource) blockedResources.add(resource)
         return false
       }
       return true
@@ -131,7 +169,7 @@ export async function claimNextOfflineAction(
       leaseId,
       leaseExpiresAt: now + OFFLINE_ACTION_LEASE_MS,
     }),
-    'timestamp'
+    QUEUE_ORDER_INDEX
   )
 }
 
@@ -167,8 +205,9 @@ export async function releaseClaimedAction(id: string, leaseId: string): Promise
   })
 }
 
-export async function clearOfflineActions(): Promise<void> {
-  await idbClear(QUEUE_STORE)
+export async function clearOfflineActions(ownerId: string): Promise<void> {
+  if (!ownerId.trim()) return
+  await idbDeleteByField(QUEUE_STORE, 'ownerId', ownerId, 5000)
 }
 
 export async function updateActionStatus(

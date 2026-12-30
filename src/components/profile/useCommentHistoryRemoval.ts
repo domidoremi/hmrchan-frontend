@@ -1,37 +1,86 @@
-import { onScopeDispose } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { useAuthStore } from '@/stores'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
   type AuthSessionSnapshot,
 } from '@/services/authSessionScope'
 
 type CommentList = 'comments' | 'likes' | 'comment-favorites'
-const pending = new Map<CommentList, { session: AuthSessionSnapshot; request: Promise<void> }>()
+interface PendingRemoval {
+  session: AuthSessionSnapshot
+  ownerId: string
+  origin: symbol
+  request: Promise<void>
+}
+const pending = new Map<CommentList, Set<PendingRemoval>>()
 
 export function useCommentHistoryRemoval(list: CommentList) {
-  const session = captureAuthSessionSnapshot()
+  const authStore = useAuthStore()
+  const ownerId = computed(() => authStore.user?.id ?? '')
+  const epoch = ref(captureAuthSessionSnapshot().epoch)
+  const version = ref(0)
+  const origin = Symbol(list)
   let disposed = false
+  const unsubscribe = subscribeAuthSessionScope((session) => {
+    epoch.value = session.epoch
+  })
+  watch([ownerId, epoch], () => {
+    version.value += 1
+  })
   onScopeDispose(() => {
     disposed = true
+    unsubscribe()
   })
-  const isCurrent = () => !disposed && isAuthSessionSnapshotCurrent(session)
 
-  // Only a returning view waits. The original view still supports pagination during removal.
-  const previous = pending.get(list)
-  const ready =
-    previous && isAuthSessionSnapshotCurrent(previous.session)
-      ? Promise.allSettled([previous.request]).then(() => undefined)
-      : undefined
+  function capture() {
+    const owner = ownerId.value
+    const generation = version.value
+    const session = captureAuthSessionSnapshot()
+    return () =>
+      !disposed &&
+      Boolean(owner) &&
+      ownerId.value === owner &&
+      version.value === generation &&
+      isAuthSessionSnapshotCurrent(session)
+  }
 
   async function track(request: Promise<void>) {
-    const removal = { session, request }
-    pending.set(list, removal)
+    const removal = {
+      session: captureAuthSessionSnapshot(),
+      ownerId: ownerId.value,
+      origin,
+      request,
+    }
+    const requests = pending.get(list) ?? new Set<PendingRemoval>()
+    requests.add(removal)
+    pending.set(list, requests)
     try {
       await request
     } finally {
-      if (pending.get(list) === removal) pending.delete(list)
+      requests.delete(removal)
+      if (requests.size === 0 && pending.get(list) === requests) pending.delete(list)
     }
   }
 
-  return { ready, track, isCurrent }
+  return {
+    version,
+    capture,
+    track,
+    isCurrent: () => capture()(),
+    // A returning view waits for durable writes from an earlier view. The view
+    // that dispatched them remains free to paginate while the writes settle.
+    get ready() {
+      const requests = [...(pending.get(list) ?? [])].filter(
+        (entry) =>
+          entry.origin !== origin &&
+          entry.ownerId === ownerId.value &&
+          isAuthSessionSnapshotCurrent(entry.session)
+      )
+      return requests.length
+        ? Promise.allSettled(requests.map((entry) => entry.request)).then(() => undefined)
+        : undefined
+    },
+  }
 }

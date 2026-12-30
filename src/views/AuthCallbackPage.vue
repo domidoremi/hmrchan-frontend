@@ -101,6 +101,7 @@
               <Input
                 id="callback-risk-code"
                 v-model="riskVerificationCode"
+                :aria-describedby="riskError ? 'callback-risk-code-error' : undefined"
                 type="text"
                 inputmode="numeric"
                 maxlength="8"
@@ -109,7 +110,9 @@
               />
             </div>
 
-            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+            <p v-if="riskError" id="callback-risk-code-error" class="field-error" role="alert">
+              {{ riskError }}
+            </p>
 
             <AuthTurnstileStatus
               v-if="turnstileEnabled"

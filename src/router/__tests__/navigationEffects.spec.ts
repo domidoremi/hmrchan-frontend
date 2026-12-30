@@ -1,9 +1,10 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { assert, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { scheduleService } from '@/api/scheduleService'
 import i18n, { ensureLocaleMessagesLoaded } from '@/i18n'
+import type en from '@/i18n/locales/en.json'
 import { applyPageMeta } from '@/utils/pageMeta'
 import SchedulePage from '@/views/SchedulePage.vue'
 import router from '../index'
@@ -126,8 +127,7 @@ it.each(['date query', 'locale', 'locale dictionary'] as const)(
     const originalHead = document.head.innerHTML
     const originalLanguage = document.documentElement.lang
     const originalLocale = i18n.global.locale.value
-    const english = i18n.global.getLocaleMessage('en')
-    assert.isDefined(english)
+    const english = i18n.global.getLocaleMessage<typeof en>('en')
     const newScheduleLabel = 'Updated schedule label'
     let wrapper: { unmount(): void } | undefined
 
@@ -168,7 +168,7 @@ it.each(['date query', 'locale', 'locale dictionary'] as const)(
       expect(i18n.global.t('nav.schedule')).toBe(
         update === 'locale dictionary'
           ? newScheduleLabel
-          : i18n.global.getLocaleMessage(i18n.global.locale.value)?.nav.schedule
+          : i18n.global.getLocaleMessage<typeof en>(i18n.global.locale.value).nav.schedule
       )
       expect(canonicalPath()).toBe(path)
       expect(getById).toHaveBeenCalledTimes(1)

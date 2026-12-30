@@ -75,10 +75,10 @@ describe.each(controls)('$name validation state', ({ render, errorClass }) => {
     try {
       const field = wrapper.get('input, select, textarea')
       expect(field.classes()).not.toContain(errorClass)
-      await wrapper.setProps({ 'aria-invalid': 'true' })
+      await wrapper.setProps({ error: false, ...{ 'aria-invalid': 'true' } })
       expect(field.attributes('aria-invalid')).toBe('true')
       expect(field.classes()).toContain(errorClass)
-      await wrapper.setProps({ 'aria-invalid': 'false' })
+      await wrapper.setProps({ error: false, ...{ 'aria-invalid': 'false' } })
       expect(field.attributes('aria-invalid')).toBe('false')
       expect(field.classes()).not.toContain(errorClass)
     } finally {

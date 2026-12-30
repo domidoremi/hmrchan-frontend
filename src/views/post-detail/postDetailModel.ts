@@ -1,12 +1,25 @@
 import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
+import { matchesPublicId } from '@/types/publicId'
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
+import {
+  getMediaStreamUrl,
+  hasRenderableMedia,
+  isMediaThumbnailUrl,
+  normalizeMediaKind,
+  normalizeMediaUrl,
+  resolveMediaSources,
+} from '@/utils/mediaOptimizer'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
 export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
+  media_type?: string | null
+  stream_url?: string | null
+  thumbnail_url?: string | null
   file_path?: string | null
+  thumbnail_path?: string | null
   width?: number | null
   height?: number | null
   subtitles?: SubtitleTrack[] | null
@@ -16,6 +29,8 @@ export interface PostDetailLike {
   title?: string | null | undefined
   description?: string | null | undefined
   published_at?: string | null | undefined
+  media_id?: string | null
+  stream_url?: string | null
   thumbnail_url?: string | null
   media_type?: string | null
   media_count?: number | null
@@ -36,7 +51,7 @@ export function normalizePostDetailGallery(post: PostDetailResponse): PostDetail
   const mediaFiles = post.media_files.flatMap((file) => {
     const id = typeof file?.id === 'string' ? file.id.trim() : ''
     if (!id) return []
-    const type = resolveVisualType(file.file_type)
+    const type = resolveVisualType(file.media_type ?? file.file_type)
     if (!type) return []
     return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
   })
@@ -355,7 +370,7 @@ export function resolvePostDetailNavigationTarget({
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null
 
   const nextId = context.ids[nextIndex]
-  if (!nextId || nextId === currentPostId) return null
+  if (!nextId || matchesPublicId(nextId, currentPostId)) return null
 
   return {
     index: nextIndex,
@@ -607,14 +622,8 @@ export function buildActiveMediaElementStyle(
 // media_count alone must never be treated as proof of renderable media.
 export function hasDetailRenderableMedia(post: PostDetailLike | null | undefined): boolean {
   if (!post) return false
-  if (
-    post.media_files?.some(
-      (media) => resolveVisualType(media.file_type) && Boolean((media.file_path ?? '').trim())
-    )
-  ) {
-    return true
-  }
-  return resolveVisualType(post.media_type) !== null && Boolean((post.thumbnail_url ?? '').trim())
+  if (post.media_files?.some((media) => hasRenderableMedia(media))) return true
+  return hasRenderableMedia(post)
 }
 
 export function resolvePostDetailText(post: PostDetailLike | null | undefined): string {
@@ -652,11 +661,27 @@ export function getThumbnailPlaceholderCount(mediaCount?: number | null): number
   return Math.min(Math.max(mediaCount ?? 0, 2), 6)
 }
 
+export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
+  if (
+    !post?.media_count ||
+    post.media_files?.length ||
+    normalizeMediaKind(post.media_type) !== 'video'
+  )
+    return null
+  const stream = normalizeMediaUrl(post.stream_url)
+  if (stream && !isMediaThumbnailUrl(stream)) return stream
+  const mediaId = post.media_id?.trim()
+  return mediaId ? getMediaStreamUrl(mediaId) : null
+}
+
 export function resolveActiveImageSource(
   media: PostDetailMediaLike | null | undefined,
   resolver: Pick<PostDetailMediaUrlResolver, 'getMediaThumbnailUrl'>
 ): string {
   if (!media?.id || media.file_type !== 'image') return ''
+  if (media.stream_url || media.file_path) {
+    return resolveMediaSources({ media_id: media.id, ...media }).displayUrl || ''
+  }
   return resolver.getMediaThumbnailUrl(media.id, 'large')
 }
 
@@ -665,6 +690,7 @@ export function resolveActiveImageSrcset(
   resolver: Pick<PostDetailMediaUrlResolver, 'getMediaThumbnailSrcset'>
 ): string | null {
   if (!media?.id || media.file_type !== 'image') return null
+  if (media.stream_url || media.file_path) return null
   return resolver.getMediaThumbnailSrcset(media.id)
 }
 

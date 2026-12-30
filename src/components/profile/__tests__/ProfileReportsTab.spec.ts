@@ -1,5 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { reportService } from '@/api/reportService'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
@@ -7,6 +8,7 @@ import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
+  authStore: { user: { id: 'account-a' } as { id: string } | null },
   getMyReports: vi.fn<typeof reportService.getMyReports>(),
   getSummary: vi.fn<typeof reportService.getSummary>(),
   toastError: vi.fn(),
@@ -36,9 +38,10 @@ vi.mock('@/api', () => {
 
 vi.mock('@/api/summaryCounts', { spy: true })
 
-vi.mock('@/stores', () => ({
-  useToastStore: () => ({ error: state.toastError }),
-}))
+vi.mock('@/stores', () => {
+  state.authStore = reactive(state.authStore)
+  return { useAuthStore: () => state.authStore, useToastStore: () => ({ error: state.toastError }) }
+})
 
 vi.mock('@/composables/usePreferredPageSize', () => ({
   usePreferredPageSize: () => pageSize,
@@ -84,6 +87,8 @@ describe('ProfileReportsTab', () => {
   }
 
   beforeEach(() => {
+    state.authStore.user = { id: 'account-a' }
+    transitionAuthSessionScope('account-a')
     pageSize.value = 20
     language.value = ''
     state.getMyReports.mockReset()

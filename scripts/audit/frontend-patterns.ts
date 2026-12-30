@@ -130,10 +130,10 @@ async function scanSourceLines(
     const content = await readFile(join(projectRoot, file), 'utf-8')
     const lines = content.split(/\r?\n/)
 
-    for (let index = 0; index < lines.length; index += 1) {
+    for (const [index, line] of lines.entries()) {
       visitLine({
         file,
-        line: lines[index],
+        line,
         lineNumber: index + 1,
       })
     }

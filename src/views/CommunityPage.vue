@@ -164,6 +164,7 @@
             :total="undefined"
             :has-more="searchHasMore"
             :loading="isSearchingMore"
+            :error-message="searchLoadMoreError"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -441,6 +442,8 @@ const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
 const searchError = ref<{ message: string | null } | null>(null)
+const searchLoadMoreError = ref<string | null>(null)
+const searchSource = ref<PublicPageDataSource>('live')
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
 const seenSearchCursors = new Set<string>()
@@ -572,7 +575,7 @@ async function focusRecentDiscussions() {
 async function focusHotTopics() {
   activeTab.value = 'hot'
   if (hotTopics.value.length === 0) {
-    await fetchHotTopics()
+    void fetchHotTopics()
   }
   await nextTick()
   scrollToElement(hotSectionRef.value)
@@ -617,7 +620,11 @@ async function fetchHotTopics() {
       route: topic.post_id ? `/post/${topic.post_id}` : '/community',
     }))
     hotTopicsSource.value = 'live'
-    await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    try {
+      await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    } catch {
+      // Optional offline persistence must not replace a successful live response.
+    }
   } catch (err) {
     if (
       controller.signal.aborted ||
@@ -669,6 +676,8 @@ function clearSearch() {
   isSearching.value = false
   isSearchingMore.value = false
   searchError.value = null
+  searchLoadMoreError.value = null
+  searchSource.value = 'live'
   searchNextCursor.value = null
   searchHasMore.value = false
   seenSearchCursors.clear()
@@ -705,6 +714,7 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
   const { signal } = controller
   const token = ++searchRequestToken
   const requestCursor = reset ? null : searchNextCursor.value
+  searchLoadMoreError.value = null
   if (reset) {
     resumeSearchOnActivation = false
     isSearching.value = true
@@ -737,15 +747,20 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
     if (next) seenSearchCursors.add(next)
     searchNextCursor.value = next
     searchHasMore.value = next !== null
+    searchSource.value = responseSource
     searchError.value = null
     if (responseSource === 'live') {
-      await setPublicSnapshot(
-        COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
-        { q, cursor: requestCursor, limit: 20 },
-        res
-      )
+      try {
+        await setPublicSnapshot(
+          COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
+          { q, cursor: requestCursor, limit: 20 },
+          res
+        )
+      } catch {
+        // Keep the confirmed result and cursor if offline persistence is unavailable.
+      }
     }
-    return true
+    return !signal.aborted && token === searchRequestToken
   } catch (err: unknown) {
     if (
       signal.aborted ||
@@ -754,7 +769,8 @@ async function searchDiscussions(q: string, reset = true): Promise<boolean> {
     ) {
       return false
     }
-    searchError.value = { message: err instanceof ApiError ? err.message : null }
+    if (reset) searchError.value = { message: err instanceof ApiError ? err.message : null }
+    else searchLoadMoreError.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (token === searchRequestToken) {
@@ -777,10 +793,14 @@ watch(
     searchController?.abort()
     searchController = null
     searchRequestToken += 1
-    isSearching.value = false
+    isSearching.value = Boolean(query) && isPageActive.value
     isSearchingMore.value = false
+    searchResults.value = []
+    searchError.value = null
+    searchSource.value = 'live'
     searchNextCursor.value = null
     searchHasMore.value = false
+    searchLoadMoreError.value = null
     seenSearchCursors.clear()
     resumeSearchOnActivation = Boolean(query)
 
@@ -805,7 +825,8 @@ watch(
       searchController?.abort()
       searchController = null
     })
-  }
+  },
+  { flush: 'sync' }
 )
 
 useInfiniteScroll(sentinelRef, loadMore, {
@@ -814,6 +835,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     isPageActive.value &&
     ((normalizedSearchQuery.value &&
       searchHasMore.value &&
+      !searchLoadMoreError.value &&
       !isSearching.value &&
       !isSearchingMore.value) ||
       (!normalizedSearchQuery.value &&

@@ -6,12 +6,16 @@ import {
   releaseClaimedAction,
   cleanupFailedActions,
   getQueueStats,
+  setOfflineSyncFallback,
 } from './offlineQueue'
 import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
 import { postService } from '@/api/postService'
-import { notifyFavoriteChange } from '@/features/journal/feedback'
-import { useFavoritesStore } from '@/stores/favorites'
+import { getSyncWorker, requestOfflineSync } from './swRegister'
+import {
+  publishOfflineFavoriteChange,
+  type OfflineFavoriteChange,
+} from '@/services/favoriteChanges'
 import {
   captureAuthSessionSnapshot,
   createAuthSessionOperation,
@@ -22,8 +26,22 @@ import {
 let autoSyncAttached = false
 let autoSyncHandler: (() => void) | null = null
 let authSessionUnsubscribe: (() => void) | null = null
-let swSyncListenerAttached = false
-let swSyncHandler: ((event: MessageEvent) => void) | null = null
+let removeSwSyncListener: (() => void) | null = null
+const directSyncs = new Map<string, Promise<void>>()
+
+async function triggerDirectSync(ownerId: string): Promise<void> {
+  const previousSync = directSyncs.get(ownerId) ?? Promise.resolve()
+  const currentSync = previousSync
+    .catch(() => undefined)
+    .then(() => syncOfflineActions(ownerId))
+    .then(() => undefined)
+  directSyncs.set(ownerId, currentSync)
+  try {
+    await currentSync
+  } finally {
+    if (directSyncs.get(ownerId) === currentSync) directSyncs.delete(ownerId)
+  }
+}
 
 export async function syncOfflineActions(ownerId: string | null | undefined): Promise<{
   success: number
@@ -55,6 +73,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
       attemptedIds.add(action.id)
       const leaseId = action.leaseId
       if (!leaseId) throw new Error('Offline action claim is missing its lease')
+      let favoriteChange: OfflineFavoriteChange | undefined
       try {
         switch (action.type) {
           case 'like': {
@@ -65,19 +84,22 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
             await postService.unlikePost(action.resourceId, { signal: operation.signal })
             break
           }
-          case 'favorite':
-            await favoriteService.create(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
+          case 'favorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const item = await favoriteService.create(
+              id,
               {},
               { idempotencyKey: action.idempotencyKey, signal: operation.signal }
             )
+            favoriteChange = { id, saved: true, item }
             break
-          case 'unfavorite':
-            await favoriteService.removeByPostId(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
-              { signal: operation.signal }
-            )
+          }
+          case 'unfavorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const removed = await favoriteService.removeByPostId(id, { signal: operation.signal })
+            favoriteChange = { id, saved: false, removed: removed !== undefined }
             break
+          }
           case 'comment': {
             const rawContent = action.data?.['content']
             const content = typeof rawContent === 'string' ? rawContent.trim() : ''
@@ -100,7 +122,10 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
         results.failed++
         results.errors.push({
           id: action.id,
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error:
+            error instanceof Error || error instanceof DOMException
+              ? error.message
+              : 'Unknown error',
         })
         continue
       }
@@ -119,11 +144,7 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
         })
         continue
       }
-      if (operation.isCurrent() && (action.type === 'favorite' || action.type === 'unfavorite')) {
-        const saved = action.type === 'favorite'
-        useFavoritesStore().setKnownFavoriteStatus(action.resourceId, saved)
-        notifyFavoriteChange(action.resourceId, saved)
-      }
+      if (operation.isCurrent() && favoriteChange) publishOfflineFavoriteChange(favoriteChange)
       results.success++
     }
 
@@ -154,46 +175,25 @@ export function disposeAutoSync(): void {
   }
   authSessionUnsubscribe?.()
   authSessionUnsubscribe = null
+  setOfflineSyncFallback(null)
 
   autoSyncAttached = false
 }
 
 export function disposeSwSyncListener(): void {
-  if (typeof window === 'undefined') return
-  if (!('serviceWorker' in navigator)) return
-  if (!swSyncListenerAttached) return
-
-  if (swSyncHandler) {
-    navigator.serviceWorker.removeEventListener('message', swSyncHandler)
-    swSyncHandler = null
-  }
-
-  swSyncListenerAttached = false
+  removeSwSyncListener?.()
+  removeSwSyncListener = null
 }
 
 export async function triggerSync(ownerId: string | null | undefined): Promise<void> {
-  if (!ownerId) return
+  const session = captureAuthSessionSnapshot()
+  if (!ownerId || session.principalId !== ownerId) return
 
-  if (
-    'serviceWorker' in navigator &&
-    typeof ServiceWorkerRegistration !== 'undefined' &&
-    'sync' in ServiceWorkerRegistration.prototype &&
-    navigator.serviceWorker.controller
-  ) {
-    try {
-      // A controller can outlive its registration, leaving ready pending indefinitely.
-      const registration = await navigator.serviceWorker.getRegistration()
-      if (registration?.active) {
-        // @ts-expect-error - Background Sync API not fully typed
-        await registration.sync.register('sync-offline-actions')
-        return
-      }
-    } catch (error) {
-      console.warn('[SyncManager] Background sync registration failed:', error)
-    }
+  const isCurrent = () => isAuthSessionSnapshotCurrent(session)
+  const registered = await requestOfflineSync(isCurrent)
+  if (!registered && isCurrent() && navigator.onLine !== false) {
+    await triggerDirectSync(ownerId)
   }
-
-  await syncOfflineActions(ownerId)
 }
 
 export function setupAutoSync(getOwnerId: () => string | null | undefined): void {
@@ -208,6 +208,11 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
   }
 
   window.addEventListener('online', autoSyncHandler)
+  setOfflineSyncFallback(async (ownerId) => {
+    if (navigator.onLine !== false && ownerId === getOwnerId()) {
+      await triggerDirectSync(ownerId)
+    }
+  })
   authSessionUnsubscribe = subscribeAuthSessionScope((snapshot) => {
     if (!snapshot.principalId || navigator.onLine === false) return
     void triggerSync(snapshot.principalId).catch((error: unknown) => {
@@ -222,11 +227,10 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
 }
 
 export function setupSwSyncListener(getOwnerId: () => string | null | undefined): void {
-  if (typeof window === 'undefined') return
-  if (!('serviceWorker' in navigator)) return
-  if (swSyncListenerAttached) return
-  swSyncListenerAttached = true
-  swSyncHandler = async (event: MessageEvent) => {
+  if (typeof window === 'undefined' || removeSwSyncListener) return
+  const worker = getSyncWorker()
+  if (!worker) return
+  const swSyncHandler = async (event: MessageEvent) => {
     const data = event.data as { type?: string } | undefined
     if (data?.type !== 'SYNC_OFFLINE_ACTIONS') return
 
@@ -242,10 +246,12 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
         result,
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
+      const message =
+        error instanceof Error || error instanceof DOMException ? error.message : 'Unknown error'
       replyPort?.postMessage({ ok: false, error: message })
     }
   }
 
-  navigator.serviceWorker.addEventListener('message', swSyncHandler)
+  worker.addEventListener('message', swSyncHandler)
+  removeSwSyncListener = () => worker.removeEventListener('message', swSyncHandler)
 }

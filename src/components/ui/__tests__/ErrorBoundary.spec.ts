@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -27,9 +27,11 @@ async function mountBoundary(
     value: new Error('Synthetic page failure'),
     message: 'Synthetic page failure',
   },
-  onError?: (error: Error, info: string) => void
+  onError?: (error: Error, info: string) => void,
+  initialPath = '/broken'
 ) {
   const attempt = vi.fn()
+  const boundaryProps = reactive({ fallbackMessage: '' })
   let broken = true
   const BrokenPage = defineComponent({
     setup() {
@@ -42,16 +44,24 @@ async function mountBoundary(
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: '/', component: { template: '<h1>Home page</h1>' } },
+      {
+        path: '/',
+        component: initialPath === '/' ? BrokenPage : { template: '<h1>Home page</h1>' },
+      },
       { path: '/broken', component: BrokenPage },
       { path: '/healthy', component: { template: '<h1>Healthy page</h1>' } },
     ],
   })
-  await router.push('/broken')
+  await router.push(initialPath)
   await router.isReady()
   wrapper = mount(
     defineComponent({
-      setup: () => () => h(ErrorBoundary, { logError: false, onError }, () => h(RouterView)),
+      setup: () => () =>
+        h(
+          ErrorBoundary,
+          { ...boundaryProps, logError: false, ...(onError ? { onError } : {}) },
+          () => h(RouterView)
+        ),
     }),
     {
       global: {
@@ -70,7 +80,7 @@ async function mountBoundary(
                   copyFailed: 'Copy failed',
                   technicalDetails: 'Details',
                 },
-                common: { retry: 'Retry' },
+                common: { retry: 'Retry', error: 'Something went wrong' },
                 nav: { home: 'Home' },
                 toast: { actionFailed: 'Action failed' },
               },
@@ -82,7 +92,7 @@ async function mountBoundary(
                   copyFailed: '复制失败',
                   technicalDetails: '详细信息',
                 },
-                common: { retry: '重试' },
+                common: { retry: '重试', error: '发生错误' },
                 nav: { home: '首页' },
               },
             },
@@ -99,6 +109,7 @@ async function mountBoundary(
     router,
     view: wrapper,
     attempt,
+    boundaryProps,
     recover: () => {
       broken = false
     },
@@ -106,13 +117,36 @@ async function mountBoundary(
 }
 
 describe('ErrorBoundary navigation recovery', () => {
+  it('updates localized and explicit fallbacks after capture', async () => {
+    const { view, boundaryProps } = await mountBoundary({
+      value: null,
+      message: 'Something went wrong',
+    })
+    expect(view.get('[role="alert"]').text()).toBe('Something went wrong')
+    view.vm.$i18n.locale = 'zh-CN'
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toBe('发生错误')
+    boundaryProps.fallbackMessage = 'Custom recovery message'
+    await flushPromises()
+    expect(view.get('[role="alert"]').text()).toBe('Custom recovery message')
+  })
+
+  it('retries the current home page when Home is selected from a failed home boundary', async () => {
+    const { view, recover, attempt } = await mountBoundary(undefined, undefined, '/')
+    recover()
+    await view.get('.error-actions button:last-child').trigger('click')
+    await flushPromises()
+    expect(view.find('.error-boundary').exists()).toBe(false)
+    expect(view.text()).toBe('Recovered page')
+    expect(attempt).toHaveBeenCalledTimes(2)
+  })
   it.each([
-    { value: null, message: 'An unexpected error occurred' },
-    { value: undefined, message: 'An unexpected error occurred' },
+    { value: null, message: 'Something went wrong' },
+    { value: undefined, message: 'Something went wrong' },
     { value: 'Plain thrown failure', message: 'Plain thrown failure' },
-    { value: 42, message: 'An unexpected error occurred' },
+    { value: 42, message: 'Something went wrong' },
     { value: { message: 'Object failure' }, message: 'Object failure' },
-    { value: { message: 42 }, message: 'An unexpected error occurred' },
+    { value: { message: 42 }, message: 'Something went wrong' },
   ])('recovers after a child throws $value', async (failure) => {
     const { view, recover } = await mountBoundary(failure)
 

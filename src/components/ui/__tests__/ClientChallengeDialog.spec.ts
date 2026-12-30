@@ -57,6 +57,22 @@ beforeEach(() => {
 })
 
 describe('ClientChallengeDialog request lifecycle', () => {
+  it.each(['close', 'unmount'])('ignores late widget callbacks after %s', async (change) => {
+    const wrapper = renderChallenge('site-key')
+    await flushPromises()
+    const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+    if (change === 'close') state.isOpen.value = false
+    else wrapper.unmount()
+    await flushPromises()
+    widget.vm.$emit('verify', 'late-token')
+    widget.vm.$emit('expire')
+    widget.vm.$emit('error', new Error('late error'))
+    await flushPromises()
+    expect(mocks.verify).not.toHaveBeenCalled()
+    expect(mocks.resolveClientChallenge).not.toHaveBeenCalled()
+    expect(mocks.dismissClientChallenge).not.toHaveBeenCalled()
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+  })
   it('loads the current site key and submits one verification at a time', async () => {
     const pending = Promise.withResolvers<{ success: boolean }>()
     mocks.verify.mockReturnValueOnce(pending.promise)

@@ -258,7 +258,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, onUnmounted, shallowReactive, useId, watch } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  onDeactivated,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -293,6 +302,11 @@ import CommentItemShell from '@/components/comment/shared/CommentItemShell.vue'
 import { useReplyExpansion } from './shared/useReplyExpansion'
 import { useReplyForm } from './shared/useReplyForm'
 import { useReplyPaginationFeedback } from './shared/useReplyPaginationFeedback'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 
 interface Props {
   comment: Comment
@@ -374,16 +388,27 @@ watch(
   { flush: 'sync' }
 )
 
+function resetPendingActions() {
+  pendingDeletion.value = undefined
+  clearPendingActions()
+}
+
+function clearPendingActions() {
+  pendingReactions.clear()
+  fetchRepliesController?.abort()
+  fetchRepliesController = null
+  isLoadingReplies.value = false
+  showDeleteDialog.value = false
+  resetReportDialog()
+}
+
 watch(
   [() => props.comment.id, () => props.postId, () => user.value?.id, isAuthenticated],
-  () => {
-    pendingReactions.clear()
-    pendingDeletion.value = undefined
-    showDeleteDialog.value = false
-    resetReportDialog()
-  },
+  resetPendingActions,
   { flush: 'sync' }
 )
+const stopSessionObservation = subscribeAuthSessionScope(resetPendingActions)
+onDeactivated(resetPendingActions)
 
 watch(
   () => commentTreeContext?.readSignal,
@@ -578,11 +603,17 @@ async function confirmDelete() {
   if (!showDeleteDialog.value || !canDelete.value || pendingDeletion.value) return
   const commentId = props.comment.id
   const listSignal = commentTreeContext?.readSignal
+  const session = captureAuthSessionSnapshot()
   const request = Symbol()
   pendingDeletion.value = request
   try {
     const result = await commentsStore.deleteComment(props.postId, commentId)
-    if (pendingDeletion.value !== request || listSignal?.aborted) return
+    if (
+      pendingDeletion.value !== request ||
+      listSignal?.aborted ||
+      !isAuthSessionSnapshotCurrent(session)
+    )
+      return
     // A successful store update removes this card before the action resolves.
     if (unmounted && (!listSignal || !result.success)) return
     if (result.success) {
@@ -614,6 +645,7 @@ function openReportDialog() {
 }
 
 function resetReportDialog() {
+  cancelReportSubmission()
   showReportDialog.value = false
   reportReason.value = 'spam'
   reportDescription.value = ''
@@ -650,9 +682,10 @@ async function submitReport() {
 
 onUnmounted(() => {
   unmounted = true
-  pendingReactions.clear()
-  fetchRepliesController?.abort()
-  cancelReportSubmission()
+  stopSessionObservation()
+  // Deleting this card can unmount it before its successful action settles.
+  // The list signal and session snapshot still suppress stale feedback.
+  clearPendingActions()
 })
 </script>
 

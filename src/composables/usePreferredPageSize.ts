@@ -23,8 +23,8 @@ export function resolvePreferredPageSize(
 export function usePreferredPageSize(options: PreferredPageSizeOptions = {}) {
   const settingsStore = useSettingsStore()
   const { settings } = storeToRefs(settingsStore)
-  const { mobileCap, mobileBreakpoint = 768, fallback = 20, min = 1, max = 100 } = options
   const { width } = useWindowSize()
+  const { mobileCap, mobileBreakpoint = 768, fallback = 20, min = 1, max = 100 } = options
 
   return computed(() => {
     const isMobile = Number.isFinite(width.value) && width.value < mobileBreakpoint

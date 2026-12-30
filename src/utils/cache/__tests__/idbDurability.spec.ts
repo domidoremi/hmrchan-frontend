@@ -29,19 +29,24 @@ function makeDatabase(missingStores: string[] = [], version = 5) {
     onabort: null as (() => void) | null,
     abort: vi.fn(),
   }
+  const schemaTransaction = {
+    objectStore: vi.fn(() => ({ indexNames: { contains: () => true } })),
+  }
   const db = {
     version,
     objectStoreNames: { contains: (name: string) => !missing.has(name) },
     close: vi.fn(),
     onversionchange: null as (() => void) | null,
     onclose: null as (() => void) | null,
-    transaction: vi.fn(() => tx),
+    transaction: vi.fn((_store?: string, mode?: string) =>
+      mode === undefined ? schemaTransaction : tx
+    ),
     createObjectStore: vi.fn((name: string) => {
       missing.delete(name)
       return store
     }),
   }
-  return { db, tx, store, request }
+  return { db, tx: Object.assign(tx, { db }), store, request }
 }
 
 function installIndexedDB() {
@@ -84,6 +89,50 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     return { ...idb, ...database, write }
   }
 
+  it('lets the page retry a favorite check when another tab blocks the database', async () => {
+    installIndexedDB()
+    const { getQueuedFavoriteChange } = await import('../offlineQueue')
+    vi.useFakeTimers()
+    try {
+      const onFailure = vi.fn()
+      const result = getQueuedFavoriteChange('user-a', 'post').catch(onFailure)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(onFailure).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not resume an abandoned logout deletion after a blocked open succeeds', async () => {
+    const { requests } = installIndexedDB()
+    const { clearOfflineActions } = await import('../offlineQueue')
+    const { db } = makeDatabase()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const onFailure = vi.fn()
+      const cleanup = clearOfflineActions('user-a').catch(onFailure)
+      const opening = requests[0]!
+      opening.onblocked?.()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: expect.stringContaining('schema upgrade blocked') })
+      )
+      await cleanup
+
+      opening.result = db
+      opening.onsuccess?.()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(db.close).toHaveBeenCalledOnce()
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   async function beginRead(strict = true) {
     const idb = installIndexedDB()
     const { idbGetAll } = await import('../idb')
@@ -122,7 +171,9 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     opening.result = db
     opening.onsuccess?.()
     await vi.waitFor(() => expect(tx.objectStore).toHaveBeenCalledWith(STORES.META))
-    expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.META, 'readwrite')
+    expect(db.transaction.mock.calls.filter(([, mode]) => mode !== undefined)).toEqual([
+      [STORES.META, 'readwrite'],
+    ])
     expect(countAll).not.toHaveBeenCalled()
     if (hasIndex) {
       expect(index.count).toHaveBeenCalledOnce()
@@ -172,7 +223,9 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     readRequest.onsuccess?.()
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(settled).not.toHaveBeenCalled()
-    expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE, 'readonly')
+    expect(db.transaction.mock.calls.filter(([, mode]) => mode !== undefined)).toEqual([
+      [STORES.OFFLINE_QUEUE, 'readonly'],
+    ])
     tx.oncomplete?.()
     await expect(read).resolves.toEqual(rows)
     expect(settled).toHaveBeenCalledOnce()
@@ -326,7 +379,9 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       opening.result = db
       opening.onsuccess?.()
       await vi.waitFor(() => expect(openCursor).toHaveBeenCalledOnce())
-      expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.META, 'readwrite')
+      expect(db.transaction.mock.calls.filter(([, mode]) => mode !== undefined)).toEqual([
+        [STORES.META, 'readwrite'],
+      ])
       expect(openCursor).toHaveBeenCalledWith({ lower: 'viewed:' })
       for (const [primaryKey, viewedAt] of entries) {
         if (primaryKey < 'viewed:') continue
@@ -368,7 +423,9 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
         ['public_snapshot:new', now - CACHE_TTL.PUBLIC_SNAPSHOT + 1],
         ['other:old', 0],
       ])
-      db.transaction.mockImplementation(() => {
+      const schemaTransaction = db.transaction(STORES.OFFLINE_QUEUE)
+      db.transaction.mockImplementation((_store, mode) => {
+        if (mode === undefined) return schemaTransaction
         const { tx, store } = makeDatabase()
         function openCursor(range?: { upper: number; open: boolean } | { lower: string }) {
           const rows = [...entries].filter(([key, at]) => {
@@ -471,7 +528,9 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       opening.onsuccess?.()
       await vi.waitFor(() => expect(db.transaction).toHaveBeenCalled())
 
-      expect(db.transaction).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE, 'readwrite')
+      expect(db.transaction.mock.calls.filter(([, mode]) => mode !== undefined)).toEqual([
+        [STORES.OFFLINE_QUEUE, 'readwrite'],
+      ])
       expect(tx.objectStore).toHaveBeenCalledExactlyOnceWith(STORES.OFFLINE_QUEUE)
       expect(cursors.index.mock.calls).toEqual(indexName === undefined ? [] : [[indexName]])
       expect(index.openCursor).toHaveBeenCalledTimes(indexName === undefined ? 0 : 1)
@@ -582,7 +641,10 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       expect(outcome.error).toEqual(
         mode === 'cache'
           ? undefined
-          : new Error('IndexedDB schema upgrade blocked; close older tabs to continue')
+          : new DOMException(
+              'IndexedDB schema upgrade blocked; close older tabs to continue',
+              'InvalidStateError'
+            )
       )
 
       await expect(idbAddDurable(STORES.OFFLINE_QUEUE, { id: 'still-blocked' })).rejects.toThrow(
@@ -613,7 +675,10 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       const request = requests[0]!
       request.onblocked?.()
       await expect(outcome).resolves.toEqual(
-        new Error('IndexedDB schema upgrade blocked; close older tabs to continue')
+        new DOMException(
+          'IndexedDB schema upgrade blocked; close older tabs to continue',
+          'InvalidStateError'
+        )
       )
 
       const database = makeDatabase([STORES.POSTS], 6)
@@ -627,7 +692,7 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       }
       expect(database.tx.abort).toHaveBeenCalledTimes(completion === 'upgrade' ? 1 : 0)
       expect(database.db.createObjectStore).not.toHaveBeenCalled()
-      expect(database.db.close).toHaveBeenCalledTimes(completion === 'success' ? 1 : 0)
+      expect(database.db.close).toHaveBeenCalledOnce()
       expect(database.db.onversionchange).toBeNull()
       expect(deleteDatabase).not.toHaveBeenCalled()
 
@@ -645,7 +710,7 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     const { openCacheDatabase } = await import('../idbConnection')
     const outcome = openCacheDatabase().catch((error: unknown) => error)
     await vi.advanceTimersByTimeAsync(5000)
-    expect(await outcome).toEqual(new Error('IndexedDB open timed out'))
+    expect(await outcome).toEqual(new DOMException('IndexedDB open timed out', 'TimeoutError'))
     await expect(openCacheDatabase()).rejects.toThrow('IndexedDB open timed out')
     expect(open).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)

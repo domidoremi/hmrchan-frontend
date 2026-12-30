@@ -14,7 +14,7 @@ export function useBrowseSearch(
   const pendingSearch = inject(pendingSearchKey, () => undefined)
   let editedDuring: PendingSearch | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  let composing = false
+  let composing: 'started' | 'inferred' | undefined
 
   function cancelSearch() {
     clearTimeout(timer)
@@ -33,21 +33,29 @@ export function useBrowseSearch(
   function scheduleSearch(event?: Event) {
     editedDuring = pendingSearch()
     cancelSearch()
-    if (mode === 'manual' || composing || (event instanceof InputEvent && event.isComposing)) return
+    if (event instanceof InputEvent) {
+      if (composing === 'started') return
+      if (event.isComposing) {
+        composing = 'inferred'
+        return
+      }
+      composing = undefined
+    }
+    if (mode === 'manual' || composing) return
     timer = setTimeout(commitSearch, 300)
   }
 
   // Enter can fire change (and a v-model input) and submit before compositionend.
   function finishComposition() {
     if (!composing) return
-    composing = false
+    composing = undefined
     if (searchInput.value) search.value = searchInput.value.value
     scheduleSearch()
   }
 
   const searchEvents = {
     compositionstart() {
-      composing = true
+      composing = 'started'
       editedDuring = pendingSearch()
       cancelSearch()
     },

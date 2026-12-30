@@ -33,7 +33,7 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, User } from '@lucide/vue'
-import { hasKnownRouterBackEntry } from '@/router/backEntry'
+import { backOrReplace } from '@/router/backEntry'
 import { sanitizeProfileReturnTo, PROFILE_RETURN_FALLBACK } from '@/utils/profileReturnTo'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import Button from '@/components/ui/Button.vue'
@@ -52,12 +52,7 @@ const router = useRouter()
 
 function goBack() {
   const returnTo = sanitizeProfileReturnTo(route.query['returnTo'], PROFILE_RETURN_FALLBACK)
-  if (hasKnownRouterBackEntry()) {
-    router.back()
-    return
-  }
-
-  router.replace(returnTo)
+  backOrReplace(router, returnTo)
 }
 
 function goToProfile() {

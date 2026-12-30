@@ -3,17 +3,62 @@ import {
   claimChunkReload,
   createChunkErrorRecovery,
   createChunkReloadGuard,
+  installChunkRecovery,
 } from '../chunkReloadGuard'
 import { setUpdateBlockerActive } from '../app-update/updateBlockers'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
 const elements: HTMLElement[] = []
 
+describe('chunk preload recovery', () => {
+  function dispatchPreloadError(
+    error = new TypeError('Failed to fetch dynamically imported module')
+  ) {
+    const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), {
+      payload: error,
+    })
+    window.dispatchEvent(event)
+    return event
+  }
+
+  it('keeps a preload failure visible to the caller while a draft blocks reload', () => {
+    const reload = vi.fn()
+    const recovery = installChunkRecovery(window, reload)
+    const blocker = 'chunk-preload-test:draft'
+    setUpdateBlockerActive(blocker, true)
+    try {
+      expect(dispatchPreloadError().defaultPrevented).toBe(false)
+      expect(reload).not.toHaveBeenCalled()
+    } finally {
+      setUpdateBlockerActive(blocker, false)
+      recovery.dispose()
+    }
+  })
+
+  it('consumes a preload error only when requesting the session reload', () => {
+    const reload = vi.fn()
+    const recovery = installChunkRecovery(window, reload)
+    sessionStorage.removeItem('__chunk_reload_once__')
+    try {
+      expect(dispatchPreloadError(new Error('Invalid locale')).defaultPrevented).toBe(false)
+      expect(dispatchPreloadError().defaultPrevented).toBe(true)
+      expect(dispatchPreloadError().defaultPrevented).toBe(false)
+      expect(reload).toHaveBeenCalledExactlyOnceWith(
+        'vite:preloadError: Failed to fetch dynamically imported module'
+      )
+    } finally {
+      recovery.dispose()
+      sessionStorage.removeItem('__chunk_reload_once__')
+    }
+  })
+})
+
 afterEach(() => {
   guard?.dispose()
   guard = undefined
   setUpdateBlockerActive('discussion-composer:create', false)
   for (const element of elements.splice(0)) element.remove()
+  vi.restoreAllMocks()
 })
 
 function clickLink(
@@ -55,12 +100,66 @@ function failPreload(target: EventTarget, error: Error) {
 }
 
 describe('chunk reload navigation guard', () => {
+  it('does not reload over an unsaved draft, even after focus leaves the editor', () => {
+    guard = createChunkReloadGuard(window)
+    const editor = document.createElement('textarea')
+    document.body.append(editor)
+    elements.push(editor)
+    editor.focus()
+    const blocker = 'chunk-recovery-test:comment-draft'
+    setUpdateBlockerActive(blocker, true)
+    try {
+      editor.blur()
+      expect(guard.canReload()).toBe(false)
+    } finally {
+      setUpdateBlockerActive(blocker, false)
+    }
+
+    expect(guard.canReload()).toBe(true)
+  })
+
   it('allows recovery while the current document is active', () => {
     guard = createChunkReloadGuard(window)
 
     window.dispatchEvent(new Event('blur'))
     document.dispatchEvent(new Event('visibilitychange'))
 
+    expect(guard.canReload()).toBe(true)
+  })
+
+  it('blocks recovery while offline, including after document resume events', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    guard = createChunkReloadGuard(window)
+    expect(guard.canReload()).toBe(true)
+
+    online.mockReturnValue(false)
+    expect(guard.canReload()).toBe(false)
+    for (const name of ['pageshow', 'pointerdown', 'keydown']) {
+      window.dispatchEvent(new Event(name))
+      expect(guard.canReload()).toBe(false)
+    }
+  })
+
+  it('restores recovery when the active document returns online', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    guard = createChunkReloadGuard(window)
+    expect(guard.canReload()).toBe(false)
+
+    online.mockReturnValue(true)
+
+    expect(guard.canReload()).toBe(true)
+  })
+
+  it('keeps departure protected when the connection returns', () => {
+    const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    guard = createChunkReloadGuard(window)
+    window.dispatchEvent(new Event('pagehide'))
+
+    online.mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    expect(guard.canReload()).toBe(false)
+
+    window.dispatchEvent(new Event('pageshow'))
     expect(guard.canReload()).toBe(true)
   })
 

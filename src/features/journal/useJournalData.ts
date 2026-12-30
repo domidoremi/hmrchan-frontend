@@ -5,7 +5,10 @@ import { searchService } from '@/api/searchService'
 import { discussionService } from '@/api/discussionService'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
-import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { readFeedCursor } from '@/utils/feedPagination'
+import { mergeById } from '@/utils/mergeById'
+import { publicIdKey } from '@/types/publicId'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import { useTaipeiToday } from './useTaipeiToday'
 import type { JournalResource, JournalResourceStates } from './resourceState'
@@ -57,6 +60,7 @@ export function useJournalData(page: Ref<string>) {
   let controller: AbortController | undefined
   let calendarController: AbortController | undefined
   const feedCursors = new Set<string>()
+  const privateSessionGeneration = ref(0)
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
@@ -164,8 +168,9 @@ export function useJournalData(page: Ref<string>) {
       }
     }
     try {
-      if (liveFavorites.value) {
-        await favorites.fetchFavorites(!more)
+      if (page.value === 'favorites' && !fixture.value) {
+        if (liveFavorites.value) await favorites.fetchFavorites(!more)
+        else requestStates.value.posts = 'ready'
         return
       }
       if (import.meta.env.DEV && fixture.value) {
@@ -201,7 +206,11 @@ export function useJournalData(page: Ref<string>) {
               : await postService.listPosts({ limit: 24, cursor }, config)
             if (config.signal.aborted) return
             const next = readFeedCursor(response, feedCursors)
-            posts.value = mergeById(more ? posts.value : [], response.items.map(postModel))
+            posts.value = mergeById(
+              more ? posts.value : [],
+              response.items.map(postModel),
+              publicIdKey
+            )
             applyFeedCursor(next)
           })
         )
@@ -216,7 +225,7 @@ export function useJournalData(page: Ref<string>) {
               start: `${selectedMonth}-01T00:00:00+08:00`,
               end: `${selectedMonth}-${lastDay}T23:59:59.999999+08:00`,
             }
-            const collected: JournalEvent[] = []
+            const collected = new Map<string, JournalEvent>()
             const cursors = new Set<string>()
             let legacy = false
             let next: string | null = null
@@ -263,11 +272,17 @@ export function useJournalData(page: Ref<string>) {
               ) {
                 throw new Error('Invalid schedule display day')
               }
-              collected.push(...response.items.map(eventModel))
+              for (const item of response.items) {
+                if (typeof item.id !== 'string' || !item.id.trim()) {
+                  throw new Error('Invalid schedule event ID')
+                }
+                const key = publicIdKey(item.id)
+                if (!collected.has(key)) collected.set(key, eventModel(item))
+              }
               next = nextCursor
               if (!next) break
             } while (true)
-            events.value = mergeById([], collected)
+            events.value = [...collected.values()]
           })
         )
       if (page.value === 'community' || (homeSection('discussions') && !more && !keepDiscussions))
@@ -283,7 +298,8 @@ export function useJournalData(page: Ref<string>) {
             const next = paginated ? readFeedCursor(response, feedCursors) : null
             discussions.value = mergeById(
               more ? discussions.value : [],
-              response.items.map(discussionModel)
+              response.items.map(discussionModel),
+              publicIdKey
             )
             if (paginated) applyFeedCursor(next)
           })
@@ -295,13 +311,31 @@ export function useJournalData(page: Ref<string>) {
       if (!pageSignal.aborted) fixtureLoading.value = false
     }
   }
+  onScopeDispose(
+    registerPrivateSessionReset(() => {
+      if (page.value !== 'favorites' || fixture.value) return
+      controller?.abort()
+      controller = undefined
+      calendarController?.abort()
+      calendarController = undefined
+      feedCursors.clear()
+      feedCursor.value = null
+      posts.value = []
+      fixtureLoading.value = false
+      requestFailed.value = false
+      requestStates.value = { posts: 'idle', events: 'idle', discussions: 'idle' }
+      privateSessionGeneration.value++
+    })
+  )
   watch(
     [
       page,
       () => (['home', 'explore'].includes(page.value) ? query.value : ''),
       () => (['home', 'schedule'].includes(page.value) ? month.value : ''),
       fixture,
-      () => (page.value === 'favorites' ? auth.user?.id : undefined),
+      () => (page.value === 'favorites' && !fixture.value ? auth.user?.id : undefined),
+      () => (page.value === 'favorites' && !fixture.value ? auth.isAuthenticated : undefined),
+      privateSessionGeneration,
     ],
     ([view, q, calendar, reference], [lastView, lastQ, lastCalendar, lastReference]) => {
       const sameHome = view === 'home' && lastView === 'home' && !reference && !lastReference

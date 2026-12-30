@@ -99,7 +99,7 @@
                       fetchpriority="low"
                     />
                     <img
-                      v-if="primaryMedia.file_type === 'image'"
+                      v-if="primaryMediaSources.kind === 'image'"
                       class="post-preview-media-item"
                       :src="imageSrc"
                       :alt="post?.title || ''"
@@ -109,7 +109,8 @@
                     />
 
                     <VideoPlayer
-                      v-else-if="primaryMedia.file_type === 'video'"
+                      ref="videoPlayerRef"
+                      v-else-if="primaryMediaSources.kind === 'video'"
                       class="post-preview-media-video"
                       :src="videoSrc"
                       :poster="videoPoster"
@@ -254,7 +255,7 @@ import { postService, type PostDetailResponse, type PostListItem, ApiError } fro
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
-import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
+import { getMediaThumbnailUrl, resolveMediaSources } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -289,10 +290,11 @@ const emit = defineEmits<{
 
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
 const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
+const videoPlayerRef = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayerRef')
 
 useFocusTrap(panelRef, () => props.isOpen, {
   initialFocus: '.post-preview-panel',
-  escapeDeactivates: false,
+  onEscape: handleEscape,
 })
 
 const sheetDragY = ref(0)
@@ -406,7 +408,12 @@ function onKeydown(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
 
   e.preventDefault()
-  requestClose()
+  handleEscape()
+}
+
+function handleEscape() {
+  if (!props.isOpen) return
+  if (!videoPlayerRef.value?.dismissPanel()) requestClose()
 }
 
 const HISTORY_MODAL_KEY = '__postPreviewModal'
@@ -620,10 +627,14 @@ onBeforeUnmount(() => {
 })
 
 const primaryMedia = computed(() => post.value?.media_files?.[activeMediaIndex.value] ?? null)
+const primaryMediaSources = computed(() => {
+  const media = primaryMedia.value
+  return resolveMediaSources(media ? { media_id: media.id, ...media } : null)
+})
 
 const subtitlesAvailable = computed(() => {
   const m = primaryMedia.value
-  return Boolean(m && m.file_type === 'video' && (m.subtitles?.length ?? 0) > 0)
+  return Boolean(m && primaryMediaSources.value.kind === 'video' && (m.subtitles?.length ?? 0) > 0)
 })
 
 const displayTitle = computed(
@@ -712,28 +723,14 @@ const durationLabel = computed(() => {
   return `${m}:${s.toString().padStart(2, '0')}`
 })
 
-const videoSrc = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaStreamUrl(m.id)
-})
-
-const videoPoster = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaThumbnailUrl(m.id, 'large')
-})
-
-const imageSrc = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaThumbnailUrl(m.id, 'large')
-})
+const videoSrc = computed(() => primaryMediaSources.value.streamUrl || '')
+const videoPoster = computed(() => primaryMediaSources.value.posterUrl || '')
+const imageSrc = computed(() => primaryMediaSources.value.displayUrl || '')
 
 const mediaBackdropSrc = computed(() => {
   const m = primaryMedia.value
   if (!m) return initialMediaSrc.value
-  return getMediaThumbnailUrl(m.id, 'medium')
+  return primaryMediaSources.value.posterUrl || getMediaThumbnailUrl(m.id, 'medium')
 })
 
 function close() {

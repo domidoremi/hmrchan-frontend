@@ -42,6 +42,7 @@ vi.mock('vue-i18n', () => ({
 vi.mock('vue-router', () => ({
   useRouter: () => ({
     push: state.routerPush,
+    currentRoute: ref({ path: '/profile/favorites' }),
   }),
 }))
 
@@ -292,6 +293,55 @@ describe('ProfileFavoritesTab', () => {
     wrapper.unmount()
   })
 
+  it('clears the search and bootstraps again for a new session of the same owner', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    await wrapper.get('.collection-tools input').setValue('alice')
+
+    transitionAuthSessionScope('alice')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('.collection-tools input').element.value).toBe('')
+    expect(state.favoritesStore.$reset).toHaveBeenCalledOnce()
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('does not let an earlier owner readiness block or refetch the new owner', async () => {
+    const previous = Promise.withResolvers<boolean>()
+    state.ensureProtectedPageReady.mockReturnValueOnce(previous.promise)
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+
+    state.authStore.user.id = 'bob'
+    transitionAuthSessionScope('bob')
+    await flushPromises()
+    const currentReads = state.favoritesStore.fetchFavorites.mock.calls.length
+    expect(currentReads).toBeGreaterThan(0)
+    previous.resolve(true)
+    await flushPromises()
+
+    expect(state.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(currentReads)
+    wrapper.unmount()
+  })
+
+  it('only reveals loaded search matches automatically without requesting remote pages', async () => {
+    const wrapper = mount(ProfileFavoritesTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    state.favoritesStore.hasMore = true
+    state.progressive.hasMore = true
+    await wrapper.get('.collection-tools input').setValue('alice')
+    const [sentinel, loadMore, options] = state.infiniteScroll.mock.lastCall!
+    expect(sentinel).toBeDefined()
+    expect(options.enabled()).toBe(true)
+    await loadMore()
+    expect(state.revealNextBatch).toHaveBeenCalledOnce()
+    expect(state.favoritesStore.loadMore).not.toHaveBeenCalled()
+
+    state.progressive.hasMore = false
+    expect(options.enabled()).toBe(false)
+    wrapper.unmount()
+  })
+
   it.each([false, true])(
     'ignores readiness=%s from an unmounted favorites tab after a new tab loads',
     async (ready) => {
@@ -355,7 +405,7 @@ describe('ProfileFavoritesTab', () => {
 
     expect(wrapper.findAll('.profile-post-preview-card-stub')).toHaveLength(2)
     expect(wrapper.find('.load-more-section-stub').exists()).toBe(false)
-    wrapper.findComponent('.state-indicator-stub').vm.$emit('action')
+    wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
     await flushPromises()
     expect(state.favoritesStore.fetchFavorites).toHaveBeenLastCalledWith(true)
     wrapper.unmount()

@@ -17,6 +17,7 @@ import {
   isAuthSessionSnapshotCurrent,
   transitionAuthSessionScope,
 } from './authSessionScope'
+import { isRetryableSessionStatus } from './authSessionRetry'
 
 const DEFAULT_AUTHZ_TTL_MS = 60 * 1000
 
@@ -40,10 +41,6 @@ interface AuthSessionState {
 }
 
 type SessionCheckResult = { hydration: Promise<void> } | { error: unknown } | undefined
-
-function isRetryableSessionStatus(status: number | undefined): boolean {
-  return status === 0 || status === 408 || (status !== undefined && status >= 500 && status <= 599)
-}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException
@@ -103,6 +100,7 @@ export function createAuthSessionController(options: {
   state: AuthSessionState
 }) {
   const { router, state } = options
+  let hydrationController: AbortController | null = null
   let pendingCheck: {
     controller: AbortController
     promise: Promise<SessionCheckResult>
@@ -212,19 +210,25 @@ export function createAuthSessionController(options: {
       securityLevel = 'authenticated',
       skipErrorToast = true,
     } = options
+    hydrationController?.abort()
+    const controller = new AbortController()
+    hydrationController = controller
     const activePrincipalId = state.user.value?.id ?? null
     const operation = activePrincipalId ? createAuthSessionOperation(activePrincipalId) : null
+    const signal = operation
+      ? AbortSignal.any([controller.signal, operation.signal])
+      : controller.signal
 
     try {
       const me = await authService.getCurrentUser({
-        ...(operation ? { signal: operation.signal } : {}),
+        signal,
         securityPolicy: securityLevel === 'sensitive' ? 'sensitive' : 'default',
         skipAuthLogoutOnUnauthorized: securityLevel === 'sensitive',
         skipErrorToast,
       })
 
-      if (operation && !operation.isCurrent()) {
-        return state.user.value
+      if (signal.aborted || (operation && !operation.isCurrent())) {
+        return null
       }
 
       updateRuntimePermissionVersion(me.permission_version)
@@ -233,8 +237,8 @@ export function createAuthSessionController(options: {
       })
       return state.user.value
     } catch (error) {
-      if (operation && !operation.isCurrent()) {
-        return state.user.value
+      if (signal.aborted || (operation && !operation.isCurrent())) {
+        return null
       }
       if (clearOnAuthError && error instanceof ApiError && error.status === 401) {
         clearSession()
@@ -242,11 +246,12 @@ export function createAuthSessionController(options: {
       }
 
       if (isAbortError(error)) {
-        return state.user.value
+        return null
       }
 
       throw error
     } finally {
+      if (hydrationController === controller) hydrationController = null
       operation?.dispose()
     }
   }
@@ -382,11 +387,12 @@ export function createAuthSessionController(options: {
       return state.user.value
     }
 
-    return hydrateCurrentUser({
+    const refreshedUser = await hydrateCurrentUser({
       clearOnAuthError,
       securityLevel: 'authenticated',
       skipErrorToast: true,
     })
+    return refreshedUser ?? state.user.value
   }
 
   async function ensureFreshAuthz(

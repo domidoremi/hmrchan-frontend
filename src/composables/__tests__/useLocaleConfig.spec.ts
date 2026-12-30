@@ -7,11 +7,11 @@ import { useLocaleConfig } from '../useLocaleConfig'
 const wrappers: ReturnType<typeof mount>[] = []
 
 function setup() {
-  let api: ReturnType<typeof useLocaleConfig> | null = null
+  const state: { api?: ReturnType<typeof useLocaleConfig> } = {}
   const wrapper = mount(
     defineComponent({
       setup() {
-        api = useLocaleConfig()
+        state.api = useLocaleConfig()
         return () => null
       },
     }),
@@ -22,8 +22,8 @@ function setup() {
     }
   )
   wrappers.push(wrapper)
-  if (!api) throw new Error('useLocaleConfig was not initialized')
-  return api
+  if (!state.api) throw new Error('useLocaleConfig was not initialized')
+  return state.api
 }
 
 afterEach(() => {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { ApiError } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import type { PostDetailResponse, PostListItem } from '@/api/postService'
@@ -55,22 +56,150 @@ const firstPost = {
   media_count: 1,
 } satisfies PostListItem
 
-const postDetail: PostDetailResponse = {
-  ...firstPost,
-  created_at: '2026-01-01T00:00:00Z',
-  external_links: [],
-}
-
 const firstAuthor: AuthorListItem = {
   id: 'author-1',
   platform: 'youtube',
   username: 'author',
   is_verified: false,
 }
+const postDetail: PostDetailResponse = {
+  id: firstPost.id,
+  platform: firstPost.platform,
+  title: 'Saved post',
+  view_count: firstPost.view_count,
+  like_count: firstPost.like_count,
+  comment_count: firstPost.comment_count,
+  media_count: firstPost.media_count,
+  created_at: '2026-12-01T00:00:00Z',
+  external_links: [],
+}
+
+async function expectAbortError(promise: Promise<unknown>) {
+  await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+}
 
 describe('publicContentCache', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    vi.mocked(postCache.setPostEntity).mockResolvedValue(undefined)
+    vi.mocked(postCache.deletePostEntity).mockResolvedValue(undefined)
+  })
+
+  it('fetches uncached public details and writes them once', async () => {
+    const fetcher = vi.fn().mockResolvedValue(postDetail)
+
+    await expect(getPublicPostDetail(postDetail.id, fetcher)).resolves.toMatchObject({
+      data: postDetail,
+      source: 'network',
+    })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(postDetail.id, undefined)
+    expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(postDetail.id, postDetail)
+  })
+
+  it('returns cached public details while a current background refresh saves fresh data', async () => {
+    vi.mocked(postCache.getPostEntity).mockResolvedValue(postDetail)
+    const response = Promise.withResolvers<PostDetailResponse>()
+    const fresh = { ...postDetail, title: 'Fresh' }
+
+    await expect(getPublicPostDetail(postDetail.id, () => response.promise)).resolves.toMatchObject(
+      {
+        data: postDetail,
+        source: 'cache',
+      }
+    )
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+    response.resolve(fresh)
+    await flushPromises()
+
+    expect(postCache.setPostEntity).toHaveBeenCalledExactlyOnceWith(postDetail.id, fresh)
+  })
+
+  it('invalidates public cached details when the current background refresh returns 404', async () => {
+    vi.mocked(postCache.getPostEntity).mockResolvedValue(postDetail)
+    const response = Promise.withResolvers<PostDetailResponse>()
+    await getPublicPostDetail(postDetail.id, () => response.promise)
+
+    response.reject(new ApiError('Missing', 404, 'NOT_FOUND'))
+    await flushPromises()
+
+    expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith(postDetail.id)
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', '404'] as const)(
+    'does not change cached public details when a cancelled background refresh returns %s',
+    async (outcome) => {
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(postDetail)
+      const response = Promise.withResolvers<PostDetailResponse>()
+      const controller = new AbortController()
+      await getPublicPostDetail(postDetail.id, () => response.promise, {
+        signal: controller.signal,
+      })
+
+      controller.abort()
+      if (outcome === '404') response.reject(new ApiError('Missing', 404, 'NOT_FOUND'))
+      else response.resolve({ ...postDetail, title: 'Fresh' })
+      await flushPromises()
+
+      expect(postCache.deletePostEntity).not.toHaveBeenCalled()
+      expect(postCache.setPostEntity).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects a pre-aborted public detail load before reading cache or fetching', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const fetcher = vi.fn()
+
+    await expect(
+      getPublicPostDetail(postDetail.id, fetcher, { signal: controller.signal })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(postCache.getPostEntity).not.toHaveBeenCalled()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('does not start a refresh if the public detail cache read finishes after cancellation', async () => {
+    const response = Promise.withResolvers<unknown>()
+    vi.mocked(postCache.getPostEntity).mockReturnValue(response.promise)
+    const controller = new AbortController()
+    const fetcher = vi.fn()
+    const cancelled = expectAbortError(
+      getPublicPostDetail(postDetail.id, fetcher, { signal: controller.signal })
+    )
+
+    controller.abort()
+    response.resolve(postDetail)
+    await cancelled
+
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+  })
+
+  it('does not save or return a foreground detail after cancellation', async () => {
+    const response = Promise.withResolvers<PostDetailResponse>()
+    const controller = new AbortController()
+    const fetcher = vi.fn().mockReturnValue(response.promise)
+    const cancelled = expectAbortError(
+      getPublicPostDetail(postDetail.id, fetcher, { signal: controller.signal })
+    )
+    await flushPromises()
+    expect(fetcher).toHaveBeenCalledOnce()
+
+    controller.abort()
+    response.resolve(postDetail)
+    await cancelled
+
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
+  })
+
+  it('does not cache details that carry session data', async () => {
+    const fresh = { ...postDetail, session: null }
+
+    await expect(getPublicPostDetail(postDetail.id, async () => fresh)).resolves.toMatchObject({
+      data: fresh,
+      source: 'network',
+    })
+    expect(postCache.setPostEntity).not.toHaveBeenCalled()
   })
 
   it('uses network-first for public post lists and writes list plus last-good snapshot', async () => {
@@ -349,7 +478,11 @@ describe('publicContentCache', () => {
     const error = new Error('snapshot write failed')
     vi.mocked(setPublicSnapshot).mockRejectedValue(error)
     const fetcher = async () => ({ items: [firstPost], has_more: false })
-    await expect(getPublicPostList({}, fetcher)).rejects.toBe(error)
+    await expect(getPublicPostList({}, fetcher)).resolves.toMatchObject({
+      data: [firstPost],
+      source: 'network',
+      stale: false,
+    })
     expect(postCache.getList).not.toHaveBeenCalled()
     expect(getPublicSnapshot).not.toHaveBeenCalled()
   })

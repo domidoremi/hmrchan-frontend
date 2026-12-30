@@ -49,6 +49,7 @@
               :variant="confirmVariant"
               size="sm"
               :loading="loading"
+              :disabled="confirmDisabled"
               class="confirm-dialog__btn"
               @click="handleConfirm"
             >
@@ -90,12 +91,14 @@ export interface ConfirmDialogProps {
   cancelText?: string
   variant?: 'danger' | 'warning' | 'info' | 'success' | 'default'
   loading?: boolean
+  confirmDisabled?: boolean
   closeOnBackdrop?: boolean
 }
 
 const props = withDefaults(defineProps<ConfirmDialogProps>(), {
   variant: 'default',
   loading: false,
+  confirmDisabled: false,
   closeOnBackdrop: true,
 })
 
@@ -179,7 +182,7 @@ const confirmText = computed(() => props.confirmText || t('common.confirm'))
 const cancelText = computed(() => props.cancelText || t('common.cancel'))
 
 function handleConfirm() {
-  if (!isDialogOpen.value || props.loading) return
+  if (!isDialogOpen.value || props.loading || props.confirmDisabled) return
   emit('confirm')
   emit('update:isOpen', false)
 }

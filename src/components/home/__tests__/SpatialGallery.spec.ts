@@ -12,6 +12,22 @@ const items = Array.from({ length: 5 }, (_, index) => ({
 }))
 
 describe('spatial gallery', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves composition navigation alone (%j)',
+    async (composition) => {
+      const wrapper = mount(SpatialGallery, { props: { items, animated: false } })
+      try {
+        await wrapper.get('.spatial-gallery__stage').trigger('keydown', {
+          key: 'End',
+          ...composition,
+        })
+        expect(wrapper.get('.is-current').attributes('aria-label')).toBe('Photo 0')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps keyboard focus on the current card across navigation and activates it once', async () => {
     const wrapper = mount(SpatialGallery, {
       attachTo: document.body,

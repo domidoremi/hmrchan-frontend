@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -10,6 +10,7 @@ const locale = ref('en')
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
+  authStore: { user: { id: 'account-a' } as { id: string } | null },
   routerPush: vi.fn(),
   cachePreview: vi.fn(),
   toastStore: {
@@ -36,9 +37,10 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
-vi.mock('@/stores', () => ({
-  useToastStore: () => state.toastStore,
-}))
+vi.mock('@/stores', () => {
+  state.authStore = reactive(state.authStore)
+  return { useAuthStore: () => state.authStore, useToastStore: () => state.toastStore }
+})
 
 vi.mock('@/api', () => ({
   ApiError: class MockApiError extends Error {},
@@ -81,6 +83,7 @@ vi.mock('@/components/ui/ThumbnailImage.vue', () => ({
 }))
 
 import ProfileHistoryTab from '../ProfileHistoryTab.vue'
+import ProfileTabHeader from '../ProfileTabHeader.vue'
 
 describe('ProfileHistoryTab', () => {
   function mountHistory(showHeader = true, attachTo?: HTMLElement) {
@@ -111,13 +114,14 @@ describe('ProfileHistoryTab', () => {
     language.value = ''
     locale.value = 'en'
     window.history.replaceState(null, '')
+    state.authStore.user = { id: 'account-a' }
     transitionAuthSessionScope('account-a')
     pageSize.value = 20
     state.routerPush.mockReset()
     state.cachePreview.mockReset()
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
-    state.clearBrowsingHistory.mockReset()
+    state.clearBrowsingHistory.mockReset().mockResolvedValue(undefined)
     state.clearViewRecords.mockReset().mockResolvedValue(undefined)
     state.getStats.mockReset()
     state.getSummary.mockReset()
@@ -642,6 +646,88 @@ describe('ProfileHistoryTab', () => {
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
   })
 
+  it('lets a reader clear the history from the standalone profile route', async () => {
+    const wrapper = mountHistory(false)
+    await flushPromises()
+
+    const clearButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'profile.clearHistory')
+    expect(wrapper.find('.profile-tab-header__title').exists()).toBe(false)
+    expect(clearButton).toBeDefined()
+    await clearButton!.trigger('click')
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.history-groups').exists()).toBe(false)
+    expect(state.toastStore.success).toHaveBeenCalledWith('profile.historyCleared')
+  })
+
+  it('does not restore a cleared history from an earlier page or summary', async () => {
+    const page = Promise.withResolvers<unknown>()
+    const stats = Promise.withResolvers<unknown>()
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({
+        items: [{ id: 1, content_uuid: 'post-1', created_at: '2026-04-14T10:00:00Z' }],
+        has_more: true,
+        next_cursor: 'older-history',
+      })
+      .mockReturnValueOnce(page.promise)
+    state.getStats.mockReturnValueOnce(stats.promise)
+    const wrapper = mountHistory(true)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    expect(state.getBrowsingHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 'older-history' }),
+      expect.any(Object)
+    )
+    await wrapper.get('.profile-tab-header__actions button').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.history-groups').exists()).toBe(false)
+
+    page.resolve({
+      items: [{ id: 2, content_uuid: 'post-2', created_at: '2026-04-13T10:00:00Z' }],
+      has_more: true,
+      next_cursor: 'even-older',
+    })
+    stats.resolve({ history: 42 })
+    await flushPromises()
+
+    expect(wrapper.find('.history-groups').exists()).toBe(false)
+    expect(wrapper.find('.load-more-section').exists()).toBe(false)
+    expect(wrapper.getComponent(ProfileTabHeader).props('count')).toBe(0)
+    expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)
+  })
+
+  it('keeps the history visible during clearing and lets the reader retry after failure', async () => {
+    const clear = Promise.withResolvers<void>()
+    state.clearBrowsingHistory.mockReturnValueOnce(clear.promise)
+    const wrapper = mountHistory(true)
+    await flushPromises()
+
+    const clearButton = wrapper.get<HTMLButtonElement>('.profile-tab-header__actions button')
+    await clearButton.trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    expect(clearButton.element.disabled).toBe(true)
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+
+    clear.reject(new Error('synthetic failure'))
+    await flushPromises()
+
+    expect(clearButton.element.disabled).toBe(false)
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(state.toastStore.error).toHaveBeenCalledWith('common.error')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+
+    await clearButton.trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+    expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.history-groups').exists()).toBe(false)
+  })
   it('keeps history visible and retries a failed page with its original cursor', async () => {
     const retry = Promise.withResolvers<ReturnType<typeof page>>()
     state.getBrowsingHistory
@@ -858,7 +944,7 @@ describe('ProfileHistoryTab', () => {
 
   it('lets the routed page clear history only after confirmation without duplicating its title', async () => {
     const wrapper = mountHistory(false)
-    expect(wrapper.find('.profile-tab-header').exists()).toBe(false)
+    expect(wrapper.find('.profile-tab-header__title').exists()).toBe(false)
     await flushPromises()
     expect(wrapper.find('h2').exists()).toBe(false)
     expect(wrapper.find('.profile-tab-header__count').exists()).toBe(false)

@@ -44,7 +44,7 @@ describe('appearance control primitives', () => {
     await wrapper.setProps({
       tag: 'a',
       type: 'submit',
-      pressed: false,
+      pressed: undefined,
       current: false,
       size: 'compact',
     })
@@ -54,6 +54,33 @@ describe('appearance control primitives', () => {
     expect(wrapper.classes()).toContain('page-control--compact')
     expect(wrapper.attributes('aria-pressed')).toBeUndefined()
     expect(wrapper.attributes('aria-current')).toBeUndefined()
+  })
+
+  it('exposes both toggle states without adding a state to ordinary buttons', async () => {
+    const wrapper = mount(ControlButton)
+
+    expect(wrapper.attributes('aria-pressed')).toBeUndefined()
+
+    await wrapper.setProps({ pressed: false })
+    expect(wrapper.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.classes()).not.toContain('page-control--active')
+
+    await wrapper.setProps({ pressed: true })
+    expect(wrapper.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.classes()).toContain('page-control--active')
+
+    await wrapper.setProps({ pressed: false })
+    expect(wrapper.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.classes()).not.toContain('page-control--active')
+  })
+
+  it.each([false, true])('preserves explicit aria-pressed when pressed is %s', (pressed) => {
+    const wrapper = mount(ControlButton, {
+      props: { pressed },
+      attrs: { 'aria-pressed': 'mixed' },
+    })
+
+    expect(wrapper.attributes('aria-pressed')).toBe('mixed')
   })
 
   it('renders ControlGroup and PageHeroShell structural variants', () => {

@@ -1,5 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
 import { ApiError } from '@/api/client'
@@ -38,10 +38,13 @@ import {
   type InboxListResponse,
   type InboxMessage,
   type InboxMessageActionResponse,
+  type InboxPreferencesResponse,
   type InboxStreamEvent,
   type InboxSummary,
 } from '@/api/inboxService'
 import { useNotificationsStore } from '../notifications'
+
+const messageId = '019A0B1C-2D3E-7F40-8567-89ABCDEF0123'
 
 function createMessage(
   id: string,
@@ -118,7 +121,7 @@ function mockLiveInbox() {
 describe('useNotificationsStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    vi.clearAllMocks()
+    vi.resetAllMocks()
 
     vi.mocked(inboxService.getInbox).mockResolvedValue({
       items: [],
@@ -128,14 +131,16 @@ describe('useNotificationsStore', () => {
     vi.mocked(inboxService.getInboxSummary).mockResolvedValue(
       createSummary({ total: 0, interaction: 0 })
     )
-    vi.mocked(inboxService.getInboxPreferences).mockResolvedValue({
-      items: [
-        { category: 'interaction', inbox_enabled: true, email_enabled: false },
-        { category: 'security', inbox_enabled: true, email_enabled: true },
-        { category: 'system', inbox_enabled: true, email_enabled: true },
-      ],
-    })
-    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValue({
+    vi.mocked(inboxService.getInboxPreferences)
+      .mockReset()
+      .mockResolvedValue({
+        items: [
+          { category: 'interaction', inbox_enabled: true, email_enabled: false },
+          { category: 'security', inbox_enabled: true, email_enabled: true },
+          { category: 'system', inbox_enabled: true, email_enabled: true },
+        ],
+      })
+    vi.mocked(inboxService.patchInboxPreferences).mockReset().mockResolvedValue({
       items: [],
     })
     apiMocks.markInboxRead.mockResolvedValue({
@@ -154,8 +159,37 @@ describe('useNotificationsStore', () => {
   })
 
   afterEach(() => {
+    const pinia = getActivePinia()
+    if (pinia) disposePinia(pinia)
     vi.useRealTimers()
   })
+
+  it.each(['read', 'archive'] as const)(
+    'coalesces pending %s actions across UUID aliases',
+    async (kind) => {
+      const original = createMessage(messageId, { aggregate_count: 3 })
+      apiMocks.getInbox.mockResolvedValueOnce({ items: [original], has_more: false })
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      const receipt = Promise.withResolvers<InboxMessageActionResponse>()
+      const request = kind === 'read' ? apiMocks.markInboxRead : apiMocks.archiveInboxMessage
+      request.mockReturnValueOnce(receipt.promise)
+      const act = kind === 'read' ? store.markAsRead : store.archiveMessage
+      const first = act(messageId)
+      const alias = act(messageId.toLowerCase())
+      expect(request).toHaveBeenCalledOnce()
+      expect(request.mock.calls[0]?.[0]).toBe(messageId)
+      receipt.resolve({
+        message: {
+          ...original,
+          is_read: true,
+          archived_at: kind === 'archive' ? '2026-03-31T00:00:00Z' : null,
+        },
+        summary: createSummary({ total: 0 }),
+      })
+      await expect(Promise.all([first, alias])).resolves.toEqual([true, true])
+    }
+  )
 
   it('uses cursor pagination, deduplicates by id, and reorders by last_event_at', async () => {
     vi.mocked(inboxService.getInbox)
@@ -188,6 +222,68 @@ describe('useNotificationsStore', () => {
     expect(store.items[0]?.aggregate_count).toBe(3)
     expect(store.nextCursor).toBeNull()
     expect(store.hasMore).toBe(false)
+  })
+
+  it.each(['all', 'unread'] as const)(
+    'reconciles a mixed-case UUIDv7 read event during refresh (%s)',
+    async (status) => {
+      const original = createMessage(messageId)
+      const read = { ...original, id: messageId.toLowerCase(), is_read: true }
+      const refresh = Promise.withResolvers<InboxListResponse>()
+      vi.mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [original], has_more: false })
+        .mockReturnValueOnce(refresh.promise)
+      vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce(createSummary({ total: 1 }))
+      const store = useNotificationsStore()
+      store.status = status
+      const ready = mockLiveInbox()
+      try {
+        await store.initialize()
+        const emit = await ready
+        const pending = store.fetchNotifications(true)
+        await emit({ event: 'message.updated', data: read })
+        await emit({ event: 'summary.updated', data: createSummary({ total: 0 }) })
+        const expected = status === 'all' ? [{ ...original, is_read: true }] : []
+        expect(store.unreadCount).toBe(0)
+        expect(store.items).toEqual(expected)
+
+        refresh.resolve({ items: [original], has_more: false })
+        await pending
+        await emit({ event: 'message.updated', data: original })
+        expect(store.items).toEqual(expected)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it('keeps the rendered UUIDv7 through read receipts and only reports new page rows', async () => {
+    const original = createMessage(messageId)
+    const alias = messageId.toLowerCase()
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({
+        items: [original, createMessage('A')],
+        next_cursor: '2',
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        items: [createMessage(alias, { aggregate_count: 2 }), createMessage('a')],
+        has_more: false,
+      })
+    apiMocks.markInboxRead.mockResolvedValueOnce({
+      message: { ...original, id: alias, is_read: true },
+      summary: createSummary({ total: 1 }),
+    })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.markAsRead(messageId)
+    expect(store.items).toContainEqual({ ...original, is_read: true })
+
+    await expect(store.loadMoreWithAddedIds()).resolves.toEqual(new Set(['a']))
+    expect(store.items).toHaveLength(3)
+    expect(store.items).toContainEqual(
+      expect.objectContaining({ id: messageId, aggregate_count: 2, is_read: false })
+    )
   })
 
   it.each([{}, { next_cursor: null }, { next_cursor: '  ' }, { next_cursor: 'inbox+/=2' }])(
@@ -556,6 +652,227 @@ describe('useNotificationsStore', () => {
     expect(store.unreadCount).toBe(1)
   })
 
+  it('keeps confirmed preferences by category when overlapping PATCH receipts arrive out of order', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const first = Promise.withResolvers<InboxPreferencesResponse>()
+    const second = Promise.withResolvers<InboxPreferencesResponse>()
+    apiMocks.patchInboxPreferences
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    apiMocks.getInboxPreferences.mockRejectedValue(new Error('Offline after save'))
+    const interaction = store.savePreferences('interaction', { email_enabled: true })
+    const system = store.savePreferences('system', { inbox_enabled: false })
+    second.resolve({ items: [{ category: 'system', inbox_enabled: false, email_enabled: false }] })
+    expect(await system).toBe(true)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    expect(store.savingPreferences.interaction).toBe(true)
+    first.resolve({
+      items: [
+        { category: 'system', inbox_enabled: true, email_enabled: true },
+        { category: 'interaction', inbox_enabled: true, email_enabled: true },
+      ],
+    })
+    expect(await interaction).toBe(true)
+    expect(store.preferencesByCategory.interaction.email_enabled).toBe(true)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    expect(store.preferencesError).toBeNull()
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['empty', { items: [] }],
+    [
+      'missing category',
+      { items: [{ category: 'system', inbox_enabled: true, email_enabled: true }] },
+    ],
+    ['missing channel', { items: [{ category: 'interaction', inbox_enabled: true }] }],
+    [
+      'wrong type',
+      { items: [{ category: 'interaction', inbox_enabled: true, email_enabled: 'false' }] },
+    ],
+    [
+      'conflicting channels',
+      { items: [{ category: 'interaction', inbox_enabled: false, email_enabled: true }] },
+    ],
+    [
+      'stale channels',
+      { items: [{ category: 'interaction', inbox_enabled: true, email_enabled: false }] },
+    ],
+    [
+      'duplicate category',
+      {
+        items: [
+          { category: 'interaction', inbox_enabled: true, email_enabled: true },
+          { category: 'interaction', inbox_enabled: true, email_enabled: false },
+        ],
+      },
+    ],
+    ['missing body', undefined],
+  ])(
+    'verifies a preference receipt (%s) by reading only and keeps other categories intact',
+    async (_label, receipt) => {
+      const store = useNotificationsStore()
+      await store.fetchPreferences()
+      apiMocks.patchInboxPreferences.mockResolvedValueOnce(receipt)
+      apiMocks.getInboxPreferences.mockResolvedValueOnce({
+        items: [
+          { category: 'interaction', inbox_enabled: true, email_enabled: true },
+          { category: 'system', inbox_enabled: false, email_enabled: false },
+        ],
+      })
+      expect(await store.savePreferences('interaction', { email_enabled: true })).toBe(true)
+      expect(store.preferencesByCategory.interaction.email_enabled).toBe(true)
+      expect(store.preferencesByCategory.system.inbox_enabled).toBe(true)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+      expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('does not unlock stale preferences when both the receipt and recheck predate the write', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    const stale = { category: 'system', inbox_enabled: true, email_enabled: true }
+    apiMocks.patchInboxPreferences.mockResolvedValueOnce({ items: [stale] })
+    expect(await store.savePreferences('system', { inbox_enabled: false })).toBe(false)
+    expect(store.preferencesError).toBe('notification.error.preferencesUnconfirmed')
+    expect(await store.savePreferences('system', { email_enabled: false })).toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+    apiMocks.patchInboxPreferences.mockResolvedValueOnce({
+      items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+    })
+    expect(await store.savePreferences('interaction', { email_enabled: true })).toBe(true)
+    expect(store.preferencesError).toBe('notification.error.preferencesUnconfirmed')
+    expect(store.unconfirmedPreferences).toEqual(['system'])
+    expect(await store.savePreferences('system', { email_enabled: false })).toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(2)
+    apiMocks.getInboxPreferences.mockResolvedValueOnce({
+      items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+    })
+    expect(await store.fetchPreferences(true)).toBe(true)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+  })
+
+  it.each([0, 408, 503])(
+    'checks the requested setting after a lost PATCH receipt (%i) without replay',
+    async (status) => {
+      const store = useNotificationsStore()
+      await store.fetchPreferences()
+      apiMocks.patchInboxPreferences.mockRejectedValueOnce(
+        new ApiError('Receipt not received', status)
+      )
+      apiMocks.getInboxPreferences.mockResolvedValueOnce({
+        items: [{ category: 'security', inbox_enabled: true, email_enabled: false }],
+      })
+      expect(await store.savePreferences('security', { email_enabled: false })).toBe(true)
+      expect(store.preferencesByCategory.security.email_enabled).toBe(false)
+      expect(store.preferencesError).toBeNull()
+      expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+      expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('keeps explicit preference rejections distinct from lost receipts', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    apiMocks.patchInboxPreferences.mockRejectedValueOnce(new ApiError('Rejected', 403))
+    expect(await store.savePreferences('security', { email_enabled: false })).toBe(false)
+    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    expect(store.preferencesByCategory.security.email_enabled).toBe(true)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledOnce()
+  })
+
+  it('does not treat a missing target in the verification read as a confirmed save', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    apiMocks.getInboxPreferences.mockResolvedValueOnce({ items: [] })
+    expect(await store.savePreferences('interaction', { email_enabled: true })).toBe(false)
+    expect(store.preferencesByCategory.interaction.email_enabled).toBe(false)
+    expect(store.preferencesError).toBe('notification.error.preferencesUnconfirmed')
+    expect(store.savingPreferences.interaction).toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps stale channels locked after an unverifiable save until a matching read succeeds', async () => {
+    const store = useNotificationsStore()
+    await store.fetchPreferences()
+    apiMocks.getInboxPreferences
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({
+        items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+      })
+    expect(await store.savePreferences('system', { inbox_enabled: false })).toBe(false)
+    expect(store.preferencesError).toBeTruthy()
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(true)
+    expect(await store.savePreferences('system', { email_enabled: false })).toBe(false)
+    expect(await store.fetchPreferences(true)).toBe(false)
+    expect(store.preferencesError).toBeTruthy()
+    expect(await store.fetchPreferences(true)).toBe(true)
+    expect(store.preferencesError).toBeNull()
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents whole-list refreshes from racing preference writes and rejects duplicate writes', async () => {
+    const store = useNotificationsStore()
+    const load = Promise.withResolvers<InboxPreferencesResponse>()
+    apiMocks.getInboxPreferences.mockReturnValueOnce(load.promise)
+    const pendingLoad = store.fetchPreferences(true)
+    expect(await store.savePreferences('system', { email_enabled: false })).toBe(false)
+    expect(inboxService.patchInboxPreferences).not.toHaveBeenCalled()
+    load.resolve({ items: [{ category: 'system', inbox_enabled: false, email_enabled: false }] })
+    await pendingLoad
+    const receipt = Promise.withResolvers<InboxPreferencesResponse>()
+    apiMocks.patchInboxPreferences.mockReturnValueOnce(receipt.promise)
+    const save = store.savePreferences('system', { email_enabled: true })
+    expect(inboxService.patchInboxPreferences).toHaveBeenCalledExactlyOnceWith(
+      { system: { inbox_enabled: true, email_enabled: true } },
+      expect.anything()
+    )
+    expect(await store.fetchPreferences(true)).toBe(false)
+    expect(await store.savePreferences('system', { inbox_enabled: false })).toBe(false)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledTimes(1)
+    receipt.resolve({ items: [{ category: 'system', inbox_enabled: true, email_enabled: true }] })
+    expect(await save).toBe(true)
+    expect(store.preferencesByCategory.system.email_enabled).toBe(true)
+  })
+
+  it.each(['PATCH', 'verification'])(
+    'ignores old preference %s after a session reset without unlocking the next save',
+    async (stage) => {
+      const store = useNotificationsStore()
+      await store.fetchPreferences()
+      const previous = Promise.withResolvers<InboxPreferencesResponse>()
+      const current = Promise.withResolvers<InboxPreferencesResponse>()
+      if (stage === 'PATCH') apiMocks.patchInboxPreferences.mockReturnValueOnce(previous.promise)
+      else apiMocks.getInboxPreferences.mockReturnValueOnce(previous.promise)
+      const first = store.savePreferences('system', { email_enabled: false })
+      await flushPromises()
+      const signal = vi.mocked(inboxService.patchInboxPreferences).mock.calls[0]?.[1]?.signal
+      store.$reset()
+      await store.fetchPreferences()
+      apiMocks.patchInboxPreferences.mockReturnValueOnce(current.promise)
+      const second = store.savePreferences('system', { inbox_enabled: false })
+      previous.resolve({
+        items: [{ category: 'system', inbox_enabled: true, email_enabled: false }],
+      })
+      expect(await first).toBe(false)
+      expect(signal?.aborted).toBe(true)
+      expect(store.savingPreferences.system).toBe(true)
+      expect(store.preferencesByCategory.system.email_enabled).toBe(true)
+      expect(store.preferencesError).toBeNull()
+      current.resolve({
+        items: [{ category: 'system', inbox_enabled: false, email_enabled: false }],
+      })
+      expect(await second).toBe(true)
+      expect(store.savingPreferences.system).toBe(false)
+      expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    }
+  )
+
   it.each(['read', 'archive'] as const)(
     'shares the current %s after switching accounts even if the old request finishes late',
     async (action) => {
@@ -652,6 +969,9 @@ describe('useNotificationsStore', () => {
     await expect(save()).resolves.toBe(false)
     await refresh
     expect(inboxService.patchInboxPreferences).not.toHaveBeenCalled()
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'security', inbox_enabled: true, email_enabled: false }],
+    })
     await expect(save()).resolves.toBe(true)
     expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
   })
@@ -659,7 +979,7 @@ describe('useNotificationsStore', () => {
   it('keeps the acknowledged category if reloading preferences fails', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences()
-    const confirmed = { category: 'security' as const, inbox_enabled: false, email_enabled: false }
+    const confirmed = { category: 'security' as const, inbox_enabled: true, email_enabled: false }
     vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
       items: [confirmed, { category: 'system', inbox_enabled: false, email_enabled: false }],
     })
@@ -668,9 +988,13 @@ describe('useNotificationsStore', () => {
     await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(true)
     expect(store.preferencesByCategory.security).toEqual(confirmed)
     expect(store.preferencesByCategory.system.inbox_enabled).toBe(true)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledOnce()
+    expect(store.preferencesError).toBeNull()
+    await expect(store.fetchPreferences(true)).resolves.toBe(false)
     expect(store.preferencesError).toBe('common.loadingFailed')
     expect(store.savingPreferences.security).toBe(false)
 
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({ items: [confirmed] })
     await store.savePreferences('security', { inbox_enabled: true })
     expect(inboxService.patchInboxPreferences).toHaveBeenLastCalledWith(
       { security: { inbox_enabled: true, email_enabled: false } },
@@ -691,6 +1015,9 @@ describe('useNotificationsStore', () => {
     await expect(first).resolves.toBe(false)
     expect(store.preferencesByCategory.security.email_enabled).toBe(true)
     expect(store.preferencesError).toBe('notification.error.preferencesFailed')
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'security', inbox_enabled: true, email_enabled: false }],
+    })
     await expect(store.savePreferences('security', { email_enabled: false })).resolves.toBe(true)
     expect(store.preferencesError).toBeNull()
   })
@@ -700,7 +1027,7 @@ describe('useNotificationsStore', () => {
     await store.fetchPreferences()
     const remote = { category: 'security' as const, inbox_enabled: true, email_enabled: true }
     vi.mocked(inboxService.patchInboxPreferences).mockImplementationOnce(async (patch) => {
-      Object.assign(remote, patch.security)
+      Object.assign(remote, patch['security'])
       throw new ApiError('Timed out', 408)
     })
     vi.mocked(inboxService.getInboxPreferences).mockImplementationOnce(async () => ({
@@ -732,6 +1059,9 @@ describe('useNotificationsStore', () => {
     })
     await expect(store.fetchPreferences(true)).resolves.toBe(true)
     expect(store.preferencesByCategory.security.inbox_enabled).toBe(false)
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'security', inbox_enabled: true, email_enabled: false }],
+    })
     await expect(store.savePreferences('security', { inbox_enabled: true })).resolves.toBe(true)
     expect(inboxService.patchInboxPreferences).toHaveBeenLastCalledWith(
       { security: { inbox_enabled: true, email_enabled: false } },
@@ -755,7 +1085,7 @@ describe('useNotificationsStore', () => {
     await expect(store.savePreferences('security', { email_enabled: true })).resolves.toBe(false)
     expect(store.unconfirmedPreferences).toEqual(['security'])
     expect(store.preferencesByCategory.security).toEqual(previous)
-    expect(store.preferencesByCategory.system.inbox_enabled).toBe(false)
+    expect(store.preferencesByCategory.system.inbox_enabled).toBe(true)
     await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
     expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
 
@@ -774,23 +1104,32 @@ describe('useNotificationsStore', () => {
     await expect(store.savePreferences('security', { inbox_enabled: false })).resolves.toBe(false)
 
     expect(store.preferencesByCategory.security.inbox_enabled).toBe(true)
-    expect(store.preferencesError).toBe('notification.error.preferencesFailed')
-    expect(store.unconfirmedPreferences).toEqual([])
+    expect(store.preferencesError).toBe('notification.error.preferencesUnconfirmed')
+    expect(store.unconfirmedPreferences).toEqual(['security'])
     expect(inboxService.patchInboxPreferences).toHaveBeenCalledOnce()
   })
 
-  it('keeps both concurrent updates if one refresh is superseded and the next fails', async () => {
+  it('keeps both concurrent acknowledgements when a later refresh fails', async () => {
     const store = useNotificationsStore()
     await store.fetchPreferences()
-    const superseded = Promise.withResolvers<{ items: [] }>()
-    vi.mocked(inboxService.getInboxPreferences)
-      .mockReturnValueOnce(superseded.promise)
-      .mockRejectedValueOnce(new Error('Offline'))
+    const interaction = {
+      category: 'interaction' as const,
+      inbox_enabled: true,
+      email_enabled: true,
+    }
+    const security = { category: 'security' as const, inbox_enabled: false, email_enabled: false }
+    const earlier = Promise.withResolvers<InboxPreferencesResponse>()
+    vi.mocked(inboxService.patchInboxPreferences)
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce({ items: [security] })
     const first = store.savePreferences('interaction', { email_enabled: true })
     const second = store.savePreferences('security', { inbox_enabled: false })
     await expect(second).resolves.toBe(true)
-    superseded.resolve({ items: [] })
+    earlier.resolve({ items: [interaction] })
     await expect(first).resolves.toBe(true)
+    expect(inboxService.getInboxPreferences).toHaveBeenCalledOnce()
+    vi.mocked(inboxService.getInboxPreferences).mockRejectedValueOnce(new Error('Offline'))
+    await expect(store.fetchPreferences(true)).resolves.toBe(false)
 
     expect(store.preferencesByCategory.interaction.email_enabled).toBe(true)
     expect(store.preferencesByCategory.security.inbox_enabled).toBe(false)
@@ -1029,7 +1368,7 @@ describe('useNotificationsStore', () => {
       expect(store.items).toEqual([row])
       expect(store.streamState).toBe('live')
       expect(inbox).toHaveBeenCalledOnce()
-      expect(inbox.mock.calls[0]?.[0].status).toBe('unread')
+      expect(inbox.mock.calls[0]?.[0]?.status).toBe('unread')
     } finally {
       store.stopStream()
     }
@@ -1249,6 +1588,9 @@ describe('useNotificationsStore', () => {
     await expect(read).resolves.toBe(false)
     expect(inboxService.getInboxPreferences).toHaveBeenCalledOnce()
     expect(inboxService.getInboxSummary).not.toHaveBeenCalled()
+    vi.mocked(inboxService.patchInboxPreferences).mockResolvedValueOnce({
+      items: [{ category: 'interaction', inbox_enabled: true, email_enabled: true }],
+    })
     await expect(reopened.savePreferences('interaction', { email_enabled: true })).resolves.toBe(
       true
     )
@@ -1522,6 +1864,100 @@ describe('useNotificationsStore', () => {
     }
   })
 
+  it.each([0, 408, 503, 504])(
+    'revalidates the inbox without replaying an archive with an unknown outcome (%i)',
+    async (status) => {
+      const active = createMessage('archive-receipt-lost')
+      apiMocks.getInbox.mockResolvedValueOnce({ items: [active], has_more: false })
+      apiMocks.getInboxSummary.mockResolvedValueOnce(createSummary({ total: 1 }))
+      apiMocks.archiveInboxMessage.mockRejectedValueOnce(
+        new ApiError('Receipt not received', status)
+      )
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      await store.fetchSummary(true)
+      expect(store.items).toEqual([active])
+      expect(store.unreadCount).toBe(1)
+
+      // The next reads reflect server state; neither one acknowledges the write.
+      await expect(store.archiveMessage(active.id)).resolves.toBe(false)
+
+      expect(apiMocks.archiveInboxMessage).toHaveBeenCalledOnce()
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      expect(apiMocks.getInboxSummary).toHaveBeenCalledTimes(2)
+      expect(store.items).toEqual([])
+      expect(store.unreadCount).toBe(0)
+    }
+  )
+
+  it.each([false, true])(
+    'keeps the loaded page and cursor when revalidation fails (pagination error: %s)',
+    async (paginationFailed) => {
+      const active = createMessage('archive-outcome-unknown')
+      apiMocks.getInbox
+        .mockResolvedValueOnce({ items: [active], next_cursor: 'next-page', has_more: true })
+        .mockRejectedValueOnce(new ApiError('Offline', 0))
+      apiMocks.archiveInboxMessage.mockRejectedValueOnce(new ApiError('Offline', 0))
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      if (paginationFailed) {
+        await store.loadMore()
+        apiMocks.getInbox.mockRejectedValueOnce(new ApiError('Offline', 0))
+      }
+      const originalError = paginationFailed ? 'notification.error.fetchFailed' : null
+      expect(store.error).toBe(originalError)
+
+      await expect(store.archiveMessage(active.id)).resolves.toBe(false)
+
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(paginationFailed ? 3 : 2)
+      expect(store.items).toEqual([active])
+      expect(store.nextCursor).toBe('next-page')
+      expect(store.hasMore).toBe(true)
+      expect(store.error).toBe(originalError)
+    }
+  )
+
+  it.each(['rejected', 'old session'] as const)(
+    'does not revalidate an archive on %s',
+    async (reason) => {
+      const response = Promise.withResolvers<InboxMessageActionResponse>()
+      apiMocks.archiveInboxMessage.mockReturnValueOnce(response.promise)
+      const store = useNotificationsStore()
+      const pending = store.archiveMessage('notification')
+      if (reason === 'old session') store.$reset()
+      response.reject(new ApiError('Archive failed', reason === 'rejected' ? 403 : 408))
+
+      await expect(pending).resolves.toBe(false)
+
+      expect(apiMocks.getInbox).not.toHaveBeenCalled()
+      expect(apiMocks.getInboxSummary).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not preserve rows from the old filter if archive revalidation fails', async () => {
+    const active = createMessage('previous-filter')
+    const archive = Promise.withResolvers<InboxMessageActionResponse>()
+    const filterPage = Promise.withResolvers<InboxListResponse>()
+    apiMocks.getInbox
+      .mockResolvedValueOnce({ items: [active], has_more: false })
+      .mockReturnValueOnce(filterPage.promise)
+      .mockRejectedValueOnce(new ApiError('Offline', 0))
+    apiMocks.archiveInboxMessage.mockReturnValueOnce(archive.promise)
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    const pending = store.archiveMessage(active.id)
+    store.setCategory('security')
+
+    archive.reject(new ApiError('Receipt not received', 408))
+    await expect(pending).resolves.toBe(false)
+    filterPage.resolve({ items: [], has_more: false })
+    await flushPromises()
+
+    expect(store.category).toBe('security')
+    expect(store.items).toEqual([])
+    expect(store.error).toBe('notification.error.fetchFailed')
+  })
+
   it('does not reinsert an archived row from a stale stream update after a first-page reset', async () => {
     const active = createMessage('archived-a')
     const archivedAt = '2026-03-31T00:00:00Z'
@@ -1571,6 +2007,128 @@ describe('useNotificationsStore', () => {
       expect(store.items).toEqual([archived])
     } finally {
       streamController.close()
+      store.stopStream()
+    }
+  })
+
+  it.each(['list', 'summary'])(
+    'recovers realtime updates after the initial %s request fails',
+    async (request) => {
+      const failedRequest = request === 'list' ? apiMocks.getInbox : apiMocks.getInboxSummary
+      failedRequest.mockRejectedValueOnce(new Error('initial inbox request failed'))
+      const store = useNotificationsStore()
+      const initialReady = mockLiveInbox()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(false)
+        await initialReady
+        // Subscription starts independently of the initial REST reads.
+        expect(store.streamState).toBe('live')
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+        const initialSignal = apiMocks.openInboxStreamResponse.mock.calls[0]?.[0]?.signal
+
+        const message = createMessage('after-retry')
+        vi.mocked(inboxService.getInbox).mockResolvedValue({
+          items: [message],
+          next_cursor: null,
+          has_more: false,
+        })
+        vi.mocked(inboxService.getInboxSummary).mockResolvedValue(createSummary({ total: 1 }))
+        const ready = mockLiveInbox()
+
+        await expect(store.retryStream()).resolves.toBe(true)
+        await ready
+        await flushPromises()
+        expect(store.streamState).toBe('live')
+        expect(store.items).toEqual([message])
+        expect(store.unreadDisplayCount).toBe('1')
+        expect(store.error).toBeNull()
+        expect(store.summaryError).toBeNull()
+        expect(inboxService.getInbox).toHaveBeenCalledTimes(3)
+        expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(3)
+        expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+        expect(initialSignal?.aborted).toBe(true)
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
+  it.each(['stop', 'reset'])(
+    'ignores a late manual retry failure after inbox %s',
+    async (action) => {
+      apiMocks.getInboxSummary.mockRejectedValueOnce(new Error('initial summary request failed'))
+      const store = useNotificationsStore()
+      const initialReady = mockLiveInbox()
+      await store.initialize()
+      await initialReady
+      const initialSignal = apiMocks.openInboxStreamResponse.mock.calls[0]?.[0]?.signal
+      const pending = Promise.withResolvers<InboxSummary>()
+      apiMocks.getInboxSummary.mockReturnValueOnce(pending.promise)
+      const retry = store.retryStream()
+
+      if (action === 'stop') store.stopStream()
+      else store.$reset()
+      pending.reject(new Error('late summary request failure'))
+
+      await expect(retry).resolves.toBe(false)
+      expect(store.streamState).toBe('idle')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledOnce()
+      expect(initialSignal?.aborted).toBe(true)
+    }
+  )
+
+  it('keeps the new stream live when an older inbox initialization fails after reopening', async () => {
+    const pending = Promise.withResolvers<InboxSummary>()
+    apiMocks.getInboxSummary.mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+    const initialReady = mockLiveInbox()
+    const previous = store.initialize()
+    await initialReady
+    expect(inboxService.getInboxSummary).toHaveBeenCalledOnce()
+    const initialSignal = apiMocks.openInboxStreamResponse.mock.calls[0]?.[0]?.signal
+    store.stopStream()
+    const ready = mockLiveInbox()
+
+    try {
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      pending.reject(new Error('late summary request failure'))
+
+      await expect(previous).resolves.toBe(false)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+      expect(initialSignal?.aborted).toBe(true)
+      expect(apiMocks.openInboxStreamResponse.mock.calls[1]?.[0]?.signal.aborted).toBe(false)
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('does not reopen the stream after an older automatic retry completes after reopening', async () => {
+    vi.useFakeTimers()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('stream failed'))
+    void mockLiveInbox()
+    const pending = Promise.withResolvers<InboxSummary>()
+    apiMocks.getInboxSummary
+      .mockResolvedValueOnce(createSummary())
+      .mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(inboxService.getInboxSummary).toHaveBeenCalledTimes(2)
+      store.stopStream()
+      const ready = mockLiveInbox()
+      await store.initialize()
+      await ready
+
+      pending.resolve(createSummary())
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.streamState).toBe('live')
+      expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(3)
+    } finally {
       store.stopStream()
     }
   })
@@ -1727,6 +2285,126 @@ describe('useNotificationsStore', () => {
       expect(inboxService.openInboxStreamResponse).toHaveBeenCalledTimes(3)
       expect(store.streamState).toBe('live')
     } finally {
+      store.stopStream()
+    }
+  })
+
+  it.each(['initialize', 'retryStream'] as const)(
+    'keeps the new live connection when an obsolete %s fails after reopening',
+    async (operation) => {
+      const pending = Promise.withResolvers<InboxListResponse>()
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      const store = useNotificationsStore()
+      const previousReady = operation === 'initialize' ? mockLiveInbox() : null
+      const previous = store[operation]()
+      if (previousReady) await previousReady
+      expect(inboxService.getInbox).toHaveBeenCalledOnce()
+      store.stopStream()
+      const ready = mockLiveInbox()
+
+      try {
+        await expect(store.initialize()).resolves.toBe(true)
+        await ready
+        const liveSignal = apiMocks.openInboxStreamResponse.mock.calls.at(-1)?.[0]?.signal
+        expect(liveSignal?.aborted).toBe(false)
+
+        pending.reject(new Error('Obsolete inbox request failed'))
+        await expect(previous).resolves.toBe(false)
+
+        expect(store.streamState).toBe('live')
+        expect(store.streamError).toBeNull()
+        expect(liveSignal?.aborted).toBe(false)
+        expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(
+          operation === 'initialize' ? 2 : 1
+        )
+      } finally {
+        pending.resolve({ items: [], next_cursor: null, has_more: false })
+        store.stopStream()
+        await previous
+      }
+    }
+  )
+
+  it('keeps the stopped state when a pending manual reconnect fails', async () => {
+    const pending = Promise.withResolvers<InboxListResponse>()
+    apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+    const store = useNotificationsStore()
+    const reconnect = store.retryStream()
+
+    try {
+      store.stopStream()
+      pending.reject(new Error('Inbox request failed after leaving the page'))
+      await expect(reconnect).resolves.toBe(false)
+
+      expect(store.streamState).toBe('idle')
+      expect(store.streamError).toBeNull()
+      expect(apiMocks.openInboxStreamResponse).not.toHaveBeenCalled()
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      store.stopStream()
+      await reconnect
+    }
+  })
+
+  it('does not replace a reopened live connection with an obsolete automatic reconnect', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<InboxListResponse>()
+    apiMocks.consumeInboxStream.mockRejectedValueOnce(new Error('Disconnected'))
+    void mockLiveInbox()
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      store.stopStream()
+
+      const ready = mockLiveInbox()
+      await expect(store.initialize()).resolves.toBe(true)
+      await ready
+      const liveSignal = apiMocks.openInboxStreamResponse.mock.calls.at(-1)?.[0]?.signal
+      expect(liveSignal?.aborted).toBe(false)
+
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      await flushPromises()
+
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(3)
+      expect(liveSignal?.aborted).toBe(false)
+      expect(store.streamState).toBe('live')
+      expect(store.streamError).toBeNull()
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      store.stopStream()
+    }
+  })
+
+  it('replaces a scheduled automatic reconnect with a pending manual retry', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<InboxListResponse>()
+    const store = useNotificationsStore()
+
+    try {
+      await store.initialize()
+      await flushPromises()
+      expect(store.streamState).toBe('reconnecting')
+      apiMocks.getInbox.mockReturnValueOnce(pending.promise)
+      const ready = mockLiveInbox()
+      const retry = store.retryStream()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(2)
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(1)
+
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
+      await expect(retry).resolves.toBe(true)
+      await ready
+      expect(store.streamState).toBe('live')
+      expect(apiMocks.openInboxStreamResponse).toHaveBeenCalledTimes(2)
+    } finally {
+      pending.resolve({ items: [], next_cursor: null, has_more: false })
       store.stopStream()
     }
   })

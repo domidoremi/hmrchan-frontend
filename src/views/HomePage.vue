@@ -2294,6 +2294,7 @@ let homePublicPrewarmToken: symbol | null = null
 function abortHomeRequest() {
   homeRequestController?.abort()
   homeRequestController = null
+  isLoading.value = false
 }
 
 function cancelPublicHomePrewarm() {
@@ -2443,9 +2444,9 @@ async function fetchHomeData(): Promise<boolean> {
   } finally {
     if (homeRequestController === controller) {
       homeRequestController = null
+      isLoading.value = false
+      scheduleSceneSetup()
     }
-    isLoading.value = false
-    scheduleSceneSetup()
   }
 }
 

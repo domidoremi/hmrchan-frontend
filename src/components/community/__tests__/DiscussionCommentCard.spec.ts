@@ -356,7 +356,6 @@ describe('DiscussionCommentCard', () => {
     const { wrapper, context } = mountDiscussionCommentCard()
     await wrapper.get('.action-btn[aria-pressed]').trigger('click')
     expect(state.discussionService.likeComment).toHaveBeenCalledWith('discussion-comment-1', {
-      signal: expect.any(AbortSignal),
       skipErrorToast: true,
     })
     expect(context.onLikeUpdated).toHaveBeenCalledWith({
@@ -393,7 +392,6 @@ describe('DiscussionCommentCard', () => {
     await wrapper.find('.confirm-delete-btn').trigger('click')
     await flushPromises()
     expect(state.discussionService.deleteComment).toHaveBeenCalledWith('discussion-comment-1', {
-      signal: expect.any(AbortSignal),
       skipErrorToast: true,
     })
     expect(context.onDeleted).toHaveBeenCalledWith('discussion-comment-1')
@@ -409,7 +407,7 @@ describe('DiscussionCommentCard', () => {
       'discussion-comment-1',
       'spam',
       '',
-      { signal: expect.any(AbortSignal) }
+      { skipErrorToast: true }
     )
 
     state.discussionService.deleteComment
@@ -493,7 +491,7 @@ describe('DiscussionCommentCard', () => {
   })
 
   it.each(['user', 'logout', 'comment', 'discussion', 'unmount'] as const)(
-    'cancels pending reactions and deletion on %s and ignores their late results',
+    'lets sent reactions and deletion finish on %s and ignores their late results',
     async (change) => {
       state.authStore.user.id = 'author-1'
       const reaction = Promise.withResolvers<void>()
@@ -522,8 +520,12 @@ describe('DiscussionCommentCard', () => {
       expect(context.onDeleted).not.toHaveBeenCalled()
       expect(state.toastStore.success).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
-      expect(state.discussionService.likeComment.mock.calls[0]?.[1].signal.aborted).toBe(true)
-      expect(state.discussionService.deleteComment.mock.calls[0]?.[1].signal.aborted).toBe(true)
+      expect(state.discussionService.likeComment.mock.calls[0]?.[1]).toEqual({
+        skipErrorToast: true,
+      })
+      expect(state.discussionService.deleteComment.mock.calls[0]?.[1]).toEqual({
+        skipErrorToast: true,
+      })
     }
   )
 
@@ -625,7 +627,7 @@ describe('DiscussionCommentCard', () => {
       await flushPromises()
       pending.resolve()
       await flushPromises()
-      expect(signal?.aborted).toBe(true)
+      expect(signal).toBeUndefined()
       expect(state.toastStore.success).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
     }
@@ -767,6 +769,69 @@ describe('DiscussionCommentCard', () => {
 
     expect(requestOptions.signal.aborted).toBe(true)
     expect(fetchContext.onRepliesLoaded).not.toHaveBeenCalled()
+  })
+
+  it('suppresses a second deletion while the first is pending', async () => {
+    state.authStore.user.id = 'author-1'
+    const pending = Promise.withResolvers<void>()
+    state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, context } = mountDiscussionCommentCard()
+
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(wrapper.find('.confirm-delete-btn').exists()).toBe(false)
+
+    await wrapper.get('.menu-btn').trigger('click')
+    const deleteAction = wrapper.get('.menu-item.danger')
+    await deleteAction.trigger('click')
+    const duplicateConfirmation = wrapper.find('.confirm-delete-btn')
+    if (duplicateConfirmation.exists()) await duplicateConfirmation.trigger('click')
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(1)
+    expect(deleteAction.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.comment-delete-status').text()).toBe('common.loading')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(context.onDeleted).not.toHaveBeenCalled()
+
+    pending.resolve()
+    await flushPromises()
+
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+    expect(context.onDeleted).toHaveBeenCalledExactlyOnceWith('discussion-comment-1')
+    expect(wrapper.get('.comment-delete-status').text()).toBe('')
+    wrapper.unmount()
+  })
+  it('only retries a failed deletion after another explicit confirmation', async () => {
+    state.authStore.user.id = 'author-1'
+    const pending = Promise.withResolvers<void>()
+    state.discussionService.deleteComment.mockReturnValueOnce(pending.promise)
+    const { wrapper, context } = mountDiscussionCommentCard()
+
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    pending.reject(new state.ApiError('delete failed'))
+    await flushPromises()
+
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(1)
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('delete failed')
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(context.onDeleted).not.toHaveBeenCalled()
+    expect(wrapper.get('.comment-delete-status').text()).toBe('')
+
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(1)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+
+    expect(state.discussionService.deleteComment).toHaveBeenCalledTimes(2)
+    expect(state.discussionService.deleteComment).toHaveBeenLastCalledWith('discussion-comment-1', {
+      skipErrorToast: true,
+    })
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+    expect(context.onDeleted).toHaveBeenCalledExactlyOnceWith('discussion-comment-1')
+    wrapper.unmount()
   })
 })
 
@@ -980,18 +1045,22 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     await action.trigger('click')
     await flushPromises()
     expect(document.activeElement).toBe(root.get('#comment-a').element)
-    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.loaded')
+    expect(root.get('.reply-status[role="status"]').text()).toBe('comment.repliesPagination.loaded')
 
     action.element.focus()
     await action.trigger('click')
     await flushPromises()
     expect(document.activeElement).toBe(action.element)
-    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.unchanged')
+    expect(root.get('.reply-status[role="status"]').text()).toBe(
+      'comment.repliesPagination.unchanged'
+    )
 
     await action.trigger('click')
     await flushPromises()
     expect(document.activeElement).toBe(root.get('#comment-b').element)
-    expect(root.get('[role="status"]').text()).toBe('comment.repliesPagination.finished')
+    expect(root.get('.reply-status[role="status"]').text()).toBe(
+      'comment.repliesPagination.finished'
+    )
   })
 
   it.each([true, false])(
@@ -1008,7 +1077,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
       pending.resolve(replyPage([]))
       await flushPromises()
 
-      const status = root.get('[role="status"]')
+      const status = root.get('.reply-status[role="status"]')
       expect(status.text()).toBe('comment.repliesPagination.empty')
       expect(status.classes()).not.toContain('sr-only')
       expect(document.activeElement).toBe(moved ? menu.element : status.element)
@@ -1085,7 +1154,6 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     await like.trigger('click')
     await flushPromises()
     expect(state.discussionService.unlikeComment).toHaveBeenCalledWith('reply-b', {
-      signal: expect.any(AbortSignal),
       skipErrorToast: true,
     })
     expect(like.attributes('aria-pressed')).toBe('false')
@@ -1127,7 +1195,7 @@ describe('DiscussionCommentCard reply pagination with its list', () => {
     await flushPromises()
 
     const retry = root.get<HTMLButtonElement>('.show-replies-btn')
-    const status = root.get('[role="status"]')
+    const status = root.get('.reply-status[role="status"][id]')
     expect(retry.text()).toBe('common.retry')
     expect(retry.isVisible()).toBe(true)
     expect(retry.element).toBe(button.element)

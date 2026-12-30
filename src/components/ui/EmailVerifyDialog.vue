@@ -77,6 +77,7 @@ import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
 import { authService, ApiError, type SendEmailCodeRequest } from '@/api'
 import { useToastStore } from '@/stores'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useResendCooldown } from '@/composables/useResendCooldown'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
@@ -133,11 +134,16 @@ const errorMessage = computed(() => {
   return error ? ('key' in error ? t(error.key) : error.message) : ''
 })
 const currentCode = ref('')
-const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
+const {
+  remainingSeconds: resendCooldown,
+  start: startCooldown,
+  stop: stopCooldown,
+} = useResendCooldown()
 let sendCodeController: AbortController | null = null
 let verifyCodeController: AbortController | null = null
 let sendCodeRequestToken = 0
 let verifyCodeRequestToken = 0
+let contextVersion = 0
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
 
@@ -170,6 +176,7 @@ function abortAllRequests() {
 }
 
 function resetState() {
+  contextVersion++
   abortAllRequests()
   step.value = 'send'
   isSending.value = false
@@ -209,7 +216,10 @@ async function sendCode() {
     step.value = 'code'
     startCooldown()
     toastStore.success(t('emailCode.codeSent'))
-    nextTick(() => codeInputRef.value?.focus())
+    nextTick(() => {
+      if (!controller.signal.aborted && requestToken === sendCodeRequestToken)
+        codeInputRef.value?.focus()
+    })
   } catch (err) {
     if (controller.signal.aborted || requestToken !== sendCodeRequestToken) return
     if (err instanceof ApiError) {
@@ -301,14 +311,22 @@ watch(
     () => props.verificationToken,
     () => props.newPassword,
   ],
-  ([open]) => {
+  () => {
     resetState()
-    if (open && props.autoSend) void sendCode()
+    if (!props.isOpen || !props.autoSend) return
+    const version = contextVersion
+    nextTick(() => {
+      if (contextVersion === version) void sendCode()
+    })
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
 
-onUnmounted(abortAllRequests)
+const stopSessionSubscription = subscribeAuthSessionScope(resetState)
+onUnmounted(() => {
+  stopSessionSubscription()
+  resetState()
+})
 </script>
 
 <style scoped>

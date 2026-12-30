@@ -8,7 +8,7 @@
       </div>
 
       <h2 class="error-title">{{ headline }}</h2>
-      <p class="error-message">{{ errorMessage }}</p>
+      <p class="error-message" role="alert">{{ errorMessage }}</p>
 
       <div class="error-actions">
         <Button variant="primary" @click="retry">
@@ -72,7 +72,10 @@ const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
 const navigate = useNavigationFeedback(() => t('nav.home'), [() => route.fullPath, hasError])
-const errorMessage = ref('')
+const capturedMessage = ref<string | null>(null)
+const errorMessage = computed(
+  () => props.fallbackMessage || capturedMessage.value || t('common.error')
+)
 const errorDetails = ref('')
 const timestamp = ref('')
 const copyLabelKey = ref('error.copyReport')
@@ -92,25 +95,26 @@ onScopeDispose(invalidateCopy)
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
-function normalizeCapturedError(value: unknown): Error {
-  if (value instanceof Error) return value
-  if (typeof value === 'string') return new Error(value)
-  if (
-    value &&
-    typeof value === 'object' &&
-    'message' in value &&
-    typeof value.message === 'string'
-  ) {
-    return new Error(value.message)
+function normalizeCapturedError(value: unknown): { error: Error; displayMessage: string | null } {
+  if (value instanceof Error) return { error: value, displayMessage: value.message || null }
+  const message =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object' && 'message' in value
+        ? value.message
+        : undefined
+  const displayMessage = typeof message === 'string' && message.trim() ? message : null
+  return {
+    error: new Error(displayMessage ?? 'An unexpected error occurred'),
+    displayMessage,
   }
-  return new Error('An unexpected error occurred')
 }
 
 onErrorCaptured((caught: unknown, instance, info: string) => {
-  const error = normalizeCapturedError(caught)
+  const { error, displayMessage } = normalizeCapturedError(caught)
   invalidateCopy()
   hasError.value = true
-  errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
+  capturedMessage.value = displayMessage
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
   timestamp.value = new Date().toLocaleString()
 
@@ -126,7 +130,7 @@ onErrorCaptured((caught: unknown, instance, info: string) => {
 
 function resetError() {
   hasError.value = false
-  errorMessage.value = ''
+  capturedMessage.value = null
   errorDetails.value = ''
   invalidateCopy()
 }
@@ -139,6 +143,10 @@ function retry() {
 }
 
 function goHome() {
+  if (route.fullPath === '/') {
+    retry()
+    return
+  }
   return navigate('/')
 }
 

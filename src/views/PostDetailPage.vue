@@ -128,8 +128,8 @@
                 >
                   <VideoPlayer
                     class="media-viewer-item is-loaded"
-                    :src="getMediaStreamUrl(activeMedia.id)"
-                    :poster="getMediaThumbnailUrl(activeMedia.id, 'medium')"
+                    :src="activeVideoSrc"
+                    :poster="activeVideoPoster"
                     :style="activeMediaElementStyle"
                     playsinline
                     preload="none"
@@ -169,6 +169,19 @@
 
             <div v-else-if="isMediaPending" class="media-viewer">
               <div class="media-skeleton skeleton" />
+            </div>
+
+            <div v-else-if="fallbackVideoSrc" class="media-viewer">
+              <VideoPlayer
+                :key="post.id"
+                class="media-viewer-item is-loaded"
+                :src="fallbackVideoSrc"
+                :poster="fallbackThumbnailUrl || undefined"
+                :subtitles="post.subtitles ?? null"
+                :suspended="isLightboxOpen"
+                playsinline
+                preload="none"
+              />
             </div>
 
             <div v-else class="post-media-empty">
@@ -393,7 +406,7 @@ import {
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
-import { hasKnownRouterBackEntry } from '@/router/backEntry'
+import { matchesPublicId } from '@/types/publicId'
 import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
 import {
   ArrowLeft,
@@ -406,6 +419,7 @@ import {
   Video,
 } from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
+import { backOrReplace } from '@/router/backEntry'
 import { useI18n } from 'vue-i18n'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
@@ -414,6 +428,7 @@ import {
   getMediaStreamUrl,
   getMediaThumbnailSrcset,
   getMediaThumbnailUrl,
+  resolveMediaSources,
 } from '@/utils/mediaOptimizer'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
@@ -463,6 +478,7 @@ import {
   resolveAdjacentImagePreloadTargets,
   resolveAutoAdvanceMediaTransition,
   resolveFallbackThumbnailUrl,
+  resolveFallbackVideoSource,
   resolvePlaceholderSource,
   resolvePostDetailFallbackCandidate,
   resolvePostDetailFallbackRecoveryFromError,
@@ -617,16 +633,48 @@ const {
 useFocusTrap(textModalPanelRef, isTextModalOpen, {
   autoFocus: false,
   restoreFocus: false,
-  escapeDeactivates: false,
+  onEscape: closeTextModal,
 })
 
 const mediaState = computed(() => resolvePostDetailMediaState(post.value, activeMediaIndex.value))
 const activeMedia = computed(() => mediaState.value.activeMedia)
+const activeImageCandidateIndex = ref(0)
+const activeImageCandidates = computed(() => {
+  const media = activeMedia.value
+  if (!media || media.file_type !== 'image') return []
+  const preferred = resolveActiveImageSource(media, { getMediaThumbnailUrl })
+  if (!media.stream_url && !media.file_path) return preferred ? [preferred] : []
+  return Array.from(
+    new Set([
+      ...resolveMediaSources({ media_id: media.id, ...media }).imageCandidates,
+      ...(media.id ? [getMediaThumbnailUrl(media.id, 'large')] : []),
+    ])
+  )
+})
+const activeVideoSrc = computed(() => {
+  const media = activeMedia.value
+  if (!media?.id) return ''
+  return media.stream_url || media.file_path
+    ? resolveMediaSources({ media_id: media.id, ...media }).streamUrl || ''
+    : getMediaStreamUrl(media.id)
+})
+const activeVideoPoster = computed(() => {
+  const media = activeMedia.value
+  if (!media?.id) return undefined
+  return media.thumbnail_url || media.thumbnail_path
+    ? resolveMediaSources({ media_id: media.id, ...media }).posterUrl || undefined
+    : getMediaThumbnailUrl(media.id, 'medium')
+})
 
 const detailMediaImageSizes =
   '(min-width: 1100px) 60rem, (min-width: 900px) calc(100vw - 31rem), 100vw'
 
-const subtitlesAvailable = computed(() => mediaState.value.subtitlesAvailable)
+const fallbackVideoSrc = computed(() => resolveFallbackVideoSource(post.value))
+const subtitlesAvailable = computed(() =>
+  fallbackVideoSrc.value
+    ? Boolean(post.value?.subtitles?.length)
+    : mediaState.value.subtitlesAvailable
+)
 const hasMultipleMedia = computed(() => mediaState.value.hasMultipleMedia)
 const mediaCount = computed(() => mediaState.value.mediaCount)
 const canGoPrevMedia = computed(() => mediaState.value.canGoPrevMedia)
@@ -668,8 +716,8 @@ const activeMediaElementStyle = computed<Record<string, string>>(() =>
   buildActiveMediaElementStyle(activeMedia.value)
 )
 
-const activeImageSrc = computed(() =>
-  resolveActiveImageSource(activeMedia.value, { getMediaThumbnailUrl })
+const activeImageSrc = computed(
+  () => activeImageCandidates.value[activeImageCandidateIndex.value] || ''
 )
 
 const activeImageSrcset = computed(() =>
@@ -774,13 +822,19 @@ function onMediaLoad(event?: Event) {
 }
 
 function onImageError(event: Event) {
-  if (event.currentTarget === activeImageRef.value) mediaLoadState.value = 'error'
+  if (event.currentTarget !== activeImageRef.value) return
+  if (activeImageCandidateIndex.value + 1 < activeImageCandidates.value.length) {
+    activeImageCandidateIndex.value++
+    return
+  }
+  mediaLoadState.value = 'error'
 }
 
 function retryImage(event: MouseEvent) {
   if (event.currentTarget === document.activeElement) {
     expandImageRef.value?.focus({ preventScroll: true })
   }
+  activeImageCandidateIndex.value = 0
   mediaLoadState.value = 'retrying'
 }
 
@@ -1094,11 +1148,7 @@ function handleTouchEnd(event: TouchEvent) {
 }
 
 function goBack() {
-  if (hasKnownRouterBackEntry()) {
-    router.back()
-  } else {
-    void router.replace('/')
-  }
+  backOrReplace(router, '/')
 }
 
 const navigateToAuthor = useNavigationFeedback(
@@ -1130,7 +1180,14 @@ function cancelPostDetailIdleWork() {
 }
 
 function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
-  if (typeof window === 'undefined') return
+  if (
+    typeof window === 'undefined' ||
+    !detailFetched.value ||
+    !matchesPublicId(post.value?.id, currentPostId) ||
+    isUsingFallback.value ||
+    error.value
+  )
+    return
   cancelIdlePostViewTracking?.()
 
   function queueVisit() {
@@ -1139,7 +1196,16 @@ function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
     const session = captureAuthSessionSnapshot()
     function recordVisit() {
       cancelIdlePostViewTracking = null
-      if (signal.aborted || postId.value !== currentPostId || !isPageActive) return
+      if (
+        signal.aborted ||
+        postId.value !== currentPostId ||
+        !isPageActive ||
+        !detailFetched.value ||
+        !matchesPublicId(post.value?.id, currentPostId) ||
+        isUsingFallback.value ||
+        error.value
+      )
+        return
       if (!isAuthSessionSnapshotCurrent(session)) return
       if (documentVisibility.value !== 'visible') {
         cancelIdlePostViewTracking = watch(documentVisibility, scheduleVisit, {
@@ -1166,7 +1232,7 @@ function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaId
   if (!media?.id) return -1
   return (
     detail.media_files?.findIndex(
-      (file) => file.id === media.id && file.file_type === media.file_type
+      (file) => matchesPublicId(file.id, media.id) && file.file_type === media.file_type
     ) ?? -1
   )
 }
@@ -1219,7 +1285,8 @@ function resolveFallbackPostDetail(currentPostId: string, err: unknown): PostDet
   const recovery = resolvePostDetailFallbackRecoveryFromError({
     err,
     hasNavigationSummary: Boolean(navigationSummary),
-    isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+    isNotFoundError: (error) =>
+      error instanceof ApiError && (error.status === 404 || error.status === 410),
     isServiceUnavailableError,
   })
 
@@ -1291,13 +1358,15 @@ async function fetchPost() {
     primeImageRequest(cachedThumb)
   }
 
+  let showedCachedPost = false
   try {
     let receivedCache = false
     const result = await loadCachedPost(currentPostId, { signal }, (cached) => {
+      if (signal.aborted) return
       receivedCache = true
+      showedCachedPost = true
       applyPostDetailContent(cached, 'cached-summary')
       isLoading.value = false
-      schedulePostViewTracking(currentPostId, signal)
     })
     if (signal.aborted) return
 
@@ -1308,12 +1377,19 @@ async function fetchPost() {
       dataSource.value = source
     } else {
       applyPostDetailContent(result.data, source)
-      schedulePostViewTracking(currentPostId, signal)
     }
+    schedulePostViewTracking(currentPostId, signal)
   } catch (err) {
     if (signal.aborted || isPostDetailAbortError(err)) return
     cancelIdlePostViewTracking?.()
     cancelIdlePostViewTracking = null
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      post.value = null
+      detailFetched.value = false
+      dataSource.value = 'live'
+      error.value = { message: err.message }
+      return
+    }
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1321,9 +1397,11 @@ async function fetchPost() {
     }
     const fetchErrorOutcome = resolvePostDetailFetchErrorOutcome({
       err,
-      isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+      isNotFoundError: (error) =>
+        error instanceof ApiError && (error.status === 404 || error.status === 410),
       getApiErrorMessage: (error) => (error instanceof ApiError ? error.message : null),
     })
+    if (showedCachedPost && fetchErrorOutcome.action !== 'not-found-redirect') return
 
     switch (fetchErrorOutcome.action) {
       case 'not-found-redirect':
@@ -1401,6 +1479,10 @@ watch(
 )
 
 watch(canAutoPlay, syncAutoPlay)
+
+watch(activeMedia, () => {
+  activeImageCandidateIndex.value = 0
+})
 
 watch(canSwipeNavigate, (enabled) => {
   if (!enabled) resetStageGestures()

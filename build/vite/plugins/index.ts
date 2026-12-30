@@ -1,5 +1,6 @@
 export { bootstrapRecoveryPlugin } from './bootstrapRecovery.ts'
 export { asyncCssPlugin } from './asyncCss.ts'
+export { compactLocaleMessagesPlugin } from './compactLocaleMessages.ts'
 export { criticalCSSPlugin } from './criticalCss.ts'
 export { obfuscationPlugin } from './obfuscation.ts'
 export { serviceWorkerBuildPlugin } from './serviceWorkerBuild.ts'

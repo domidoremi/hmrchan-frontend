@@ -1,7 +1,9 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { apiClient } from '@/api/client'
+import en from '@/i18n/locales/en.json'
 import VideoPlayer from '../VideoPlayer.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import vClickOutside from '@/directives/clickOutside'
@@ -9,52 +11,15 @@ import vClickOutside from '@/directives/clickOutside'
 const i18n = createI18n({
   legacy: false,
   locale: 'en',
-  messages: {
-    en: {
-      common: { loading: 'Loading...', retry: 'Retry', close: 'Close' },
-      error: { mediaLoadFailed: 'Media failed to load' },
-      video: {
-        playbackSpeed: 'Playback Speed',
-        quality: 'Quality',
-        auto: 'Auto',
-        player: 'Video player',
-        seek: 'Seek bar',
-        play: 'Play',
-        pause: 'Pause',
-        volume: 'Volume',
-        mute: 'Mute',
-        unmute: 'Unmute',
-        fullscreen: 'Fullscreen',
-        pip: 'Picture in picture',
-        settings: 'Settings',
-        loop: 'Loop',
-        loopOn: 'On',
-        loopOff: 'Off',
-        subtitles: 'Subtitles',
-        subtitlesOff: 'Off',
-        subtitleFontSize: 'Subtitle font size',
-        subtitlePosition: 'Subtitle Position',
-        subtitlePositionDefault: 'Default',
-        subtitlePositionUp: 'Up',
-        keyboardHint: 'Space: play/pause · ←/→ seek · M mute · F fullscreen',
-      },
-    },
-  },
+  messages: { en },
 })
 
-interface VideoPlayerProps {
-  src: string
-  suspended?: boolean
-  poster?: string
-  playsinline?: boolean
-  loop?: boolean
-  subtitles?: Array<{ language: string; format?: string; url?: string }>
-}
+type VideoPlayerProps = InstanceType<typeof VideoPlayer>['$props']
 
 const createWrapper = (props: VideoPlayerProps, attachTo?: HTMLElement) => {
   return mount(VideoPlayer, {
     props,
-    attachTo,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       plugins: [i18n],
       directives: {
@@ -72,6 +37,86 @@ function pendingPlayback() {
   return { promise, reject }
 }
 
+function mockSubtitleObjectUrls() {
+  const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+  const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+  const create = vi.fn(() => 'blob:subtitle-1')
+  const revoke = vi.fn()
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revoke })
+  return {
+    create,
+    revoke,
+    restore() {
+      if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+      else Reflect.deleteProperty(URL, 'createObjectURL')
+      if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+      else Reflect.deleteProperty(URL, 'revokeObjectURL')
+    },
+  }
+}
+
+type MockSubtitleTextTrack = TextTrack & {
+  emitCueChange: () => void
+  setCues: (cues: ArrayLike<{ text: string }>) => void
+}
+
+function mockVideoTextTracks(video: HTMLVideoElement) {
+  let readyState: number = HTMLMediaElement.HAVE_NOTHING
+  const tracksBySource = new Map<string, MockSubtitleTextTrack>()
+  Object.defineProperty(video, 'readyState', {
+    configurable: true,
+    get: () => readyState,
+  })
+  Object.defineProperty(video, 'textTracks', {
+    configurable: true,
+    get: () => {
+      const source = video.querySelector('track')?.getAttribute('src')
+      return source ? [getTrack(source)] : []
+    },
+  })
+
+  function getTrack(source: string): MockSubtitleTextTrack {
+    const existing = tracksBySource.get(source)
+    if (existing) return existing
+
+    let activeCues: ArrayLike<{ text: string }> | null = null
+    const listeners = new Set<EventListenerOrEventListenerObject>()
+    const track = {
+      language: 'en',
+      mode: 'disabled' as TextTrackMode,
+      get activeCues() {
+        return activeCues
+      },
+      addEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'cuechange') listeners.add(listener)
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+        if (type === 'cuechange') listeners.delete(listener)
+      }),
+      setCues(cues: ArrayLike<{ text: string }>) {
+        activeCues = cues
+      },
+      emitCueChange() {
+        const event = new Event('cuechange')
+        listeners.forEach((listener) => {
+          if (typeof listener === 'function') listener.call(track as unknown as TextTrack, event)
+          else listener.handleEvent(event)
+        })
+      },
+    } as unknown as MockSubtitleTextTrack
+    tracksBySource.set(source, track)
+    return track
+  }
+
+  return {
+    getTrack,
+    markMetadataReady() {
+      readyState = HTMLMediaElement.HAVE_METADATA
+    },
+  }
+}
+
 function tapSurface(target: Element) {
   target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }))
   target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
@@ -86,12 +131,12 @@ function subtitleTrack(language: string, text = '') {
 }
 
 describe('VideoPlayer', () => {
-  let mockPlay: ReturnType<typeof vi.fn>
-  let mockPause: ReturnType<typeof vi.fn>
+  let mockPlay: Mock<HTMLMediaElement['play']>
+  let mockPause: Mock<HTMLMediaElement['pause']>
 
   beforeEach(() => {
-    mockPlay = vi.fn().mockResolvedValue(undefined)
-    mockPause = vi.fn()
+    mockPlay = vi.fn<HTMLMediaElement['play']>().mockResolvedValue(undefined)
+    mockPause = vi.fn<HTMLMediaElement['pause']>()
     HTMLMediaElement.prototype.play = mockPlay
     HTMLMediaElement.prototype.pause = mockPause
     HTMLMediaElement.prototype.load = vi.fn()
@@ -125,6 +170,57 @@ describe('VideoPlayer', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('ignores native events from a previous media source and bounds seek accessibility values', async () => {
+    const wrapper = createWrapper({ src: '/first.mp4' })
+    try {
+      const video = wrapper.get<HTMLVideoElement>('video')
+      let currentSrc = video.element.src
+      Object.defineProperties(video.element, {
+        currentSrc: { configurable: true, get: () => currentSrc },
+        duration: { configurable: true, value: 120 },
+        currentTime: { configurable: true, writable: true, value: 180 },
+      })
+      await wrapper.setProps({ src: '/second.mp4' })
+      for (const type of [
+        'play',
+        'playing',
+        'pause',
+        'ended',
+        'loadedmetadata',
+        'durationchange',
+        'timeupdate',
+        'waiting',
+        'canplay',
+        'progress',
+        'error',
+        'seeking',
+        'seeked',
+      ]) {
+        await video.trigger(type)
+      }
+      for (const type of ['play', 'pause', 'ended', 'ready', 'timeupdate']) {
+        expect(wrapper.emitted(type)).toBeUndefined()
+      }
+      const slider = wrapper.get('[role=slider]')
+      expect(slider.attributes('aria-valuemax')).toBe('0')
+      expect(slider.attributes('aria-valuenow')).toBe('0')
+      expect(slider.attributes('aria-disabled')).toBe('true')
+      expect(wrapper.get('.vp').classes()).not.toContain('is-buffering')
+      expect(wrapper.get('.vp__recovery').classes()).not.toContain('is-active')
+
+      currentSrc = video.element.src
+      await video.trigger('loadedmetadata')
+      await video.trigger('timeupdate')
+      expect(wrapper.emitted('ready')).toHaveLength(1)
+      expect(wrapper.emitted('timeupdate')).toEqual([[180]])
+      expect(slider.attributes('aria-valuemax')).toBe('120')
+      expect(slider.attributes('aria-valuenow')).toBe('120')
+      expect(slider.attributes('aria-disabled')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   describe('Display modes', () => {
@@ -1189,6 +1285,467 @@ describe('VideoPlayer', () => {
     )
   })
 
+  describe('Subtitles', () => {
+    it('retries just the failed subtitle from the picker without restarting the video', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper(
+        {
+          src: '/video.mp4',
+          subtitles: [
+            { language: 'en', label: 'English', url: '/en.srt' },
+            { language: 'ja', label: 'Japanese', url: '/ja.vtt' },
+          ],
+        },
+        document.body
+      )
+
+      try {
+        await flushPromises()
+        const video = wrapper.get<HTMLVideoElement>('video').element
+        video.currentTime = 31
+        const cc = wrapper.get('.vp__btn--cc')
+        expect(cc.attributes('aria-label')).toContain('Subtitles failed to load')
+        await cc.trigger('click')
+        const [, english, japanese] = wrapper.findAll<HTMLButtonElement>('.vp__sub-item')
+        expect(english!.text()).toContain('English · Retry')
+        expect(japanese!.text()).not.toContain('Retry')
+        english!.element.focus()
+        await english!.trigger('click')
+        expect(document.activeElement).toBe(english!.element)
+        expect(english!.attributes('aria-busy')).toBe('true')
+        expect(english!.text()).toContain('English · Loading')
+        await english!.trigger('click')
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request.mock.calls[1]?.[0]).toBe(request.mock.calls[0]?.[0])
+        retry.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nHello'))
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(english!.text()).not.toContain('Loading')
+        expect(english!.text()).not.toContain('Retry')
+        expect(document.activeElement).toBe(english!.element)
+        expect(cc.attributes('aria-label')).toBe('Subtitles')
+        expect(video.currentTime).toBe(31)
+        expect(video.load).not.toHaveBeenCalled()
+        expect(mockPlay).not.toHaveBeenCalled()
+        expect(request).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('offers a retry from settings for a failed API track and respects Off during recovery', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<string>()
+      const request = vi
+        .spyOn(apiClient, 'text')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockResolvedValueOnce('  ')
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', label: 'English', url: '/api/v1/media/abc/subtitle?language=en' },
+        ],
+      })
+
+      try {
+        await flushPromises()
+        await wrapper.get('button[aria-label="Settings"]').trigger('click')
+        const english = wrapper
+          .findAll('.vp__chip')
+          .find((chip) => chip.text().includes('English'))!
+        expect(english.text()).toContain('Retry')
+        await english.trigger('click')
+        await flushPromises()
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(request.mock.calls[0]?.[1]?.skipErrorToast).toBe(true)
+        expect(english.text()).toContain('Retry')
+        expect(urls.create).not.toHaveBeenCalled()
+        await english.trigger('click')
+        const section = english.element.closest('.vp__panel-section')!
+        section.querySelector('button')!.click()
+        await nextTick()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        retry.resolve('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello')
+        await flushPromises()
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('track').attributes('default')).toBeUndefined()
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-pressed')).toBe('false')
+        expect(request).toHaveBeenCalledTimes(3)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('keeps a failed language available without replaying it when another conversion finishes', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const other = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockReturnValueOnce(other.promise)
+        .mockRejectedValue(new TypeError('Unexpected retry'))
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', label: 'English', url: '/en.srt' },
+          { language: 'ja', label: 'Japanese', url: '/ja.srt' },
+        ],
+      })
+
+      try {
+        await flushPromises()
+        other.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nHello'))
+        await flushPromises()
+        expect(request).toHaveBeenCalledTimes(2)
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const [, english, japanese] = wrapper.findAll('.vp__sub-item')
+        expect(english!.text()).toContain('English · Retry')
+        expect(japanese!.text()).not.toContain('Retry')
+        await japanese!.trigger('click')
+        expect(wrapper.get('.vp__btn--cc').attributes('aria-label')).toBe('Subtitles')
+        expect(wrapper.findAll('track')[1]!.attributes('default')).toBeDefined()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('keeps the current cue visible after switching away from a pending retry', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const retry = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValueOnce(new TypeError('Offline'))
+        .mockReturnValueOnce(retry.promise)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', url: '/en.vtt' },
+          { language: 'ja', url: '/ja.srt' },
+        ],
+      })
+
+      try {
+        const video = wrapper.get<HTMLVideoElement>('video')
+        const tracks = mockVideoTextTracks(video.element)
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        await flushPromises()
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const [, english, japanese] = wrapper.findAll('.vp__sub-item')
+        await japanese!.trigger('click')
+        expect(japanese!.attributes('aria-busy')).toBe('true')
+        await english!.trigger('click')
+        const current = tracks.getTrack(wrapper.get('track').attributes('src')!)
+        current.setCues([{ text: 'Current line' }])
+        current.emitCueChange()
+        await nextTick()
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Current line')
+
+        retry.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nOther language'))
+        await flushPromises()
+        expect(wrapper.findAll('track')[1]!.attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Current line')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('allows retry after timeout and ignores the old response even if abort was ignored', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const stalled = Promise.withResolvers<Response>()
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockReturnValueOnce(stalled.promise)
+        .mockResolvedValueOnce(new Response('1\n00:00:01,000 --> 00:00:02,000\nRestored'))
+      vi.useFakeTimers()
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', label: 'English', url: '/en.srt' }],
+      })
+
+      try {
+        const signal = request.mock.calls[0]?.[1]?.signal
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(signal?.aborted).toBe(true)
+        await wrapper.get('.vp__btn--cc').trigger('click')
+        const english = wrapper.findAll('.vp__sub-item')[1]!
+        expect(english.text()).toContain('Retry')
+        await english.trigger('click')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        stalled.resolve(new Response('1\n00:00:01,000 --> 00:00:02,000\nStale'))
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(urls.create).toHaveBeenCalledOnce()
+        expect(english.text()).not.toContain('Retry')
+        expect(request.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('loads subtitles supplied on mount and converts an SRT track once', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        text: () => Promise.resolve('1\r\n00:00:01,000 --> 00:00:02,000\r\nHello'),
+      } as Response)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+
+      try {
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-1')
+        expect(wrapper.get('track').attributes('default')).toBeDefined()
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+        expect(urls.create).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('aborts an in-flight fallback and ignores its late result after unmount', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (text: string) => void
+      const pendingRequest = new Promise<Response>((resolve) => {
+        resolveRequest = (text) =>
+          resolve({ ok: true, text: () => Promise.resolve(text) } as Response)
+      })
+      const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(pendingRequest)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const signal = request.mock.calls[0]?.[1]?.signal
+
+      try {
+        expect(signal).toBeInstanceOf(AbortSignal)
+        wrapper.unmount()
+        expect(signal?.aborted).toBe(true)
+
+        resolveRequest('1\n00:00:01.000 --> 00:00:02.000\nLate subtitle')
+        await flushPromises()
+
+        expect(urls.create).not.toHaveBeenCalled()
+      } finally {
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('releases a converted subtitle when its source track is replaced', async () => {
+      const urls = mockSubtitleObjectUrls()
+      urls.create.mockReturnValueOnce('blob:subtitle-old').mockReturnValueOnce('blob:subtitle-new')
+      const request = vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () =>
+          ({
+            ok: true,
+            text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nSubtitle'),
+          }) as Response
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/old.srt', format: 'srt' }],
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-old')
+
+        await wrapper.setProps({
+          subtitles: [{ language: 'ja', url: 'https://example.com/new.srt', format: 'srt' }],
+        })
+        await flushPromises()
+
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-new')
+        expect(urls.revoke).toHaveBeenCalledExactlyOnceWith('blob:subtitle-old')
+      } finally {
+        wrapper.unmount()
+        expect(urls.revoke).toHaveBeenCalledWith('blob:subtitle-new')
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('restarts a fallback when its track is removed and immediately restored', async () => {
+      const urls = mockSubtitleObjectUrls()
+      urls.create.mockReturnValueOnce('blob:subtitle-current')
+      let resolveOldRequest!: (response: Response) => void
+      const oldRequest = new Promise<Response>((resolve) => {
+        resolveOldRequest = resolve
+      })
+      const request = vi
+        .spyOn(globalThis, 'fetch')
+        .mockReturnValueOnce(oldRequest)
+        .mockResolvedValueOnce({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nCurrent'),
+        } as Response)
+      const subtitles = [{ language: 'en', url: 'https://example.com/reload.srt', format: 'srt' }]
+      const wrapper = createWrapper({ src: '/video.mp4', subtitles })
+
+      try {
+        expect(request).toHaveBeenCalledTimes(1)
+        const oldSignal = request.mock.calls[0]?.[1]?.signal
+
+        await wrapper.setProps({ subtitles: [] })
+        await wrapper.setProps({ subtitles })
+        await flushPromises()
+
+        expect(oldSignal?.aborted).toBe(true)
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-current')
+
+        resolveOldRequest({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nStale'),
+        } as Response)
+        await flushPromises()
+
+        expect(urls.create).toHaveBeenCalledTimes(1)
+        expect(wrapper.get('track').attributes('src')).toBe('blob:subtitle-current')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('rebinds the active text track when fallback finishes after video metadata', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (response: Response) => void
+      const request = vi.spyOn(globalThis, 'fetch').mockReturnValue(
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
+      const originalTrack = tracks.getTrack(wrapper.get<HTMLTrackElement>('track').element.src)
+
+      try {
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        expect(originalTrack.mode).toBe('hidden')
+
+        resolveRequest({
+          ok: true,
+          text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nLate subtitle'),
+        } as Response)
+        await flushPromises()
+
+        const fallbackSource = wrapper.get<HTMLTrackElement>('track').element.src
+        const fallbackTrack = tracks.getTrack(fallbackSource)
+        expect(fallbackSource).toBe('blob:subtitle-1')
+        expect(originalTrack.removeEventListener).toHaveBeenCalledOnce()
+        expect(fallbackTrack.mode).toBe('hidden')
+        expect(fallbackTrack.addEventListener).toHaveBeenCalledOnce()
+
+        fallbackTrack.setCues([{ text: 'Late subtitle' }])
+        fallbackTrack.emitCueChange()
+        await nextTick()
+        expect(wrapper.get('.vp__subtitle-overlay').text()).toBe('Late subtitle')
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('applies subtitle mode when metadata arrives after fallback finishes', async () => {
+      const urls = mockSubtitleObjectUrls()
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        text: () => Promise.resolve('1\n00:00:01.000 --> 00:00:02.000\nEarly subtitle'),
+      } as Response)
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [{ language: 'en', url: 'https://example.com/subtitles/en.srt', format: 'srt' }],
+      })
+      const video = wrapper.get('video')
+      const tracks = mockVideoTextTracks(video.element as HTMLVideoElement)
+
+      try {
+        await flushPromises()
+        const fallbackTrack = tracks.getTrack(wrapper.get<HTMLTrackElement>('track').element.src)
+        expect(fallbackTrack.mode).toBe('disabled')
+
+        tracks.markMetadataReady()
+        await video.trigger('loadedmetadata')
+        expect(fallbackTrack.mode).toBe('hidden')
+        expect(fallbackTrack.addEventListener).toHaveBeenCalledOnce()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+
+    it('passes cancellation to local API subtitle requests and ignores late results', async () => {
+      const urls = mockSubtitleObjectUrls()
+      let resolveRequest!: (text: string) => void
+      const request = vi.spyOn(apiClient, 'text').mockReturnValue(
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+      )
+      const wrapper = createWrapper({
+        src: '/video.mp4',
+        subtitles: [
+          { language: 'en', url: '/api/v1/media/abc123/subtitle?language=en', format: 'srt' },
+        ],
+      })
+
+      try {
+        await nextTick()
+        const signal = request.mock.calls[0]?.[1]?.signal
+        expect(request).toHaveBeenCalledOnce()
+        expect(request.mock.calls[0]?.[0]).toBe(
+          `${window.location.origin}/api/v1/media/abc123/subtitle?language=en`
+        )
+        expect(signal).toBeInstanceOf(AbortSignal)
+
+        await wrapper.setProps({ subtitles: [] })
+        expect(signal?.aborted).toBe(true)
+
+        resolveRequest('1\n00:00:01.000 --> 00:00:02.000\nLate API subtitle')
+        await flushPromises()
+        expect(urls.create).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+        request.mockRestore()
+        urls.restore()
+      }
+    })
+  })
+
   describe('Events', () => {
     it('updates the seek range and buffered progress when the duration becomes known', async () => {
       const wrapper = createWrapper({ src: '/fixture.mp4' })
@@ -1540,6 +2097,78 @@ describe('VideoPlayer', () => {
         wrapper.unmount()
         outside.remove()
       }
+    })
+
+    it('allows an explicit retry from the saved position when playback stalls', async () => {
+      vi.useFakeTimers()
+      const wrapper = createWrapper({ src }, document.body)
+      const video = wrapper.get('video')
+      const stalled = pendingPlayback()
+      mockPlay.mockReturnValueOnce(stalled.promise)
+      Object.defineProperty(video.element, 'duration', { value: 120 })
+
+      try {
+        video.element.currentTime = 31
+        await video.trigger('timeupdate')
+        await video.trigger('error')
+        const retry = wrapper.get<HTMLButtonElement>('.vp__retry')
+        retry.element.focus()
+        await retry.trigger('click')
+        await video.trigger('play')
+        await video.trigger('waiting')
+        await vi.advanceTimersByTimeAsync(29_999)
+        expect(retry.attributes('aria-disabled')).toBe('true')
+        expect(mockPause).not.toHaveBeenCalled()
+
+        await vi.advanceTimersByTimeAsync(1)
+        expect(mockPause).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(1)
+        expect(wrapper.get('[role="alert"]').text()).toBe('Media failed to load')
+        expect(retry.text()).toBe('Retry')
+        expect(retry.attributes('aria-disabled')).toBeUndefined()
+        expect(document.activeElement).toBe(retry.element)
+
+        video.element.currentTime = 0
+        await video.trigger('timeupdate')
+        await retry.trigger('click')
+        stalled.reject(new DOMException('Old attempt failed', 'NotSupportedError'))
+        await video.trigger('loadedmetadata')
+        expect(video.element.currentTime).toBe(31)
+        expect(retry.text()).toBe('Loading...')
+        await video.trigger('playing')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPause).toHaveBeenCalledTimes(1)
+        expect(mockPlay).toHaveBeenCalledTimes(2)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it('cancels stalled retries on source change and unmount', async ({ onTestFinished }) => {
+      vi.useFakeTimers()
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      const wrapper = createWrapper({ src })
+      const video = wrapper.get('video')
+      mockPlay.mockImplementation(() => pendingPlayback().promise)
+
+      try {
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+        await wrapper.setProps({ src: src + '?next=1' })
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(wrapper.find('.vp__retry').exists()).toBe(false)
+        expect(mockPause).not.toHaveBeenCalled()
+
+        await video.trigger('error')
+        await wrapper.get('.vp__retry').trigger('click')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(vi.getTimerCount()).toBe(0)
     })
 
     it('returns keyboard focus to the player after recovery when retry held focus', async () => {

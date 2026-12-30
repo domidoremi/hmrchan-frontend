@@ -2,8 +2,23 @@ import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from '../useJournalFavoritePosts'
+
+const photoId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a003')
+const numberedId = (index: number) =>
+  assertUuidV7String(`01900000-0000-7000-8000-${index.toString(16).padStart(12, '0')}`)
+const postIds = {
+  photo: numberedId(1000),
+  other: numberedId(1001),
+  second: numberedId(1002),
+  third: numberedId(1003),
+  next: numberedId(1004),
+  last: numberedId(1005),
+  copy: numberedId(1006),
+  newFavorite: numberedId(1007),
+}
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' }, isAuthenticated: true },
@@ -16,19 +31,23 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('@/api/postService', () => ({ postService: { getPost: mocks.getPost } }))
 vi.mock('../models', () => ({
-  favoriteModel: (item: FavoriteResponse, detail?: { title: string }) => ({
-    id: item.post_id,
+  favoriteModel: (item: FavoriteResponse, detail?: { id?: string; title: string }) => ({
+    id: detail?.id ?? item.post_id,
     favoriteId: item.id,
     title: detail?.title ?? item.post?.title ?? 'summary',
     text: item.notes,
   }),
 }))
 let scope: EffectScope
-const item = (id: string): FavoriteResponse => ({
+const item = (id: FavoriteResponse['post_id']): FavoriteResponse => ({
   id,
   post_id: id,
   created_at: '2026-11-07T12:00:00Z',
 })
+const savedItems = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    item(assertUuidV7String(`0195fe30-6f9d-7f31-9e6f-${index.toString(16).padStart(12, '0')}`))
+  )
 function start(enabled = ref(true)) {
   scope = effectScope()
   return scope.run(() => useJournalFavoritePosts(enabled))!
@@ -37,22 +56,92 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.getPost.mockReset()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true })
-  mocks.favorites = reactive({ items: [item('photo')] })
+  mocks.favorites = reactive({ items: [item(photoId)] })
 })
 afterEach(() => scope?.stop())
 
 describe('journal favorite detail loading', () => {
+  it('shares and reuses detail across UUID spellings while preserving each row identity', async () => {
+    const id = assertUuidV7String('019abcde-0000-7000-8000-000000000001')
+    const alias = assertUuidV7String(id.toUpperCase())
+    const pending = Promise.withResolvers<{ id: string; title: string }>()
+    mocks.getPost.mockReturnValueOnce(pending.promise)
+    const saved = { ...item(id), post: { id, title: 'Summary' } }
+    mocks.favorites.items = [saved]
+    const posts = start()
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+
+    mocks.favorites.items = [
+      { ...saved, post_id: alias, post: { ...saved.post, id: alias }, notes: 'First note' },
+      { ...saved, id: postIds.copy, notes: 'Second note' },
+    ]
+    await nextTick()
+    expect(signal.aborted).toBe(false)
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(id, {
+      signal,
+      skipErrorToast: true,
+    })
+    pending.resolve({ id, title: 'Shared detail' })
+    await flushPromises()
+    expect(posts.value.map(({ id, title, text }) => [id, title, text])).toEqual([
+      [alias, 'Shared detail', 'First note'],
+      [id, 'Shared detail', 'Second note'],
+    ])
+
+    mocks.favorites.items = [
+      { ...saved, post_id: alias, post: { ...saved.post, id: alias }, notes: 'Edited note' },
+    ]
+    await flushPromises()
+    expect(posts.value[0]).toMatchObject({ id: alias, title: 'Shared detail', text: 'Edited note' })
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, true])(
+    'refreshes detail when only the saved post URL changes, completed=%s',
+    async (completed) => {
+      const old = Promise.withResolvers<{ title: string }>()
+      const current = Promise.withResolvers<{ title: string }>()
+      mocks.getPost.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+      const saved = {
+        ...item(postIds.photo),
+        post: { id: postIds.photo, title: 'Summary', post_url: 'https://example.com/old' },
+      }
+      mocks.favorites.items = [saved]
+      const posts = start()
+      if (completed) {
+        old.resolve({ title: 'Old detail' })
+        await flushPromises()
+      }
+      mocks.favorites.items = [
+        {
+          ...saved,
+          post: { ...saved.post, post_url: 'https://example.com/new' },
+        },
+      ]
+      await nextTick()
+      expect(posts.value[0]?.title).toBe('Summary')
+      expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+      old.resolve({ title: 'Old detail' })
+      await flushPromises()
+      expect(posts.value[0]?.title).toBe('Summary')
+      current.resolve({ title: 'Current detail' })
+      await flushPromises()
+      expect(posts.value[0]?.title).toBe('Current detail')
+    }
+  )
+
   it('retains every active detail across the cache limit and bounds reuse after leaving', async () => {
     mocks.getPost.mockImplementation(async (id: string) => ({ title: `detail ${id}` }))
-    mocks.favorites.items = Array.from({ length: 300 }, (_, i) => item(String(i)))
+    mocks.favorites.items = Array.from({ length: 300 }, (_, i) => item(numberedId(i)))
     const enabled = ref(true)
     const posts = start(enabled)
     await flushPromises()
-    expect(posts.value[0]?.title).toBe('detail 0')
-    for (const next of ['300', '301']) {
+    expect(posts.value[0]?.title).toBe(`detail ${numberedId(0)}`)
+    for (const next of [numberedId(300), numberedId(301)]) {
       mocks.favorites.items.push(item(next))
       await flushPromises()
-      expect.soft(posts.value[0]?.title).toBe('detail 0')
+      expect.soft(posts.value[0]?.title).toBe(`detail ${numberedId(0)}`)
       expect(posts.value.at(-1)?.title).toBe(`detail ${next}`)
     }
     expect(mocks.getPost).toHaveBeenCalledTimes(302)
@@ -60,21 +149,24 @@ describe('journal favorite detail loading', () => {
     enabled.value = false
     await flushPromises()
     expect(posts.value).toEqual([])
-    mocks.favorites.items = [item('0'), item('301')]
+    mocks.favorites.items = [item(numberedId(0)), item(numberedId(301))]
     enabled.value = true
     await flushPromises()
     expect(mocks.getPost).toHaveBeenCalledTimes(303)
-    expect(mocks.getPost.mock.lastCall?.[0]).toBe('0')
-    expect(posts.value.map((post) => post.title)).toEqual(['detail 0', 'detail 301'])
+    expect(mocks.getPost.mock.lastCall?.[0]).toBe(numberedId(0))
+    expect(posts.value.map((post) => post.title)).toEqual([
+      `detail ${numberedId(0)}`,
+      `detail ${numberedId(301)}`,
+    ])
   })
 
   it('only replaces rows for the completed post while preserving each favorite’s notes', async () => {
     const pending = Promise.withResolvers<{ title: string }>()
     mocks.getPost.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ title: 'Other' })
     mocks.favorites.items = [
-      { ...item('photo'), notes: 'first note' },
-      item('other'),
-      { ...item('photo'), id: 'second', notes: 'second note' },
+      { ...item(postIds.photo), notes: 'first note' },
+      item(postIds.other),
+      { ...item(postIds.photo), id: postIds.second, notes: 'second note' },
     ]
     const posts = start()
     await flushPromises()
@@ -94,22 +186,22 @@ describe('journal favorite detail loading', () => {
       .mockReturnValueOnce(photo.promise)
       .mockReturnValueOnce(second.promise)
       .mockResolvedValue({ title: 'New page' })
-    mocks.favorites.items = [item('photo'), item('second')]
+    mocks.favorites.items = [item(postIds.photo), item(postIds.second)]
     const posts = start()
     const requested = () => mocks.getPost.mock.calls.map(([id]) => id)
-    mocks.favorites.items.push(item('next'))
+    mocks.favorites.items.push(item(postIds.next))
     await nextTick()
-    expect(requested()).toEqual(['photo', 'second'])
+    expect(requested()).toEqual([postIds.photo, postIds.second])
 
-    mocks.favorites.items.unshift({ ...item('photo'), id: 'copy', notes: 'new note' })
+    mocks.favorites.items.unshift({ ...item(postIds.photo), id: postIds.copy, notes: 'new note' })
     await nextTick()
     mocks.favorites.items[1]!.notes = 'edited'
     await nextTick()
     expect(posts.value[1]?.text).toBe('edited')
-    expect(requested()).toEqual(['photo', 'second'])
+    expect(requested()).toEqual([postIds.photo, postIds.second])
     photo.resolve({ title: 'Photo' })
     await flushPromises()
-    expect(requested()).toEqual(['photo', 'second', 'next'])
+    expect(requested()).toEqual([postIds.photo, postIds.second, postIds.next])
     expect(posts.value.map(({ title, text }) => [title, text])).toEqual([
       ['Photo', 'new note'],
       ['Photo', 'edited'],
@@ -124,11 +216,11 @@ describe('journal favorite detail loading', () => {
   it('only cancels a missing post and starts one queued detail in the reclaimed slot', async () => {
     mocks.getPost.mockReturnValue(new Promise(() => {}))
     mocks.favorites.items = [
-      item('photo'),
-      { ...item('photo'), id: 'copy' },
-      item('second'),
-      item('third'),
-      item('last'),
+      item(postIds.photo),
+      { ...item(postIds.photo), id: postIds.copy },
+      item(postIds.second),
+      item(postIds.third),
+      item(postIds.last),
     ]
     start()
     const first = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
@@ -140,17 +232,24 @@ describe('journal favorite detail loading', () => {
     await nextTick()
     expect(first.aborted).toBe(true)
     expect(second.aborted).toBe(false)
-    expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual(['photo', 'second', 'third'])
+    expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual([
+      postIds.photo,
+      postIds.second,
+      postIds.third,
+    ])
   })
 
   it('reuses detail when a note update returns no embedded post', async () => {
     const pending = Promise.withResolvers<{ title: string }>()
     mocks.getPost.mockReturnValue(pending.promise)
-    const photo = { ...item('photo'), post: { id: 'photo', title: 'Post summary' } }
+    const photo = {
+      ...item(postIds.photo),
+      post: { id: postIds.photo, title: 'Post summary' },
+    }
     mocks.favorites.items = [photo]
     const posts = start()
 
-    mocks.favorites.items = [{ ...item('photo'), notes: 'New note' }]
+    mocks.favorites.items = [{ ...item(postIds.photo), notes: 'New note' }]
     await nextTick()
     pending.resolve({ title: 'Post detail' })
     await flushPromises()
@@ -172,7 +271,7 @@ describe('journal favorite detail loading', () => {
     const posts = start()
     mocks.favorites.items = []
     await nextTick()
-    mocks.favorites.items = [item('photo'), item('second'), item('third')]
+    mocks.favorites.items = [item(postIds.photo), item(postIds.second), item(postIds.third)]
     await nextTick()
     old.resolve({ title: 'Old detail' })
     await flushPromises()
@@ -182,10 +281,10 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     expect(posts.value[0]?.title).toBe('New detail')
     expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual([
-      'photo',
-      'photo',
-      'second',
-      'third',
+      photoId,
+      postIds.photo,
+      postIds.second,
+      postIds.third,
     ])
   })
 
@@ -195,10 +294,13 @@ describe('journal favorite detail loading', () => {
       const old = Promise.withResolvers<{ title: string }>()
       const current = Promise.withResolvers<{ title: string }>()
       mocks.getPost.mockImplementation((id: string) =>
-        id === 'other' ? Promise.resolve({ title: 'Other detail' }) : old.promise
+        id === postIds.other ? Promise.resolve({ title: 'Other detail' }) : old.promise
       )
-      const photo = { ...item('photo'), post: { id: 'photo', title: 'Old summary' } }
-      mocks.favorites.items = [photo, item('other')]
+      const photo = {
+        ...item(postIds.photo),
+        post: { id: postIds.photo, title: 'Old summary' },
+      }
+      mocks.favorites.items = [photo, item(postIds.other)]
       const posts = start()
       await flushPromises()
       if (completed) {
@@ -208,11 +310,11 @@ describe('journal favorite detail loading', () => {
       expect(posts.value[0]?.title).toBe(completed ? 'Old detail' : 'Old summary')
 
       mocks.getPost.mockImplementation((id: string) =>
-        id === 'photo' ? current.promise : Promise.resolve({ title: 'Unexpected refetch' })
+        id === postIds.photo ? current.promise : Promise.resolve({ title: 'Unexpected refetch' })
       )
       mocks.favorites.items = [
         { ...photo, post: { ...photo.post, title: 'New summary' } },
-        item('other'),
+        item(postIds.other),
       ]
       await nextTick()
       expect(posts.value.map(({ title }) => title)).toEqual(['New summary', 'Other detail'])
@@ -220,7 +322,11 @@ describe('journal favorite detail loading', () => {
       old.resolve({ title: 'Old detail' })
       await flushPromises()
       expect(posts.value[0]?.title).toBe('New summary')
-      expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual(['photo', 'other', 'photo'])
+      expect(mocks.getPost.mock.calls.map(([id]) => id)).toEqual([
+        postIds.photo,
+        postIds.other,
+        postIds.photo,
+      ])
 
       current.resolve({ title: 'New detail' })
       await flushPromises()
@@ -232,14 +338,18 @@ describe('journal favorite detail loading', () => {
     mocks.getPost
       .mockRejectedValueOnce(new Error('unavailable'))
       .mockImplementation(async (id: string) => ({ title: id }))
-    mocks.favorites.items = [item('photo'), item('second'), item('third')]
+    mocks.favorites.items = [item(postIds.photo), item(postIds.second), item(postIds.third)]
     const posts = start()
     await flushPromises()
-    expect(posts.value.map(({ title }) => title)).toEqual(['summary', 'second', 'third'])
+    expect(posts.value.map(({ title }) => title)).toEqual([
+      'summary',
+      postIds.second,
+      postIds.third,
+    ])
     expect(mocks.getPost).toHaveBeenCalledTimes(3)
     mocks.favorites.items[0]!.notes = 'updated'
     await flushPromises()
-    expect(posts.value[0]).toMatchObject({ title: 'photo', text: 'updated' })
+    expect(posts.value[0]).toMatchObject({ title: postIds.photo, text: 'updated' })
     expect(mocks.getPost).toHaveBeenCalledTimes(4)
   })
 
@@ -248,7 +358,7 @@ describe('journal favorite detail loading', () => {
     async (action) => {
       const pending = Promise.withResolvers<{ title: string }>()
       mocks.getPost.mockReturnValue(pending.promise)
-      mocks.favorites.items = [item('photo'), item('second'), item('third')]
+      mocks.favorites.items = [item(postIds.photo), item(postIds.second), item(postIds.third)]
       const enabled = ref(true)
       const posts = start(enabled)
       if (action === 'leave') enabled.value = false
@@ -311,13 +421,15 @@ describe('journal favorite detail loading', () => {
       mocks.favorites.items = []
       mocks.auth.isAuthenticated = false
       mocks.auth.isAuthenticated = true
-      mocks.favorites.items = [{ ...item('photo'), id: 'new-favorite', notes: 'new note' }]
+      mocks.favorites.items = [
+        { ...item(postIds.photo), id: postIds.newFavorite, notes: 'new note' },
+      ]
       await nextTick()
 
       expect(oldSignal.aborted).toBe(true)
       expect(mocks.getPost).toHaveBeenCalledTimes(2)
       expect(posts.value[0]).toMatchObject({
-        favoriteId: 'new-favorite',
+        favoriteId: postIds.newFavorite,
         title: 'summary',
         text: 'new note',
       })
@@ -342,9 +454,56 @@ describe('journal favorite detail loading', () => {
     await flushPromises()
     mocks.favorites.items = []
     await flushPromises()
-    mocks.favorites.items = [item('photo')]
+    mocks.favorites.items = [item(photoId)]
     await flushPromises()
     expect(posts.value[0]?.title).toBe('Photo with cover')
     expect(mocks.getPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps loaded details when pagination adds a 301st active favorite', async () => {
+    const saved = savedItems(301)
+    mocks.favorites.items = saved.slice(0, 300)
+    mocks.getPost.mockImplementation((id: string) => Promise.resolve({ title: `Detail ${id}` }))
+    const posts = start()
+    await flushPromises()
+    const firstPost = posts.value[0]
+    expect(firstPost?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(300)
+
+    mocks.favorites.items = saved
+    await flushPromises()
+    expect(posts.value).toHaveLength(301)
+    expect(posts.value[0]).toEqual(firstPost)
+    expect(posts.value[300]?.title).toBe(`Detail ${saved[300]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(301)
+  })
+
+  it('trims inactive details after a large active list shrinks and reuses the retained cache', async () => {
+    const saved = savedItems(302)
+    mocks.favorites.items = saved
+    mocks.getPost.mockImplementation((id: string) => Promise.resolve({ title: `Detail ${id}` }))
+    const posts = start()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+
+    mocks.favorites.items = saved.slice(0, 1)
+    await flushPromises()
+    expect(posts.value[0]?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+    mocks.favorites.items = []
+    await flushPromises()
+    expect(posts.value).toEqual([])
+
+    mocks.favorites.items = [saved[0]!, ...saved.slice(3)]
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(302)
+    expect(posts.value.every((post) => post.title === `Detail ${post.id}`)).toBe(true)
+
+    mocks.favorites.items = saved
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledTimes(304)
+    expect(posts.value[0]?.title).toBe(`Detail ${saved[0]!.post_id}`)
+    expect(posts.value[1]?.title).toBe(`Detail ${saved[1]!.post_id}`)
+    expect(posts.value[2]?.title).toBe(`Detail ${saved[2]!.post_id}`)
   })
 })

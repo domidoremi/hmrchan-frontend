@@ -7,14 +7,16 @@ import { syncRoutePageMeta, watchRoutePageMeta } from '../routePageMeta'
 const english = { nav: { about: 'About', contact: 'Contact' } }
 const chinese = { nav: { about: '关于', contact: '联系' } }
 const japanese = { nav: { about: '概要', contact: '連絡先' } }
+type TestLocale = 'en' | 'zh-CN' | 'ja'
 const cleanups: Array<() => void> = []
 
 function createFixture() {
+  const messages: Partial<Record<TestLocale, typeof english>> = { en: english }
   const i18n = createI18n({
     legacy: false,
     locale: 'zh-CN',
     fallbackLocale: 'en',
-    messages: { en: english },
+    messages,
     missingWarn: false,
     fallbackWarn: false,
   })

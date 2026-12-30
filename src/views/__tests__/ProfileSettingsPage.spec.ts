@@ -1,7 +1,14 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
-import { createMemoryHistory, createRouter, routerKey, RouterView } from 'vue-router'
+import {
+  createMemoryHistory,
+  createRouter,
+  routeLocationKey,
+  routerKey,
+  RouterView,
+} from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { refreshAvatarCache } from '@/composables/useUserAvatar'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
@@ -69,6 +76,7 @@ const profileMocks = vi.hoisted(() => ({
 
 const authStoreState = reactive({
   user: {
+    id: 'user-a',
     identity_provider: 'local',
     avatar_url: '',
     full_name: '',
@@ -86,6 +94,7 @@ const toastStoreState = reactive({
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
+    locale: i18nLocale,
     t: (key: string) => i18nMessages[i18nLocale.value]?.[key] ?? key,
   }),
 }))
@@ -94,7 +103,7 @@ vi.mock('@/api', () => {
   class MockApiError extends Error {
     status: number
 
-    constructor(status: number, message: string) {
+    constructor(message: string, status: number) {
       super(message)
       this.status = status
     }
@@ -296,7 +305,10 @@ function createWrapper() {
     global: {
       ...global,
       stubs: { ...global.stubs, DraftLeaveGuard: true },
-      provide: { [routerKey]: { push: profileMocks.push, replace: profileMocks.replace } },
+      provide: {
+        [routerKey]: { push: profileMocks.push, replace: profileMocks.replace },
+        [routeLocationKey]: reactive({ hash: '', query: {}, meta: {} }),
+      },
     },
   })
 }
@@ -335,6 +347,29 @@ async function selectAvatar(wrapper: VueWrapper) {
   return vi.waitFor(() => wrapper.getComponent({ name: 'ImageCropper' }))
 }
 
+async function submitCroppedAvatar(wrapper: ReturnType<typeof createWrapper>) {
+  await flushPromises()
+  const file = new File(['avatar'], 'avatar.png', { type: 'image/png' })
+  wrapper
+    .getComponent({ name: 'SketchDropUploader' })
+    .vm.$emit('selected', [{ file, previewUrl: 'blob:preview' }])
+  const cropper = { name: 'ImageCropper' }
+  await vi.waitFor(() => expect(wrapper.findComponent(cropper).exists()).toBe(true))
+  wrapper.getComponent(cropper).vm.$emit('crop', file)
+  expect(profileMocks.uploadAvatar).toHaveBeenCalledTimes(1)
+}
+function accountButton(wrapper: ReturnType<typeof createWrapper>, text: string) {
+  return wrapper.findAll('.account-actions button').find((button) => button.text().includes(text))!
+}
+async function openAccountDeletion(wrapper: ReturnType<typeof createWrapper>) {
+  await flushPromises()
+  await wrapper.get('#settings-tab-privacy').trigger('click')
+  await accountButton(wrapper, 'profile.deleteAccountAction').trigger('click')
+}
+async function confirmAccountDeletion(wrapper: ReturnType<typeof createWrapper>) {
+  await wrapper.get('[data-testid="dialog"] button:last-child').trigger('click')
+}
+
 const cropped = new Blob(['cropped'], { type: 'image/png' })
 
 const baseProfile = {
@@ -349,6 +384,14 @@ const baseProfile = {
 
 describe('ProfileSettingsPage', () => {
   beforeEach(() => {
+    authStoreState.user = {
+      id: 'user-a',
+      identity_provider: 'local',
+      avatar_url: '',
+      full_name: '',
+      bio: '',
+    }
+    transitionAuthSessionScope('user-a')
     i18nLocale.value = 'keys'
     resetUpdateBlockersForTest()
     vi.stubGlobal(
@@ -460,6 +503,7 @@ describe('ProfileSettingsPage', () => {
   })
 
   afterEach(() => {
+    transitionAuthSessionScope(null)
     resetUpdateBlockersForTest()
     vi.unstubAllGlobals()
     document.body.innerHTML = ''
@@ -471,7 +515,7 @@ describe('ProfileSettingsPage', () => {
       i18nLocale.value = 'en'
       const apiMessage = 'Profile is temporarily unavailable'
       profileMocks.getProfile.mockRejectedValueOnce(
-        kind === 'API' ? new ApiError(500, apiMessage) : new Error('Request failed')
+        kind === 'API' ? new ApiError(apiMessage, 500) : new Error('Request failed')
       )
       const wrapper = createWrapper()
       await flushPromises()
@@ -618,19 +662,27 @@ describe('ProfileSettingsPage', () => {
       expect(wrapper.get('header button').attributes('disabled')).toBeDefined()
       expect(
         wrapper.get('.form-actions button[type="submit"]').attributes('disabled')
-      ).toBeDefined()
+      ).toBeUndefined()
       await draft.setValue('Newer draft')
-      pending.resolve({ ...baseProfile, full_name: 'Latest server name', bio: 'Latest server bio' })
-      await flushPromises()
-
-      expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Latest server name')
-      expect(draft.element.value).toBe('Newer draft')
+      const saved = Promise.withResolvers<typeof baseProfile>()
+      profileMocks.updateProfile.mockReturnValueOnce(saved.promise)
       await wrapper.get('form.settings-form').trigger('submit')
-      await flushPromises()
+      expect(profileMocks.getProfile.mock.lastCall?.[0].signal.aborted).toBe(true)
       expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
         { bio: 'Newer draft' },
-        expect.anything()
+        { skipErrorToast: true }
       )
+      await draft.setValue('Typing during save')
+      pending.resolve({ ...baseProfile, full_name: 'Latest server name', bio: 'Latest server bio' })
+      await flushPromises()
+      expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe(baseProfile.full_name)
+      expect(draft.element.value).toBe('Typing during save')
+      expect(toastStoreState.success).not.toHaveBeenCalled()
+      saved.resolve({ ...baseProfile, bio: 'Newer draft' })
+      await flushPromises()
+      expect(draft.element.value).toBe('Typing during save')
+      expect(authStoreState.user.bio).toBe('Newer draft')
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
     }
   )
 
@@ -746,13 +798,13 @@ describe('ProfileSettingsPage', () => {
     staleSummary.resolve({ data_counts: { favorites: 40, comments: 30 } })
     await flushPromises()
 
-    expect((wrapper.get('#full_name').element as HTMLInputElement).value).toBe(
-      baseProfile.full_name
-    )
-    expect(wrapper.findAll('.account-count-value').map((value) => value.text())).toEqual(['2', '3'])
-    expect(wrapper.get('.account-status-card').text()).not.toContain(
-      'profile.accountDeletionPendingHint'
-    )
+    // A private-session reset must not retain confirmed data from the old session.
+    expect(wrapper.find('#full_name').exists()).toBe(false)
+    expect(wrapper.findAll('.account-count-value').map((value) => value.text())).not.toContain('40')
+    expect(wrapper.text()).not.toContain('Previous account')
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(2)
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
   })
 
   it('waits for a confirmed account status and retries a failed read independently', async () => {
@@ -791,7 +843,7 @@ describe('ProfileSettingsPage', () => {
 
   it.each([
     [true, undefined, 'profile.accountRestoreAvailableHint'],
-    [true, 0, 'profile.accountRestoreAvailableHint'],
+    [true, 0, 'profile.accountDeletionPendingHint'],
     [false, 5, 'profile.accountRestoreUnavailableHint'],
   ] as const)('respects can_restore=%s with %s days left', async (canRestore, days, hint) => {
     profileMocks.getDeletionStatus.mockResolvedValueOnce({
@@ -803,7 +855,9 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
     const card = wrapper.get('.account-status-card')
     expect(card.text()).toContain(hint)
-    expect(card.text()).not.toContain('profile.accountDeletionPendingHint')
+    expect(card.text().includes('profile.accountDeletionPendingHint')).toBe(
+      hint === 'profile.accountDeletionPendingHint'
+    )
     expect(card.text().includes('profile.restoreAccountAction')).toBe(canRestore)
     expect(card.text()).not.toContain('profile.deleteAccountAction')
   })
@@ -857,7 +911,6 @@ describe('ProfileSettingsPage', () => {
       await flushPromises()
       const signal = profileMocks.uploadAvatar.mock.lastCall?.[1]?.signal
       expect(profileMocks.uploadAvatar).toHaveBeenCalledExactlyOnceWith(expect.any(File), {
-        signal: expect.any(AbortSignal),
         skipErrorToast: true,
       })
       if (change === 'leave') wrapper.unmount()
@@ -871,7 +924,7 @@ describe('ProfileSettingsPage', () => {
       expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
       expect(toastStoreState.success).not.toHaveBeenCalled()
       expect(toastStoreState.error).not.toHaveBeenCalled()
-      expect(signal?.aborted).toBe(true)
+      expect(signal).toBeUndefined()
       expect(wrapper.find('.avatar-retry').exists()).toBe(false)
       if (change !== 'leave') wrapper.unmount()
     }
@@ -1073,7 +1126,7 @@ describe('ProfileSettingsPage', () => {
 
     expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
       { full_name: 'Updated Domi', bio: 'Updated bio' },
-      { signal: expect.any(AbortSignal), skipErrorToast: true }
+      { skipErrorToast: true }
     )
     expect(authStoreState.user).toMatchObject({
       full_name: 'Updated Domi',
@@ -1393,7 +1446,7 @@ describe('ProfileSettingsPage', () => {
   )
 
   it.each(['unmount', 'session change', 'late failure'])(
-    'cancels profile saves and ignores stale results on %s',
+    'keeps submitted profile saves running and ignores stale results on %s',
     async (change) => {
       const pending = Promise.withResolvers<typeof baseProfile>()
       profileMocks.updateProfile.mockReturnValueOnce(pending.promise)
@@ -1408,7 +1461,7 @@ describe('ProfileSettingsPage', () => {
       if (change === 'late failure') pending.reject(new Error('Offline'))
       else pending.resolve({ ...baseProfile, full_name: 'Old account' })
       await flushPromises()
-      expect(signal?.aborted).toBe(true)
+      expect(signal).toBeUndefined()
       expect(authStoreState.user.full_name).toBe('Current account')
       expect(toastStoreState.success).not.toHaveBeenCalled()
       expect(toastStoreState.error).not.toHaveBeenCalled()
@@ -1640,10 +1693,9 @@ describe('ProfileSettingsPage', () => {
       expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
       expect(toastStoreState.success).not.toHaveBeenCalled()
       expect(toastStoreState.error).not.toHaveBeenCalled()
-      expect(signal?.aborted).toBe(true)
+      expect(signal).toBeUndefined()
       if (change !== 'unmount') await confirm.trigger('click')
       expect(profileMocks.deleteAccount).toHaveBeenCalledExactlyOnceWith(undefined, {
-        signal,
         skipErrorToast: true,
       })
     }
@@ -1688,13 +1740,585 @@ describe('ProfileSettingsPage', () => {
     await flushPromises()
 
     expect(profileMocks.deleteAccount).toHaveBeenCalledExactlyOnceWith('cleanup', {
-      signal: expect.any(AbortSignal),
       skipErrorToast: true,
     })
     expect(toastStoreState.success).toHaveBeenCalledWith('profile.deleteAccountSuccess')
     expect(authStoreState.logout).not.toHaveBeenCalled()
     expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
     expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(2)
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('refreshes clean fields without losing edits made before the refresh or in another tab', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Local draft')
+    await wrapper.get('#settings-tab-appearance').trigger('click')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      full_name: 'Server name',
+      bio: 'Server bio',
+    })
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('#settings-tab-appearance').attributes('aria-selected')).toBe('true')
+    await wrapper.get('#settings-tab-account').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Server name')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Local draft')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the form editable after a failed refresh and retries without resetting cleared fields', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#full_name').setValue('')
+    profileMocks.getProfile.mockRejectedValueOnce(new Error('Unavailable'))
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="state-indicator"]').exists()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('common.error')
+    await wrapper.get('#bio').setValue('')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(3)
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile.mock.calls[0]?.[0]).toMatchObject({ full_name: '', bio: '' })
+  })
+
+  it('resets existing drafts only on request and keeps typing during the reset', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const reset = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.getProfile.mockReturnValueOnce(reset.promise)
+    await wrapper.get('#full_name').setValue('Discard me')
+    await wrapper.get('#bio').setValue('First draft')
+    const input = wrapper.get<HTMLTextAreaElement>('#bio')
+    await wrapper.get('.form-actions button[type="button"]').trigger('click')
+    expect(wrapper.get('#bio').element).toBe(input.element)
+    await input.setValue('Typed later')
+    reset.resolve({ ...baseProfile, full_name: 'Reset name', bio: 'Reset bio' })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Reset name')
+    expect(input.element.value).toBe('Typed later')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it('prioritizes a save over an older refresh and merges only unchanged fields from the receipt', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const refresh = Promise.withResolvers<typeof baseProfile>()
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.getProfile.mockReturnValueOnce(refresh.promise)
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    await wrapper.get('#full_name').setValue(' Submitted ')
+    await wrapper.get('header button').trigger('click')
+    await wrapper.get('#bio').setValue('Submitted bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.getProfile.mock.calls[1]?.[0].signal.aborted).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('header button').element.disabled).toBe(true)
+    await wrapper.get('#bio').setValue('Still editing')
+    await wrapper.get('form.settings-form').trigger('submit')
+    save.resolve({ ...baseProfile, full_name: 'Submitted', bio: 'Submitted bio' })
+    await flushPromises()
+    refresh.resolve({ ...baseProfile, full_name: 'Outdated' })
+    await flushPromises()
+
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.settings-overview__title').text()).toBe('Submitted')
+    expect(wrapper.get<HTMLInputElement>('#full_name').element.value).toBe('Submitted')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Still editing')
+    expect(authStoreState.user).toMatchObject({ full_name: 'Submitted', bio: 'Submitted bio' })
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.updateSuccess')
+  })
+
+  it('discards old drafts on a session change and ignores late saves even for a new login with the same id', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const previous = Promise.withResolvers<typeof baseProfile>()
+    const next = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(next.promise)
+    await wrapper.get('#bio').setValue('Previous session')
+    await wrapper.get('form.settings-form').trigger('submit')
+    profileMocks.getProfile.mockResolvedValueOnce({ ...baseProfile, bio: 'New session' })
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('New session')
+    await wrapper.get('#bio').setValue('New draft')
+    await wrapper.get('form.settings-form').trigger('submit')
+    previous.resolve({ ...baseProfile, bio: 'Previous session' })
+    await flushPromises()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('New draft')
+    next.resolve({ ...baseProfile, bio: 'New draft' })
+    await flushPromises()
+    expect(toastStoreState.success).toHaveBeenCalledOnce()
+  })
+
+  it('does not report a late save error after leaving the page', async () => {
+    const wrapper = createWrapper()
+    await flushPromises()
+    const save = Promise.withResolvers<never>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    await wrapper.get('#bio').setValue('Draft')
+    await wrapper.get('form.settings-form').trigger('submit')
+    wrapper.unmount()
+    save.reject(new Error('Request failed'))
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('recovers from a failed initial read and keeps just the edited patch for a manual save retry', async () => {
+    profileMocks.getProfile.mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = createWrapper()
+    await flushPromises()
+    expect(wrapper.find('form.settings-form').exists()).toBe(false)
+    wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+    await flushPromises()
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+    await wrapper.get('#bio').setValue('')
+    profileMocks.updateProfile
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce({ ...baseProfile, bio: null })
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledExactlyOnceWith(
+      { bio: '' },
+      { skipErrorToast: true }
+    )
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('common.error')
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('')
+    await wrapper.get('form.settings-form').trigger('submit')
+    await flushPromises()
+    expect(profileMocks.updateProfile).toHaveBeenCalledTimes(2)
+    expect(
+      wrapper.get<HTMLButtonElement>('.form-actions button[type="submit"]').element.disabled
+    ).toBe(true)
+  })
+
+  it('keeps drafts and delayed account details out of the next account', async () => {
+    const summary = Promise.withResolvers<{ email: string }>()
+    const deletion = Promise.withResolvers<{ is_deleted: boolean }>()
+    profileMocks.getDataSummary.mockReturnValueOnce(summary.promise)
+    profileMocks.getDeletionStatus.mockReturnValueOnce(deletion.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Draft for A')
+    profileMocks.getProfile.mockResolvedValueOnce({
+      ...baseProfile,
+      id: 'user-b',
+      email: 'b@example.com',
+      bio: 'Bio for B',
+    })
+    profileMocks.getDataSummary.mockResolvedValueOnce({ email: 'b@example.com' })
+    transitionAuthSessionScope('user-b')
+    authStoreState.user = {
+      id: 'user-b',
+      identity_provider: 'local',
+      avatar_url: '',
+      full_name: '',
+      bio: '',
+    }
+    await flushPromises()
+    summary.resolve({ email: 'a@example.com' })
+    deletion.resolve({ is_deleted: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('#bio').element.value).toBe('Bio for B')
+    expect(wrapper.text()).toContain('b@example.com')
+    expect(wrapper.text()).not.toContain('a@example.com')
+    expect(wrapper.text()).not.toContain('profile.accountDeletionPending')
+    expect(profileMocks.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it('keeps a newer avatar when the pending profile save returns the old URL', async () => {
+    const save = Promise.withResolvers<typeof baseProfile>()
+    profileMocks.updateProfile.mockReturnValueOnce(save.promise)
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/users/new.png' })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#bio').setValue('Edited bio')
+    await wrapper.get('form.settings-form').trigger('submit')
+    expect(profileMocks.updateProfile).toHaveBeenCalledOnce()
+    await submitCroppedAvatar(wrapper)
+    await flushPromises()
+    save.resolve({ ...baseProfile, bio: 'Edited bio' })
+    await flushPromises()
+    expect(wrapper.get('.avatar-preview img').attributes('src')).toMatch(
+      /^\/users\/new\.png\?v=\d+$/
+    )
+    expect(authStoreState.user).toMatchObject({ avatar_url: '/users/new.png', bio: 'Edited bio' })
+  })
+
+  it('does not apply the previous account avatar after leaving settings and signing in again', async () => {
+    const upload = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar.mockReturnValueOnce(upload.promise)
+    const wrapper = createWrapper()
+    await submitCroppedAvatar(wrapper)
+    const signal = profileMocks.uploadAvatar.mock.calls[0]?.[1]?.signal as AbortSignal
+    expect(signal).toBeUndefined()
+    wrapper.unmount()
+    transitionAuthSessionScope(null)
+    authStoreState.user = {
+      id: 'user-b',
+      identity_provider: 'local',
+      avatar_url: '/users/b.png',
+      full_name: '',
+      bio: '',
+    }
+    transitionAuthSessionScope(authStoreState.user.id)
+    expect(signal).toBeUndefined()
+
+    upload.resolve({ url: '/users/a.png' })
+    await flushPromises()
+
+    expect(authStoreState.user.avatar_url).toBe('/users/b.png')
+    expect(vi.mocked(refreshAvatarCache)).not.toHaveBeenCalled()
+    expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('ignores an avatar receipt from a previous login with the same account id', async () => {
+    const upload = Promise.withResolvers<{ url: string }>()
+    profileMocks.uploadAvatar.mockReturnValueOnce(upload.promise)
+    const wrapper = createWrapper()
+    await submitCroppedAvatar(wrapper)
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    upload.resolve({ url: '/users/previous-session.png' })
+    await flushPromises()
+    expect(authStoreState.user.avatar_url).not.toBe('/users/previous-session.png')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+  it('refreshes the current account and confirms its avatar update', async () => {
+    profileMocks.uploadAvatar.mockResolvedValueOnce({ url: '/users/a.png' })
+    const wrapper = createWrapper()
+    try {
+      await submitCroppedAvatar(wrapper)
+      await flushPromises()
+
+      expect(wrapper.get<HTMLImageElement>('.avatar-preview img').attributes('src')).toMatch(
+        /^\/users\/a\.png\?v=\d+$/
+      )
+      expect(authStoreState.user.avatar_url).toBe('/users/a.png')
+      expect(vi.mocked(refreshAvatarCache)).toHaveBeenCalledOnce()
+      expect(authStoreState.fetchCurrentUser).not.toHaveBeenCalled()
+      expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.avatarUpdated')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('hides deletion until a valid status is known and retries just that status', async () => {
+    const first = Promise.withResolvers<never>()
+    profileMocks.getDeletionStatus.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      is_deleted: 'false',
+      can_restore: true,
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('common.loading')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    first.reject(new Error('unavailable'))
+    await flushPromises()
+
+    for (let i = 0; i < 2; i++) {
+      expect(wrapper.get('.settings-overview').text()).toContain('profile.accountStatusUnavailable')
+      expect(card.text()).not.toContain('profile.accountActive')
+      expect(card.text()).not.toContain('profile.deleteAccountAction')
+      expect(card.text()).not.toContain('profile.restoreAccountAction')
+      await accountButton(wrapper, 'common.retry').trigger('click')
+      await flushPromises()
+    }
+    expect(card.text()).toContain('profile.deleteAccountAction')
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(3)
+    expect(profileMocks.getProfile).toHaveBeenCalledTimes(1)
+    expect(profileMocks.getDataSummary).toHaveBeenCalledTimes(1)
+    expect(profileMocks.deleteAccount).not.toHaveBeenCalled()
+  })
+
+  it('only offers recovery when allowed and does not invent a deadline', async () => {
+    profileMocks.getDeletionStatus
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: false, days_remaining: 3 })
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.accountRestoreUnavailableHint')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).not.toContain('profile.restoreAccountAction')
+    expect(authStoreState.logout).not.toHaveBeenCalled()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.accountRestoreAvailableHint')
+    expect(card.text()).not.toContain('profile.accountDeletionPendingHint')
+    await accountButton(wrapper, 'profile.restoreAccountAction').trigger('click')
+    await flushPromises()
+    expect(authStoreState.logout).toHaveBeenCalledExactlyOnceWith({
+      name: 'login',
+      query: { mode: 'restore', identifier: 'domi@example.com' },
+      replace: true,
+    })
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('keeps the newest status and summary when the initial reads finish late', async () => {
+    const earlier = Promise.withResolvers<{ is_deleted: boolean; can_restore: boolean }>()
+    const summary = Promise.withResolvers<{ email: string }>()
+    profileMocks.getDeletionStatus
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce({ is_deleted: true, can_restore: true, days_remaining: 2 })
+    profileMocks.getDataSummary.mockReturnValueOnce(summary.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    earlier.resolve({ is_deleted: false, can_restore: false })
+    summary.resolve({ email: 'outdated@example.com' })
+    await flushPromises()
+    expect(wrapper.get('.account-status-card').text()).toContain(
+      'profile.accountDeletionPendingHint'
+    )
+    expect(wrapper.text()).not.toContain('outdated@example.com')
+    expect(profileMocks.getDeletionStatus.mock.calls[0]?.[0].signal.aborted).toBe(true)
+    expect(profileMocks.getDataSummary.mock.calls[0]?.[0].signal.aborted).toBe(true)
+  })
+
+  it('keeps the submission receipt through a failed or lagging read without another delete', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    profileMocks.getDeletionStatus.mockRejectedValueOnce(new Error('offline'))
+    await confirmAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    pending.resolve()
+    await flushPromises()
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.deleteAccountSuccess')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(card.text()).not.toContain('profile.accountActive')
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.restoreAccountAction')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+  })
+
+  it('checks a lost deletion receipt without replay and requires a manual status refresh', async () => {
+    profileMocks.deleteAccount.mockRejectedValueOnce(new Error('connection lost'))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('false')
+    const card = wrapper.get('.account-status-card')
+    expect(card.text()).toContain('profile.accountDeletionUnconfirmedHint')
+    expect(card.text()).not.toContain('profile.deleteAccountAction')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    await accountButton(wrapper, 'common.retry').trigger('click')
+    await flushPromises()
+    expect(card.text()).toContain('profile.deleteAccountAction')
+    expect(profileMocks.deleteAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the dialog and reason after verification is cancelled without submitting again', async () => {
+    profileMocks.isVerificationCancelledError.mockReturnValueOnce(true)
+    profileMocks.deleteAccount.mockRejectedValueOnce(new Error('cancelled'))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await wrapper.get('#delete_account_reason').setValue('a reason')
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    expect(wrapper.get<HTMLTextAreaElement>('#delete_account_reason').element.value).toBe(
+      'a reason'
+    )
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(1)
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps the reason available for correction after an explicit rejection', async () => {
+    profileMocks.deleteAccount.mockRejectedValueOnce(new ApiError('invalid reason', 422))
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await wrapper.get('#delete_account_reason').setValue('original reason')
+    await confirmAccountDeletion(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    expect(wrapper.get<HTMLTextAreaElement>('#delete_account_reason').element.value).toBe(
+      'original reason'
+    )
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('invalid reason')
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledOnce()
+    await wrapper.get('[data-testid="dialog"] button:first-of-type').trigger('click')
+    await confirmAccountDeletion(wrapper)
+    expect(profileMocks.deleteAccount).toHaveBeenCalledOnce()
+  })
+
+  it('ignores dismissal during submission and releases UI ownership on unmount without cancelling the write', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    wrapper.getComponent({ name: 'MockDialog' }).vm.$emit('update:isOpen', false)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="dialog"]').attributes('data-open')).toBe('true')
+    wrapper.unmount()
+    expect(profileMocks.deleteAccount.mock.calls[0]?.[1]).toEqual({ skipErrorToast: true })
+    pending.resolve()
+    await flushPromises()
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledOnce()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('does not repeat logout or redirect a new session to recovery', async () => {
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({ is_deleted: true, can_restore: true })
+    const logout = Promise.withResolvers<void>()
+    authStoreState.logout.mockReturnValueOnce(logout.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const restore = accountButton(wrapper, 'profile.restoreAccountAction')
+    await restore.trigger('click')
+    await restore.trigger('click')
+    expect(authStoreState.logout).toHaveBeenCalledOnce()
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    logout.resolve()
+    await flushPromises()
+    expect(profileMocks.replace).not.toHaveBeenCalled()
+  })
+
+  it('ignores the previous deletion receipt when the same account signs in again without cancelling the write', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.deleteAccount.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await openAccountDeletion(wrapper)
+    await confirmAccountDeletion(wrapper)
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    pending.resolve()
+    await flushPromises()
+    expect(profileMocks.deleteAccount.mock.calls[0]?.[1]).toEqual({ skipErrorToast: true })
+    expect(profileMocks.getDeletionStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.account-status-card').text()).toContain('profile.accountActive')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('cancels an outstanding export as soon as the settings page unmounts', async () => {
+    const pending = Promise.withResolvers<void>()
+    profileMocks.exportData.mockReturnValueOnce(pending.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    await accountButton(wrapper, 'profile.exportDataAction').trigger('click')
+    const options = profileMocks.exportData.mock.calls[0]?.[0]
+    expect(options).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
+    expect(options.signal.aborted).toBe(false)
+    wrapper.unmount()
+    expect(options.signal.aborted).toBe(true)
+    pending.reject(new Error('late failure'))
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new export busy when a previous login for the same account finishes late', async () => {
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    profileMocks.exportData.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    await accountButton(wrapper, 'profile.exportDataAction').trigger('click')
+    transitionAuthSessionScope(null)
+    expect(profileMocks.exportData.mock.calls[0]?.[0]?.signal.aborted).toBe(true)
+    transitionAuthSessionScope(authStoreState.user.id)
+    await flushPromises()
+    const button = accountButton(wrapper, 'profile.exportDataAction')
+    await button.trigger('click')
+    old.resolve()
+    await flushPromises()
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+    await button.trigger('click')
+    expect(profileMocks.exportData).toHaveBeenCalledTimes(2)
+    expect(profileMocks.exportData.mock.calls[1]?.[0].signal.aborted).toBe(false)
+    current.resolve()
+    await flushPromises()
+    expect(toastStoreState.success).toHaveBeenCalledExactlyOnceWith('profile.exportDataSuccess')
+  })
+
+  it('silently releases a cancelled export and reports the next failure once', async () => {
+    profileMocks.exportData
+      .mockRejectedValueOnce(new Error('cancelled'))
+      .mockRejectedValueOnce(new ApiError('export unavailable', 503))
+    profileMocks.isVerificationCancelledError.mockReturnValueOnce(true)
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper.get('#settings-tab-privacy').trigger('click')
+    const button = accountButton(wrapper, 'profile.exportDataAction')
+    await button.trigger('click')
+    await flushPromises()
+    expect(toastStoreState.error).not.toHaveBeenCalled()
+    await button.trigger('click')
+    await flushPromises()
+    expect(profileMocks.exportData).toHaveBeenLastCalledWith({
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(toastStoreState.error).toHaveBeenCalledExactlyOnceWith('export unavailable')
+    expect(toastStoreState.success).not.toHaveBeenCalled()
+  })
+
+  it('chooses the account recovery route before clearing the profile on logout', async () => {
+    profileMocks.getDeletionStatus.mockResolvedValueOnce({
+      is_deleted: true,
+      can_restore: true,
+      days_remaining: 7,
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    await wrapper
+      .findAll('.settings-group-switcher__item')
+      .find((item) => item.text().includes('settings.categoryPrivacy'))!
+      .trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('profile.restoreAccountAction'))!
+      .trigger('click')
+    await flushPromises()
+
+    expect(authStoreState.logout).toHaveBeenCalledExactlyOnceWith({
+      name: 'login',
+      query: { mode: 'restore', identifier: baseProfile.email },
+      replace: true,
+    })
     expect(profileMocks.replace).not.toHaveBeenCalled()
   })
 })

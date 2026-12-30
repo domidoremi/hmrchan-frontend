@@ -280,9 +280,12 @@ describe('Passkey recovery pages', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith({
-      identifier: 'tester@example.com',
-    })
+    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith(
+      {
+        identifier: 'tester@example.com',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(wrapper.text()).toContain('auth.passkeyRecovery.codeSent')
 
     await wrapper.get('#recovery-code').setValue('123456')
@@ -290,11 +293,14 @@ describe('Passkey recovery pages', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledWith({
-      identifier: 'tester@example.com',
-      verification_code: '123456',
-      password: 'password123',
-    })
+    expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledWith(
+      {
+        identifier: 'tester@example.com',
+        verification_code: '123456',
+        password: 'password123',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(state.router.push).toHaveBeenCalledWith({
       name: 'passkey-recovery-detail',
       params: { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
@@ -309,9 +315,12 @@ describe('Passkey recovery pages', () => {
     await wrapper.get('#recovery-email').setValue('tester@example.com')
     await wrapper.get('form').trigger('submit.prevent')
 
-    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith({
-      identifier: 'tester@example.com',
-    })
+    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith(
+      {
+        identifier: 'tester@example.com',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(wrapper.get<HTMLInputElement>('#recovery-email').element.disabled).toBe(true)
 
     request.reject(new Error('Code could not be sent'))

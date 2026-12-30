@@ -19,6 +19,7 @@ let offlineResponse: Response
 let authResponse: Response
 let directResponse: Response
 let emptyResponse: Response
+let manualRedirectResponse: Response
 
 function navigationEvent(
   redirect: RequestRedirect,
@@ -50,6 +51,24 @@ describe('navigation response redirect compatibility', () => {
   const cache = { match: vi.fn() }
   const openCache = vi.fn()
   const fetchMock = vi.fn()
+
+  function mockPendingFetch(): void {
+    fetchMock.mockImplementation(
+      (_request: Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal
+          if (!signal) {
+            reject(new Error('Expected navigation timeout signal'))
+            return
+          }
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('Navigation request timed out', 'AbortError')),
+            { once: true }
+          )
+        })
+    )
+  }
 
   beforeAll(async () => {
     const redirects = new Map([
@@ -94,14 +113,21 @@ describe('navigation response redirect compatibility', () => {
     origin = `http://127.0.0.1:${address.port}`
     const fetchFixture = (path: string) =>
       nativeFetch(new URL(path, origin), { redirect: 'follow' })
-    ;[indexResponse, offlineResponse, authResponse, directResponse, emptyResponse] =
-      await Promise.all([
-        fetchFixture('/index.html'),
-        fetchFixture('/offline.html'),
-        fetchFixture('/auth-redirect'),
-        fetchFixture('/'),
-        fetchFixture('/no-content'),
-      ] as const)
+    ;[
+      indexResponse,
+      offlineResponse,
+      authResponse,
+      directResponse,
+      emptyResponse,
+      manualRedirectResponse,
+    ] = await Promise.all([
+      fetchFixture('/index.html'),
+      fetchFixture('/offline.html'),
+      fetchFixture('/auth-redirect'),
+      fetchFixture('/'),
+      fetchFixture('/no-content'),
+      nativeFetch(new URL('/index.html', origin), { redirect: 'manual' }),
+    ] as const)
     for (const [response, path, status] of [
       [indexResponse, '/', 200],
       [offlineResponse, '/offline', 200],
@@ -132,6 +158,7 @@ describe('navigation response redirect compatibility', () => {
     fetchMock.mockReset().mockRejectedValue(new Error('offline'))
     vi.stubGlobal('self', { location: new URL(origin) })
     vi.stubGlobal('__SW_CACHE_VERSION__', 'navigation-redirect-test')
+    vi.stubGlobal('__SW_STARTUP_ASSETS__', [])
     vi.stubGlobal('caches', { open: openCache })
     vi.stubGlobal('fetch', fetchMock)
   })
@@ -154,7 +181,7 @@ describe('navigation response redirect compatibility', () => {
       expectReconstructed(response, source)
       expect(openCache).toHaveBeenCalledWith('hmrchan-static-navigation-redirect-test')
       expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html'])
-      expect(fetchMock).toHaveBeenCalledWith(event.request)
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
       expect(await response.text()).toBe(indexHtml)
       expect(source.bodyUsed).toBe(true)
       expect(response.bodyUsed).toBe(true)
@@ -213,8 +240,52 @@ describe('navigation response redirect compatibility', () => {
       expect(response.status).toBe(200)
       expectReconstructed(response, source)
       expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html'])
-      expect(fetchMock.mock.calls).toEqual(kind === 'network' ? [[event.request]] : [])
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual(
+        kind === 'network' ? [event.request] : []
+      )
       expect(await response.text()).toBe(indexHtml)
+    }
+  )
+
+  it('preserves a public HTTP 404 from the regular navigation fetch', async () => {
+    const notFound = new Response('Not found', {
+      status: 404,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+    fetchMock.mockResolvedValue(notFound)
+    cache.match.mockResolvedValue(indexResponse.clone())
+    const { handleNavigationRequest } = await import('../strategies')
+    const event = navigationEvent('manual', '/thread/missing')
+
+    const response = await handleNavigationRequest(event)
+
+    expect(response).toBe(notFound)
+    expect(await response.text()).toBe('Not found')
+    expect(openCache).not.toHaveBeenCalled()
+    expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
+  })
+
+  it.each([
+    [
+      'opaque redirect',
+      // Node's Fetch exposes the 302; model the browser's filtered response separately.
+      () =>
+        Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' }) as Response,
+    ],
+    ['HTTP redirect', () => manualRedirectResponse.clone()],
+  ] as const)(
+    'passes the %s from the regular navigation fetch back to the browser',
+    async (_label, makeResponse) => {
+      const source = makeResponse()
+      expect(source.redirected).toBe(false)
+      fetchMock.mockResolvedValue(source)
+      cache.match.mockResolvedValue(indexResponse.clone())
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent('manual', '/index.html')
+
+      expect(await handleNavigationRequest(event)).toBe(source)
+      expect(openCache).not.toHaveBeenCalled()
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([event.request])
     }
   )
 
@@ -241,7 +312,9 @@ describe('navigation response redirect compatibility', () => {
       expect(response).toBe(unavailable)
       expect(response.headers.get('Retry-After')).toBe('120')
       expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/index.html'])
-      expect(fetchMock.mock.calls).toEqual(kind === 'network' ? [[event.request]] : [])
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual(
+        kind === 'network' ? [event.request] : []
+      )
       expect(await response.text()).toBe('Service unavailable')
     }
   )
@@ -334,10 +407,75 @@ describe('navigation response redirect compatibility', () => {
       expectReconstructed(response, source)
       expect(openCache).not.toHaveBeenCalled()
       expect(cache.match).not.toHaveBeenCalled()
-      expect(fetchMock.mock.calls).toEqual(kind === 'network' ? [[event.request]] : [])
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual(
+        kind === 'network' ? [event.request] : []
+      )
       expect(await response.text()).toBe(indexHtml)
     }
   )
+
+  it.each([
+    ['preload', '/offline.html', 'offline'],
+    ['network', '/index.html', 'index'],
+  ] as const)(
+    'uses the cached fallback when a navigation %s remains pending',
+    async (kind, fallbackPath, fixture) => {
+      const fallbackResponse = fixture === 'offline' ? offlineResponse : indexResponse
+      const fallbackHtml = fixture === 'offline' ? offlineHtml : indexHtml
+      const source = fallbackResponse.clone()
+      cache.match.mockImplementation(async (key: string) =>
+        key === fallbackPath ? source : undefined
+      )
+      if (kind === 'network') mockPendingFetch()
+      const { handleNavigationRequest } = await import('../strategies')
+      const event = navigationEvent('manual')
+      if (kind === 'preload') {
+        event.preloadResponse = new Promise<Response | undefined>(() => {})
+      }
+
+      vi.useFakeTimers()
+      try {
+        const responsePromise = handleNavigationRequest(event)
+        await vi.advanceTimersByTimeAsync(5000)
+        const response = await responsePromise
+
+        expectReconstructed(response, source)
+        expect(cache.match.mock.calls.map(([key]) => key)).toEqual(
+          fallbackPath === '/index.html' ? ['/index.html'] : ['/index.html', '/offline.html']
+        )
+        expect(await response.text()).toBe(fallbackHtml)
+        expect(fetchMock).toHaveBeenCalledTimes(kind === 'network' ? 1 : 0)
+        const fetchOptions = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined
+        expect(fetchOptions?.signal instanceof AbortSignal).toBe(kind === 'network')
+        expect(fetchOptions?.signal?.aborted ?? false).toBe(kind === 'network')
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('does not use the public index when an authentication navigation times out', async () => {
+    cache.match.mockImplementation(async (key: string) =>
+      key === '/index.html' ? indexResponse.clone() : undefined
+    )
+    mockPendingFetch()
+    const { handleNavigationRequest } = await import('../strategies')
+    const event = navigationEvent('manual', '/login')
+
+    vi.useFakeTimers()
+    try {
+      const responsePromise = handleNavigationRequest(event)
+      await vi.advanceTimersByTimeAsync(5000)
+      const response = await responsePromise
+
+      expect(response.status).toBe(503)
+      expect(await response.text()).toBe('Authentication page unavailable offline')
+      expect(cache.match.mock.calls.map(([key]) => key)).toEqual(['/offline.html'])
+      expect((fetchMock.mock.calls[0]?.[1] as RequestInit).signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('retains authentication network priority and a followed final 404', async () => {
     const source = authResponse.clone()

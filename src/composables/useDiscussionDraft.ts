@@ -5,6 +5,7 @@ import {
   onDeactivated,
   onMounted,
   ref,
+  shallowRef,
   watch,
   type Ref,
 } from 'vue'
@@ -35,6 +36,38 @@ const emptyDraft = (): DiscussionDraft => ({
 const draftKey = (owner: string) => `momichan:discussion-draft:v1:${owner}`
 const MAX_AGE = 30 * 24 * 60 * 60 * 1000
 const MAX_DRAFT_LENGTH = 60000
+
+interface DraftRevision {
+  stored?: string
+}
+interface Publication {
+  owner: string
+  revision: DraftRevision
+  cleared?: 'idle' | 'failed'
+  removedRaw?: string
+}
+
+// Reopening either composer surface must not submit the same draft twice.
+const publishing = shallowRef<Publication | null>(null)
+const unsubscribe = subscribeAuthSessionScope(() => {
+  publishing.value = null
+})
+if (import.meta.hot) import.meta.hot.dispose(unsubscribe)
+
+function removePublishedDraft(request: Publication): 'idle' | 'failed' {
+  const raw = request.revision.stored
+  if (!raw) return 'idle'
+  try {
+    const key = draftKey(request.owner)
+    if (localStorage.getItem(key) === raw) {
+      localStorage.removeItem(key)
+      request.removedRaw = raw
+    }
+    return 'idle'
+  } catch {
+    return 'failed'
+  }
+}
 
 export function decodeDiscussionDraft(
   raw: string | null,
@@ -83,7 +116,12 @@ export function decodeDiscussionDraft(
   }
 }
 
-export function useDiscussionDraft(userId: () => string | undefined, fields: Fields) {
+export function useDiscussionDraft(
+  userId: () => string | undefined,
+  fields: Fields,
+  shouldPreserve = () => false,
+  beforeFlush = () => {}
+) {
   const status = ref<'idle' | 'pending' | 'saved' | 'failed'>('idle')
   const undoDraft = ref<DiscussionDraft | null>(null)
   let owner: string | undefined
@@ -94,6 +132,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   let persistedRaw: string | null = null
   let conflictingRaw: string | null | undefined
   let isUnmounted = false
+  let revision: DraftRevision = {}
+  const isSubmitting = computed(() => !!publishing.value && publishing.value.owner === userId())
   const value = computed<DiscussionDraft>(() => ({
     title: fields.title.value,
     content: fields.content.value,
@@ -126,9 +166,14 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     fields.category.value = draft.category
     hydrating = false
   }
+  function markDirty() {
+    editRevision++
+    revision = {}
+    needsFlush = true
+  }
   function save() {
     cancel()
-    if (!owner || typeof window === 'undefined') return
+    if (!needsFlush || !owner || typeof window === 'undefined') return
     try {
       const key = draftKey(owner)
       const current = localStorage.getItem(key)
@@ -150,6 +195,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
         if (raw.length > MAX_DRAFT_LENGTH) throw new RangeError('Discussion draft too large')
         localStorage.setItem(key, raw)
         persistedRaw = raw
+        revision.stored = raw
       } else {
         if (current === persistedRaw) localStorage.removeItem(key)
         persistedRaw = null
@@ -163,6 +209,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     }
   }
   function flush() {
+    beforeFlush()
     if (needsFlush) save()
   }
   function flushBeforeClose() {
@@ -187,6 +234,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   function switchOwner(next: string | undefined) {
     flush()
     owner = next
+    revision = {}
+    editRevision = 0
     persistedRaw = null
     conflictingRaw = undefined
     needsFlush = false
@@ -198,7 +247,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       const raw = localStorage.getItem(draftKey(owner))
       const draft = decodeDiscussionDraft(raw)
       persistedRaw = raw
-      if (draft) {
+      if (draft && raw) {
+        revision.stored = raw
         apply(draft)
         status.value = 'saved'
       }
@@ -211,7 +261,7 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
     value,
     () => {
       if (hydrating) return
-      editRevision++
+      markDirty()
       if (!owner) return
       undoDraft.value = null
       needsFlush = true
@@ -226,19 +276,62 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
       ? (JSON.parse(JSON.stringify(value.value)) as DiscussionDraft)
       : null
     apply(emptyDraft())
+    markDirty()
     save()
   }
   function restore() {
     if (!undoDraft.value || owner !== userId()) return
     apply(undoDraft.value)
     undoDraft.value = null
+    markDirty()
     save()
   }
   function discard() {
     apply(emptyDraft())
     undoDraft.value = null
+    markDirty()
     save()
   }
+  function beginSubmission() {
+    if (isUnmounted || !owner || owner !== userId() || isSubmitting.value) return
+    flush()
+    const request: Publication = { owner, revision }
+    publishing.value = request
+    const isCurrent = () =>
+      publishing.value === request && owner === request.owner && owner === userId()
+    return {
+      isActive: () => !isUnmounted && isCurrent(),
+      finish(published: boolean) {
+        if (publishing.value !== request) return false
+        const current = isCurrent()
+        if (published && current) request.cleared = removePublishedDraft(request)
+        publishing.value = null
+        return current && !isUnmounted
+      },
+    }
+  }
+  watch(
+    publishing,
+    (_, request) => {
+      if (!request?.cleared || owner !== request.owner) return
+      // The exact published record may have been removed while this editor gained new edits.
+      if (request.removedRaw && persistedRaw === request.removedRaw) persistedRaw = null
+      if (shouldPreserve()) return
+      if (
+        revision !== request.revision &&
+        (editRevision !== 0 || !revision.stored || revision.stored !== request.revision.stored)
+      )
+        return
+      cancel()
+      needsFlush = false
+      conflictingRaw = undefined
+      revision = {}
+      undoDraft.value = null
+      apply(emptyDraft())
+      status.value = request.cleared
+    },
+    { flush: 'sync' }
+  )
   const unregister = registerPrivateSessionReset(() => switchOwner(undefined))
   const unsubscribeSessionScope = subscribeAuthSessionScope((snapshot) => {
     const nextOwner = snapshot.principalId
@@ -271,6 +364,8 @@ export function useDiscussionDraft(userId: () => string | undefined, fields: Fie
   return {
     status,
     hasDraft,
+    isSubmitting,
+    beginSubmission,
     get editRevision() {
       return editRevision
     },

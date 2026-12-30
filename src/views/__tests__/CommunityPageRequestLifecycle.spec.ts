@@ -602,13 +602,13 @@ describe.each(['live', 'cached'] as const)('community %s search pagination', (so
   }
 
   it.each(['page-two', 'page-three'])(
-    'rejects repeated cursor %s and restarts the query when retried',
+    'rejects repeated cursor %s and retries the same page without losing confirmed rows',
     async (repeated) => {
       respondWith([
         { items: [discussion('first')], next_cursor: 'page-two', has_more: true },
         { items: [discussion('second')], next_cursor: 'page-three', has_more: true },
         { items: [discussion('invalid')], next_cursor: repeated, has_more: true },
-        { items: [discussion('refreshed')], next_cursor: 'page-two', has_more: true },
+        { items: [discussion('refreshed')], next_cursor: 'page-four', has_more: true },
         { items: [discussion('last')], next_cursor: 'page-two', has_more: false },
       ])
       const wrapper = setup()
@@ -625,20 +625,40 @@ describe.each(['live', 'cached'] as const)('community %s search pagination', (so
         wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
         await flushPromises()
 
-        const errorState = wrapper.getComponent({ name: 'StateIndicator' })
-        expect(errorState.props('variant')).toBe('error')
-        expect(errorState.props('description')).toBe('common.error')
-        expect(wrapper.findComponent({ name: 'LoadMoreSection' }).exists()).toBe(false)
+        const pagination = wrapper.getComponent({ name: 'LoadMoreSection' })
+        expect(pagination.props()).toMatchObject({
+          errorMessage: 'common.error',
+          hasMore: true,
+          loading: false,
+        })
+        expect(wrapper.findComponent({ name: 'StateIndicator' }).exists()).toBe(false)
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'first',
+          'second',
+        ])
         expect(mocks.setSnapshot).toHaveBeenCalledTimes(savedPages)
 
-        errorState.vm.$emit('action')
+        pagination.vm.$emit('load-more')
         await flushPromises()
-        expect(mocks.discussionSearch.mock.calls[3]?.[1]).toEqual({ limit: 20, cursor: null })
-        expect(wrapper.get('.discussion-title').text()).toBe('refreshed')
+        expect(mocks.discussionSearch.mock.calls[3]?.[1]).toEqual({
+          limit: 20,
+          cursor: 'page-three',
+        })
+        expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'first',
+          'second',
+          'refreshed',
+        ])
+        expect(pagination.props('errorMessage')).toBeNull()
         wrapper.getComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
         await flushPromises()
-        expect(mocks.discussionSearch.mock.calls[4]?.[1]).toEqual({ limit: 20, cursor: 'page-two' })
+        expect(mocks.discussionSearch.mock.calls[4]?.[1]).toEqual({
+          limit: 20,
+          cursor: 'page-four',
+        })
         expect(wrapper.findAll('.discussion-title').map((title) => title.text())).toEqual([
+          'first',
+          'second',
           'refreshed',
           'last',
         ])
@@ -650,7 +670,13 @@ describe.each(['live', 'cached'] as const)('community %s search pagination', (so
   )
 
   it.each([undefined, '   '])('rejects a missing or blank cursor %j', async (next_cursor) => {
-    respondWith([{ items: [discussion('invalid')], next_cursor, has_more: true }])
+    respondWith([
+      {
+        items: [discussion('invalid')],
+        ...(next_cursor === undefined ? {} : { next_cursor }),
+        has_more: true,
+      },
+    ])
     const wrapper = setup()
     try {
       await flushPromises()
@@ -838,8 +864,11 @@ describe('community search KeepAlive lifecycle', () => {
     const { wrapper } = setupKeptAlive()
     try {
       await enterSearch(wrapper, 'earlier query')
-      await wrapper.get('.discussion-search-input').setValue('latest query')
-      wrapper.getComponent({ name: 'StateIndicator' }).vm.$emit('action')
+      const errorState = wrapper.getComponent({ name: 'StateIndicator' })
+      expect(errorState.props('variant')).toBe('error')
+      const updateQuery = wrapper.get('.discussion-search-input').setValue('latest query')
+      errorState.vm.$emit('action')
+      await updateQuery
       await flushPromises()
       await vi.advanceTimersByTimeAsync(350)
 

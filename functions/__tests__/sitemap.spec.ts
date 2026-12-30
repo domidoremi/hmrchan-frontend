@@ -10,7 +10,7 @@ function createContext(
   return {
     request: new Request('https://momichan.com/sitemap.xml', { method }),
     env,
-  } as never
+  }
 }
 
 describe('dynamic sitemap function', () => {

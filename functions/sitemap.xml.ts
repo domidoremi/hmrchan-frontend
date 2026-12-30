@@ -42,9 +42,10 @@ async function fetchCollectionPage(
   return unwrapCollectionPage(response.data)
 }
 
-export async function onRequest(
-  context: EventContext<EdgeMetadataEnv, string, unknown>
-): Promise<Response> {
+export async function onRequest(context: {
+  request: Request
+  env: EdgeMetadataEnv
+}): Promise<Response> {
   if (context.request.method !== 'GET' && context.request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
       status: 405,

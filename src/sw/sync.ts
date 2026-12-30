@@ -1,12 +1,18 @@
 import { sw } from './types'
 
+class ClientSyncFailure extends Error {}
+
 function requestClientSync(client: WindowClient, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel()
+    let finished = false
     const finish = (error?: Error) => {
+      if (finished) return
+      finished = true
       clearTimeout(timeout)
       signal.removeEventListener('abort', cancel)
       channel.port1.onmessage = null
+      channel.port1.onmessageerror = null
       channel.port1.close()
       channel.port2.close()
       if (error) reject(error)
@@ -18,6 +24,20 @@ function requestClientSync(client: WindowClient, signal: AbortSignal): Promise<v
 
     channel.port1.onmessage = (event) => {
       const data: unknown = event.data
+      if (data && typeof data === 'object') {
+        const response = data as { ok?: unknown; error?: unknown; result?: { failed?: unknown } }
+        if (
+          (response.ok === false && typeof response.error === 'string') ||
+          (typeof response.result?.failed === 'number' && response.result.failed > 0)
+        ) {
+          finish(
+            new ClientSyncFailure(
+              typeof response.error === 'string' ? response.error : 'client sync failed'
+            )
+          )
+          return
+        }
+      }
       if (data && typeof data === 'object' && 'ok' in data && data.ok === true) {
         finish()
         return
@@ -28,6 +48,8 @@ function requestClientSync(client: WindowClient, signal: AbortSignal): Promise<v
           : 'invalid synchronization acknowledgement'
       finish(new Error(error))
     }
+    channel.port1.onmessageerror = () =>
+      finish(new Error('invalid synchronization acknowledgement'))
 
     try {
       client.postMessage({ type: 'SYNC_OFFLINE_ACTIONS' }, [channel.port2])
@@ -45,12 +67,15 @@ export async function triggerClientSync(): Promise<void> {
 
   const controller = new AbortController()
   try {
-    await Promise.any(clients.map((client) => requestClientSync(client, controller.signal)))
-  } catch (error) {
-    if (!(error instanceof AggregateError)) throw error
-    const cause: unknown = error.errors.find(
-      (reason: unknown) => reason instanceof Error && reason.message
+    const results = await Promise.allSettled(
+      clients.map((client) => requestClientSync(client, controller.signal))
     )
+    const errors = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason as unknown] : []
+    )
+    const failure = errors.find((error) => error instanceof ClientSyncFailure)
+    if (!failure && results.some((result) => result.status === 'fulfilled')) return
+    const cause = failure ?? errors.find((reason) => reason instanceof Error && reason.message)
     const message = cause instanceof Error ? cause.message : 'client sync failed'
     throw new Error(`Offline action synchronization was not acknowledged: ${message}`)
   } finally {

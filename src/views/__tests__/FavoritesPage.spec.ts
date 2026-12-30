@@ -2,6 +2,10 @@ import { computed, defineComponent, h, KeepAlive, reactive, ref, toRefs, toValue
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, disposePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useRouter } from 'vue-router'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useFavoritesStore as useRealFavoritesStore } from '@/stores/favorites'
 
@@ -36,6 +40,8 @@ const testState = vi.hoisted(() => {
       items: [] as Array<Record<string, unknown>>,
       folders: [] as Array<Record<string, unknown>>,
       tags: [] as Array<Record<string, unknown>>,
+      currentFolder: undefined as string | undefined,
+      currentTag: undefined as string | undefined,
       isLoading: false,
       error: null as string | null,
       hasPaginationError: false,
@@ -67,11 +73,13 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
+vi.mock('vue-router', () => {
+  const router = {
     push: testState.routerPush,
-  }),
-}))
+    currentRoute: ref({ fullPath: '/favorites' }),
+  }
+  return { useRouter: () => router }
+})
 
 vi.mock('pinia', async () => {
   const actual = await vi.importActual<typeof import('pinia')>('pinia')
@@ -129,14 +137,6 @@ vi.mock('@/composables/usePreferredPageSize', () => ({
   resolvePreferredPageSize: () => 20,
 }))
 
-vi.mock('@/composables/useProgressiveRender', () => ({
-  useProgressiveRender: (items: { value: unknown[] }) => ({
-    visibleItems: computed(() => items.value),
-    hasMoreToRender: computed(() => false),
-    revealNextBatch: vi.fn(),
-  }),
-}))
-
 vi.mock('@/composables/useInfiniteScroll', () => ({
   useInfiniteScroll: vi.fn(),
 }))
@@ -169,7 +169,7 @@ const stubFactories = vi.hoisted(() => ({
     name: 'LoadMoreSection',
     props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
     emits: ['load-more'],
-    template: '<div />',
+    template: '<button data-testid="load-more" @click="$emit(\'load-more\')">More</button>',
   },
   stateIndicator: {
     name: 'StateIndicator',
@@ -191,7 +191,8 @@ const stubFactories = vi.hoisted(() => ({
   },
   profilePostPreviewCard: {
     name: 'ProfilePostPreviewCard',
-    template: '<article><slot name="meta" /><slot name="actions" /></article>',
+    template:
+      '<article class="favorite-preview-stub"><slot name="meta" /><slot name="actions" /></article>',
   },
   animatedIcon: { name: 'AnimatedIcon', template: '<span />' },
 }))
@@ -219,6 +220,29 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({ default: stubFactori
 import FavoritesPage from '../FavoritesPage.vue'
 
 enableAutoUnmount(afterEach)
+
+function createFavorites(count: number, start = 1) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `favorite-${start + index}`,
+    post_id: `post-${start + index}`,
+    created_at: '2026-12-01T00:00:00Z',
+    post: { id: `post-${start + index}`, title: `Post ${start + index}` },
+  }))
+}
+
+const editorFavorite = {
+  id: assertUuidV7String('01900000-0000-7000-8000-000000000001'),
+  post_id: assertUuidV7String('01900000-0000-7000-8000-000000000002'),
+  created_at: '2026-12-01T00:00:00Z',
+} satisfies FavoriteResponse
+
+async function mountReadyFavorites() {
+  const wrapper = mount(FavoritesPage, { global: globalConfig })
+  await Promise.resolve()
+  testState.resolveFreshAuthz()
+  await flushPromises()
+  return wrapper
+}
 
 const globalConfig = {
   mocks: {
@@ -253,7 +277,209 @@ function mountWithRealFavoritesStore() {
 }
 
 describe('FavoritesPage', () => {
+  it.each([
+    { field: 'notes', draft: 'my note', folderName: 'remote folder', notes: 'my note' },
+    { field: 'folder', draft: '', folderName: '', notes: 'remote note' },
+  ])('keeps edits to $field while loading the other field', async (scenario) => {
+    testState.favoritesStore.items = [editorFavorite]
+    const detail = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.get).mockReturnValueOnce(detail.promise)
+    testState.favoritesStore.updateFavorite.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    const field = wrapper.get('#favorite-' + scenario.field)
+    await field.setValue('draft')
+    await field.setValue(scenario.draft)
+    detail.resolve({ ...editorFavorite, folder_name: 'remote folder', notes: 'remote note' })
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#favorite-folder').element.value).toBe(
+      scenario.folderName
+    )
+    expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe(scenario.notes)
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    expect(saveButton).toBeDefined()
+    await saveButton?.trigger('click')
+    expect(testState.favoritesStore.updateFavorite).toHaveBeenCalledWith(editorFavorite.id, {
+      folder_name: scenario.folderName || null,
+      notes: scenario.notes,
+    })
+  })
+
+  it('keeps the editor form when details belong to a different post', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, folder_name: 'list folder', notes: 'list note' },
+    ]
+    const detail = Promise.withResolvers<FavoriteResponse>()
+    vi.mocked(favoriteService.get).mockReturnValueOnce(detail.promise)
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    const folder = wrapper.get<HTMLInputElement>('#favorite-folder')
+    const notes = wrapper.get<HTMLTextAreaElement>('#favorite-notes')
+    await notes.setValue('my draft')
+
+    detail.resolve({
+      ...editorFavorite,
+      post_id: assertUuidV7String('01900000-0000-7000-8000-000000000003'),
+      folder_name: 'unrelated folder',
+      notes: 'unrelated note',
+    })
+    await flushPromises()
+
+    expect(folder.element.value).toBe('list folder')
+    expect(notes.element.value).toBe('my draft')
+    const saveButton = wrapper.findAll('button').find((button) => button.text() === 'common.save')
+    expect(saveButton?.element.disabled).toBe(false)
+    expect(testState.toastStore.error).toHaveBeenCalledExactlyOnceWith('favorites.loadDetailFailed')
+  })
+
+  it('accepts details when the post UUID differs only by case', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, post_id: assertUuidV7String('01900000-0000-7000-8000-00000000000a') },
+    ]
+    vi.mocked(favoriteService.get).mockResolvedValueOnce({
+      ...editorFavorite,
+      post_id: assertUuidV7String('01900000-0000-7000-8000-00000000000A'),
+      notes: 'loaded note',
+    })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe('loaded note')
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('reveals one batch after network pagination succeeds', async () => {
+    testState.favoritesStore.items = createFavorites(20)
+    testState.favoritesStore.hasMore = true
+    testState.favoritesStore.loadMore.mockImplementation(async () => {
+      testState.favoritesStore.items.push(...createFavorites(40, 21))
+      return true
+    })
+    const wrapper = await mountReadyFavorites()
+
+    expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(20)
+    await wrapper.get('[data-testid="load-more"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(40)
+    expect(testState.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a superseded metadata check without losing removal feedback', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(3)
+    const wrapper = await mountReadyFavorites()
+    const earlier = Promise.withResolvers<boolean>()
+    testState.authStore.ensureFreshAuthz
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce(true)
+    store.removeFavorite
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: true })
+      .mockResolvedValueOnce({ success: false })
+
+    for (const button of wrapper.findAll('button[title="favorites.remove"]')) {
+      await button.trigger('click')
+      await flushPromises()
+    }
+    earlier.resolve(false)
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledTimes(2)
+    expect(testState.toastStore.error).toHaveBeenCalledWith('common.error')
+    expect(store.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(store.fetchTags).toHaveBeenCalledTimes(2)
+    expect(store.$reset).not.toHaveBeenCalled()
+  })
+
+  it('finishes bootstrap when a cached favorite is removed while refreshing the list', async () => {
+    const store = testState.favoritesStore
+    store.items = createFavorites(2)
+    const list = Promise.withResolvers<boolean>()
+    store.fetchFavorites.mockReturnValueOnce(list.promise)
+    store.removeFavorite.mockResolvedValueOnce({ success: true })
+    const wrapper = await mountReadyFavorites()
+    expect(store.fetchFavorites).toHaveBeenCalledOnce()
+    await wrapper.get('button[title="favorites.remove"]').trigger('click')
+    await flushPromises()
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(testState.toastStore.success).toHaveBeenCalledWith('favorites.removed')
+    expect(store.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(store.fetchTags).toHaveBeenCalledTimes(2)
+    list.resolve(true)
+    await flushPromises()
+    expect(wrapper.get('select').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each(['switch', 'logout'])('discards both filters after account %s', async (change) => {
+    const store = testState.favoritesStore
+    store.folders = [{ folder_name: 'work', count: 1 }]
+    store.tags = [{ tag: 'later', count: 1 }]
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('work')
+    await wrapper.get('select[aria-label="favorites.allTags"]').setValue('later')
+    expect(store.setFilter).toHaveBeenLastCalledWith({ folder: 'work', tag: 'later' }, true)
+
+    if (change === 'logout') {
+      testState.authStore.isAuthenticated = false
+      await flushPromises()
+    }
+    testState.authStore.user!.id = 'bob'
+    testState.authStore.isAuthenticated = true
+    await flushPromises()
+    testState.resolveFreshAuthz()
+    await flushPromises()
+    expect(store.setFilter).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('select').map(({ element }) => element.value)).toEqual(['', ''])
+    await wrapper.get('select[aria-label="favorites.allFolders"]').setValue('work')
+    expect(store.setFilter).toHaveBeenLastCalledWith({ folder: 'work', tag: undefined }, true)
+  })
+
+  it.each(['folder', 'tag', 'route', 'owner', 'session'] as const)(
+    'does not expand a pending page after the %s changes',
+    async (change) => {
+      testState.favoritesStore.items = createFavorites(20)
+      testState.favoritesStore.hasMore = true
+      testState.favoritesStore.folders = [{ folder_name: 'saved', count: 20 }]
+      testState.favoritesStore.tags = [{ tag: 'saved', count: 20 }]
+      let finishPage: (() => void) | undefined
+      testState.favoritesStore.loadMore.mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishPage = () => {
+              testState.favoritesStore.items = createFavorites(60)
+              resolve(true)
+            }
+          })
+      )
+      const wrapper = await mountReadyFavorites()
+      await wrapper.get('[data-testid="load-more"]').trigger('click')
+
+      if (change === 'route') {
+        const router = useRouter()
+        router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/profile' }
+      } else if (change === 'session') {
+        transitionAuthSessionScope('owner-one')
+      } else if (change === 'owner') {
+        testState.authStore.user!.id = 'bob'
+      } else {
+        await wrapper.findAll('select')[change === 'folder' ? 0 : 1]!.setValue('saved')
+      }
+      await flushPromises()
+      finishPage?.()
+      await flushPromises()
+
+      expect(wrapper.findAll('.favorite-preview-stub')).toHaveLength(20)
+      expect(testState.favoritesStore.loadMore).toHaveBeenCalledTimes(1)
+    }
+  )
+
   beforeEach(() => {
+    const router = useRouter()
+    router.currentRoute.value = { ...router.currentRoute.value, fullPath: '/favorites' }
+    transitionAuthSessionScope('owner-one')
     testState.realFavoritesStore = null
     testState.favoriteServiceGet.mockReset()
     testState.favoriteServiceList.mockReset()
@@ -281,6 +507,8 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.items = []
     testState.favoritesStore.folders = []
     testState.favoritesStore.tags = []
+    testState.favoritesStore.currentFolder = undefined
+    testState.favoritesStore.currentTag = undefined
     testState.favoritesStore.isLoading = false
     testState.favoritesStore.error = null
     testState.favoritesStore.hasPaginationError = false
@@ -290,11 +518,17 @@ describe('FavoritesPage', () => {
     testState.favoritesStore.fetchFavorites.mockResolvedValue(true)
     testState.favoritesStore.fetchFolders.mockClear()
     testState.favoritesStore.fetchTags.mockClear()
-    testState.favoritesStore.loadMore.mockClear()
-    testState.favoritesStore.setFilter.mockClear()
+    testState.favoritesStore.loadMore.mockReset().mockResolvedValue(false)
+    testState.favoritesStore.setFilter.mockReset().mockImplementation(({ folder, tag }) => {
+      testState.favoritesStore.currentFolder = folder
+      testState.favoritesStore.currentTag = tag
+    })
     testState.favoritesStore.updateFavorite.mockReset()
     testState.favoritesStore.removeFavorite.mockReset()
-    testState.favoritesStore.$reset.mockClear()
+    testState.favoritesStore.$reset.mockReset().mockImplementation(() => {
+      testState.favoritesStore.currentFolder = undefined
+      testState.favoritesStore.currentTag = undefined
+    })
   })
 
   it('waits for auth bootstrap before loading protected favorites data', async () => {
@@ -598,9 +832,9 @@ describe('FavoritesPage', () => {
         expect.any(Object)
       )
       expect(store.isLoading).toBe(true)
-      expect(wrapper.get('select[aria-label="favorites.allFolders"]').element.value).toBe(
-        'New folder'
-      )
+      expect(
+        wrapper.get<HTMLSelectElement>('select[aria-label="favorites.allFolders"]').element.value
+      ).toBe('New folder')
       expect(wrapper.findAll('.favorite-card')).toHaveLength(0)
       expect(wrapper.findAll('button[title="common.edit"]')).toHaveLength(0)
       expect(wrapper.findAll('button[title="favorites.remove"]')).toHaveLength(0)
@@ -758,9 +992,9 @@ describe('FavoritesPage', () => {
         expect(errorState.props('variant')).toBe('error')
         expect(errorState.props('description')).toEqual(expect.stringMatching(/\S/))
 
-        expect(wrapper.get('select[aria-label="favorites.allFolders"]').element.value).toBe(
-          'New folder'
-        )
+        expect(
+          wrapper.get<HTMLSelectElement>('select[aria-label="favorites.allFolders"]').element.value
+        ).toBe('New folder')
         if (action === 'retry') errorState.vm.$emit('action')
         else await filter.setValue('')
         await flushPromises()
@@ -822,6 +1056,84 @@ describe('FavoritesPage', () => {
     }
     return { wrapper, active, first, second, saveButton, open }
   }
+
+  it('clears explicit null detail fields while retaining omitted list metadata', async () => {
+    testState.favoritesStore.items = [
+      { ...editorFavorite, folder_name: 'list folder', notes: 'list note' },
+    ]
+    testState.favoriteServiceGet.mockResolvedValueOnce({ ...editorFavorite, notes: null })
+    const wrapper = await mountReadyFavorites()
+    await wrapper.get('button[title="common.edit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get<HTMLInputElement>('#favorite-folder').element.value).toBe('list folder')
+    expect(wrapper.get<HTMLTextAreaElement>('#favorite-notes').element.value).toBe('')
+    expect(testState.favoriteServiceGet).toHaveBeenCalledWith(editorFavorite.id, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+  })
+
+  it('clears and restarts a same-owner session without applying the old favorite detail', async () => {
+    const { wrapper, first, open } = await mountFavoriteEditors()
+    const detail = Promise.withResolvers<typeof first>()
+    testState.favoriteServiceGet.mockReturnValueOnce(detail.promise)
+    await open(0)
+    const signal = testState.favoriteServiceGet.mock.lastCall![1].signal as AbortSignal
+
+    transitionAuthSessionScope('owner-one')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
+    expect(testState.favoritesStore.$reset).toHaveBeenCalledOnce()
+    expect(testState.authStore.ensureFreshAuthz).toHaveBeenCalledTimes(2)
+    expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledExactlyOnceWith(true)
+
+    detail.resolve({ ...first, post: { ...first.post, title: 'Old private detail' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('ignores a durable favorite save from an earlier same-owner session', async () => {
+    const { wrapper, first, saveButton, open } = await mountFavoriteEditors()
+    const save = Promise.withResolvers<{ success: boolean; data: typeof first }>()
+    testState.favoritesStore.updateFavorite.mockReturnValueOnce(save.promise)
+    await open(0)
+    await saveButton().trigger('click')
+    transitionAuthSessionScope('owner-one')
+    await flushPromises()
+    testState.favoritesStore.fetchFavorites.mockClear()
+    testState.favoritesStore.fetchFolders.mockClear()
+    testState.favoritesStore.fetchTags.mockClear()
+
+    save.resolve({ success: true, data: first })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+  })
+
+  it('ignores removal feedback after leaving and reactivating the same page', async () => {
+    const { wrapper, active } = await mountFavoriteEditors(true)
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    testState.favoritesStore.removeFavorite.mockReturnValueOnce(removal.promise)
+    await wrapper.get('button[title="favorites.remove"]').trigger('click')
+    active.value = false
+    await flushPromises()
+    active.value = true
+    await flushPromises()
+    removal.resolve({ success: true })
+    await flushPromises()
+
+    expect(testState.toastStore.success).not.toHaveBeenCalled()
+    expect(testState.toastStore.error).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchFolders).not.toHaveBeenCalled()
+    expect(testState.favoritesStore.fetchTags).not.toHaveBeenCalled()
+  })
 
   it('prevents duplicate removal of one favorite while allowing another removal', async () => {
     const { wrapper, first, second } = await mountFavoriteEditors()
@@ -1319,4 +1631,55 @@ describe('FavoritesPage', () => {
     expect(signal.aborted).toBe(true)
     expect(wrapper.find('[data-testid="favorite-dialog"]').exists()).toBe(false)
   })
+
+  it.each([
+    { label: 'favorites.allFolders', key: 'folder', value: 'New folder', metadata: 'fetchTags' },
+    { label: 'favorites.allTags', key: 'tag', value: 'new-tag', metadata: 'fetchFolders' },
+  ] as const)(
+    'retains an early $key selection and fetches once after bootstrap',
+    async ({ label, key, value, metadata }) => {
+      const pendingMetadata = Promise.withResolvers<void>()
+      testState.favoritesStore.folders = [{ folder_name: 'New folder', count: 1 }]
+      testState.favoritesStore.tags = [{ tag: 'new-tag', count: 1 }]
+      testState.favoritesStore[metadata].mockReturnValueOnce(pendingMetadata.promise)
+      const wrapper = mount(FavoritesPage, { global: globalConfig })
+
+      try {
+        await flushPromises()
+        const filter = wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`)
+        expect(filter.find(`option[value="${value}"]`).exists()).toBe(true)
+        expect(filter.element.disabled).toBe(false)
+        await filter.setValue(value)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledExactlyOnceWith(
+          { folder: undefined, tag: undefined, [key]: value },
+          false
+        )
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+        testState.resolveFreshAuthz()
+        await flushPromises()
+        expect(filter.element.disabled).toBe(false)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledTimes(1)
+        expect(testState.favoritesStore.fetchFavorites).not.toHaveBeenCalled()
+
+        pendingMetadata.resolve()
+        await flushPromises()
+        expect(filter.element.disabled).toBe(false)
+        expect(testState.favoritesStore.fetchFavorites).toHaveBeenCalledTimes(1)
+        expect(filter.element.value).toBe(value)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledTimes(1)
+        expect(testState.favoritesStore.setFilter).toHaveBeenCalledWith(
+          {
+            folder: undefined,
+            tag: undefined,
+            [key]: value,
+          },
+          false
+        )
+      } finally {
+        pendingMetadata.resolve()
+        wrapper.unmount()
+      }
+    }
+  )
 })

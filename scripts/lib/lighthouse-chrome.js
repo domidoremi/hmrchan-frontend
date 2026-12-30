@@ -10,7 +10,8 @@ export async function resolveChromePath() {
 
   try {
     const puppeteer = await import('puppeteer')
-    const executablePath = await puppeteer.executablePath()
+    const executablePath = await (puppeteer.executablePath?.() ??
+      puppeteer.default?.executablePath?.())
     if (executablePath && existsSync(executablePath)) return executablePath
   } catch {
     // Let chrome-launcher look for a system installation.

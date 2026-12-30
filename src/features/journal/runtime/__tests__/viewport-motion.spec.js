@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMotionPreference } from '../motion.js'
 import { installViewportMotion } from '../viewport-motion.js'
 import { createResizeObserver } from '@/utils/modernAPIs'
 
@@ -11,6 +12,7 @@ beforeEach(() => {
   document.body.innerHTML =
     '<div class="reading-progress"></div><button class="back-to-top" hidden></button><section data-depth-scene></section>'
   lifetime = new AbortController()
+  viewport = null
   callbacks = []
   order = []
   disconnect = vi.fn()
@@ -38,25 +40,46 @@ beforeEach(() => {
     order.push('write')
     return setProgress(...args)
   })
-  viewport = installViewportMotion({
-    listen: (target, name, callback, options) =>
-      target.addEventListener(name, callback, { ...options, signal: lifetime.signal }),
-    frame: (callback) => callbacks.push(callback),
-    fullMotion: () => true,
-  })
 })
 afterEach(() => {
   lifetime.abort()
-  viewport.dispose()
+  viewport?.dispose()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
+  delete document.body.dataset.motion
+  delete document.body.dataset.motionPreference
 })
 const flush = () => {
   for (const callback of callbacks.splice(0)) callback()
 }
+const installMotion = ({ stored = 'full', systemReduced = false } = {}) => {
+  const media = new EventTarget()
+  media.matches = systemReduced
+  vi.stubGlobal('matchMedia', () => media)
+  const read = vi.fn().mockReturnValue(stored)
+  let motion
+  const preference = createMotionPreference({
+    read,
+    save: vi.fn(),
+    changed: (value) => {
+      motion = value
+    },
+    signal: lifetime.signal,
+  })
+  viewport = installViewportMotion({
+    listen: (target, name, callback, options) =>
+      target.addEventListener(name, callback, { ...options, signal: lifetime.signal }),
+    frame: (callback) => callbacks.push(callback),
+    fullMotion: () => motion === 'full',
+  })
+  return { preference, media, read }
+}
 
 describe('journal scroll geometry', () => {
+  beforeEach(() => {
+    installMotion()
+  })
   it('does not force initial layout when content is added at the top', () => {
     viewport.refresh()
     viewport.refresh()
@@ -104,5 +127,142 @@ describe('journal scroll geometry', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     flush()
     expect(progress.style.getPropertyValue('--progress')).toBe('0.5')
+  })
+})
+
+describe('journal pointer motion preferences', () => {
+  const initial = {
+    '--tilt-x': '-2.25deg',
+    '--tilt-y': '2.75deg',
+    '--light-x': '75%',
+    '--light-y': '75%',
+    '--magnet-x': '3px',
+    '--magnet-y': '2px',
+  }
+  const resumed = {
+    '--tilt-x': '2.25deg',
+    '--tilt-y': '-2.75deg',
+    '--light-x': '25%',
+    '--light-y': '25%',
+    '--magnet-x': '-3px',
+    '--magnet-y': '-2px',
+  }
+  const cleared = Object.fromEntries(Object.keys(initial).map((property) => [property, '']))
+  const createTarget = () => {
+    const target = document.createElement('button')
+    target.setAttribute('data-tilt', '')
+    target.setAttribute('data-magnet', '')
+    document.body.append(target)
+    const bounds = vi
+      .spyOn(target, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(100, 100, 200, 100))
+    const move = (clientX, clientY) =>
+      target.dispatchEvent(
+        new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX, clientY })
+      )
+    const styles = () =>
+      Object.fromEntries(
+        Object.keys(initial).map((property) => [property, target.style.getPropertyValue(property)])
+      )
+    return { move, styles, bounds }
+  }
+  it.each([
+    {
+      source: 'motion request',
+      stored: 'full',
+      reduce: () =>
+        document.dispatchEvent(new CustomEvent('journalmotionrequest', { detail: 'reduced' })),
+    },
+    {
+      source: 'automatic system preference',
+      stored: 'auto',
+      reduce: ({ media }) => {
+        media.matches = true
+        media.dispatchEvent(new Event('change'))
+      },
+    },
+    {
+      source: 'saved preference from another tab',
+      stored: 'full',
+      reduce: ({ read }) => {
+        read.mockReturnValue('reduced')
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'momichan-journal:presentation-motion',
+            newValue: 'reduced',
+          })
+        )
+      },
+    },
+  ])(
+    'clears pointer styles immediately through $source and resumes only after fresh input',
+    ({ stored, reduce }) => {
+      const state = installMotion({ stored })
+      const { move, styles } = createTarget()
+      move(250, 175)
+      expect(callbacks).toHaveLength(2)
+      flush()
+      expect(styles()).toEqual(initial)
+
+      move(150, 125)
+      expect(callbacks).toHaveLength(2)
+      reduce(state)
+      expect(document.body.dataset.motion).toBe('reduced')
+      expect(styles()).toEqual(cleared)
+      flush()
+      expect(styles()).toEqual(cleared)
+      move(250, 175)
+      expect(callbacks).toHaveLength(0)
+      expect(styles()).toEqual(cleared)
+
+      state.preference.set('full')
+      expect(document.body.dataset.motion).toBe('full')
+      expect(styles()).toEqual(cleared)
+      flush()
+      expect(styles()).toEqual(cleared)
+      move(150, 125)
+      expect(callbacks).toHaveLength(2)
+      flush()
+      expect(styles()).toEqual(resumed)
+    }
+  )
+  it.each([
+    { stored: 'reduced', systemReduced: false },
+    { stored: 'auto', systemReduced: true },
+  ])(
+    'ignores initial pointer input with stored $stored and systemReduced=$systemReduced',
+    ({ stored, systemReduced }) => {
+      const { preference, read } = installMotion({ stored, systemReduced })
+      const { move, styles, bounds } = createTarget()
+      expect(read).toHaveBeenCalledWith('presentation-motion', 'full')
+      expect(preference.get()).toBe('reduced')
+      expect(document.body.dataset.motion).toBe('reduced')
+      move(250, 175)
+      expect(callbacks).toHaveLength(0)
+      flush()
+      expect(styles()).toEqual(cleared)
+      expect(bounds).not.toHaveBeenCalled()
+    }
+  )
+  it('does not revive queued pointer frames when full motion is restored before they run', () => {
+    const { preference } = installMotion()
+    const { move, styles } = createTarget()
+    move(250, 175)
+    flush()
+    expect(styles()).toEqual(initial)
+    move(150, 125)
+    expect(callbacks).toHaveLength(2)
+    preference.set('reduced')
+    expect(styles()).toEqual(cleared)
+    preference.set('full')
+    expect(document.body.dataset.motion).toBe('full')
+    expect(styles()).toEqual(cleared)
+    flush()
+    expect(styles()).toEqual(cleared)
+    expect(callbacks).toHaveLength(0)
+    move(150, 125)
+    expect(callbacks).toHaveLength(2)
+    flush()
+    expect(styles()).toEqual(resumed)
   })
 })

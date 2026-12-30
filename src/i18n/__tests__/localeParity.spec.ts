@@ -23,7 +23,11 @@ function collectMessagePaths(value: JsonValue, prefix = ''): string[] {
 
 function collectPlaceholderMap(value: JsonValue, prefix = ''): Record<string, string[]> {
   if (typeof value === 'string') {
-    const tokens = Array.from(value.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g), ([, token]) => token)
+    const tokens = Array.from(value.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g), (match) => {
+      const token = match[1]
+      if (token === undefined) throw new Error('Interpolation token missing from match')
+      return token
+    })
     return tokens.length > 0 && prefix ? { [prefix]: [...new Set(tokens)].sort() } : {}
   }
 

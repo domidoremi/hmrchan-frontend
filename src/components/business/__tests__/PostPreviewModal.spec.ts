@@ -89,14 +89,19 @@ function createDetail(overrides: Partial<PostDetailResponse> = {}): PostDetailRe
 }
 
 function createWrapper(initialPost: PostListItem, postId: string | null = null, isOpen = true) {
+  const previewProps = {
+    isOpen,
+    postId,
+    initialPost,
+    initialThumbnailSrc: initialPost.thumbnail_url,
+  }
+  // Keep an explicit undefined thumbnail available to the runtime fallback.
+  const props: Omit<InstanceType<typeof PostPreviewModal>['$props'], 'initialThumbnailSrc'> =
+    previewProps
+
   return mount(PostPreviewModal, {
     attachTo: document.body,
-    props: {
-      isOpen,
-      postId,
-      initialPost,
-      initialThumbnailSrc: initialPost.thumbnail_url ?? null,
-    },
+    props,
     global: {
       plugins: [i18n],
       directives: { 'click-outside': vClickOutside },

@@ -1,5 +1,6 @@
 export interface JournalToastAction {
   label: string
+  favoritePostId?: string
   run(): void | Promise<void>
 }
 
@@ -28,6 +29,7 @@ export interface JournalRuntime {
         key: string
         label?: string
         labelKey?: string
+        saveFields?(): void
         restoreFields?: boolean
         render(): void
         onDiscard?(): void

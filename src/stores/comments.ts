@@ -2,7 +2,7 @@ import { ref, shallowReactive, shallowRef, triggerRef, onScopeDispose } from 'vu
 import { defineStore } from 'pinia'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import type { Comment, CommentAttachment, CommentFormData } from '@/types'
-import { sanitizeComment, validateComment, commentRateLimiter } from '@/utils/security'
+import { normalizeCommentText, validateComment, commentRateLimiter } from '@/utils/security'
 import { commentService, type CommentListResponse, type RequestConfig } from '@/api'
 
 const MAX_CACHED_POSTS = 20
@@ -492,7 +492,7 @@ export const useCommentsStore = defineStore('comments', () => {
       return { success: false, error: validation.error }
     }
 
-    const sanitizedContent = sanitizeComment(formData.content)
+    const normalizedContent = normalizeCommentText(formData.content)
     const sessionVersion = commentReadVersion.value
     const pendingCreate = { postId, deletedIds: new Set<string>() }
     pendingCommentCreates.add(pendingCreate)
@@ -505,7 +505,7 @@ export const useCommentsStore = defineStore('comments', () => {
       const newComment = await commentService.createComment(
         postId,
         {
-          content: sanitizedContent,
+          content: normalizedContent,
           parent_id: formData.parent_id || null,
           ...(formData.image_ids?.length ? { image_ids: formData.image_ids } : {}),
         },

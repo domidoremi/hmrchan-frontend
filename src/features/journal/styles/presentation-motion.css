@@ -153,8 +153,8 @@
   scroll-behavior: auto !important;
 }
 .site-body[data-motion='reduced'] [data-tilt] {
-  --tilt-x: 0deg !important;
-  --tilt-y: 0deg !important;
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
 }
 @keyframes cover-arrive {
   from {

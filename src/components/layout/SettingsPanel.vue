@@ -128,6 +128,7 @@
           class="update-strategy-options"
           role="radiogroup"
           :aria-label="$t('settings.appUpdateTitle')"
+          @keydown="handleRadioGroupKeydown"
         >
           <button
             v-for="opt in appUpdateStrategyOptions"
@@ -139,6 +140,7 @@
             }"
             role="radio"
             :aria-checked="settings.appUpdateStrategy === opt.value"
+            :tabindex="settings.appUpdateStrategy === opt.value ? 0 : -1"
             @click="setAppUpdateStrategy(opt.value)"
           >
             <span class="update-strategy-option__icon">
@@ -162,14 +164,26 @@
         </div>
 
         <div class="toggle-list">
-          <button type="button" class="toggle-btn" @click="toggleHeroSection">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.showHeroSection"
+            :aria-labelledby="`${privacyId}-hero-title`"
+            :aria-describedby="`${privacyId}-hero-description`"
+            @click="toggleHeroSection"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Layers" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleHeroSection') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.heroSectionDesc') }}</span>
+                <span :id="`${privacyId}-hero-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleHeroSection')
+                }}</span>
+                <span :id="`${privacyId}-hero-description`" class="toggle-btn-desc">{{
+                  $t('settings.heroSectionDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.showHeroSection }">
@@ -177,14 +191,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleAnimations">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableAnimations"
+            :aria-labelledby="`${privacyId}-animations-title`"
+            :aria-describedby="`${privacyId}-animations-description`"
+            @click="toggleAnimations"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="Sparkles" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleAnimations') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.animationsDesc') }}</span>
+                <span :id="`${privacyId}-animations-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleAnimations')
+                }}</span>
+                <span :id="`${privacyId}-animations-description`" class="toggle-btn-desc">{{
+                  $t('settings.animationsDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableAnimations }">
@@ -192,14 +218,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleSwipeNavigation">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableSwipeNavigation"
+            :aria-labelledby="`${privacyId}-swipe-title`"
+            :aria-describedby="`${privacyId}-swipe-description`"
+            @click="toggleSwipeNavigation"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Smartphone" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleSwipeNavigation') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.swipeNavigationDesc') }}</span>
+                <span :id="`${privacyId}-swipe-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleSwipeNavigation')
+                }}</span>
+                <span :id="`${privacyId}-swipe-description`" class="toggle-btn-desc">{{
+                  $t('settings.swipeNavigationDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableSwipeNavigation }">
@@ -251,28 +289,48 @@
         </div>
 
         <div v-if="isAuthenticated" class="link-list preferences-actions">
-          <button
-            type="button"
-            class="link-btn"
-            :disabled="isSavingPreferences"
-            @click="handleReplacePreferences"
-          >
-            <div class="link-btn-icon">
-              <AnimatedIcon name="sparkle" :fallback-icon="Save" size="sm" />
-            </div>
-            <span class="link-btn-text">{{ $t('settings.replacePreferences') }}</span>
-          </button>
-          <button
-            type="button"
-            class="link-btn"
-            :disabled="isSavingPreferences"
-            @click="handleResetPreferences"
-          >
-            <div class="link-btn-icon">
-              <AnimatedIcon name="loading" :fallback-icon="RotateCcw" size="sm" />
-            </div>
-            <span class="link-btn-text">{{ $t('settings.resetPreferences') }}</span>
-          </button>
+          <template v-if="!hasLoadedPreferences">
+            <span class="link-btn-text" role="status">
+              {{
+                isLoadingPreferences ? $t('common.loading') : $t('settings.preferencesLoadFailed')
+              }}
+            </span>
+            <button
+              v-if="!isLoadingPreferences"
+              type="button"
+              class="link-btn"
+              @click="loadPreferences({ silent: true })"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('common.retry') }}</span>
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="link-btn"
+              :disabled="isSavingPreferences"
+              @click="handleReplacePreferences"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="sparkle" :fallback-icon="Save" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('settings.replacePreferences') }}</span>
+            </button>
+            <button
+              type="button"
+              class="link-btn"
+              :disabled="isSavingPreferences"
+              @click="handleResetPreferences"
+            >
+              <div class="link-btn-icon">
+                <AnimatedIcon name="loading" :fallback-icon="RotateCcw" size="sm" />
+              </div>
+              <span class="link-btn-text">{{ $t('settings.resetPreferences') }}</span>
+            </button>
+          </template>
         </div>
       </div>
 
@@ -457,6 +515,7 @@ import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { Theme } from '@/types'
 import type { AnimationIntensity, AppUpdateStrategy } from '@/stores/settings'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
+import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import AppearancePresetPicker from '@/components/appearance/AppearancePresetPicker.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
@@ -489,7 +548,14 @@ const themeStore = useThemeStore()
 const settingsStore = useSettingsStore()
 const toastStore = useToastStore()
 const { resetSettings: resetVideoPlayerSettings } = useVideoSettings()
-const { isSavingPreferences, resetPreferences, replacePreferences } = usePreferencesSync()
+const {
+  hasLoadedPreferences,
+  isLoadingPreferences,
+  isSavingPreferences,
+  loadPreferences,
+  resetPreferences,
+  replacePreferences,
+} = usePreferencesSync()
 
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)
@@ -619,15 +685,13 @@ function togglePerformanceCookies() {
 
 async function handleResetPreferences() {
   try {
-    await resetPreferences()
-    toastStore.success(t('settings.preferencesReset'))
+    if (await resetPreferences()) toastStore.success(t('settings.preferencesReset'))
   } catch {}
 }
 
 async function handleReplacePreferences() {
   try {
-    await replacePreferences()
-    toastStore.success(t('settings.preferencesReplaced'))
+    if (await replacePreferences()) toastStore.success(t('settings.preferencesReplaced'))
   } catch {}
 }
 

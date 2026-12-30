@@ -3,6 +3,7 @@ import type { FavoriteResponse } from '@/api/favoriteService'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { publicIdKey } from '@/types/publicId'
 import { favoriteModel, type JournalPost } from './models'
 
 const INACTIVE_DETAIL_LIMIT = 300
@@ -15,14 +16,23 @@ interface DetailWorker {
 
 function getSummaryKey(post: NonNullable<FavoriteResponse['post']>): string {
   return JSON.stringify([
+    publicIdKey(post.id),
     post.title,
     post.platform,
+    post.post_url,
     post.author_name,
     post.media_id,
     post.media_type,
     post.stream_url,
     post.thumbnail_url,
   ])
+}
+
+function savedPost(item: FavoriteResponse, detail?: PostDetailResponse): JournalPost {
+  return favoriteModel(
+    item,
+    detail && detail.id !== item.post_id ? { ...detail, id: item.post_id } : detail
+  )
 }
 
 export function useJournalFavoritePosts(enabled: Ref<boolean>) {
@@ -33,7 +43,11 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
   let owner: string | undefined
   const positions = new Map<
     string,
-    { summaryKey: string | undefined; entries: { index: number; item: FavoriteResponse }[] }
+    {
+      id: FavoriteResponse['post_id']
+      summaryKey: string | undefined
+      entries: { index: number; item: FavoriteResponse }[]
+    }
   >()
   let rows: JournalPost[] = []
   let queue: string[] = []
@@ -74,7 +88,7 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
       worker.summaryKey = summaryKey
       let detail: PostDetailResponse | undefined
       try {
-        detail = await postService.getPost(id, { signal, skipErrorToast: true })
+        detail = await postService.getPost(position.id, { signal, skipErrorToast: true })
       } catch {
         // Keep a saved entry available when its public detail cannot be loaded.
       }
@@ -85,7 +99,7 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
       if (!detail) continue
       details.set(id, { summaryKey, detail })
       for (const { index, item } of positions.get(id)?.entries ?? [])
-        rows[index] = favoriteModel(item, detail)
+        rows[index] = savedPost(item, detail)
       posts.value = rows.slice()
     }
   }
@@ -120,14 +134,14 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
       const items = active && authenticated ? favorites.items : []
       positions.clear()
       for (const [index, item] of items.entries()) {
-        const id = item.post_id
+        const id = publicIdKey(item.post_id)
         const position = positions.get(id)
         const summaryKey = item.post && getSummaryKey(item.post)
         if (position) {
           position.entries.push({ index, item })
           position.summaryKey ??= summaryKey
         } else {
-          positions.set(id, { summaryKey, entries: [{ index, item }] })
+          positions.set(id, { id: item.post_id, summaryKey, entries: [{ index, item }] })
         }
       }
       // Mutation responses can omit the embedded summary without changing the post.
@@ -135,7 +149,15 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
         if (summaryKey !== undefined && details.get(id)?.summaryKey !== summaryKey)
           details.delete(id)
       }
-      rows = items.map((item) => favoriteModel(item, details.get(item.post_id)?.detail))
+      rows = items.map((item) => {
+        const id = publicIdKey(item.post_id)
+        const cached = details.get(id)
+        if (cached) {
+          details.delete(id)
+          details.set(id, cached)
+        }
+        return savedPost(item, cached?.detail)
+      })
       if (details.size > INACTIVE_DETAIL_LIMIT) {
         const unused = [...details.keys()].filter((id) => !positions.has(id))
         for (const id of unused.slice(0, -INACTIVE_DETAIL_LIMIT)) details.delete(id)

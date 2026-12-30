@@ -50,21 +50,28 @@ function deduplicateByDevice(devices: Device[]): Device[] {
   return [...byFingerprint.values(), ...noFingerprint]
 }
 
-export function useSessionManagement() {
+export interface SessionManagementOptions {
+  isSessionActive?: () => boolean
+}
+
+export function useSessionManagement(options: SessionManagementOptions = {}) {
   const { t } = useI18n()
   const toastStore = useToastStore()
 
   const sessions = ref<Device[]>([])
   const isLoading = ref(true)
+  const fetchFailed = ref(false)
   const isRevoking = ref(false)
   const revokingSessionIds = ref(new Set<Device['id']>())
   const trustingSessionIds = ref(new Set<Device['id']>())
   const savingSessionIds = ref(new Set<Device['id']>())
+  const pendingNameUpdates = savingSessionIds.value
+  const pendingDeviceActions = new Set<Device['id']>()
   let sessionsController: AbortController | null = null
+  let sessionsCompletion: PromiseWithResolvers<void> | null = null
   let sessionsRequestToken = 0
-  let sessionsRefresh: Promise<void> | null = null
-  let isDisposed = false
-  let sessionVersion = 0
+  let sessionGeneration = 0
+  let disposed = false
 
   const otherSessionsCount = computed(() => sessions.value.filter((s) => !s.is_current).length)
 
@@ -73,52 +80,55 @@ export function useSessionManagement() {
     sessionsController = null
   }
 
-  function isSessionCurrent(version: number) {
-    return !isDisposed && version === sessionVersion
+  function isCurrentSession(generation: number): boolean {
+    return !disposed && generation === sessionGeneration && (options.isSessionActive?.() ?? true)
   }
 
   function resetSessionState() {
-    sessionVersion += 1
+    sessionGeneration += 1
     sessionsRequestToken += 1
     abortFetchSessions()
-    sessionsRefresh = null
-    sessions.value = []
-    isLoading.value = false
-    isRevoking.value = false
+    sessionsCompletion?.resolve()
+    sessionsCompletion = null
+    pendingNameUpdates.clear()
+    pendingDeviceActions.clear()
     revokingSessionIds.value.clear()
     trustingSessionIds.value.clear()
-    savingSessionIds.value.clear()
+    sessions.value = []
+    fetchFailed.value = false
+    isLoading.value = false
+    isRevoking.value = false
   }
 
   async function fetchSessions() {
-    if (isDisposed) return
-    const requestSessionVersion = sessionVersion
-    let refresh = loadSessions()
-    sessionsRefresh = refresh
-    // Callers must keep their operation pending while a newer read replaces this one.
-    while (true) {
-      await refresh
-      const latestRefresh = sessionsRefresh
-      if (!isSessionCurrent(requestSessionVersion) || !latestRefresh || latestRefresh === refresh)
-        return
-      refresh = latestRefresh
-    }
+    const generation = sessionGeneration
+    if (!isCurrentSession(generation)) return
+    const completion = Promise.withResolvers<void>()
+    // Keep write locks until the latest same-session refresh settles.
+    sessionsCompletion?.resolve(completion.promise)
+    sessionsCompletion = completion
+    void readSessions(generation).then(completion.resolve, completion.reject)
+    return completion.promise
   }
 
-  async function loadSessions() {
-    if (isDisposed) return
-
+  async function readSessions(generation: number) {
     abortFetchSessions()
     const controller = new AbortController()
     sessionsController = controller
     const requestToken = ++sessionsRequestToken
     isLoading.value = true
+    fetchFailed.value = false
     try {
       const response = await deviceService.getDevices({
         signal: controller.signal,
         skipErrorToast: true,
       })
-      if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
+      if (
+        controller.signal.aborted ||
+        requestToken !== sessionsRequestToken ||
+        !isCurrentSession(generation)
+      )
+        return
       let devices = response.items ?? []
       const hasCurrentDevice = devices.some((device) => device.is_current)
 
@@ -128,7 +138,12 @@ export function useSessionManagement() {
             signal: controller.signal,
             skipErrorToast: true,
           })
-          if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
+          if (
+            controller.signal.aborted ||
+            requestToken !== sessionsRequestToken ||
+            !isCurrentSession(generation)
+          )
+            return
           const currentIndex = devices.findIndex((device) => device.id === currentDevice.id)
           if (currentIndex >= 0) {
             devices[currentIndex] = { ...devices[currentIndex], ...currentDevice, is_current: true }
@@ -136,7 +151,12 @@ export function useSessionManagement() {
             devices = [{ ...currentDevice, is_current: true }, ...devices]
           }
         } catch (error) {
-          if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
+          if (
+            controller.signal.aborted ||
+            requestToken !== sessionsRequestToken ||
+            !isCurrentSession(generation)
+          )
+            return
           if (import.meta.env.DEV) {
             console.warn('[Devices] Failed to fetch current device:', error)
           }
@@ -145,10 +165,16 @@ export function useSessionManagement() {
 
       sessions.value = deduplicateByDevice(devices)
     } catch {
-      if (controller.signal.aborted || requestToken !== sessionsRequestToken) return
+      if (
+        controller.signal.aborted ||
+        requestToken !== sessionsRequestToken ||
+        !isCurrentSession(generation)
+      )
+        return
+      fetchFailed.value = true
       toastStore.error(t('devices.error.fetchFailed'))
     } finally {
-      if (requestToken === sessionsRequestToken) {
+      if (isCurrentSession(generation) && requestToken === sessionsRequestToken) {
         isLoading.value = false
         if (sessionsController === controller) {
           sessionsController = null
@@ -158,122 +184,126 @@ export function useSessionManagement() {
   }
 
   async function revokeSession(sessionId: Device['id']) {
+    const generation = sessionGeneration
     if (
-      isDisposed ||
+      !isCurrentSession(generation) ||
       isRevoking.value ||
-      revokingSessionIds.value.has(sessionId) ||
+      pendingDeviceActions.has(sessionId) ||
       !confirm(t('devices.confirm.revoke'))
-    ) {
+    )
       return
-    }
+    if (!isCurrentSession(generation)) return
 
-    const operationSessionVersion = sessionVersion
+    pendingDeviceActions.add(sessionId)
     revokingSessionIds.value.add(sessionId)
     try {
       await deviceService.revokeDevice(sessionId)
-      if (!isSessionCurrent(operationSessionVersion)) return
+      if (!isCurrentSession(generation)) return
       toastStore.success(t('devices.success.revoked'))
       await fetchSessions()
     } catch (error) {
-      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
+      if (!isCurrentSession(generation) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeFailed'))
     } finally {
-      if (operationSessionVersion === sessionVersion) revokingSessionIds.value.delete(sessionId)
+      if (generation === sessionGeneration) {
+        pendingDeviceActions.delete(sessionId)
+        revokingSessionIds.value.delete(sessionId)
+      }
     }
   }
 
   async function revokeAllOthers() {
-    if (
-      isDisposed ||
-      isRevoking.value ||
-      revokingSessionIds.value.size > 0 ||
-      !confirm(t('devices.confirm.revokeAll'))
-    ) {
-      return
-    }
+    if (isRevoking.value || pendingDeviceActions.size > 0) return
+    const generation = sessionGeneration
+    if (!isCurrentSession(generation) || !confirm(t('devices.confirm.revokeAll'))) return
+    if (!isCurrentSession(generation)) return
 
-    const operationSessionVersion = sessionVersion
     isRevoking.value = true
     try {
-      const result = await deviceService.revokeAllDevices()
-      if (!isSessionCurrent(operationSessionVersion)) return
-      if (result?.success === false) {
+      const response = await deviceService.revokeAllDevices()
+      if (!isCurrentSession(generation)) return
+      if (response.success === false) {
         toastStore.error(t('devices.error.revokeAllFailed'))
         return
       }
       toastStore.success(t('devices.success.revokedAll'))
       await fetchSessions()
     } catch (error) {
-      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
+      if (!isCurrentSession(generation) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.revokeAllFailed'))
     } finally {
-      if (operationSessionVersion === sessionVersion) isRevoking.value = false
+      if (isCurrentSession(generation)) isRevoking.value = false
     }
   }
 
   async function toggleTrust(session: Device) {
-    if (isDisposed || trustingSessionIds.value.has(session.id)) return
-
-    if (!session.is_current) {
-      toastStore.error(t('devices.error.trustCurrentOnly'))
-      return
-    }
-
-    const { id, is_trusted: wasTrusted } = session
-    const operationSessionVersion = sessionVersion
-    trustingSessionIds.value.add(id)
+    const generation = sessionGeneration
+    if (!isCurrentSession(generation) || pendingDeviceActions.has(session.id)) return
+    pendingDeviceActions.add(session.id)
+    trustingSessionIds.value.add(session.id)
+    const requestedTrusted = !session.is_trusted
     try {
-      const { success } = wasTrusted
-        ? await deviceService.untrustDevice(id)
-        : await deviceService.trustDevice(id)
-      if (!isSessionCurrent(operationSessionVersion)) return
-      if (!success) {
+      if (!session.is_current) {
+        toastStore.error(t('devices.error.trustCurrentOnly'))
+        return
+      }
+
+      const response = requestedTrusted
+        ? await deviceService.trustDevice(session.id)
+        : await deviceService.untrustDevice(session.id)
+      if (!isCurrentSession(generation)) return
+      if (!response.success) {
         toastStore.error(t('devices.error.trustFailed'))
         return
       }
       sessions.value = sessions.value.map((device) =>
-        device.id === id && device.is_current ? { ...device, is_trusted: !wasTrusted } : device
+        device.id === session.id && device.is_current
+          ? { ...device, is_trusted: requestedTrusted }
+          : device
       )
-      toastStore.success(wasTrusted ? t('devices.success.untrusted') : t('devices.success.trusted'))
+      toastStore.success(
+        requestedTrusted ? t('devices.success.trusted') : t('devices.success.untrusted')
+      )
       await fetchSessions()
     } catch (error) {
-      if (!isSessionCurrent(operationSessionVersion) || isVerificationCancelledError(error)) return
+      if (!isCurrentSession(generation) || isVerificationCancelledError(error)) return
       toastStore.error(t('devices.error.trustFailed'))
     } finally {
-      if (operationSessionVersion === sessionVersion) trustingSessionIds.value.delete(id)
+      if (generation === sessionGeneration) {
+        pendingDeviceActions.delete(session.id)
+        trustingSessionIds.value.delete(session.id)
+      }
     }
   }
 
   async function updateDeviceName(sessionId: Device['id'], deviceName: string) {
-    if (isDisposed || savingSessionIds.value.has(sessionId)) return false
-
-    const name = deviceName.trim()
-    if (!name) {
+    const generation = sessionGeneration
+    if (!isCurrentSession(generation) || pendingNameUpdates.has(sessionId)) return false
+    if (!deviceName.trim()) {
       toastStore.error(t('devices.error.emptyName'))
       return false
     }
 
-    const operationSessionVersion = sessionVersion
-    savingSessionIds.value.add(sessionId)
+    pendingNameUpdates.add(sessionId)
     try {
-      const { success } = await deviceService.updateDeviceName(sessionId, name)
-      if (!isSessionCurrent(operationSessionVersion)) return false
-      if (!success) {
+      const response = await deviceService.updateDeviceName(sessionId, deviceName.trim())
+      if (!isCurrentSession(generation)) return false
+      if (!response.success) {
         toastStore.error(t('devices.error.updateNameFailed'))
         return false
       }
       sessions.value = sessions.value.map((session) =>
-        session.id === sessionId ? { ...session, device_name: name } : session
+        session.id === sessionId ? { ...session, device_name: deviceName.trim() } : session
       )
       toastStore.success(t('devices.success.nameUpdated'))
       await fetchSessions()
-      return isSessionCurrent(operationSessionVersion)
+      return isCurrentSession(generation)
     } catch {
-      if (!isSessionCurrent(operationSessionVersion)) return false
+      if (!isCurrentSession(generation)) return false
       toastStore.error(t('devices.error.updateNameFailed'))
       return false
     } finally {
-      if (operationSessionVersion === sessionVersion) savingSessionIds.value.delete(sessionId)
+      if (generation === sessionGeneration) pendingNameUpdates.delete(sessionId)
     }
   }
 
@@ -281,8 +311,10 @@ export function useSessionManagement() {
     const unsubscribeSessionScope = subscribeAuthSessionScope(resetSessionState)
     const unregisterSessionReset = registerPrivateSessionReset(resetSessionState)
     onScopeDispose(() => {
-      isDisposed = true
+      disposed = true
       abortFetchSessions()
+      sessionsCompletion?.resolve()
+      sessionsCompletion = null
       unsubscribeSessionScope()
       unregisterSessionReset()
     })
@@ -291,12 +323,14 @@ export function useSessionManagement() {
   return {
     sessions,
     isLoading,
+    fetchFailed,
     isRevoking,
     revokingSessionIds,
     trustingSessionIds,
     savingSessionIds,
     otherSessionsCount,
     fetchSessions,
+    resetSessionState,
     revokeSession,
     revokeAllOthers,
     toggleTrust,

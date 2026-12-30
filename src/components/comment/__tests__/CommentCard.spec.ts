@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { reactive, shallowRef, toRefs } from 'vue'
 import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Comment } from '@/types'
+import type { Comment, CommentAttachment } from '@/types'
 import { commentTreeContextKey } from '../commentTreeContext'
 
 enableAutoUnmount(afterEach)
@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   fetchReplies: vi.fn().mockResolvedValue({ success: true }),
   copyToClipboard: vi.fn().mockResolvedValue(true),
   replyFormFocus: vi.fn(),
+  replyFormSetContent: vi.fn(),
   authStore: {
     user: {
       id: 'viewer-1',
@@ -103,6 +104,7 @@ vi.mock('../CommentForm.vue', () => ({
     methods: {
       focus: state.replyFormFocus,
       setContent(this: { content: string }, text: string) {
+        state.replyFormSetContent(text)
         this.content = text
       },
     },
@@ -281,6 +283,7 @@ describe('CommentCard', () => {
     })
     state.copyToClipboard.mockReset().mockResolvedValue(true)
     state.replyFormFocus.mockReset()
+    state.replyFormSetContent.mockReset()
     state.toastStore.warning.mockReset()
     state.toastStore.error.mockReset()
     state.toastStore.success.mockReset()
@@ -326,7 +329,13 @@ describe('CommentCard', () => {
     const { wrapper } = mountCommentCard({
       comment: createComment({
         images: [
-          { id: 'unsafe', url: 'javascript:alert(1)', thumbnail_url: null, filename: 'bad' },
+          // Preserve the malformed backend attachment for this defensive test.
+          {
+            id: 'unsafe',
+            url: 'javascript:alert(1)',
+            thumbnail_url: null,
+            filename: 'bad',
+          } as unknown as CommentAttachment,
           { id: 'safe', url: '/full.png', thumbnail_url: 'data:text/html,bad', filename: 'ok' },
         ],
       }),
@@ -1117,14 +1126,17 @@ describe('CommentCard', () => {
   })
 
   it('falls back to alternate counters, reports default failures, and uses the current comment id for root replies', async () => {
+    // Legacy payloads intentionally omit the current counters and image list.
+    const legacyComment = {
+      ...createComment(),
+      like_count: undefined,
+      likes_count: 4,
+      reply_count: undefined,
+      replies_count: 2,
+      images: undefined,
+    }
     const { wrapper, onReplySubmitted } = mountCommentCard({
-      comment: createComment({
-        like_count: undefined,
-        likes_count: 4,
-        reply_count: undefined,
-        replies_count: 2,
-        images: undefined,
-      }),
+      comment: legacyComment as unknown as Comment,
     })
 
     expect(wrapper.find('.action-count').text()).toBe('4')
@@ -1172,5 +1184,29 @@ describe('CommentCard', () => {
     fetchWrapper.unmount()
 
     expect(requestOptions.signal.aborted).toBe(true)
+  })
+
+  it('keeps the nested reply draft when reopening its active form', async () => {
+    const { wrapper } = mountCommentCard({ props: { depth: 1, rootId: 'root-1' } })
+    const replyButton = wrapper.findAll('.action-btn')[1]!
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledExactlyOnceWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(1)
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.find('.cancel-reply-btn').trigger('click')
+    expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(2)
+    expect(state.replyFormSetContent).toHaveBeenLastCalledWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
   })
 })

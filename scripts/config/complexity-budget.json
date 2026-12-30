@@ -2,11 +2,6 @@
   "softLineLimit": 1000,
   "hardLineLimit": 1500,
   "registeredLargeFiles": {
-    "src/components/business/PostCard.vue": {
-      "maxLines": 1076,
-      "refactorQueued": false,
-      "reason": "Content cards now resolve original image streams and retain large-thumbnail fallbacks; keep the current ceiling while media presentation logic is assessed for a later extraction. Text-only cards now render their inline text preview in-card so text posts stop showing fallback media placeholders."
-    },
     "src/views/ExplorePage.vue": {
       "maxLines": 1190,
       "refactorQueued": false,
@@ -18,9 +13,9 @@
       "reason": "Playback constants, subtitle selection helpers, progress percent, seek target, keyboard seek, volume input normalization, VTT fallback normalization, and active cue HTML extraction were extracted into the video player model; remaining controls workflow can be split in a later pass."
     },
     "src/edge/detailDocumentResolver.ts": {
-      "maxLines": 1300,
+      "maxLines": 1219,
       "refactorQueued": false,
-      "reason": "Existing edge rendering contract; requires an explicit note before further growth."
+      "reason": "Eight pure document formatters were extracted into detailDocumentFormatting; request, route, branding and media/preload orchestration remain in the resolver at the measured ceiling."
     },
     "src/views/HomePage.vue": {
       "maxLines": 3129,
@@ -37,15 +32,20 @@
       "refactorQueued": true,
       "reason": "Post detail title/description, published meta, media state, image sources, placeholders, media transition rules, adjacent preload indexes, not-found route params, comments viewport preload checks, adjacent post navigation gesture rules, fallback recovery decisions, and text modal lifecycle bindings were extracted; API orchestration remains queued."
     },
+    "src/views/ProfileSettingsPage.vue": {
+      "maxLines": 1100,
+      "refactorQueued": false,
+      "reason": "Session generation checks, resets, scope observation, and lifecycle cleanup are extracted into useProfileSettingsSession. Keep the existing ceiling while the page owns account data and avatar workflows."
+    },
     "src/views/RegisterPage.vue": {
       "maxLines": 1427,
       "refactorQueued": false,
       "reason": "Register step titles, password strength text keys, email masking, progress visibility, login redirect target, form validation gates, Turnstile freshness, Google handoff expiry predicates, Google visual state, client challenge visibility, and back navigation intent were extracted; preserve current auth flow while tracking remaining complexity."
     },
     "src/views/SchedulePage.vue": {
-      "maxLines": 1508,
+      "maxLines": 1394,
       "refactorQueued": true,
-      "reason": "Schedule calendar grid, event indexing, weekday labels, upcoming/today lists, category breakdown, keyboard navigation index resolution, month swipe direction, planner/month step targets, today transition direction, detail link availability, lead text, host label, same-day check, description parsing/linkification, detail recovery source decisions, and detail share/link policies were extracted; the fan-site filter disclosure and runtime fallback now cross the hard line, so the remaining detail/API orchestration is queued for staged extraction."
+      "reason": "Schedule presentation models and route-driven detail request, cancellation, recovery, retry, and return-navigation lifecycle are extracted; initial direct-detail calendar loading waits for the detail month to settle, and the month watcher owns request cancellation so manual retries remain safe. The page remains below the hard line, while remaining calendar and presentation orchestration stays queued above the soft line."
     }
   }
 }

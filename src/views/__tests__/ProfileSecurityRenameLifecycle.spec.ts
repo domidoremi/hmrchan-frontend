@@ -1,4 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Device, DeviceListResponse } from '@/api/deviceService'
@@ -46,7 +47,12 @@ vi.mock('@/api/verificationBridge', () => ({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    user: { username: 'reader', email: 'reader@example.com', identity_provider: 'local' },
+    user: {
+      id: 'reader',
+      username: 'reader',
+      email: 'reader@example.com',
+      identity_provider: 'local',
+    },
   }),
 }))
 
@@ -55,7 +61,7 @@ vi.mock('@/stores/toast', () => ({
 }))
 
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, locale: ref('en') }),
 }))
 
 vi.mock('@/components/profile/ProfileSubPageHeader.vue', () => ({
@@ -180,7 +186,7 @@ describe('ProfileSecurityPage device management lifecycle', () => {
     expect(input.element.disabled).toBe(false)
   })
 
-  it('keeps a rename busy across device view remounts and permits retry after failure', async () => {
+  it('keeps rename saving busy across remounts and preserves an editable draft for retry', async () => {
     const firstRename = Promise.withResolvers<{ success: boolean }>()
     mocks.updateDeviceName
       .mockReturnValueOnce(firstRename.promise)
@@ -211,9 +217,10 @@ describe('ProfileSecurityPage device management lifecycle', () => {
     const input = remountedDevices.get<HTMLInputElement>('.device-name-input')
     const save = remountedDevices.get<HTMLButtonElement>('[aria-label="common.save"]')
 
-    expect(input.element.disabled).toBe(true)
+    expect(input.element.disabled).toBe(false)
     expect(save.element.disabled).toBe(true)
     expect(save.attributes('aria-busy')).toBe('true')
+    await input.setValue('Second name')
     save.element.click()
     await flushPromises()
     expect(mocks.updateDeviceName).toHaveBeenCalledOnce()
@@ -224,17 +231,17 @@ describe('ProfileSecurityPage device management lifecycle', () => {
     expect(input.element.disabled).toBe(false)
     expect(save.element.disabled).toBe(false)
     expect(save.attributes('aria-busy')).toBe('false')
+    expect(input.element.value).toBe('Second name')
 
     const renamedDevices = Promise.withResolvers<DeviceListResponse>()
     mocks.getDevices.mockReturnValueOnce(renamedDevices.promise)
-    await input.setValue('Second name')
     await save.trigger('click')
     await flushPromises()
 
     expect(mocks.updateDeviceName).toHaveBeenCalledTimes(2)
     expect(mocks.updateDeviceName).toHaveBeenLastCalledWith(currentDevice.id, 'Second name')
     expect(mocks.getDevices).toHaveBeenCalledTimes(3)
-    expect(input.element.disabled).toBe(true)
+    expect(input.element.disabled).toBe(false)
     expect(save.element.disabled).toBe(true)
     expect(save.attributes('aria-busy')).toBe('true')
 

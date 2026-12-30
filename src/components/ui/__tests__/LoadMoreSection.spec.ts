@@ -5,9 +5,9 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, number>) => {
       if (key === 'common.showing') {
-        return `Showing ${params?.count ?? 0} / ${params?.total ?? 0}`
+        return `Showing ${params?.['count'] ?? 0} / ${params?.['total'] ?? 0}`
       }
-      if (key === 'common.loadedCount') return `Loaded ${params?.count ?? 0}`
+      if (key === 'common.loadedCount') return `Loaded ${params?.['count'] ?? 0}`
       if (key === 'common.loadMore') return 'Load More'
       if (key === 'common.loadingMore') return 'Loading more...'
       if (key === 'common.scrollToLoad') return 'Keep scrolling'
@@ -20,13 +20,15 @@ vi.mock('vue-i18n', () => ({
 import { createApp, defineComponent, h, type App } from 'vue'
 import LoadMoreSection from '../LoadMoreSection.vue'
 
+type LoadMoreSectionProps = InstanceType<typeof LoadMoreSection>['$props']
+
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 const loadMoreSectionSource = readFileSync(
   resolve(process.cwd(), 'src/components/ui/LoadMoreSection.vue'),
   'utf8'
 )
 
-function mountLoadMoreSection(props: Record<string, unknown>) {
+function mountLoadMoreSection(props: LoadMoreSectionProps) {
   const host = document.createElement('div')
   document.body.appendChild(host)
 
@@ -44,6 +46,7 @@ function mountLoadMoreSection(props: Record<string, unknown>) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   while (mountedApps.length > 0) {
     const entry = mountedApps.pop()
     entry?.app.unmount()
@@ -84,7 +87,7 @@ describe('LoadMoreSection', () => {
       count: 12,
       hasMore: true,
       errorMessage: null,
-      onLoadMore: loadMore,
+      'onLoad-more': loadMore,
     })
     expect(host.textContent).not.toContain('Keep scrolling')
     expect(host.querySelector('.scroll-sentinel')).toBeNull()
@@ -102,7 +105,7 @@ describe('LoadMoreSection', () => {
         hasMore: true,
         loading: true,
         preserveButtonFocus,
-        onLoadMore,
+        'onLoad-more': onLoadMore,
       })
       const button = host.querySelector<HTMLButtonElement>('.load-more-btn')
       expect(button?.disabled).toBe(!preserveButtonFocus)
@@ -113,6 +116,7 @@ describe('LoadMoreSection', () => {
   )
 
   it('renders a single manual load-more action and a scroll hint for an observed list', () => {
+    vi.stubGlobal('IntersectionObserver', vi.fn())
     const sentinelRef = vi.fn()
     const host = mountLoadMoreSection({
       count: 12,
@@ -127,6 +131,13 @@ describe('LoadMoreSection', () => {
     expect(host.querySelectorAll('.load-more-btn')).toHaveLength(1)
     expect(host.textContent).toContain('Keep scrolling')
     expect(host.textContent).toContain('Load More')
+  })
+
+  it('keeps the manual action without a scroll hint when observation is unavailable', () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const host = mountLoadMoreSection({ count: 12, hasMore: true, sentinelRef: vi.fn() })
+    expect(host.textContent).not.toContain('Keep scrolling')
+    expect(host.querySelector('.load-more-btn')).not.toBeNull()
   })
 
   it('keeps the animated progress glow clipped inside the progress fill', () => {

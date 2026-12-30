@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
@@ -22,10 +23,11 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => mocks.translate(key) }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
+const draftKey = 'momichan:discussion-draft:v1:alice'
 const wrappers: Array<ReturnType<typeof mount>> = []
 const makeWrapper = (journal = false, attachTo?: HTMLElement) => {
   const wrapper = mount(DiscussionComposer, {
-    attachTo,
+    ...(attachTo ? { attachTo } : {}),
     props: { journal },
     global: {
       mocks: { $t: (key: string) => key },
@@ -39,9 +41,27 @@ const makeWrapper = (journal = false, attachTo?: HTMLElement) => {
   wrappers.push(wrapper)
   return wrapper
 }
+async function startSavedPublishing(content = 'The original body is long enough.') {
+  let resolve!: (value: unknown) => void
+  let reject!: (error: Error) => void
+  mocks.create.mockImplementationOnce(
+    () =>
+      new Promise((done, fail) => {
+        resolve = done
+        reject = fail
+      })
+  )
+  const wrapper = makeWrapper(true)
+  await wrapper.get('input').setValue('Original title')
+  await wrapper.get('textarea').setValue(content)
+  await wrapper.get('form').trigger('submit')
+  return { wrapper, resolve, reject }
+}
+
 beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
+  transitionAuthSessionScope('alice')
   vi.clearAllMocks()
   mocks.create.mockReset()
   mocks.searchPosts.mockReset()
@@ -52,6 +72,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
+  transitionAuthSessionScope(null)
 })
 describe('discussion publishing with a saved draft', () => {
   it('localizes journal input prompts and draft feedback without replacing the editor', async () => {
@@ -220,7 +241,7 @@ describe('discussion publishing with a saved draft', () => {
       await flushPromises()
       expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
         { title, content, category: 'general' },
-        { signal: expect.any(AbortSignal), skipErrorToast: true }
+        { skipErrorToast: true }
       )
     }
   )
@@ -299,7 +320,8 @@ describe('discussion publishing with a saved draft', () => {
       await flushPromises()
       expect(title.element.value).toBe(editedTitle)
       expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain(editedTitle)
-      expect(wrapper.emitted('created')).toEqual([[{ id: 'discussion-1' }]])
+      const created = { id: 'discussion-1' }
+      expect(wrapper.emitted('created')).toEqual([journal ? [created, 'keep-editing'] : [created]])
     }
   )
 
@@ -366,7 +388,7 @@ describe('discussion publishing with a saved draft', () => {
         await other.get('input').setValue('Newer draft in another tab')
         window.dispatchEvent(new Event('pagehide'))
       } else if (change === 'cleared') {
-        await other.get('[data-draft-clear]').trigger('click')
+        localStorage.removeItem(key)
       }
       const saved = localStorage.getItem(key)
       expect(saved === null ? null : JSON.parse(saved).title).toBe(savedTitle)
@@ -409,7 +431,7 @@ describe('discussion publishing with a saved draft', () => {
     pending.resolve({ id: 'old-discussion' })
     await flushPromises()
     expect(localStorage.getItem(key)).toContain('New draft title')
-    expect(signal?.aborted).toBe(true)
+    expect(signal).toBeUndefined()
     expect(mocks.success).not.toHaveBeenCalled()
   })
 
@@ -424,12 +446,17 @@ describe('discussion publishing with a saved draft', () => {
     await submit.trigger('click')
     const signal = mocks.create.mock.lastCall?.[1]?.signal
     auth.user = { id: 'bob' }
-    auth.user = { id: 'alice' }
+    transitionAuthSessionScope('bob')
     await wrapper.vm.$nextTick()
+    auth.user = { id: 'alice' }
+    transitionAuthSessionScope('alice')
+    await wrapper.vm.$nextTick()
+    await wrapper.get('input').setValue('New discussion')
+    await wrapper.get('textarea').setValue('New body with #tag')
     await submit.trigger('click')
     old.reject(Object.assign(new Error('Invalid tag'), { status: 422 }))
     await flushPromises()
-    expect(signal?.aborted).toBe(true)
+    expect(signal).toBeUndefined()
     expect(mocks.create).toHaveBeenCalledTimes(2)
     expect(mocks.create.mock.lastCall?.[0].tags).toEqual(['tag'])
     expect(submit.element.disabled).toBe(true)
@@ -439,7 +466,7 @@ describe('discussion publishing with a saved draft', () => {
     expect(wrapper.emitted('created')).toEqual([[{ id: 'new-discussion' }]])
   })
 
-  it('cancels the untagged retry on session reset and ignores its late error', async () => {
+  it('lets the sent untagged retry finish after session reset and ignores its late error', async () => {
     const retry = Promise.withResolvers<{ id: string }>()
     mocks.create
       .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
@@ -452,12 +479,12 @@ describe('discussion publishing with a saved draft', () => {
     expect(mocks.create).toHaveBeenCalledTimes(2)
     const config = mocks.create.mock.calls[0]?.[1]
     expect(mocks.create.mock.lastCall?.[0]).not.toHaveProperty('tags')
-    expect(mocks.create.mock.lastCall?.[1]?.signal).toBe(config?.signal)
+    expect(mocks.create.mock.lastCall?.[1]).toEqual({ skipErrorToast: true })
     resetPrivateSessionState()
     retry.reject(new Error('Offline'))
     await flushPromises()
     expect(mocks.error).not.toHaveBeenCalled()
-    expect(config?.signal.aborted).toBe(true)
+    expect(config).toEqual({ skipErrorToast: true })
   })
 
   it('reports the active retry failure once and keeps the draft available', async () => {
@@ -746,5 +773,138 @@ describe('discussion publishing with a saved draft', () => {
     await input('plain text')
     await vi.advanceTimersByTimeAsync(300)
     expect(mocks.searchPosts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the replacement draft when a closed dialog receives a late success', async () => {
+    const first = await startSavedPublishing()
+    first.wrapper.unmount()
+    const next = makeWrapper(true)
+    await next.get('input').setValue('Newer idea')
+    next.unmount()
+
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+
+    expect((makeWrapper(true).get('input').element as HTMLInputElement).value).toBe('Newer idea')
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+  it('locks a reopened form until the receipt and clears only the published version', async () => {
+    const first = await startSavedPublishing()
+    first.wrapper.unmount()
+    const next = makeWrapper(true)
+    const submit = next.get('button[type="submit"]')
+    expect(submit.attributes('disabled')).toBeDefined()
+    await next.get('form').trigger('submit')
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+
+    expect((next.get('input').element as HTMLInputElement).value).toBe('')
+    expect(localStorage.getItem(draftKey)).toBeNull()
+    expect(next.emitted('created')).toBeUndefined()
+    await next.get('input').setValue('Another title')
+    await next.get('textarea').setValue('Another complete discussion.')
+    expect(submit.attributes('disabled')).toBeUndefined()
+  })
+  it('keeps unsaved edits in a reopened form after success', async () => {
+    const first = await startSavedPublishing()
+    first.wrapper.unmount()
+    const next = makeWrapper(true)
+    await next.get('textarea').setValue('Changed in the new dialog.')
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    next.unmount()
+    expect((makeWrapper(true).get('textarea').element as HTMLTextAreaElement).value).toBe(
+      'Changed in the new dialog.'
+    )
+  })
+  it('does not retry a stale validation response after closing and allows a manual retry', async () => {
+    const first = await startSavedPublishing('Draft with a #topic tag.')
+    first.wrapper.unmount()
+    const next = makeWrapper(true)
+    first.reject(Object.assign(new Error('bad tag'), { status: 422 }))
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(1)
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(next.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+    mocks.create.mockResolvedValueOnce({ id: 'discussion-2' })
+    await next.get('form').trigger('submit')
+    await flushPromises()
+    expect(next.emitted('created')).toHaveLength(1)
+  })
+  it('keeps the active form fallback for rejected tags', async () => {
+    const first = await startSavedPublishing('Draft with a #topic tag.')
+    mocks.create.mockResolvedValueOnce({ id: 'discussion-1' })
+    first.reject(Object.assign(new Error('bad tag'), { status: 422 }))
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create.mock.calls[0]?.[0].tags).toEqual(['topic'])
+    expect(mocks.create.mock.calls[1]?.[0]).not.toHaveProperty('tags')
+    expect(first.wrapper.emitted('created')).toHaveLength(1)
+    expect(localStorage.getItem(draftKey)).toBeNull()
+  })
+  it('does not release a later submission after the same account signs back in', async () => {
+    const first = await startSavedPublishing()
+    first.wrapper.unmount()
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope('alice')
+    const next = await startSavedPublishing('Another session is publishing this.')
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(next.wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(localStorage.getItem(draftKey)).toContain('Another session is publishing this.')
+    next.resolve({ id: 'discussion-2' })
+    await flushPromises()
+    expect(next.wrapper.emitted('created')).toEqual([[{ id: 'discussion-2' }]])
+  })
+  it('removes an unchanged submission saved on close after a transient storage failure', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota')
+    })
+    const first = await startSavedPublishing()
+    expect(localStorage.getItem(draftKey)).toBeNull()
+    first.wrapper.unmount()
+    expect(localStorage.getItem(draftKey)).toContain('Original title')
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect(localStorage.getItem(draftKey)).toBeNull()
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+  it('does not take ownership of a different record when saving the submission fails', async () => {
+    const saved = JSON.stringify({
+      version: 1,
+      savedAt: Date.now(),
+      title: 'Previous',
+      content: 'Saved earlier',
+    })
+    localStorage.setItem(draftKey, saved)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    const first = await startSavedPublishing()
+    first.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect((first.wrapper.get('input').element as HTMLInputElement).value).toBe('')
+    expect(localStorage.getItem(draftKey)).toBe(saved)
+    expect(first.wrapper.emitted('created')).toHaveLength(1)
+  })
+  it('respects a newer record saved before an unchanged editor submits', async () => {
+    const original = JSON.stringify({
+      version: 1,
+      savedAt: Date.now() - 1000,
+      title: 'Original title',
+      content: 'The original body is long enough.',
+    })
+    localStorage.setItem(draftKey, original)
+    const wrapper = makeWrapper(true)
+    const newer = JSON.stringify({ ...JSON.parse(original), savedAt: Date.now() })
+    localStorage.setItem(draftKey, newer)
+    mocks.create.mockResolvedValueOnce({ id: 'discussion-1' })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('created')).toHaveLength(1)
+    expect(localStorage.getItem(draftKey)).toBe(newer)
   })
 })

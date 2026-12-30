@@ -1,37 +1,46 @@
-import { onScopeDispose, ref } from 'vue'
-
-const cooldownSeconds = 60
+import { onMounted, onScopeDispose, readonly, ref } from 'vue'
 
 export function useResendCooldown() {
-  const resendCooldown = ref(0)
-  let deadline = 0
-  let monotonicDeadline = 0
+  const remainingSeconds = ref(0)
+  let deadline: number | null = null
+  let monotonicDeadline: number | null = null
   let timer: ReturnType<typeof setInterval> | null = null
+  let disposed = false
 
-  function stopCooldown() {
-    if (timer === null) return
-    clearInterval(timer)
+  function stop() {
+    if (timer !== null) clearInterval(timer)
     timer = null
-    document.removeEventListener('visibilitychange', refresh)
-    resendCooldown.value = 0
+    deadline = null
+    monotonicDeadline = null
+    remainingSeconds.value = 0
   }
 
   function refresh() {
-    // The wall clock covers device sleep; the monotonic clock bounds clock rollbacks.
+    if (deadline === null || monotonicDeadline === null) return
     const remaining = Math.min(deadline - Date.now(), monotonicDeadline - performance.now())
-    if (remaining <= 0) stopCooldown()
-    else resendCooldown.value = Math.ceil(remaining / 1000)
+    remainingSeconds.value = Math.max(0, Math.ceil(remaining / 1000))
+    if (remainingSeconds.value === 0) stop()
   }
 
-  function startCooldown() {
-    stopCooldown()
-    deadline = Date.now() + cooldownSeconds * 1000
-    monotonicDeadline = performance.now() + cooldownSeconds * 1000
-    resendCooldown.value = cooldownSeconds
+  function start() {
+    if (disposed) return
+    stop()
+    deadline = Date.now() + 60_000
+    monotonicDeadline = performance.now() + 60_000
+    remainingSeconds.value = 60
     timer = setInterval(refresh, 1000)
-    document.addEventListener('visibilitychange', refresh)
   }
 
-  onScopeDispose(stopCooldown)
-  return { resendCooldown, startCooldown, stopCooldown }
+  onMounted(() => {
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+  })
+  onScopeDispose(() => {
+    disposed = true
+    stop()
+    window.removeEventListener('focus', refresh)
+    document.removeEventListener('visibilitychange', refresh)
+  })
+
+  return { remainingSeconds: readonly(remainingSeconds), start, stop }
 }

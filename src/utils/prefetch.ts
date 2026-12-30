@@ -252,6 +252,7 @@ export function setupHoverPrefetch(): void {
 const ROUTE_CONFIG = {
   home: { path: '/', importFn: () => import('@/features/journal/JournalPage.vue') },
   explore: { path: '/explore', importFn: () => import('@/features/journal/JournalPage.vue') },
+  schedule: { path: '/schedule', importFn: () => import('@/features/journal/JournalPage.vue') },
   search: { path: '/search', importFn: () => import('@/views/SearchPage.vue') },
   'post-detail': { pathPattern: /^\/post\//, importFn: () => import('@/views/PostDetailPage.vue') },
   authors: { path: '/authors', importFn: () => import('@/views/AuthorsPage.vue') },
@@ -259,27 +260,58 @@ const ROUTE_CONFIG = {
     pathPattern: /^\/author\//,
     importFn: () => import('@/views/AuthorDetailPage.vue'),
   },
-  community: { path: '/community', importFn: () => import('@/features/journal/JournalPage.vue') },
+  community: {
+    path: '/community',
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/CommunityLayout.vue'),
+        import('@/features/journal/JournalPage.vue'),
+      ]),
+  },
   'discussion-detail': {
     pathPattern: /^\/community\/discussions\//,
-    importFn: () => import('@/views/DiscussionDetailPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/CommunityLayout.vue'),
+        import('@/views/DiscussionDetailPage.vue'),
+      ]),
   },
-  profile: { path: '/profile', importFn: () => import('@/views/ProfilePage.vue') },
+  profile: {
+    path: '/profile',
+    importFn: () =>
+      Promise.all([import('@/layouts/ProfileLayout.vue'), import('@/views/ProfilePage.vue')]),
+  },
   'profile-notifications': {
     path: '/profile/notifications',
-    importFn: () => import('@/views/ProfileNotificationsPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileNotificationsPage.vue'),
+      ]),
   },
   'profile-security': {
     path: '/profile/security',
-    importFn: () => import('@/views/ProfileSecurityPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileSecurityPage.vue'),
+      ]),
   },
   'profile-favorites': {
     path: '/profile/favorites',
-    importFn: () => import('@/features/journal/JournalPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/features/journal/JournalPage.vue'),
+      ]),
   },
   'profile-settings': {
     path: '/profile/settings',
-    importFn: () => import('@/views/ProfileSettingsPage.vue'),
+    importFn: () =>
+      Promise.all([
+        import('@/layouts/ProfileLayout.vue'),
+        import('@/views/ProfileSettingsPage.vue'),
+      ]),
   },
   login: { path: '/login', importFn: () => import('@/views/LoginPage.vue') },
   register: { path: '/register', importFn: () => import('@/views/RegisterPage.vue') },
@@ -306,13 +338,17 @@ function getRouteNameFromPath(path: string): RouteName | null {
 }
 
 async function prefetchData(
-  load: (checkCurrent: () => void, signal: AbortSignal) => Promise<void>,
+  load: (checkCurrent: () => void, signal: AbortSignal, isCurrent: () => boolean) => Promise<void>,
   canStart?: () => boolean
 ): Promise<boolean> {
   if (!DATA_PREFETCH_ENABLED || typeof window === 'undefined') return false
-  const { signal } = prefetchController
+  const parentSignal = prefetchController.signal
+  const controller = new AbortController()
+  const { signal } = controller
+  const cancel = () => controller.abort()
+  if (parentSignal.aborted) return false
+  parentSignal.addEventListener('abort', cancel, { once: true })
   const isCurrent = () => !signal.aborted && networkAllowsPrefetch() && (canStart?.() ?? true)
-  if (!isCurrent()) return false
 
   const checkCurrent = () => {
     if (!isCurrent()) throw new DOMException('Data prefetch is no longer current', 'AbortError')
@@ -320,15 +356,20 @@ async function prefetchData(
 
   let completed = false
   try {
+    if (!isCurrent()) return false
     await scheduleIdlePrefetchTask(async () => {
       if (!isCurrent()) return
-      await load(checkCurrent, signal)
+      await load(checkCurrent, signal, isCurrent)
       completed = isCurrent()
     }, DEFAULT_TIMEOUT_MS)
     return completed
   } catch {
     // Cancellation and prefetch failures must not affect navigation.
     return false
+  } finally {
+    parentSignal.removeEventListener('abort', cancel)
+    // Release this task's subscribers, including sibling work after a failure.
+    controller.abort()
   }
 }
 
@@ -376,7 +417,7 @@ export async function prefetchPostDetail(
 ): Promise<boolean> {
   if (!postId) return false
 
-  return prefetchData(async (checkCurrent, signal) => {
+  return prefetchData(async (checkCurrent, signal, isCurrent) => {
     const [{ postService }, { getPublicPostDetail }, comments] = await Promise.all([
       import('@/api/postService'),
       import('@/utils/cache'),
@@ -393,7 +434,7 @@ export async function prefetchPostDetail(
         checkCurrent()
         return post
       },
-      { signal }
+      { signal, isCurrent, waitForRefresh: true }
     )
 
     if (comments) {

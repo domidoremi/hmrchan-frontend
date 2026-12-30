@@ -113,7 +113,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { getAppearancePresetSpec } from '@/config/appearance'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { designEdition } from '@/config/designEdition'
 import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
@@ -126,7 +126,12 @@ import { favoriteCardKey, journalSavesKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
 import { journalEventsKey } from './useJournalEvents'
 import { useJournalDiscussion } from './useJournalDiscussion'
-import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
+import {
+  announceFavorite,
+  journalFavoriteFeedback,
+  notifyFavoriteChange,
+  notifyFavoriteStatus,
+} from './feedback'
 import { useJournalAccount } from './useJournalAccount'
 import { discussionModel } from './models'
 import type { JournalPost } from './models'
@@ -344,18 +349,35 @@ const visibleDiscussions = computed(() =>
   )
 )
 const confirmedSaves = ref(new Map<string, boolean>())
+const favoriteKeys = computed(
+  () => new Set(favorites.items.map(({ post_id }) => publicIdKey(post_id)))
+)
+function isCardSaved(key: string) {
+  return confirmedSaves.value.get(key) ?? favoriteKeys.value.has(key)
+}
 const savedPosts = computed(
   () =>
     new Set(
       [
         ...favorites.items.map((item) => item.post_id),
         ...[...confirmedSaves.value].filter(([, saved]) => saved).map(([id]) => id),
-      ].filter((id) => confirmedSaves.value.get(id) !== false)
+      ].filter((id) => confirmedSaves.value.get(publicIdKey(id)) !== false)
     )
 )
 const saves = inject(journalSavesKey)
 if (!saves) throw new Error('Journal save scope is required')
-const { pending: pendingSaves, capture: captureSaveSession } = saves
+const { pending: pendingSaves, capture: captureSaveSession, latestChanges } = saves
+watch(
+  favoriteKeys,
+  (current, previous) => {
+    for (const key of current) {
+      if (previous.has(key) || confirmedSaves.value.get(key) !== false) continue
+      confirmedSaves.value.delete(key)
+      if (!pendingSaves.has(key)) latestChanges.delete(key)
+    }
+  },
+  { flush: 'sync' }
+)
 const favoriteButton = '.post-save, .preview-actions button[aria-pressed]'
 const removedFavorites = new WeakMap<Element, { container: HTMLElement; index?: number }>()
 const saveCards = new Map<Element, string>()
@@ -459,7 +481,8 @@ function favoriteRemovalFocus(button: Element | null) {
   }
 }
 async function save(post: JournalPost, event: MouseEvent) {
-  if (pendingSaves.has(post.id)) return
+  const key = publicIdKey(post.id)
+  if (pendingSaves.has(key)) return
   if (!isUuidV7String(post.id)) {
     runtime.value?.UI.toast(t('journal.toast.favoriteUnavailable'), undefined, { type: 'error' })
     return
@@ -470,15 +493,18 @@ async function save(post: JournalPost, event: MouseEvent) {
       : event.target instanceof Element
         ? event.target.closest('button')
         : null
-  const requested = button?.getAttribute('aria-pressed') !== 'true'
+  const pressed = button?.getAttribute('aria-pressed')
+  const requested =
+    pressed === null || pressed === undefined ? !isCardSaved(key) : pressed !== 'true'
+  const changeAtClick = latestChanges.get(key)
   const restoreFocus = requested ? undefined : favoriteRemovalFocus(button)
   const currentPage = await requireAccount()
-  if (!currentPage?.() || pendingSaves.has(post.id)) return
+  if (!currentPage?.() || pendingSaves.has(key) || latestChanges.get(key) !== changeAtClick) return
   const currentSession = captureSaveSession()
-  pendingSaves.add(post.id)
+  pendingSaves.add(key)
   try {
     const wasSaved = await favorites.getFavoriteStatus(post.id)
-    if (!currentPage()) return
+    if (!currentPage() || latestChanges.get(key) !== changeAtClick) return
     if (wasSaved === undefined) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
@@ -487,8 +513,10 @@ async function save(post: JournalPost, event: MouseEvent) {
       notifyFavoriteChange(post.id, wasSaved)
       return
     }
-    const originalPosition = favorites.items.findIndex((item) => item.post_id === post.id)
-    const preview = favorites.items[originalPosition]?.post
+    const originalPosition = favorites.items.findIndex((item) =>
+      matchesPublicId(item.post_id, post.id)
+    )
+    const cached = favorites.items[originalPosition]
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
@@ -497,9 +525,16 @@ async function save(post: JournalPost, event: MouseEvent) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return
     }
-    notifyFavoriteChange(post.id, requested)
+    const change = announceFavorite(post.id, requested)
     const receipt = result.data
-    if (!wasSaved && (receipt?.post_id !== post.id || !isUuidV7String(receipt.id))) {
+    const original =
+      wasSaved && receipt && cached && matchesPublicId(cached.id, receipt.id)
+        ? { ...cached, ...receipt }
+        : receipt
+    if (
+      !wasSaved &&
+      (!matchesPublicId(receipt?.post_id, post.id) || !isUuidV7String(receipt?.id))
+    ) {
       runtime.value?.UI.toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
       return
     }
@@ -510,14 +545,15 @@ async function save(post: JournalPost, event: MouseEvent) {
         t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
           label: t('spatial.undo'),
+          favoritePostId: post.id,
           run: async () => {
-            if (!currentSession()) return
-            if (pendingSaves.has(post.id)) throw new Error('journal-action-busy')
-            pendingSaves.add(post.id)
+            if (!currentSession() || latestChanges.get(key) !== change) return
+            if (pendingSaves.has(key)) throw new Error('journal-action-busy')
+            pendingSaves.add(key)
             try {
               const restored = wasSaved
                 ? await favorites.restoreFavorite(
-                    preview && !receipt.post ? { ...receipt, post: preview } : receipt,
+                    original!,
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
@@ -526,11 +562,11 @@ async function save(post: JournalPost, event: MouseEvent) {
                     journalFavoriteFeedback,
                     receipt.id
                   )
-              if (!currentSession()) return
+              if (!currentSession() || latestChanges.get(key) !== change) return
               if (!restored.success) throw new Error('journal-action-failed')
-              notifyFavoriteChange(post.id, wasSaved)
+              announceFavorite(post.id, wasSaved)
             } finally {
-              if (currentSession()) pendingSaves.delete(post.id)
+              if (currentSession()) pendingSaves.delete(key)
             }
           },
         },
@@ -542,7 +578,7 @@ async function save(post: JournalPost, event: MouseEvent) {
       if (currentPage()) restoreFocus()
     }
   } finally {
-    if (currentSession()) pendingSaves.delete(post.id)
+    if (currentSession()) pendingSaves.delete(key)
   }
 }
 function handleClick(event: MouseEvent) {
@@ -619,7 +655,8 @@ async function created(item: Discussion, action?: 'keep-editing') {
 }
 function favoriteChanged(event: Event) {
   const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
-  confirmedSaves.value.set(value.id, value.saved)
+  if (!isUuidV7String(value?.id) || typeof value.saved !== 'boolean') return
+  confirmedSaves.value.set(publicIdKey(value.id), value.saved)
 }
 provide(favoriteCardKey, {
   mounted(card, { value }) {
@@ -635,7 +672,7 @@ provide(favoriteCardKey, {
   beforeUnmount(card, { value }) {
     // The store can remove a card before the save request resolves. Only follow its focused button.
     const parent = card.parentElement
-    if (parent && pendingSaves.has(value)) {
+    if (parent && pendingSaves.has(publicIdKey(value))) {
       const button = card.querySelector(favoriteButton)
       if (button?.matches(':focus')) {
         const list = card.closest<HTMLElement>('.next-index-browser')
@@ -663,16 +700,18 @@ watch(
           if (!entry.isIntersecting) continue
           const id = saveCards.get(entry.target)
           observer.unobserve(entry.target)
-          if (!id || !isUuidV7String(id) || confirmedSaves.value.has(id) || checkingSaves.has(id))
-            continue
-          checkingSaves.add(id)
+          if (!id || !isUuidV7String(id)) continue
+          const key = publicIdKey(id)
+          if (confirmedSaves.value.has(key) || checkingSaves.has(key)) continue
+          checkingSaves.add(key)
           void favorites
             .getFavoriteStatus(id)
             .then((saved) => {
-              if (currentSession() && saved !== undefined) notifyFavoriteChange(id, saved)
+              if (currentSession() && saved !== undefined && !confirmedSaves.value.has(key))
+                notifyFavoriteStatus(id, saved)
             })
             .finally(() => {
-              if (currentSession()) checkingSaves.delete(id)
+              if (currentSession()) checkingSaves.delete(key)
             })
         }
       },
@@ -702,12 +741,14 @@ watch(
 onMounted(() => {
   document.addEventListener('click', documentClick)
   document.addEventListener('dialogwillchange', unmountComposer)
+  document.addEventListener('dialogclosed', unmountComposer)
   document.addEventListener('journalfavoritechange', favoriteChanged)
 })
 onBeforeUnmount(() => {
   unmountComposer()
   document.removeEventListener('click', documentClick)
   document.removeEventListener('dialogwillchange', unmountComposer)
+  document.removeEventListener('dialogclosed', unmountComposer)
   document.removeEventListener('journalfavoritechange', favoriteChanged)
 })
 </script>

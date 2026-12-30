@@ -353,6 +353,34 @@ describe('ProfileNotificationsTab', () => {
     }
   )
 
+  it.each(['read', 'archive'] as const)(
+    'does not report a late %s action after the auth session changes',
+    async (action) => {
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(pending.promise)
+      const { wrapper, store, toastStore } = await renderTab({
+        items: [{ ...message('previous-session'), is_read: false }],
+        has_more: false,
+      })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      await wrapper.get(`.notification-item__actions ${selector}`).trigger('click')
+      expect(operation).toHaveBeenCalledOnce()
+      const requestSignal = operation.mock.calls[0]?.[1]?.signal
+      expect(requestSignal).toBeInstanceOf(AbortSignal)
+      expect(requestSignal?.aborted).toBe(false)
+
+      transitionAuthSessionScope('next-user')
+      store.$reset()
+      expect(requestSignal?.aborted).toBe(true)
+      pending.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(store.items).toHaveLength(0)
+    }
+  )
+
   it('keeps the focused button usable for retry and sends the same cursor after two failures', async () => {
     const { wrapper } = await renderTab()
     const original = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
@@ -572,10 +600,11 @@ describe('ProfileNotificationsTab', () => {
 
       const previousRetry = Promise.withResolvers<InboxListResponse>()
       getInbox.mockReturnValueOnce(previousRetry.promise)
-      const previousButton = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+      const previousButton = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
       expect(previousButton.text()).toBe(en.common.retry)
       await previousButton.trigger('click')
-      expect(previousButton.attributes('aria-disabled')).toBe('true')
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
 
       const filteredPage = Promise.withResolvers<InboxListResponse>()
       getInbox.mockReturnValueOnce(filteredPage.promise)
@@ -590,32 +619,37 @@ describe('ProfileNotificationsTab', () => {
 
       filteredPage.reject(apiUnavailable)
       await flushPromises()
-      const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
-      expect(retry.text()).toBe(en.common.retry)
-      expect(retry.attributes('aria-disabled')).toBeUndefined()
-
-      const recovered = { ...message('recovered'), category, is_read: false }
-      getInbox.mockResolvedValueOnce({ items: [recovered], has_more: false })
-      retry.element.focus()
-      await retry.trigger('click')
-      await flushPromises()
-      expect(getInbox.mock.lastCall?.[0]).toMatchObject({
-        category,
-        status: filter === 'status' ? 'unread' : 'all',
-        cursor: null,
-      })
       expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
-      const title = wrapper.get('.notification-item__title')
-      expect(title.text()).toBe(recovered.title)
-      const completion = wrapper.get('[role="status"]')
-      expect(completion.text()).toBe(en.common.noMoreItems)
-      expect(document.activeElement).toBe(completion.element)
+      const retry = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
+      expect(retry.text()).toBe(en.common.retry)
+      expect(retry.element.disabled).toBe(false)
 
-      previousRetry.resolve({ items: [message('stale')], has_more: false })
-      await flushPromises()
-      expect(wrapper.findAll('article')).toHaveLength(1)
-      expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
-      expect(document.activeElement).toBe(completion.element)
+      const recovered: InboxMessage = { ...message('recovered'), category, is_read: false }
+      getInbox.mockResolvedValueOnce({ items: [recovered], has_more: false })
+      const filterControl = document.createElement('button')
+      document.body.append(filterControl)
+      try {
+        await retry.trigger('click')
+        filterControl.focus()
+        await flushPromises()
+        expect(getInbox.mock.lastCall?.[0]).toMatchObject({
+          category,
+          status: filter === 'status' ? 'unread' : 'all',
+          cursor: null,
+        })
+        expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+        expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+        expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
+        expect(document.activeElement).toBe(filterControl)
+
+        previousRetry.resolve({ items: [message('stale')], has_more: false })
+        await flushPromises()
+        expect(wrapper.findAll('article')).toHaveLength(1)
+        expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
+        expect(document.activeElement).toBe(filterControl)
+      } finally {
+        filterControl.remove()
+      }
     }
   )
 
@@ -689,4 +723,84 @@ describe('ProfileNotificationsTab', () => {
       store.stopStream()
     }
   })
+})
+
+describe('ProfileNotificationsTab navigation receipts', () => {
+  beforeEach(() => {
+    transitionAuthSessionScope('reader')
+  })
+  afterEach(() => {
+    transitionAuthSessionScope(null)
+  })
+
+  it.each([true, false])(
+    'opens the selected notification without waiting for its read receipt: %s',
+    async (result) => {
+      const item = { ...message('selected', '/selected'), is_read: false }
+      const { wrapper, store, router } = await renderTab({ items: [item], has_more: false })
+      const receipt = Promise.withResolvers<boolean>()
+      vi.spyOn(store, 'markAsRead').mockReturnValue(receipt.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/selected')
+      receipt.resolve(result)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/selected')
+    }
+  )
+
+  it.each(['older first', 'newer first'] as const)(
+    'keeps the latest notification choice when %s finishes',
+    async (order) => {
+      const items = [
+        { ...message('older', '/older'), is_read: false },
+        { ...message('newer', '/newer'), is_read: false },
+      ]
+      const { wrapper, store, router } = await renderTab({ items, has_more: false })
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      router.beforeEach((to) => (to.path === '/older' ? first.promise : second.promise))
+      const markAsRead = vi.spyOn(store, 'markAsRead').mockResolvedValue(true)
+      const choices = wrapper.findAll('.notification-item__open')
+      await choices[0]!.trigger('click')
+      await flushPromises()
+      await choices[1]!.trigger('click')
+      await flushPromises()
+      if (order === 'older first') first.resolve()
+      else second.resolve()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(order === 'older first' ? '/' : '/newer')
+      if (order === 'older first') second.resolve()
+      else first.resolve()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/newer')
+      expect(markAsRead).toHaveBeenCalledExactlyOnceWith('newer')
+    }
+  )
+
+  it.each(['unmount', 'route departure', 'account change'] as const)(
+    'does not navigate from a late read receipt after %s',
+    async (change) => {
+      const item = { ...message('older', '/older'), is_read: false }
+      const { wrapper, store, router } = await renderTab({ items: [item], has_more: false })
+      const receipt = Promise.withResolvers<boolean>()
+      vi.spyOn(store, 'markAsRead').mockReturnValueOnce(receipt.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/older')
+
+      let expectedRoute = '/older'
+      if (change === 'unmount') {
+        wrapper.unmount()
+        expectedRoute = router.currentRoute.value.fullPath
+      } else if (change === 'route departure') {
+        expectedRoute = '/elsewhere'
+        await router.push(expectedRoute)
+      } else transitionAuthSessionScope('another-reader')
+
+      receipt.resolve(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(expectedRoute)
+    }
+  )
 })

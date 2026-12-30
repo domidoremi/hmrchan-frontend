@@ -139,6 +139,18 @@ describe('postDetailModel', () => {
     ).toBe(true)
   })
 
+  it('hides the published label if the date formatter has no valid date', () => {
+    expect(
+      buildPublishedMeta(
+        { published_at: 'not-a-date' },
+        {
+          formatDate: () => '',
+          translate: (key) => key,
+        }
+      )
+    ).toBe('')
+  })
+
   it('derives published metadata through injected formatters', () => {
     expect(
       buildPublishedMeta(
@@ -313,6 +325,14 @@ describe('postDetailModel', () => {
     expect(resolve(apiError)).toEqual({ action: 'api-error', message: 'server failed' })
     expect(resolve(emptyMessageApiError)).toEqual({ action: 'api-error', message: '' })
     expect(resolve(genericError)).toEqual({ action: 'generic-error' })
+  })
+
+  it('matches UUID aliases for the current post but never navigates to the same post', () => {
+    const currentPostId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const target = (ids: string[]) =>
+      resolvePostDetailNavigationTarget({ context: { ids, index: 0 }, currentPostId, offset: 1 })
+    expect(target([currentPostId.toUpperCase(), 'Next'])?.postId).toBe('Next')
+    expect(target([currentPostId, currentPostId.toUpperCase()])).toBeNull()
   })
 
   it('resolves adjacent post navigation targets within stored context bounds', () => {

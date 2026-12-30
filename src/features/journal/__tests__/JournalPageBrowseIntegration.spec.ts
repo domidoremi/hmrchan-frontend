@@ -26,6 +26,7 @@ import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
 import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
+import { journalFavoriteFeedback } from '../feedback'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
@@ -34,6 +35,11 @@ import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
 import type { JournalResourceStates } from '../resourceState'
 import { prepareJournalDialogHost } from './journalDialogHost'
 import { createJournalTestI18n } from './journalTestI18n'
+
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  'scrollIntoView'
+)
 
 type Edition = 'editorial' | 'archive'
 type ControlledData = {
@@ -64,6 +70,9 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
   useRealRouter: false,
+  autoFavoriteCards: true,
+  showFavoriteCards: undefined as
+    ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined,
   auth: {
     user: undefined as { id: string } | undefined,
     isAuthenticated: false,
@@ -106,14 +115,19 @@ vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAc
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
   createVisibilityObserver: (
-    callback: (entries: Partial<IntersectionObserverEntry>[]) => void
-  ) => ({
-    observe: (target: Element) => {
-      if (target.matches('.post-card')) callback([{ isIntersecting: true, target }])
-    },
-    unobserve: vi.fn(),
-    disconnect: vi.fn(),
-  }),
+    callback: (entries: Partial<IntersectionObserverEntry>[]) => void,
+    options?: IntersectionObserverInit
+  ) => {
+    if (options?.rootMargin === '100px') mocks.showFavoriteCards = callback
+    return {
+      observe: (target: Element) => {
+        if (mocks.autoFavoriteCards && target.matches('.post-card'))
+          callback([{ isIntersecting: true, target }])
+      },
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    }
+  },
 }))
 vi.mock('../useJournalData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../useJournalData')>()
@@ -224,8 +238,10 @@ async function renderPage(
   edition: Edition,
   path: string,
   data: ControlledData | null,
-  router?: Router
+  routerOrRuntime?: Router | JournalRuntime
 ) {
+  const router = routerOrRuntime && 'push' in routerOrRuntime ? routerOrRuntime : undefined
+  const runtime = routerOrRuntime && !('push' in routerOrRuntime) ? routerOrRuntime : undefined
   mocks.edition = edition
   mocks.useRealRouter = Boolean(router)
   mocks.route.path = path
@@ -240,14 +256,15 @@ async function renderPage(
       provide: {
         [journalSavesKey as symbol]: saves,
         [journalKey as symbol]: shallowRef(
-          path === '/community' || path === '/profile/favorites' || path === '/explore'
-            ? {
-                UI: mocks.ui,
-                mount: vi.fn(),
-                Experience: { savedFeedback: vi.fn() },
-                SpatialMotion: { layout: (_root: Element, change: () => void) => change() },
-              }
-            : null
+          runtime ??
+            (path === '/community' || path === '/profile/favorites' || path === '/explore'
+              ? {
+                  UI: mocks.ui,
+                  mount: vi.fn(),
+                  Experience: { savedFeedback: vi.fn() },
+                  SpatialMotion: { layout: (_root: Element, change: () => void) => change() },
+                }
+              : null)
         ),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
         [journalEventsKey as symbol]: {
@@ -364,6 +381,11 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
   mocks.data = null
   mocks.useRealData = false
   mocks.usedPages.length = 0
@@ -372,6 +394,8 @@ beforeEach(() => {
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
   mocks.useRealRouter = false
+  mocks.autoFavoriteCards = true
+  mocks.showFavoriteCards = undefined
   mocks.auth = reactive({ user: undefined, isAuthenticated: false, isInitialized: true })
   wrappers.push(
     mount({
@@ -433,6 +457,7 @@ describe('JournalPage → archive Home search pagination', () => {
     const removal = deferred()
     const stop = router.beforeEach((to) => {
       if (to.query['q'] === undefined) return removal.promise
+      return undefined
     })
     vi.useFakeTimers()
     await input.setValue('second')
@@ -1057,12 +1082,11 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     const day = wrapper.get('[data-day="14"]')
     const label = () =>
       edition === 'archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
-    const total = wrapper.get(
+    const totalSelector =
       edition === 'archive' ? '.archive-calendar-inspector .meta-count' : 'h1 em'
-    )
     expect(wrapper.get('.journal-state p').text()).toBe(i18n.global.t('common.loadingFailed'))
     expect(wrapper.find('.empty-state').exists()).toBe(false)
-    expect(total.text()).toBe('—')
+    expect(wrapper.find(totalSelector).exists()).toBe(false)
     expect(label()).toBe(date)
 
     const button = wrapper.get<HTMLButtonElement>('.journal-state button')
@@ -1072,7 +1096,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     expect(wrapper.find('.journal-state').exists()).toBe(false)
     expect(wrapper.get('.empty-state').text()).toBe(i18n.global.t('common.loading'))
     expect(document.activeElement).toBe(wrapper.get('.empty-state h3').element)
-    expect(total.text()).toBe('—')
+    expect(wrapper.find(totalSelector).exists()).toBe(false)
     expect(label()).toBe(date)
 
     retry.resolve({
@@ -1082,7 +1106,9 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
       next_cursor: null,
     })
     await flushPromises()
-    expect(total.text()).toBe(edition === 'archive' ? String(count) : `0${count}`)
+    expect(wrapper.get(totalSelector).text()).toBe(
+      edition === 'archive' ? String(count) : `0${count}`
+    )
     expect(label()).toBe(i18n.global.t('journal.calendar.dayLabel', { date, count }))
     expect(wrapper.findAll('[data-event]').map((button) => button.text())).toEqual(
       count ? [event.title] : []
@@ -1403,7 +1429,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   })
 
   it.each(['published', 'edited while publishing', 'replaced in another editor'])(
-    'returns to the current draft after publishing: %s',
+    'retains the current draft after publishing: %s',
     async (scenario) => {
       const { dialog, content } = prepareJournalDialogHost()
       vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
@@ -1431,16 +1457,27 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
         } else if (scenario === 'replaced in another editor') {
           localStorage.setItem(key, JSON.stringify({ ...next, version: 1, savedAt: Date.now() }))
         }
+        const originalTitle = form.get<HTMLInputElement>('input').element
+        originalTitle.focus()
         pending.resolve(created)
         await flushPromises()
-        expect(content.textContent).toBe('Published')
-        const saved = localStorage.getItem(key)
-        expect(saved === null).toBe(scenario === 'published')
-        dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
-        await flushPromises()
-        const returned = new DOMWrapper(content)
         const empty = scenario === 'published'
+        const saved = localStorage.getItem(key)
+        expect(saved === null).toBe(empty)
+        const keepEditing = scenario === 'edited while publishing'
+        expect(mocks.openDiscussion).toHaveBeenCalledTimes(keepEditing ? 0 : 1)
+        expect(content.querySelector('#dialog-title')?.textContent === 'Published').toBe(
+          !keepEditing
+        )
+        expect(content.querySelector('#discussion-form') === form.element).toBe(keepEditing)
+        expect(originalTitle.isConnected).toBe(keepEditing)
+        if (!keepEditing) {
+          dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+          await flushPromises()
+        }
+        const returned = new DOMWrapper(content)
         const title = returned.get<HTMLInputElement>('input').element
+        expect(title === originalTitle).toBe(keepEditing)
         expect(title.value).toBe(empty ? '' : next.title)
         expect(returned.get<HTMLTextAreaElement>('textarea').element.value).toBe(
           empty ? '' : next.content
@@ -1457,6 +1494,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
         runtime.dispose()
         vi.unstubAllGlobals()
         mocks.ui.openDialog.mockReset()
+        mocks.openDiscussion.mockReset()
       }
     }
   )
@@ -1890,6 +1928,9 @@ afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   vi.useRealTimers()
   vi.unstubAllEnvs()
+  if (originalScrollIntoView)
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')
   localStorage.removeItem('momichan:discussion-draft:v1:reader')
@@ -2030,6 +2071,158 @@ describe('JournalPage visible favorites', () => {
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
+  it('keeps the requested save direction through an unknown status and an already-saved response', async () => {
+    mocks.autoFavoriteCards = false
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions [aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it('keeps a confirmed favorite when an older card visibility check finishes', async () => {
+    mocks.autoFavoriteCards = false
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    const check = deferred()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(check.promise.then(() => false))
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const card = wrapper.get('.post-card').element
+    mocks.showFavoriteCards!([{ target: card, isIntersecting: true } as IntersectionObserverEntry])
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(id)
+
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    await nextTick()
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions button[aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-pressed')).toBe('true')
+    check.complete()
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('undoes a card removal with the server favorite even before the collection is loaded', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const removed = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id,
+      folder_name: 'Watch later',
+      tags: ['original tag'],
+      notes: 'Resume at 12:30',
+      created_at: '2026-11-08T20:30:00Z',
+    }
+    const data = controlledData()
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    mocks.auth.user = { id: 'owner' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
+    const toast = vi.fn<JournalRuntime['UI']['toast']>()
+    const runtime = {
+      UI: { toast },
+      Experience: { savedFeedback: vi.fn() },
+      SpatialMotion: {
+        layout: async (_root: Element, update: () => void | Promise<void>) => update(),
+        stopPreview: vi.fn(),
+      },
+      mount: vi.fn(),
+    } as unknown as JournalRuntime
+    const { wrapper, i18n } = await renderPage(edition, '/explore', data, runtime)
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+    )
+    await nextTick()
+    const label = i18n.global.t('journal.actions.removeFavorite', { title: post(id).title })
+    const button = wrapper.get(
+      edition === 'archive' ? '.preview-actions button[aria-pressed]' : '.post-save'
+    )
+    expect(button.attributes('aria-label')).toBe(label)
+    await button.trigger('click')
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.favoriteRemoved'),
+      expect.objectContaining({ favoritePostId: id }),
+      { type: 'success' }
+    )
+    await toast.mock.calls.at(-1)![1]!.run()
+    await flushPromises()
+    expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it.each(['all', 'latest', '全部', 'week'])(
+    'keeps a favorite search term %s that matches another filter default',
+    async (term) => {
+      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
+        mocks.route.query = location.query
+        return Promise.resolve()
+      })
+      const data = controlledData()
+      data.posts.value = [post(term), post('other')]
+      finishRequest(data, 'ready')
+      mocks.route.query['q'] = 'other'
+      const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+      const form = wrapper.get(edition === 'archive' ? '.archive-searchbar' : '.explore-search')
+      const input = form.get('input[type="search"]')
+      const row = (id: string) =>
+        wrapper.find(
+          edition === 'archive'
+            ? `.archive-result-row[data-select-post="${id}"]`
+            : `.editorial-grid > .post-card[data-post="${id}"]`
+        )
+      expect(row('other').exists()).toBe(true)
+      expect(row(term).exists()).toBe(false)
+
+      await input.setValue(term)
+      await form.trigger('submit')
+      await flushPromises()
+      expect(mocks.route.query['q']).toBe(term)
+      expect(row(term).exists()).toBe(true)
+      expect(row('other').exists()).toBe(false)
+
+      await input.setValue('')
+      await form.trigger('submit')
+      await flushPromises()
+      expect(mocks.route.query).not.toHaveProperty('q')
+      expect(row(term).exists()).toBe(true)
+      expect(row('other').exists()).toBe(true)
+    }
+  )
   it('shares a visible card’s favorite check with dialogs before a post opens', async () => {
     const id = '019ab001-0000-7000-8000-000000000001'
     mocks.auth.user = { id: 'reader' }
@@ -2046,7 +2239,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       await flushPromises()
       expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
       expect(updated).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ detail: { id, saved: true } })
+        expect.objectContaining({ detail: { id, saved: true, observed: true } })
       )
     } finally {
       document.removeEventListener('journalfavoritechange', updated)
@@ -2208,7 +2401,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     async function finish() {
       removal.complete()
       await flushPromises()
-      expect(source.isConnected).toBe(false)
+      expect(source!.isConnected).toBe(false)
     }
     return { wrapper, buttons, source, finish }
   }
@@ -2546,6 +2739,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
         guardEntered(to.query['sort'] ? 'sort' : 'platform')
         return navigations[to.query['sort'] ? 1 : 0]!.promise
       }
+      return undefined
     })
     router.afterEach((to, _from, failure) => {
       if (isNavigationFailure(failure, NavigationFailureType.cancelled)) cancelled(to.query)
@@ -2628,6 +2822,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
           guardEntered()
           return navigation.promise
         }
+        return undefined
       })
       const sourceFilter =
         edition === 'archive'

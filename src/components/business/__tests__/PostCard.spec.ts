@@ -7,10 +7,12 @@ import {
   KeepAlive,
   nextTick,
   reactive,
+  shallowReactive,
   ref,
   type App,
   type Ref,
 } from 'vue'
+import { createI18n } from 'vue-i18n'
 import type { PostListItem } from '@/api'
 import { warmDecodedImage } from '@/utils/performance'
 import { thumbnailCache } from '@/utils/thumbnailCache'
@@ -27,17 +29,6 @@ vi.mock('@/utils/performance', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/performance')>()),
   warmDecodedImage: vi.fn().mockResolvedValue(true),
 }))
-
-vi.mock('vue-i18n', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('vue-i18n')>()
-
-  return {
-    ...actual,
-    useI18n: () => ({
-      t: (key: string) => key,
-    }),
-  }
-})
 
 import PostCard from '../PostCard.vue'
 
@@ -85,6 +76,7 @@ function loadSmallThumbnail(host: HTMLElement) {
 function mountPostCard(
   post: PostListItem,
   props: {
+    showExcerpt?: boolean
     showContent?: boolean
     thumbnailSize?: 'small' | 'medium' | 'large' | 'responsive'
     preferOriginalImage?: boolean
@@ -96,6 +88,15 @@ function mountPostCard(
   const emitted: Array<[string, string | null]> = []
   const host = document.createElement('div')
   document.body.appendChild(host)
+  const cardProps = shallowReactive({ post, ...props })
+  const i18n = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: {
+      en: { post: { viewDetail: 'View details', views: 'Views', likes: 'Likes' } },
+      'zh-CN': { post: { viewDetail: '查看详情', views: '浏览', likes: '赞' } },
+    },
+  })
 
   const app = createApp(
     defineComponent({
@@ -106,8 +107,7 @@ function mountPostCard(
 
         const renderCard = () =>
           h(PostCard, {
-            post,
-            ...props,
+            ...cardProps,
             onClick: handleClick,
           })
         return () =>
@@ -118,10 +118,16 @@ function mountPostCard(
     })
   )
 
+  app.use(i18n)
   app.mount(host)
   mountedApps.push({ app, host })
 
-  return { emitted, host }
+  const setProps = async (updates: Partial<typeof cardProps>) => {
+    Object.assign(cardProps, updates)
+    await nextTick()
+  }
+
+  return { emitted, host, i18n, setProps }
 }
 
 afterEach(() => {
@@ -139,6 +145,105 @@ afterEach(() => {
 })
 
 describe('PostCard', () => {
+  it('retries only its failed thumbnail when the network is restored', async () => {
+    const mediaId = '123e4567-e89b-12d3-a456-426614174000'
+    const { host } = mountPostCard(
+      createPost({ thumbnail_url: `/api/v1/media/${mediaId}/stream` }),
+      { thumbnailSize: 'small' }
+    )
+    thumbnailCache.markFailure('unrelated', 'small')
+    host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('.post-image')).toBeNull()
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(host.querySelector('.post-image')?.getAttribute('src')).toContain('size=small')
+    expect(thumbnailCache.isFailed(mediaId, 'small')).toBe(false)
+    expect(thumbnailCache.isFailed('unrelated', 'small')).toBe(true)
+  })
+
+  it('retries a failed thumbnail when the cached card is activated again', async () => {
+    const active = ref(true)
+    const { host } = mountPostCard(createPost({ thumbnail_url: '/thumbnail.jpg' }), {}, active)
+    host.querySelector('.post-image')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    active.value = false
+    await nextTick()
+    window.dispatchEvent(new Event('online'))
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('.post-image')?.getAttribute('src')).toBe('/thumbnail.jpg')
+  })
+
+  it('updates displayed metadata and the platform fallback when the post changes', async () => {
+    const { host, setProps } = mountPostCard(createPost({ tags: ['#first', 'second', 'third'] }))
+
+    expect(host.querySelector('.post-author')?.textContent).toBe('Test Author')
+    expect(host.querySelector('.post-title')?.textContent).toBe('Post title')
+    expect(Array.from(host.querySelectorAll('.post-tag'), (tag) => tag.textContent)).toEqual([
+      '#first',
+      '#second',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('YouTube')
+
+    await setProps({
+      post: createPost({
+        author_name: ' ',
+        author_username: 'updated_author',
+        title: 'Updated title',
+        tags: ['#updated', ' ', 'next tag', 'ignored'],
+        platform: 'custom-platform',
+      }),
+    })
+
+    expect(host.querySelector('.post-author')?.textContent).toBe('@updated_author')
+    expect(host.querySelector('.post-title')?.textContent).toBe('Updated title')
+    expect(Array.from(host.querySelectorAll('.post-tag'), (tag) => tag.textContent)).toEqual([
+      '#updated',
+      '#next tag',
+    ])
+    expect(host.querySelector('.platform-label')?.textContent).toBe('Custom Platform')
+    expect(host.querySelector('.platform-badge .lucide-globe')).not.toBeNull()
+  })
+
+  it('updates the accessible card label with the locale, action name, and subject fallback', async () => {
+    const { host, i18n, setProps } = mountPostCard(createPost(), { showContent: false })
+
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · View details')
+
+    i18n.global.locale.value = 'zh-CN'
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · 查看详情')
+
+    i18n.global.mergeLocaleMessage('zh-CN', { post: { viewDetail: '打开帖子' } })
+    await nextTick()
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · 打开帖子')
+
+    await setProps({
+      post: createPost({ title: '', description: '', platform: 'custom-platform' }),
+    })
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Custom Platform · 打开帖子')
+
+    await setProps({ post: createPost({ title: '', description: '', platform: '' }) })
+    expect(host.querySelector('.sr-only')?.textContent).toBe('打开帖子')
+  })
+
+  it('updates excerpt visibility when content and excerpt options change', async () => {
+    const { host, setProps } = mountPostCard(createPost(), { showExcerpt: false })
+
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+
+    await setProps({ showExcerpt: true })
+    expect(host.querySelector('.post-excerpt')?.textContent?.trim()).toBe('Post description')
+
+    await setProps({ showContent: false })
+    expect(host.querySelector('.post-content')).toBeNull()
+    expect(host.querySelector('.post-excerpt')).toBeNull()
+
+    await setProps({ showContent: true, post: createPost({ description: 'Updated description' }) })
+    expect(host.querySelector('.post-excerpt')?.textContent?.trim()).toBe('Updated description')
+  })
+
   it('exposes exact labelled counts without adding tab stops or repeating the title and author', () => {
     const { host } = mountPostCard(
       createPost({ thumbnail_url: '/thumbnail.jpg', view_count: 1567, like_count: 26 })
@@ -152,10 +257,7 @@ describe('PostCard', () => {
     expect(host.querySelector('.post-author-avatar')?.getAttribute('alt')).toBe('')
     expect(host.querySelector('.post-author')?.textContent).toBe('Test Author')
     const counts = host.querySelectorAll('.post-stats .sr-only')
-    expect(Array.from(counts, (node) => node.textContent)).toEqual([
-      '1567 post.views',
-      '26 post.likes',
-    ])
+    expect(Array.from(counts, (node) => node.textContent)).toEqual(['1567 Views', '26 Likes'])
     const visible = host.querySelectorAll('.post-stat[aria-hidden="true"]')
     expect(Array.from(visible, (node) => node.textContent?.trim())).toEqual(['1.6K', '26'])
   })
@@ -165,7 +267,7 @@ describe('PostCard', () => {
       showContent: false,
     })
     expect(host.querySelector('.post-image')?.getAttribute('alt')).toBe('')
-    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · post.viewDetail')
+    expect(host.querySelector('.sr-only')?.textContent).toBe('Post title · View details')
   })
 
   it('retries a skipped hover prefetch on focus, but not while pending or after success', async () => {
@@ -351,8 +453,8 @@ describe('PostCard', () => {
   })
 
   it('keeps failure cooldowns separate when a card switches thumbnail quality', async () => {
-    const props = reactive<{ thumbnailSize: 'small' | 'large' }>({ thumbnailSize: 'small' })
-    const { host } = mountPostCard(
+    const props = { thumbnailSize: 'small' as const }
+    const { host, setProps } = mountPostCard(
       createPost({
         thumbnail_url: '/api/v1/media/123e4567-e89b-12d3-a456-426614174041/thumbnail',
         media_type: 'image',
@@ -364,14 +466,12 @@ describe('PostCard', () => {
     await nextTick()
     expect(host.querySelector('.post-image')).toBeNull()
 
-    props.thumbnailSize = 'large'
-    await nextTick()
+    await setProps({ thumbnailSize: 'large' })
     expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
       '/thumbnail?size=large'
     )
 
-    props.thumbnailSize = 'small'
-    await nextTick()
+    await setProps({ thumbnailSize: 'small' })
     expect(host.querySelector('.post-image')).toBeNull()
   })
 
@@ -635,8 +735,8 @@ describe('PostCard', () => {
         media_type: mediaType,
         media_count: 1,
       })
-      const props = reactive({ thumbnailSize, preferOriginalImage: true })
-      const { host } = mountPostCard(post, props)
+      const props = { thumbnailSize, preferOriginalImage: true }
+      const { host, setProps } = mountPostCard(post, props)
       const image = host.querySelector<HTMLImageElement>('.post-image')
       expect(image).not.toBeNull()
       const initialResource = mediaType === 'image' ? 'stream' : 'thumbnail?size=large'
@@ -652,8 +752,7 @@ describe('PostCard', () => {
       await nextTick()
       expect(host.querySelector('.post-image')).toBeNull()
 
-      props.preferOriginalImage = false
-      await nextTick()
+      await setProps({ preferOriginalImage: false })
       expect(host.querySelector<HTMLImageElement>('.post-image')?.src).toContain(
         `/api/v1/media/${mediaId}/thumbnail?size=${thumbnailSize}`
       )
@@ -874,15 +973,18 @@ describe('PostCard no-media semantics', () => {
   })
 
   it('renders no media placeholder when media_count is positive but the post is not media-typed', () => {
-    const { host } = mountPostCard(
-      createPost({
+    const postWithNullDescription = {
+      ...createPost({
         media_count: 2,
         media_type: null,
         thumbnail_url: null,
-        description: '',
         content: null,
-      })
-    )
+      }),
+      description: null,
+    }
+    // Preserve the runtime null while checking the rest of the post contract.
+    const post: Omit<PostListItem, 'description'> = postWithNullDescription
+    const { host } = mountPostCard(post)
 
     expect(host.querySelector('.post-image')).toBeNull()
     expect(host.querySelector('.post-image-placeholder--media')).toBeNull()

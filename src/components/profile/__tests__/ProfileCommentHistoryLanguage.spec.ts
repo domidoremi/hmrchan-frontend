@@ -25,6 +25,7 @@ vi.mock('@/api', () => ({
   historyService: state,
 }))
 vi.mock('@/stores', () => ({
+  useAuthStore: () => ({ user: { id: 'language-owner' } }),
   useToastStore: () => ({ success: vi.fn(), error: vi.fn() }),
 }))
 vi.mock('@/composables/usePreferredPageSize', () => ({

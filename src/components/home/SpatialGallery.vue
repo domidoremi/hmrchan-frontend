@@ -139,6 +139,7 @@ function cardStyle(index: number): CSSProperties {
 }
 
 async function handleNavigationKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || !props.items.length) return
   switch (event.key) {
     case 'ArrowLeft':
       step(-1)

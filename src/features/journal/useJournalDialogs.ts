@@ -20,10 +20,10 @@ import {
   loadPublicAuthorAvatar,
   publicAuthorAvatar,
 } from '@/utils/publicAuthorAvatar'
-import { journalPostTimeLabel } from './localizedPostTime'
+import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
-import { journalFavoriteFeedback, notifyFavoriteChange } from './feedback'
+import { journalFavoriteFeedback, notifyFavoriteChange, notifyFavoriteStatus } from './feedback'
 import { useJournalAccount } from './useJournalAccount'
 import type { JournalRuntime } from './runtime'
 
@@ -32,6 +32,7 @@ export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs
 
 export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
@@ -45,7 +46,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const pendingSaves = new Set<string>()
   const pendingLikes = new Set<string>()
   const liked = new Map<string, { active: boolean; count: number | undefined }>()
-  const confirmed = new Map<string, boolean>()
+  const confirmed = new Map<string, { saved: boolean }>()
   const operations = useJournalAccount(runtime, 'dialog', () => {
     pendingSaves.clear()
     pendingLikes.clear()
@@ -127,6 +128,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       )
       .join('')
   }
+  function replaceSearchResults(container: Element, content: string) {
+    if (container.contains(document.activeElement))
+      document.querySelector<HTMLInputElement>('#global-search')?.focus({ preventScroll: true })
+    container.innerHTML = content
+  }
   function paintSearch(query: string, data: { items: JournalPost[]; more: boolean }) {
     const container = document.querySelector('#search-results')
     if (!container) return
@@ -134,7 +140,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const visible = data.items.slice(0, 6)
     dialogPosts.clear()
     for (const post of visible) dialogPosts.set(post.id, post)
-    container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>${resultRows(visible) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+    replaceSearchResults(
+      container,
+      `<p class="results-count">${esc(searchSummary())}</p>${resultRows(visible) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+    )
     ui().hydrate(container)
   }
   function cancelSearch() {
@@ -153,13 +162,17 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       (document.querySelector<HTMLInputElement>('#global-search')?.value ?? '') === query
     const cached = searches.get(query)
     if (cached) {
+      const items = cached.items.slice(0, 6).map((item) => posts.get(item.id) ?? item)
+      for (const item of items) posts.delete(item.id)
+      remember(items)
       paintSearch(query, cached)
       if (searchRequest === controller) searchRequest = undefined
       return
     }
     const container = document.querySelector('#search-results')
     searchState = { kind: 'loading', query, count: 0, more: false }
-    if (container) container.innerHTML = `<p class="results-count">${esc(searchSummary())}</p>`
+    if (container)
+      replaceSearchResults(container, `<p class="results-count">${esc(searchSummary())}</p>`)
     try {
       let items: JournalPost[],
         more = false
@@ -196,7 +209,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     } catch {
       if (valid() && container) {
         searchState = { kind: 'error', query, count: 0, more: false }
-        container.innerHTML = `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
+        replaceSearchResults(
+          container,
+          `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
+        )
       }
     } finally {
       if (searchRequest === controller) searchRequest = undefined
@@ -215,7 +231,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       cancelSearch()
       if (searchState.kind === 'results' && searchState.query !== input.value) {
         dialogPosts.clear()
-        document.querySelector('#search-results')?.replaceChildren()
+        const results = document.querySelector('#search-results')
+        if (results) replaceSearchResults(results, '')
       }
       if (event instanceof InputEvent && event.isComposing) {
         composing = true
@@ -242,7 +259,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     input.focus({ preventScroll: true })
   }
   function saved(id: string) {
-    return confirmed.get(id) ?? favorites.items.some((item) => item.post_id === id)
+    return confirmed.get(id)?.saved ?? favorites.items.some((item) => item.post_id === id)
   }
   function saveButton(post: JournalPost, dark = true) {
     const value = saved(post.id)
@@ -268,6 +285,23 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       if (label) label.textContent = t(value ? 'journal.actions.saved' : 'post.favorite')
     }
   }
+  function detailVideo(src: string, poster: string | null) {
+    const current = document.querySelector<HTMLVideoElement>('#app-dialog[open] .detail-video')
+    // openDialog replaces the contents even when the same post's detail arrives.
+    const video = current?.getAttribute('src') === src ? current : document.createElement('video')
+    if (video === current) video.remove()
+    else {
+      video.className = 'detail-video'
+      video.setAttribute('aria-labelledby', 'dialog-title')
+      video.controls = true
+      video.playsInline = true
+      video.preload = 'none'
+      video.src = src
+    }
+    if (poster) video.poster = poster
+    else video.removeAttribute('poster')
+    return video
+  }
   function likeButton(post: JournalPost) {
     if (post.likes === null) return ''
     const state = liked.get(post.id)
@@ -276,22 +310,25 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function renderPost(post: JournalPost, restore?: () => void) {
     remember([post])
-    const media = post.image
-      ? `<button class="detail-photo-open" data-dialog-gallery="${esc(post.id)}" aria-label="${esc(t('journal.gallery.open'))}"><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${icon('expand')} <span class="detail-photo-label">${esc(t('journal.gallery.open'))}</span></span></button>`
-      : ''
+    const video = post.videoSrc ? detailVideo(post.videoSrc, post.image) : null
+    const media =
+      !video && post.image
+        ? `<button class="detail-photo-open" data-dialog-gallery="${esc(post.id)}" aria-label="${esc(t('journal.gallery.open'))}"><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${icon('expand')} <span class="detail-photo-label">${esc(t('journal.gallery.open'))}</span></span></button>`
+        : ''
     const copy =
       post.text.trim() && post.text.trim() !== post.title.trim()
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${post.image ? '' : ' post-detail--text'}">${media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
-      post.image ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
+      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      video || media ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
         labelKey: 'nav.postDetail',
         render: restore ?? (() => renderPost(post)),
       }
     )
+    if (video) document.querySelector('#app-dialog .detail-media')?.append(video)
     dialogPosts.set(post.id, post)
     hydratePortraits()
   }
@@ -322,8 +359,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       else renderPost(full)
       if (auth.isAuthenticated) {
         const currentSession = operations.capture()
+        const snapshot = confirmed.get(post.id)
         const value = await favorites.getFavoriteStatus(post.id)
-        if (currentSession() && value !== undefined) notifyFavoriteChange(post.id, value)
+        if (currentSession() && value !== undefined && confirmed.get(post.id) === snapshot) {
+          notifyFavoriteStatus(post.id, value)
+        }
       }
     } catch {
       if (request.signal.aborted) return
@@ -387,6 +427,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     showGallery(post)
   }
   function showGallery(current: JournalPost, media: PostDetailResponse['media_files'] = []) {
+    if (current.videoSrc) return renderPost(current)
     const images = media
       .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
       .map((file) => ({
@@ -458,6 +499,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
           label: t('spatial.undo'),
+          favoritePostId: id,
           run: async () => {
             if (!currentSession()) return
             if (pendingSaves.has(id)) throw new Error('journal-action-busy')
@@ -526,8 +568,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     let avatar = id ? items.find((item) => item.avatar)?.avatar : undefined,
       count: number | null = null
     const render = (loaded = false) => {
+      const visible = items.map((item) => posts.get(item.id) ?? item)
+      for (const item of visible) posts.delete(item.id)
+      remember(visible)
       ui().openDialog(
-        `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(items, true)}</div>`,
+        `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(visible, true)}</div>`,
         'author-dialog',
         {
           key: viewKey,
@@ -535,7 +580,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           render: loaded ? () => render(true) : () => void openAuthor(id, name),
         }
       )
-      for (const post of items) dialogPosts.set(post.id, post)
+      for (const post of visible) dialogPosts.set(post.id, post)
       hydratePortraits(id ? new Set([id]) : undefined)
     }
     render()
@@ -614,6 +659,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     if (button.hasAttribute('data-search-retry'))
       void search(document.querySelector<HTMLInputElement>('#global-search')?.value || '')
   }
+  function refreshPostTimes(root: Element) {
+    for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
+      const post = findPost(node.dataset['postTime']!)
+      if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
+    }
+  }
   function refreshLocalizedControls() {
     const root = document.querySelector('#app-dialog[open] #dialog-content')
     if (!root || !runtime.value) return
@@ -633,10 +684,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       text('.search-error', t('common.loadingFailed'))
       text('[data-search-retry]', t('common.retry'))
     }
-    for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
-      const post = findPost(node.dataset['postTime']!)
-      if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
-    }
+    refreshPostTimes(root)
     refreshSaves()
     if (active('detail-dialog')) {
       text('.detail-photo-label', t('journal.gallery.open'))
@@ -682,6 +730,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   const changed = () => {
+    const video = document.querySelector<HTMLVideoElement>('#app-dialog .detail-video')
+    if (video && !video.paused) video.pause()
     dialogRead?.abort()
     dialogRead = undefined
     pendingDetail = undefined
@@ -714,7 +764,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'journalfavoritechange',
       (event) => {
         const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
-        confirmed.set(value.id, value.saved)
+        confirmed.set(value.id, { saved: value.saved })
         refreshSaves()
       },
       { signal: lifetime.signal }
@@ -744,6 +794,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
   })
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(now, () => {
+    const root = runtime.value && document.querySelector('#app-dialog[open] #dialog-content')
+    if (root) refreshPostTimes(root)
+  })
   watch(() => route.fullPath, changed)
   watch(
     () => auth.user?.id,

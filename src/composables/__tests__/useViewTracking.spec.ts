@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { cleanupViewRecords, clearViewRecords, trackPostView } from '../useViewTracking'
@@ -56,6 +57,62 @@ describe('post browsing history tracking', () => {
   afterEach(() => {
     transitionAuthSessionScope(null)
     vi.restoreAllMocks()
+  })
+
+  it('coalesces visits through marker reads, uploads, and durable writes', async () => {
+    transitionAuthSessionScope('account-a')
+    const read = Promise.withResolvers<ViewRecord | undefined>()
+    const upload = Promise.withResolvers<void>()
+    const write = Promise.withResolvers<void>()
+    mocks.get.mockReturnValueOnce(read.promise)
+    mocks.recordBrowsing.mockReturnValueOnce(upload.promise)
+    mocks.beforeWrite.mockReturnValueOnce(write.promise)
+
+    const pending = trackPostView('post-1', true)
+    await trackPostView('post-1', true)
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    read.resolve(undefined)
+    await flushPromises()
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(1)
+    upload.resolve()
+    await flushPromises()
+    await trackPostView('post-1', true)
+    expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
+    expect(mocks.records.size).toBe(0)
+    write.resolve()
+    await pending
+    await trackPostView('post-1', true)
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(1)
+    expect([...mocks.records.keys()]).toEqual(['viewed:account-a:post-1'])
+  })
+
+  it('does not let an old upload release a new session for the same user', async () => {
+    transitionAuthSessionScope('account-a')
+    const oldUpload = Promise.withResolvers<void>()
+    const newUpload = Promise.withResolvers<void>()
+    mocks.recordBrowsing
+      .mockReturnValueOnce(oldUpload.promise)
+      .mockReturnValueOnce(newUpload.promise)
+    const previous = trackPostView('post-1', true)
+    await flushPromises()
+    const previousSignal = mocks.recordBrowsing.mock.calls[0]?.[3]?.signal
+    transitionAuthSessionScope('account-a')
+    expect(previousSignal?.aborted).toBe(true)
+    const current = trackPostView('post-1', true)
+    await flushPromises()
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.recordBrowsing.mock.calls[1]?.[3]?.signal?.aborted).toBe(false)
+    oldUpload.resolve()
+    await previous
+    expect(mocks.beforeWrite).not.toHaveBeenCalled()
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    newUpload.resolve()
+    await current
+    expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
+    expect([...mocks.records.keys()]).toEqual(['viewed:account-a:post-1'])
   })
 
   it('records a post after a guest visit followed by login', async () => {

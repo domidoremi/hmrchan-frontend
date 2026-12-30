@@ -1,5 +1,5 @@
-import { defaultDocument, useEventListener } from '@vueuse/core'
 import type { useToastStore } from '@/stores/toast'
+import { publicIdKey } from '@/types/publicId'
 import type { JournalFeedbackAdapter } from './runtime'
 import { useJournalOperationScope } from './useJournalOperationScope'
 
@@ -7,8 +7,16 @@ import { useJournalOperationScope } from './useJournalOperationScope'
 // Authentication, challenge, integrity, trust and rate handling stay in client.
 export const journalFavoriteFeedback = { skipErrorToast: true } as const
 
+export { announceFavorite, type FavoriteChange } from '@/services/favoriteChanges'
+
 export function notifyFavoriteChange(id: string, saved: boolean) {
   document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail: { id, saved } }))
+}
+
+export function notifyFavoriteStatus(id: string, saved: boolean) {
+  document.dispatchEvent(
+    new CustomEvent('journalfavoritechange', { detail: { id, saved, observed: true } })
+  )
 }
 
 export interface SessionJournalFeedbackAdapter extends JournalFeedbackAdapter {
@@ -37,23 +45,17 @@ export function createJournalFeedbackAdapter(
   let source = createSource()
   let disposed = false
 
-  // Both card and detail synchronously follow a confirmed change with a success
-  // action. Status reads and undo also notify, but do not issue another action.
-  let change: { id: string } | undefined
-  const stop = useEventListener(defaultDocument, 'journalfavoritechange', (event) => {
-    const detail = (event as CustomEvent<{ id: string }>).detail
-    change = detail
-    queueMicrotask(() => {
-      if (change === detail) change = undefined
-    })
-  })
-
-  function prune() {
+  function prune(replacedPost?: string) {
     const current = new Set(store.toasts.map((toast) => toast.id))
-    for (const id of source.toasts.keys()) if (!current.has(id)) source.toasts.delete(id)
+    for (const [id, post] of source.toasts) {
+      if (!current.has(id)) source.toasts.delete(id)
+      else if (replacedPost !== undefined && post === replacedPost) {
+        source.toasts.delete(id)
+        store.removeToast(id)
+      }
+    }
   }
   function invalidate() {
-    change = undefined
     source.active = false
     for (const id of source.toasts.keys()) store.removeToast(id)
     source.toasts.clear()
@@ -69,10 +71,9 @@ export function createJournalFeedbackAdapter(
     },
     show(message, action, options) {
       if (disposed) return
-      prune()
+      const post = action?.favoritePostId ? publicIdKey(action.favoritePostId) : undefined
+      prune(post)
       const owner = source
-      const favoritePostId = action && options?.type === 'success' ? change?.id : undefined
-      change = undefined
       // Both surfaces can report one failed write. Sticky errors require manual dismissal.
       const last = store.toasts.at(-1)
       if (
@@ -101,14 +102,7 @@ export function createJournalFeedbackAdapter(
               },
             }),
       })
-      if (favoritePostId) {
-        for (const [previous, postId] of owner.toasts) {
-          if (postId !== favoritePostId) continue
-          store.removeToast(previous)
-          owner.toasts.delete(previous)
-        }
-      }
-      owner.toasts.set(id, favoritePostId)
+      owner.toasts.set(id, post)
     },
     reset() {
       if (disposed) return
@@ -118,7 +112,6 @@ export function createJournalFeedbackAdapter(
     dispose() {
       if (disposed) return
       disposed = true
-      stop()
       invalidate()
     },
   }

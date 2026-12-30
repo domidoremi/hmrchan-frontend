@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authorCache } from '../authorCache'
-import { CACHE_TTL } from '../config'
+import { CACHE_TTL, generateCacheKey } from '../config'
 import { idbDelete, idbGet } from '../idb'
 import { memoryCache } from '../memoryCache'
 import { postCache } from '../postCache'
@@ -8,9 +8,10 @@ import { postCache } from '../postCache'
 vi.mock('../idb', async () => ({
   STORES: (await import('../idbSchema')).STORES,
   idbGet: vi.fn(async () => undefined),
-  idbSet: vi.fn(),
-  idbDelete: vi.fn(),
-  idbPruneByIndex: vi.fn(),
+  idbSet: vi.fn(async () => undefined),
+  idbDelete: vi.fn(async () => undefined),
+  idbPruneByIndex: vi.fn(async () => 0),
+  idbMutate: vi.fn(async () => false),
 }))
 
 describe('content cache lifetime', () => {
@@ -40,7 +41,11 @@ describe('content cache lifetime', () => {
     {
       name: 'author list',
       ttl: CACHE_TTL.AUTHOR_LIST,
-      record: { cache_key: 'author_list:limit=10', data: [{ id: 'a' }], total: 1 },
+      record: {
+        cache_key: generateCacheKey('author_list', { limit: 10 }),
+        data: [{ id: 'a' }],
+        total: 1,
+      },
       read: () => authorCache.getList(params),
     },
     {
@@ -52,7 +57,7 @@ describe('content cache lifetime', () => {
     {
       name: 'post list',
       ttl: CACHE_TTL.POST_LIST,
-      record: { cache_key: 'post_list:limit=10', uuids: [], total: 0 },
+      record: { cache_key: generateCacheKey('post_list', { limit: 10 }), uuids: [], total: 0 },
       read: () => postCache.getList(params),
     },
   ])('honors the original $name deadline after a disk read', async ({ ttl, record, read }) => {
@@ -67,11 +72,11 @@ describe('content cache lifetime', () => {
     const disk = Promise.withResolvers<unknown>()
     vi.mocked(idbGet).mockReturnValueOnce(disk.promise)
     const reading = authorCache.getAuthor('a')
-    await authorCache.setAuthor('a', 'new')
-    disk.resolve({ id: 'a', data: 'old', cached_at: Date.now() })
+    await authorCache.setAuthor('a', { id: 'a', name: 'new' })
+    disk.resolve({ id: 'a', data: { id: 'a', name: 'old' }, cached_at: Date.now() })
 
-    expect((await reading)?.data).toBe('new')
-    expect((await authorCache.getAuthor('a'))?.data).toBe('new')
+    expect((await reading)?.data).toEqual({ id: 'a', name: 'new' })
+    expect((await authorCache.getAuthor('a'))?.data).toEqual({ id: 'a', name: 'new' })
   })
 
   it('drops an in-flight list read when its prefix is cleared', async () => {

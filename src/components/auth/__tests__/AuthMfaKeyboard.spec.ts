@@ -46,9 +46,11 @@ describe('MFA method keyboard and accessible relationships', () => {
   it('names the tab list and connects one selected tab to its visible panel', () => {
     const wrapper = mountMfa()
     const list = wrapper.get('[role="tablist"]')
-    expect(document.getElementById(list.attributes('aria-labelledby'))?.textContent).toBe(
-      'auth.mfa.title'
-    )
+    const labelledBy = list.attributes('aria-labelledby')
+    if (!labelledBy) {
+      throw new Error('MFA tab list is missing its accessible label reference')
+    }
+    expect(document.getElementById(labelledBy)?.textContent).toBe('auth.mfa.title')
     const tabs = wrapper.findAll('[role="tab"]')
     expect(tabs).toHaveLength(3)
     expect(tabs.map((tab) => tab.attributes('aria-selected'))).toEqual(['false', 'true', 'false'])

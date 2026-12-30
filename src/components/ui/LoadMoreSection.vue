@@ -36,7 +36,7 @@
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
             </div>
-            <div v-else-if="sentinelRef" class="sentinel-idle">
+            <div v-else-if="sentinelRef && supportsAutoLoad" class="sentinel-idle">
               <span class="idle-dot" />
               <span>{{ t('common.scrollToLoad') || t('common.loadMore') }}</span>
             </div>
@@ -118,6 +118,7 @@ function requestMore(event: MouseEvent) {
 }
 
 const { t } = useI18n()
+const supportsAutoLoad = typeof IntersectionObserver !== 'undefined'
 
 const hasKnownTotal = computed(
   () =>

@@ -78,6 +78,10 @@ export function useInfiniteScroll(
 
   function observeSentinel(forceReobserve = false) {
     if (disposed || !isActive) return false
+    if (typeof IntersectionObserver === 'undefined') {
+      pauseObserving(true)
+      return false
+    }
     const sentinel = getSentinel()
     if (!sentinel || !getEnabled()) {
       pauseObserving(!sentinel)
@@ -134,7 +138,6 @@ export function useInfiniteScroll(
       if (!getEnabled()) return
       if (!observerState.observer) return
       if (!isObserving.value) return
-      if (observerState.observedElement !== sentinel) return
 
       rearmObservedSentinel()
     } catch {

@@ -16,6 +16,7 @@ function buildRouteParams(route: RouteRecordNormalized): Record<string, string |
 
   for (const match of paramNames) {
     const name = match[1]
+    if (name === undefined) throw new Error('Named route parameter missing from match')
     params[name] = SAMPLE_ROUTE_PARAMS[name] ?? 'test'
   }
 

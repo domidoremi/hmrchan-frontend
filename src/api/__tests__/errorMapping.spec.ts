@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
+  ApiNetworkError,
   extractApiErrorMeta,
   handleErrorResponse,
+  handleTransportError,
   normalizeResponse,
 } from '../client/error-mapping'
 
@@ -74,30 +76,73 @@ describe('api error mapping', () => {
     })
   })
 
-  it('preserves response code, details, and raw server message on detail-object errors', async () => {
-    const response = Response.json(
-      {
-        detail: {
-          code: 'INVALID_CLIENT_TOKEN',
-          message: 'Invalid client token',
-          details: { reason: 'expired' },
-        },
-      },
-      { status: 400 }
-    )
-
-    await expect(handleErrorResponse(response, true)).rejects.toMatchObject({
-      name: 'ApiError',
-      status: 400,
+  it.each([
+    {
+      label: 'a known exact message',
       code: 'INVALID_CLIENT_TOKEN',
-      message: 'error.server.invalidClientToken',
-      details: {
-        reason: 'expired',
-        rawMessage: 'Invalid client token',
-      },
-    } satisfies Partial<ApiError>)
-    expect(toastError).not.toHaveBeenCalled()
-  })
+      message: 'Invalid client token',
+      reason: 'expired',
+      expectedMessage: 'error.server.invalidClientToken',
+    },
+    {
+      label: 'an inherited object key',
+      code: 'LOOKUP_PROBE',
+      message: '__proto__',
+      reason: 'lookup',
+      expectedMessage: 'error.badRequest',
+    },
+    {
+      label: 'an inherited function key with case and whitespace normalization',
+      code: 'LOOKUP_PROBE',
+      message: '  CoNsTrUcToR  ',
+      reason: 'lookup',
+      expectedMessage: 'error.badRequest',
+    },
+    {
+      label: 'an ordinary unknown message',
+      code: 'LOOKUP_PROBE',
+      message: 'unmapped server message',
+      reason: 'lookup',
+      expectedMessage: 'error.badRequest',
+    },
+    {
+      label: 'a known substring message',
+      code: 'INVALID_CLIENT_TOKEN',
+      message: 'upstream: invalid client token (expired)',
+      reason: 'expired',
+      expectedMessage: 'error.server.invalidClientToken',
+    },
+  ])(
+    'preserves response metadata and maps $label on detail-object errors',
+    async ({ code, message, reason, expectedMessage }) => {
+      const response = Response.json(
+        {
+          detail: {
+            code,
+            message,
+            details: { reason },
+          },
+        },
+        { status: 400 }
+      )
+
+      const errorPromise = handleErrorResponse(response, true)
+
+      await expect(errorPromise).rejects.toBeInstanceOf(ApiError)
+      await expect(errorPromise).rejects.toMatchObject({
+        name: 'ApiError',
+        status: 400,
+        code,
+        message: expectedMessage,
+        details: {
+          reason,
+          rawMessage: message,
+        },
+      } satisfies Partial<ApiError>)
+      expect(translate).toHaveBeenCalledExactlyOnceWith(expectedMessage)
+      expect(toastError).not.toHaveBeenCalled()
+    }
+  )
 
   it('uses retry-after seconds for rate-limit errors and reports the mapped toast', async () => {
     const response = Response.json(
@@ -151,5 +196,46 @@ describe('api error mapping', () => {
       status: 530,
       message: 'error.serviceUnavailable',
     } satisfies Partial<ApiError>)
+  })
+
+  it.each([
+    {
+      error: new DOMException('Aborted', 'AbortError'),
+      failedDuringFetch: true,
+      key: 'error.timeout',
+      network: false,
+    },
+    {
+      error: new TypeError('Failed to fetch'),
+      failedDuringFetch: true,
+      key: 'error.serviceUnavailable',
+      network: true,
+    },
+    {
+      error: new TypeError('Network request failed'),
+      failedDuringFetch: true,
+      key: 'error.networkError',
+      network: true,
+    },
+    {
+      error: new TypeError('Invalid response body'),
+      failedDuringFetch: false,
+      key: 'error.networkError',
+      network: false,
+    },
+  ])(
+    'marks only generated transport messages with $key',
+    async ({ error, failedDuringFetch, key, network }) => {
+      const failure = handleTransportError(error, true, failedDuringFetch)
+      await expect(failure).rejects.toMatchObject({ message: key, messageKey: key })
+      const mapped = await failure.catch((error: unknown) => error)
+      expect(mapped instanceof ApiNetworkError).toBe(network)
+    }
+  )
+
+  it('keeps unmarked error text and does not mislabel an existing API error', async () => {
+    const error = new ApiError('A server-supplied explanation', 400)
+    expect(error.messageKey).toBeUndefined()
+    await expect(handleTransportError(error, true, true)).rejects.toBe(error)
   })
 })

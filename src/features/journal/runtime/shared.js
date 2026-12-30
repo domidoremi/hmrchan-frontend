@@ -162,6 +162,7 @@ export function installUI(runtime, environment) {
     dialogTrail = [],
     returning = false,
     outsideFocus
+  let dialogActive = false
   let backdropPointerGesture = null
   function discardRemovedViews(previous) {
     const retained = new Set([dialogView, ...dialogTrail].map((view) => view?.onDiscard))
@@ -174,10 +175,14 @@ export function installUI(runtime, environment) {
     dialogView = null
     discardRemovedViews(previous)
   }
-  function dialogSnapshot() {
+  function dialogSnapshot(saveFields) {
     const content = document.querySelector('#dialog-content')
+    // Let draft owners save live fields before navigating or refreshing.
+    saveFields?.()
     const fields =
-      dialogView?.restoreFields === false ? [] : content.querySelectorAll('input,textarea,select')
+      saveFields || dialogView?.restoreFields === false
+        ? []
+        : content.querySelectorAll('input,textarea,select')
     return {
       scroll: content.scrollTop,
       focus: focusSelector(document.activeElement),
@@ -203,7 +208,7 @@ export function installUI(runtime, environment) {
     } else if (!returning && view && dialogView?.render && view.key !== dialogView.key) {
       const earlier = dialogTrail.findIndex((entry) => entry.key === view.key)
       if (earlier >= 0) dialogTrail = dialogTrail.slice(0, earlier)
-      else dialogTrail.push({ ...dialogView, snapshot: dialogSnapshot() })
+      else dialogTrail.push({ ...dialogView, snapshot: dialogSnapshot(dialogView.saveFields) })
       if (dialogTrail.length > 12) dialogTrail.shift()
     }
     document.dispatchEvent(new Event('dialogwillchange'))
@@ -229,6 +234,7 @@ export function installUI(runtime, environment) {
     refreshBackLabel()
     hydrate(el)
     prepareDialogLinks(el)
+    dialogActive = true
     document.body.classList.add('app-dialog-open')
     if (!wasOpen) el.showModal()
     if (toastElement?.classList.contains('visible')) el.append(toastElement)
@@ -302,13 +308,15 @@ export function installUI(runtime, environment) {
   }
   function finishDialogClose() {
     const el = document.querySelector('#app-dialog')
-    if (disposed || el.open) return
+    if (disposed || el.open || !dialogActive) return
+    dialogActive = false
     backdropPointerGesture = null
     document.body.classList.remove('app-dialog-open')
     if (toastElement) document.body.append(toastElement)
     clearDialogViews()
     const focus = outsideFocus
     outsideFocus = null
+    document.dispatchEvent(new Event('dialogclosed'))
     if (focus?.isConnected) focus.focus({ preventScroll: true })
   }
   function read(key, fallback) {

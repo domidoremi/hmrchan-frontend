@@ -9,6 +9,7 @@ import {
 } from '@/api/discussionService'
 import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { publicIdKey } from '@/types/publicId'
 import {
   getFallbackDiscussionById,
   getFallbackDiscussionCommentsCursor,
@@ -18,6 +19,7 @@ import {
   isServiceUnavailableError,
   type PublicPageDataSource,
 } from '@/fallbacks/publicPageFallback'
+import { reportClientError } from '@/utils/clientReporter'
 import { deletePublicSnapshot, getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
 
@@ -27,7 +29,15 @@ const DISCUSSION_COMMENTS_SNAPSHOT_SCOPE = 'community/discussion-comments'
 
 // The route accepts either case of the same UUID.
 function detailKey(id: string) {
-  return id.trim().toLowerCase()
+  return publicIdKey(id)
+}
+
+async function removeDetailSnapshot(id: string) {
+  try {
+    await deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id })
+  } catch (error) {
+    reportClientError('discussion_detail_snapshot_delete', error)
+  }
 }
 
 type DiscussionFeedPage = {
@@ -52,6 +62,8 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const commentsNextCursor = ref<string | null>(null)
   const commentsLoading = ref(false)
   const hasMoreCommentsState = ref(false)
+  let fetchDiscussionToken = 0
+  const deletedThrough = new Map<string, number>()
   let detailRead: { id: string; controller: AbortController | null } | null = null
   let fetchDiscussionsController: AbortController | null = null
   let fetchDiscussionsToken = 0
@@ -61,6 +73,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   let fetchCommentsController: AbortController | null = null
   let fetchCommentsToken = 0
   const seenCommentCursors = new Set<string>()
+  let privateSessionVersion = 0
 
   const hasMoreState = ref(false)
   const hasMore = computed(() => hasMoreState.value)
@@ -81,9 +94,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     detailRead = null
   }
 
-  function invalidateDeletedDiscussion(id: string) {
+  async function invalidateDeletedDiscussion(id: string, routeId = id) {
     const key = detailKey(id)
     deletedDiscussionKeys.add(key)
+    deletedThrough.set(key, fetchDiscussionToken)
     items.value = items.value.filter((item) => detailKey(item.id) !== key)
     if (total.value !== null) total.value = items.value.length
     const displayed = currentDiscussion.value && detailKey(currentDiscussion.value.id) === key
@@ -92,7 +106,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       discussionError.value = 'common.notFound'
     }
     if (displayed) currentDiscussion.value = null
-    return deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, { id: key })
+    await Promise.all([...new Set([key, id, routeId])].map(removeDetailSnapshot))
   }
 
   function isAbortError(err: unknown): boolean {
@@ -179,10 +193,12 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   async function fetchDiscussion(id: string, config?: RequestConfig) {
     abortFetchDiscussion()
     const params = { id: detailKey(id) }
+    const requestToken = ++fetchDiscussionToken
+    const wasDeleted = () => requestToken <= (deletedThrough.get(params.id) ?? 0)
     const read = { id: params.id, controller: config?.signal ? null : new AbortController() }
     detailRead = read
     const signal = config?.signal ?? read.controller?.signal
-    const isStale = () => signal?.aborted || detailRead !== read
+    const isStale = () => signal?.aborted || detailRead !== read || wasDeleted()
 
     try {
       const discussion = await discussionService.get(id, {
@@ -191,6 +207,9 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         skipErrorToast: true,
       })
       if (isStale()) return null
+      if (typeof discussion?.id !== 'string' || detailKey(discussion.id) !== params.id)
+        throw new Error('Unexpected discussion identity')
+      if (deletedDiscussionKeys.has(params.id)) return null
       currentDiscussion.value = discussion
       error.value = null
       discussionError.value = null
@@ -207,9 +226,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
         )
         if (isStale()) return null
         const cachedDiscussion =
-          typeof snapshot?.id === 'string' && snapshot.id.toLowerCase() === params.id
-            ? snapshot
-            : null
+          typeof snapshot?.id === 'string' && detailKey(snapshot.id) === params.id ? snapshot : null
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(params.id)
         if (fallbackDiscussion) {
           currentDiscussion.value = fallbackDiscussion
@@ -225,9 +242,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       const notFound = err instanceof ApiError && err.status === 404
       error.value = notFound ? 'common.notFound' : 'community.error.fetchFailed'
       discussionError.value = error.value
-      if (notFound) await deletePublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, params)
+      if (notFound) await removeDetailSnapshot(params.id)
       return null
     } finally {
+      if (wasDeleted()) await removeDetailSnapshot(params.id)
       if (detailRead === read) detailRead = null
     }
   }
@@ -303,8 +321,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function likeDiscussion(discussionId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       const res = await discussionService.like(discussionId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateDiscussionLocally(discussionId, {
         is_liked: true,
         likes_count: res.like_count,
@@ -317,8 +337,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function unlikeDiscussion(discussionId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       const res = await discussionService.unlike(discussionId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateDiscussionLocally(discussionId, {
         is_liked: false,
         likes_count: res.like_count,
@@ -331,8 +353,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function likeComment(commentId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       await discussionService.likeComment(commentId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateCommentLocally(commentId, (c) => {
         c.is_liked = true
         c.like_count++
@@ -345,8 +369,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   async function unlikeComment(commentId: string) {
+    const sessionVersion = privateSessionVersion
     try {
       await discussionService.unlikeComment(commentId)
+      if (sessionVersion !== privateSessionVersion) return { success: true }
       updateCommentLocally(commentId, (c) => {
         c.is_liked = false
         c.like_count = Math.max(0, c.like_count - 1)
@@ -388,6 +414,10 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   }
 
   function $reset() {
+    privateSessionVersion += 1
+    fetchDiscussionToken += 1
+    fetchDiscussionsToken += 1
+    fetchCommentsToken += 1
     abortFetchDiscussion()
     abortFetchDiscussions()
     abortFetchComments()

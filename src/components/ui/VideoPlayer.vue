@@ -32,8 +32,6 @@
       @volumechange="onVolumeChange"
       @enterpictureinpicture="isPiP = true"
       @leavepictureinpicture="isPiP = false"
-      @seeking="onSeeking"
-      @seeked="onSeeked"
     >
       <track
         v-for="track in normalizedSubtitles"
@@ -87,7 +85,8 @@
           :aria-label="$t('video.seek')"
           :aria-valuemin="0"
           :aria-valuemax="Math.max(duration, 0)"
-          :aria-valuenow="Math.max(currentTime, 0)"
+          :aria-valuenow="Math.min(duration, Math.max(currentTime, 0))"
+          :aria-disabled="duration <= 0 || undefined"
           :aria-valuetext="`${formatTime(currentTime)} / ${formatTime(duration)}`"
           @click="seekFromPoint($event.clientX)"
           @keydown="handleProgressKeydown"
@@ -154,14 +153,17 @@
               type="button"
               class="vp__btn vp__btn--cc"
               :class="{ 'is-active': !!selectedSubtitleLanguage }"
-              :aria-label="$t('video.subtitles')"
+              :aria-label="
+                selectedSubtitleFailed ? $t('video.subtitleLoadFailed') : $t('video.subtitles')
+              "
+              :title="selectedSubtitleFailed ? $t('video.subtitleLoadFailed') : undefined"
               :aria-pressed="!!selectedSubtitleLanguage"
               aria-haspopup="dialog"
               :aria-expanded="showSubtitlePicker"
               :aria-controls="subtitlePanelId"
               @click="toggleSubtitlePicker"
             >
-              CC
+              CC<span v-if="selectedSubtitleFailed" aria-hidden="true">!</span>
             </button>
 
             <!-- Settings -->
@@ -357,13 +359,14 @@
               {{ $t('video.subtitlesOff') }}
             </button>
             <button
-              v-for="track in normalizedSubtitles"
+              v-for="track in subtitleOptions"
               :key="`sub-${track.language}`"
               type="button"
               class="vp__chip"
               :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
               :aria-pressed="selectedSubtitleLanguage === track.language"
-              @click="setSubtitleLanguage(track.language)"
+              :aria-busy="track.status === 'loading' || undefined"
+              @click="selectSubtitle(track)"
             >
               {{ track.label }}
             </button>
@@ -593,13 +596,14 @@
           {{ $t('video.subtitlesOff') }}
         </button>
         <button
-          v-for="track in normalizedSubtitles"
+          v-for="track in subtitleOptions"
           :key="`pick-${track.language}`"
           type="button"
           class="vp__sub-item"
           :class="{ 'is-active': selectedSubtitleLanguage === track.language }"
           :aria-pressed="selectedSubtitleLanguage === track.language"
-          @click="setSubtitleLanguage(track.language)"
+          :aria-busy="track.status === 'loading' || undefined"
+          @click="selectSubtitle(track)"
         >
           <span
             class="vp__sub-check"
@@ -681,10 +685,10 @@ import {
 import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
-import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import { useVideoPanels } from './video-player/useVideoPanels'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
+import { useVideoSeekDrag } from './video-player/useVideoSeekDrag'
 import {
   buildSubtitleOverlayStyle,
   buildSubtitlePreviewStyle,
@@ -743,6 +747,7 @@ const retryButton = useTemplateRef<HTMLButtonElement>('retryButton')
 const deactivated = ref(false)
 const isPiP = ref(false)
 const isSuspended = computed(() => props.suspended || deactivated.value)
+let subtitleMetadataSource: string | null = null
 const {
   isPlaying,
   isBuffering,
@@ -771,22 +776,29 @@ const {
     },
     ended: () => emit('ended'),
     ready: () => {
+      subtitleMetadataSource = props.src
       emit('ready')
       applySubtitleMode()
     },
     timeupdate: (time) => emit('timeupdate', time),
     canplay: clearSeekPending,
+    seeking: onSeeking,
+    seeked: onSeeked,
   },
 })
 const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
-const isSeeking = ref(false)
-let seekTouchId: number | null = null
+const { isSeeking, startSeekDrag, stopSeekDrag } = useVideoSeekDrag({
+  video: videoRef,
+  onStart: () => {
+    showControls.value = true
+  },
+  seekFromPoint,
+})
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
-const subtitleOverrides = ref<Record<string, string>>({})
 const selectedSubtitleLanguage = ref<string | null>(null)
 let subtitlesDisabled = false
 const qualities = ref<string[]>(['auto'])
@@ -816,7 +828,7 @@ let seekPendingTimeout: ReturnType<typeof setTimeout> | null = null
 let hintTimeout: ReturnType<typeof setTimeout> | null = null
 let activeCueTrack: TextTrack | null = null
 
-const { locale } = useI18n()
+const { locale, t } = useI18n()
 
 const {
   settings: videoSettings,
@@ -889,20 +901,28 @@ const displayPercent = computed(() => {
 
 const supportsPiP = computed(() => document.pictureInPictureEnabled)
 
-const normalizedSubtitles = computed<NormalizedSubtitleTrack[]>(() =>
+const subtitleTracks = computed<NormalizedSubtitleTrack[]>(() =>
   normalizeSubtitleTracks({
     tracks: props.subtitles,
     apiBaseUrl: apiBaseUrl.value,
     videoSrc: props.src,
-    overrides: subtitleOverrides.value,
   })
 )
-const subtitleFallbackTracks = computed<NormalizedSubtitleTrack[]>(() =>
-  normalizeSubtitleTracks({
-    tracks: props.subtitles,
-    apiBaseUrl: apiBaseUrl.value,
-    videoSrc: props.src,
+const { normalizedSubtitles, subtitleStatus, retrySubtitle } = useSubtitleFallback(subtitleTracks)
+const subtitleOptions = computed(() =>
+  subtitleTracks.value.map((track) => {
+    const status = subtitleStatus(track.src)
+    const label = track.label
+    if (status === 'failed') return { ...track, status, label: t('video.subtitleRetry', { label }) }
+    if (status === 'loading')
+      return { ...track, status, label: t('video.subtitleRetrying', { label }) }
+    return { ...track, status }
   })
+)
+const selectedSubtitleFailed = computed(() =>
+  subtitleOptions.value.some(
+    (track) => track.language === selectedSubtitleLanguage.value && track.status === 'failed'
+  )
 )
 
 function syncSubtitleSelection(tracks: NormalizedSubtitleTrack[]) {
@@ -944,6 +964,8 @@ function applySubtitleMode() {
       track.mode = 'disabled'
     }
   }
+  // A different track may have finished loading mid-cue, without a new cuechange event.
+  onCueChange()
 }
 
 function onCueChange() {
@@ -1070,49 +1092,6 @@ function seekByKey(event: KeyboardEvent) {
   }
 }
 
-function startSeekDrag(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value || isSeeking.value) return
-  if ('changedTouches' in event) {
-    const touch = event.changedTouches[0]
-    if (!touch) return
-    seekTouchId = touch.identifier
-    document.addEventListener('touchmove', updateSeek, { passive: false })
-    document.addEventListener('touchend', stopSeekDrag)
-    document.addEventListener('touchcancel', stopSeekDrag)
-  } else {
-    document.addEventListener('mousemove', updateSeek)
-    document.addEventListener('mouseup', stopSeekDrag)
-  }
-  window.addEventListener('blur', stopSeekDrag)
-  isSeeking.value = true
-  showControls.value = true
-  updateSeek(event)
-}
-
-function updateSeek(event: MouseEvent | TouchEvent) {
-  if ('buttons' in event && event.type === 'mousemove' && (event.buttons & 1) === 0) {
-    stopSeekDrag()
-    return
-  }
-  const point = 'changedTouches' in event ? findChangedTouch(event, seekTouchId) : event
-  if (!point) return
-  event.preventDefault()
-  seekFromPoint(point.clientX)
-}
-
-function stopSeekDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
-  if (event && 'button' in event && event.button !== 0) return
-  if (event && 'changedTouches' in event && !findChangedTouch(event, seekTouchId)) return
-  seekTouchId = null
-  isSeeking.value = false
-  document.removeEventListener('mousemove', updateSeek)
-  document.removeEventListener('mouseup', stopSeekDrag)
-  document.removeEventListener('touchmove', updateSeek)
-  document.removeEventListener('touchend', stopSeekDrag)
-  document.removeEventListener('touchcancel', stopSeekDrag)
-  window.removeEventListener('blur', stopSeekDrag)
-}
-
 // --- Controls ---
 
 function toggleMute() {
@@ -1146,6 +1125,16 @@ function setLoopEnabled(enabled: boolean) {
 function setQuality(quality: string) {
   currentQuality.value = quality
   showSettings.value = false
+}
+
+function selectSubtitle(track: NormalizedSubtitleTrack) {
+  if (subtitleStatus(track.src) === 'ready') {
+    setSubtitleLanguage(track.language)
+    return
+  }
+  // Keep the same button focused so a failed retry can be repeated without reopening the panel.
+  selectedSubtitleLanguage.value = track.language
+  retrySubtitle(track)
 }
 
 function setSubtitleLanguage(language: string | null) {
@@ -1294,6 +1283,14 @@ const handleFullscreenChange = () => {
 
 // --- Lifecycle ---
 
+defineExpose({
+  dismissPanel() {
+    if (!showSettings.value && !showSubtitlePicker.value) return false
+    closeAllPanels()
+    return true
+  },
+})
+
 onMounted(() => {
   startHintTimer()
   document.addEventListener('fullscreenchange', handleFullscreenChange)
@@ -1302,6 +1299,9 @@ onMounted(() => {
 onActivated(() => {
   deactivated.value = false
 })
+
+// A converted URL replaces a text track, but must not undo a later choice of Off.
+watch(subtitleTracks, syncSubtitleSelection, { immediate: true })
 
 onDeactivated(() => {
   deactivated.value = true
@@ -1325,6 +1325,7 @@ watch(
   [normalizedSubtitles, () => props.src, locale],
   ([tracks, source], [, previousSource]) => {
     if (source !== previousSource) {
+      subtitleMetadataSource = null
       subtitlesDisabled = false
       selectedSubtitleLanguage.value = null
     }
@@ -1333,15 +1334,17 @@ watch(
   { immediate: true }
 )
 
-useSubtitleFallback(subtitleFallbackTracks, subtitleOverrides)
-
-watch([normalizedSubtitles, selectedSubtitleLanguage, isSuspended], applySubtitleMode, {
-  flush: 'post',
-})
+watch(
+  [normalizedSubtitles, selectedSubtitleLanguage, isSuspended],
+  () => {
+    if (isSuspended.value) detachSubtitleTrack()
+    else if (subtitleMetadataSource === props.src) applySubtitleMode()
+  },
+  { immediate: true, flush: 'post' }
+)
 
 onBeforeUnmount(() => {
   detachSubtitleTrack()
-  Object.values(subtitleOverrides.value).forEach((url) => URL.revokeObjectURL(url))
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   stopControlsTimer()
   stopSeekDrag()

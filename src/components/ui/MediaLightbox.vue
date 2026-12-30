@@ -52,7 +52,7 @@
               <div
                 class="media-stage"
                 :style="mediaStyle"
-                @mousedown="startDrag"
+                @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
@@ -92,9 +92,11 @@
                 />
 
                 <VideoPlayer
-                  v-else-if="currentMedia.file_type === 'video'"
+                  ref="videoPlayer"
+                  v-else-if="currentMediaSources.kind === 'video'"
                   class="lightbox-media is-loaded"
                   :src="fullSizeUrl"
+                  :poster="currentMediaSources.posterUrl || undefined"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
                 />
@@ -187,7 +189,7 @@ import {
   RefreshCw,
 } from '@lucide/vue'
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
-import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
+import { resolveMediaSources } from '@/utils/mediaOptimizer'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
@@ -199,6 +201,11 @@ import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 export interface MediaItem {
   id: string
   file_type: string
+  media_type?: string | null
+  stream_url?: string | null
+  thumbnail_url?: string | null
+  file_path?: string | null
+  thumbnail_path?: string | null
   width?: number | null
   height?: number | null
   duration?: number | null
@@ -241,21 +248,23 @@ const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const toolbarRef = useTemplateRef<HTMLElement>('toolbarRef')
+const videoPlayer = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayer')
 
 const isLightboxOpen = computed(() => props.isOpen)
 useFocusTrap(containerRef, isLightboxOpen, {
   autoFocus: true,
   restoreFocus: true,
-  escapeDeactivates: false,
+  onEscape: handleEscape,
   initialFocus: '.lightbox-shell',
 })
 
 function clampMediaIndex(index: number) {
-  return Math.max(0, Math.min(index, props.mediaList.length - 1))
+  const integer = Number.isFinite(index) ? Math.trunc(index) : 0
+  return Math.max(0, Math.min(integer, props.mediaList.length - 1))
 }
 
 const currentIndex = ref(clampMediaIndex(props.initialIndex))
-let selectedMedia: Pick<MediaItem, 'id' | 'file_type'> | null = null
+let selectedMedia: { id: string; file_type: string; source: string } | null = null
 const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
@@ -286,15 +295,18 @@ function releaseScrollLock() {
 }
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
-const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
+const currentMediaSources = computed(() => {
+  const media = currentMedia.value
+  return resolveMediaSources(media ? { media_id: media.id, ...media } : null)
+})
+const isImageMedia = computed(() => currentMediaSources.value.kind === 'image')
 const canZoomImage = computed(
   () => props.isOpen && isImageMedia.value && loadState.value !== 'error'
 )
 const hasMultiple = computed(() => props.mediaList.length > 1)
 const showImageToolbar = computed(() => props.showToolbar && canZoomImage.value)
 const fullSizeUrl = computed(() => {
-  if (!currentMedia.value) return ''
-  return getMediaStreamUrl(currentMedia.value.id)
+  return currentMediaSources.value.streamUrl || ''
 })
 
 const currentMediaKey = computed(
@@ -302,7 +314,7 @@ const currentMediaKey = computed(
 )
 
 function warmCurrentImage() {
-  if (currentMedia.value?.file_type !== 'image' || !fullSizeUrl.value) return
+  if (!isImageMedia.value || !fullSizeUrl.value) return
   void warmDecodedImage(fullSizeUrl.value)
 }
 
@@ -320,9 +332,13 @@ const mediaStyle = computed(() => {
 function selectMedia(index: number) {
   currentIndex.value = clampMediaIndex(index)
   const media = currentMedia.value
-  if (media?.id !== selectedMedia?.id || media?.file_type !== selectedMedia?.file_type) {
+  if (
+    media?.id !== selectedMedia?.id ||
+    media?.file_type !== selectedMedia?.file_type ||
+    fullSizeUrl.value !== selectedMedia?.source
+  ) {
     // Keep an identity snapshot even if the parent mutates the list in place.
-    selectedMedia = media && { id: media.id, file_type: media.file_type }
+    selectedMedia = media && { id: media.id, file_type: media.file_type, source: fullSizeUrl.value }
     resetZoom()
     resetMediaLoad()
     warmCurrentImage()
@@ -352,7 +368,12 @@ watch(
 )
 
 watch(
-  [() => props.initialIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
+  [
+    () => props.initialIndex,
+    () => currentMedia.value?.id,
+    () => currentMedia.value?.file_type,
+    fullSizeUrl,
+  ],
   ([initialIndex, id, type], [previousInitialIndex]) => {
     if (!props.isOpen) return
     if (initialIndex !== previousInitialIndex) {
@@ -361,7 +382,13 @@ watch(
     }
 
     const selected = selectedMedia
-    if (selected?.id === id && selected?.file_type === type) return
+    if (
+      selected &&
+      selected.id === id &&
+      selected.file_type === type &&
+      selected.source === fullSizeUrl.value
+    )
+      return
     const retainedIndex = selected?.id
       ? props.mediaList.findIndex(
           (item) => item.id === selected.id && item.file_type === selected.file_type
@@ -375,6 +402,10 @@ function close() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
   emit('close')
+}
+
+function handleEscape() {
+  if (!videoPlayer.value?.dismissPanel()) close()
 }
 
 function prev() {
@@ -481,6 +512,7 @@ function startDrag(point: MouseEvent | Touch) {
   document.addEventListener('mouseup', stopDrag)
   document.addEventListener('touchmove', onDrag, { passive: false })
   document.addEventListener('touchend', stopDrag)
+  document.addEventListener('touchcancel', stopDrag)
 }
 
 function handleStageTouchStart(e: TouchEvent) {
@@ -580,6 +612,7 @@ function stopDrag() {
   document.removeEventListener('mouseup', stopDrag)
   document.removeEventListener('touchmove', onDrag)
   document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', stopDrag)
   swipeStart.value = null
   isSwiping.value = false
   swipeOffsetX.value = 0
@@ -595,10 +628,18 @@ function handleKeydown(e: KeyboardEvent) {
     e.target.matches('input, select, textarea')
   )
     return
+  if (
+    (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+    e.target instanceof Element &&
+    e.target.closest('.vp')
+  ) {
+    return
+  }
+
   switch (e.key) {
     case 'Escape':
       e.stopPropagation()
-      close()
+      handleEscape()
       break
     case 'ArrowLeft':
       prev()
@@ -661,7 +702,8 @@ function prefetchAround(index: number) {
   if (!shouldPrefetch()) return
   for (const adjacentIndex of getAdjacentMediaPreloadIndexes(props.mediaList.length, index)) {
     const item = props.mediaList[adjacentIndex]
-    if (item?.file_type === 'image') void warmDecodedImage(getMediaStreamUrl(item.id))
+    const sources = item ? resolveMediaSources({ media_id: item.id, ...item }) : null
+    if (sources?.kind === 'image' && sources.streamUrl) void warmDecodedImage(sources.streamUrl)
   }
 }
 
@@ -672,291 +714,4 @@ onUnmounted(() => {
 })
 </script>
 
-<style scoped>
-.lightbox-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  background: rgba(9, 9, 11, 0.9);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  backdrop-filter: blur(0.625rem);
-  overscroll-behavior: none;
-  overflow: hidden;
-}
-
-.lightbox-shell {
-  position: relative;
-  width: min(96vw, 87.5rem);
-  height: min(92dvh, 56.25rem);
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-2xl);
-  background: rgba(0, 0, 0, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: var(--shadow-2xl);
-  overflow: hidden;
-  overscroll-behavior: contain;
-  outline: none;
-}
-
-.lightbox-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-block-size: 3.75rem;
-  padding: var(--spacing-3) var(--spacing-4);
-  background: linear-gradient(180deg, rgba(4, 6, 11, 0.5), rgba(4, 6, 11, 0.08));
-  pointer-events: none;
-}
-
-.lightbox-title {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  color: rgba(255, 255, 255, 0.8);
-  font-size: var(--text-sm);
-  font-weight: var(--font-medium);
-}
-
-.lightbox-count {
-  padding: 0.25rem 0.65rem;
-  border-radius: var(--radius-full);
-  background: rgba(255, 255, 255, 0.1);
-  border: 0.0625rem solid rgba(255, 255, 255, 0.1);
-  font-variant-numeric: tabular-nums;
-}
-
-.lightbox-header-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  margin-inline-start: auto;
-  pointer-events: auto;
-}
-
-.icon-btn {
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.08);
-  color: white;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition:
-    transform var(--transition-fast),
-    background var(--transition-fast);
-}
-
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  transform: translateY(-0.0625rem);
-}
-
-.lightbox-content {
-  position: relative;
-  flex: 1;
-  overflow: hidden;
-  overscroll-behavior: contain;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.media-stage {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  will-change: transform;
-  transition: transform 0.12s ease-out;
-}
-
-.media-loading {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(255, 255, 255, 0.75);
-}
-
-.lightbox-media {
-  max-width: 90vw;
-  max-height: 78dvh;
-  object-fit: contain;
-  opacity: 0;
-  transition: opacity 0.35s ease;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-.lightbox-media.is-loaded {
-  opacity: 1;
-}
-
-.lightbox-media.is-dragging {
-  transition: none;
-}
-
-.media-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--spacing-3);
-  padding: var(--spacing-6);
-  color: var(--color-text-primary);
-}
-
-.media-error p {
-  margin: 0;
-  font-size: var(--text-sm);
-  color: var(--color-text-secondary);
-}
-
-.media-error-actions {
-  display: flex;
-  gap: var(--spacing-2);
-}
-
-.lightbox-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 3rem;
-  height: 3rem;
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(0, 0, 0, 0.4);
-  color: white;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition:
-    transform var(--transition-fast),
-    background var(--transition-fast);
-}
-
-.lightbox-nav:hover {
-  background: rgba(255, 255, 255, 0.12);
-  transform: translateY(-50%) scale(1.05);
-}
-
-.lightbox-nav.prev {
-  left: var(--spacing-4);
-}
-
-.lightbox-nav.next {
-  right: var(--spacing-4);
-}
-
-.lightbox-toolbar {
-  position: absolute;
-  bottom: var(--spacing-4);
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  padding: var(--spacing-2) var(--spacing-3);
-  border-radius: var(--radius-full);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(0.75rem);
-  color: white;
-  transition:
-    opacity var(--transition-fast),
-    transform var(--transition-fast);
-}
-
-.lightbox-toolbar.hidden {
-  opacity: 0;
-  transform: translateX(-50%) translateY(0.625rem);
-  pointer-events: none;
-}
-.zoom-slider input[type='range'] {
-  width: 7.5rem;
-  accent-color: var(--color-primary);
-}
-
-.zoom-indicator {
-  min-width: 48px;
-  text-align: center;
-  font-size: var(--text-xs);
-  color: rgba(255, 255, 255, 0.7);
-  font-variant-numeric: tabular-nums;
-}
-
-.lightbox-fade-enter-active,
-.lightbox-fade-leave-active {
-  transition: opacity 0.25s ease;
-}
-
-.lightbox-fade-enter-from,
-.lightbox-fade-leave-to {
-  opacity: 0;
-}
-
-.lightbox-slide-left-enter-active,
-.lightbox-slide-left-leave-active,
-.lightbox-slide-right-enter-active,
-.lightbox-slide-right-leave-active {
-  transition:
-    opacity 0.3s var(--ease-out),
-    transform 0.3s var(--ease-out);
-}
-
-.lightbox-slide-left-enter-from {
-  opacity: 0;
-  transform: translateX(1.5rem) scale(0.98);
-}
-
-.lightbox-slide-left-leave-to {
-  opacity: 0;
-  transform: translateX(-1.5rem) scale(0.98);
-}
-
-.lightbox-slide-right-enter-from {
-  opacity: 0;
-  transform: translateX(-1.5rem) scale(0.98);
-}
-
-.lightbox-slide-right-leave-to {
-  opacity: 0;
-  transform: translateX(1.5rem) scale(0.98);
-}
-
-@media (max-width: 768px) {
-  .lightbox-shell {
-    width: 100%;
-    height: 100%;
-    border-radius: 0;
-  }
-
-  .lightbox-header {
-    padding-inline: var(--spacing-3);
-  }
-
-  .lightbox-toolbar {
-    bottom: var(--spacing-3);
-  }
-
-  .lightbox-media {
-    max-width: 100vw;
-    max-height: 80dvh;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lightbox-toolbar,
-  .lightbox-nav,
-  .media-stage {
-    transition: none;
-  }
-}
-</style>
+<style scoped src="../../styles/components/media-lightbox-view.css"></style>

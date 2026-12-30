@@ -276,7 +276,7 @@ describe('Tooltip', () => {
       const keyboardListener = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1]
       expect(keyboardListener).toEqual(expect.any(Function))
       const movementListeners = addWindowListener.mock.calls.filter(
-        ([type]) => type === 'scroll' || type === 'resize'
+        ([type]) => String(type) === 'scroll' || String(type) === 'resize'
       )
 
       wrapper.unmount()
@@ -337,7 +337,7 @@ describe('Tooltip', () => {
         const keyboardListener = addListener.mock.calls.find(([type]) => type === 'keydown')?.[1]
         expect(keyboardListener).toEqual(expect.any(Function))
         const movementListeners = addWindowListener.mock.calls.filter(
-          ([type]) => type === 'scroll' || type === 'resize'
+          ([type]) => String(type) === 'scroll' || String(type) === 'resize'
         )
         if (phase !== 'pending') await vi.advanceTimersByTimeAsync(100)
         expect(document.body.querySelector('[role="tooltip"]') !== null).toBe(phase !== 'pending')

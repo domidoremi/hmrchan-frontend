@@ -78,7 +78,7 @@ function findSelectorIndex(source: string, selector: string): number {
     source
   )
   if (!match || typeof match.index !== 'number') return -1
-  return match.index + match[1].length
+  return match.index + match[1]!.length
 }
 
 function findLastSelectorIndex(source: string, selector: string): number {
@@ -88,7 +88,7 @@ function findLastSelectorIndex(source: string, selector: string): number {
   let lastIndex = -1
 
   for (match = regex.exec(source); match; match = regex.exec(source)) {
-    lastIndex = match.index + match[1].length
+    lastIndex = match.index + match[1]!.length
   }
 
   return lastIndex

@@ -248,7 +248,7 @@ describe('NextPostFab', () => {
   it('refreshes visibility on each activation and keeps scrolling and button actions working', async () => {
     const addWindowListener = vi.spyOn(window, 'addEventListener')
     const scrollRegistrations = () =>
-      addWindowListener.mock.calls.filter(([type]) => type === 'scroll')
+      addWindowListener.mock.calls.filter(([type]) => String(type) === 'scroll')
     setScrollPosition(0)
     const { setActive } = renderKeptAlive()
     await vi.runAllTimersAsync()

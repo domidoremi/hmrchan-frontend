@@ -4,6 +4,10 @@ import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
 import Uploader from '../SketchDropUploader.vue'
 import type { UploadQueueItem } from '@/types'
+import { COMMENT_IMAGE_LIMITS, commentService } from '@/api/commentService'
+import * as focusTraps from '@/composables/useFocusTrap'
+
+vi.mock('@/api/client', () => ({ apiClient: {} }))
 
 type Upload = (file: File, signal: AbortSignal) => Promise<{ id: string }>
 const png = (name: string) => new File(['image'], name + '.png', { type: 'image/png' })
@@ -23,7 +27,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mountUploader(uploadFn?: Upload) {
+function mountUploader(
+  uploadFn?: Upload,
+  options: {
+    maxFiles?: number
+    validateFn?: (file: File, items: UploadQueueItem[]) => string | null
+  } = {}
+) {
   let queue: UploadQueueItem[] = []
   const wrapper = mount(Uploader, {
     attachTo: document.body,
@@ -33,6 +43,7 @@ function mountUploader(uploadFn?: Upload) {
       selectLabel: 'Select',
       autoUpload: Boolean(uploadFn),
       uploadFn,
+      ...options,
       onQueueChange: (items: UploadQueueItem[]) => {
         queue = items
       },
@@ -147,6 +158,49 @@ it('moves focus to an adjacent file during removal and back to the picker when e
   expect(document.activeElement).toBe(app.wrapper.get('.sketch-uploader__dropzone').element)
 })
 
+it('does not move uploader focus behind a covering dialog', async () => {
+  const app = mountUploader()
+  await app.select(png('first'), png('second'))
+  const remove = app.wrapper.get<HTMLButtonElement>('li:first-child button').element
+  const next = app.wrapper.get<HTMLButtonElement>('li:last-child button').element
+  remove.focus()
+  const dialog = document.createElement('div')
+  document.body.appendChild(dialog)
+  const top = vi.spyOn(focusTraps, 'getTopFocusTrap').mockReturnValue({
+    container: dialog,
+    focusFirst: vi.fn(),
+  })
+  const focusNext = vi.spyOn(next, 'focus')
+  try {
+    remove.click()
+    await nextTick()
+    expect(app.queue()).toHaveLength(1)
+    expect(focusNext).not.toHaveBeenCalled()
+    expect(document.activeElement).not.toBe(next)
+  } finally {
+    top.mockRestore()
+    focusNext.mockRestore()
+    dialog.remove()
+  }
+})
+
+it('releases accepted preview URLs when a later file validator throws', async () => {
+  const failure = new Error('Validation could not complete')
+  const app = mountUploader(undefined, {
+    validateFn: (file) => {
+      if (file.name === 'second.png') throw failure
+      return null
+    },
+  })
+  const reportError = vi.fn()
+  app.wrapper.vm.$.appContext.config.errorHandler = reportError
+  await app.select(png('first'), png('second'))
+  expect(reportError.mock.calls[0]?.[0]).toBe(failure)
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:owned')
+  expect(app.queue()).toEqual([])
+  expect(app.wrapper.emitted('selected')).toBeUndefined()
+})
+
 it('requires a fresh Enter press after removal moves focus to another file or the picker', async () => {
   const app = mountUploader()
   await app.select(png('first'), png('second'))
@@ -188,7 +242,9 @@ it('does not reclaim focus after a failed remote deletion', async () => {
   pending.reject(new Error('offline'))
   await flushPromises()
   expect(document.activeElement).toBe(picker)
-  expect(remove.disabled).toBe(false)
+  expect(
+    app.wrapper.get<HTMLButtonElement>('li:first-child [aria-label="Retry"]').element.disabled
+  ).toBe(false)
 })
 
 it('stops emitting simulated progress at the limit and still reports completion', async () => {
@@ -308,6 +364,52 @@ it('returns the selected avatar file and clears its local preview without upload
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:owned')
 })
 
+it.each(['picker', 'drop'] as const)(
+  'checks the total comment-image size across one %s batch before uploading',
+  async (selection) => {
+    const upload = vi.fn<Upload>().mockImplementation(async (file) => ({ id: file.name }))
+    const app = mountUploader(upload, {
+      maxFiles: COMMENT_IMAGE_LIMITS.MAX_IMAGES_PER_COMMENT,
+      validateFn(file, queued) {
+        const result = commentService.validateImageFiles([...queued.map((item) => item.file), file])
+        return result.valid ? null : (result.error ?? 'invalid')
+      },
+    })
+    const files = Array.from({ length: 6 }, (_, index) => {
+      const file = png(String(index))
+      Object.defineProperty(file, 'size', {
+        value: COMMENT_IMAGE_LIMITS.MAX_FILE_SIZE_MB * 1024 * 1024,
+      })
+      return file
+    })
+    await app.select(files[0]!)
+    if (selection === 'picker') await app.select(...files.slice(1))
+    else {
+      await app.wrapper.get('.sketch-uploader__dropzone').trigger('drop', {
+        dataTransfer: { files: files.slice(1) },
+      })
+      await flushPromises()
+    }
+
+    expect(app.queue().map((item) => item.file)).toEqual(files.slice(0, 5))
+    expect(upload).toHaveBeenCalledTimes(5)
+    expect(app.wrapper.emitted('error')).toEqual([['comment.image.totalSizeTooLarge']])
+  }
+)
+
+it('uses remaining slots for valid files after rejecting an earlier file in the same batch', async () => {
+  const app = mountUploader(undefined, {
+    maxFiles: 2,
+    validateFn: (file) => (file.name.startsWith('bad') ? 'unsupported' : null),
+  })
+  const existing = png('existing')
+  const valid = png('valid')
+  await app.select(existing)
+  await app.select(png('bad'), valid, png('overflow'))
+
+  expect(app.queue().map((item) => item.file)).toEqual([existing, valid])
+  expect(app.wrapper.emitted('error')).toEqual([['unsupported'], ['uploader.errors.queueLimit']])
+})
 it('does not offer to accept dragged text as a file', async () => {
   const { wrapper } = mountUploader()
   const zone = wrapper.get('.sketch-uploader__dropzone')
@@ -452,18 +554,20 @@ it('keeps a failed deletion available for retry and sends one request at a time'
   expect(remove).toHaveBeenCalledExactlyOnceWith(item)
   expect(button.element.disabled).toBe(true)
   expect(button.attributes('aria-busy')).toBe('true')
-  expect(app.queue()).toEqual([item])
+  expect(app.queue()).toEqual([{ ...item, status: 'removing' }])
 
   pending.reject(new Error('offline'))
   await flushPromises()
-  expect(button.element.disabled).toBe(false)
-  expect(button.attributes('aria-busy')).toBe('false')
+  const retry = app.wrapper.get<HTMLButtonElement>('[aria-label="Retry"]')
+  expect(retry.element.disabled).toBe(false)
   expect(app.wrapper.emitted('error')).toEqual([['offline']])
   expect(app.wrapper.emitted('removed')).toBeUndefined()
   expect(URL.revokeObjectURL).not.toHaveBeenCalled()
-  expect(app.queue()).toEqual([item])
+  expect(app.queue()).toEqual([
+    { ...item, status: 'remove-error', error: 'uploader.errors.removeFailed' },
+  ])
 
-  await button.trigger('click')
+  await retry.trigger('click')
   await flushPromises()
   expect(remove).toHaveBeenCalledTimes(2)
   expect(app.queue()).toEqual([])

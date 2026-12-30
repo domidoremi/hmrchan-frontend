@@ -16,13 +16,20 @@ const mocks = vi.hoisted(() => ({
   getPublicAuthorList: vi.fn(),
   getPublicPostDetail: vi.fn(),
   homeViewLoaded: vi.fn(),
+  journalViewLoaded: vi.fn(),
+  scheduleViewLoaded: vi.fn(),
+  communityLayoutLoaded: vi.fn(),
+  profileLayoutLoaded: vi.fn(),
+  discussionDetailViewLoaded: vi.fn(),
+  notificationsViewLoaded: vi.fn(),
+  securityViewLoaded: vi.fn(),
   exploreViewLoaded: vi.fn(),
+  profileSectionLoaded: vi.fn(),
   searchViewLoaded: vi.fn(),
   postDetailViewLoaded: vi.fn(),
   authorsViewLoaded: vi.fn(),
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
-  profileSectionLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
   aboutViewLoaded: vi.fn(),
 }))
@@ -71,6 +78,14 @@ vi.mock('@/views/HomePage.vue', () => {
 })
 vi.mock('@/views/profile/ProfileSectionPage.vue', () => {
   mocks.profileSectionLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/ExplorePage.vue', () => {
+  mocks.exploreViewLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/SchedulePage.vue', () => {
+  mocks.scheduleViewLoaded()
   return { default: {} }
 })
 vi.mock('@/views/SearchPage.vue', () => {
@@ -124,9 +139,36 @@ function setConnection(connection?: { effectiveType?: string; saveData?: boolean
 describe('prefetch utilities', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.doMock('@/layouts/CommunityLayout.vue', () => {
+      mocks.communityLayoutLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/DiscussionDetailPage.vue', () => {
+      mocks.discussionDetailViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/layouts/ProfileLayout.vue', () => {
+      mocks.profileLayoutLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfilePage.vue', () => {
+      mocks.profileViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileNotificationsPage.vue', () => {
+      mocks.notificationsViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileSecurityPage.vue', () => {
+      mocks.securityViewLoaded()
+      return { default: {} }
+    })
+    vi.doMock('@/views/ProfileSettingsPage.vue', () => {
+      mocks.settingsViewLoaded()
+      return { default: {} }
+    })
     vi.doMock('@/features/journal/JournalPage.vue', () => {
-      mocks.exploreViewLoaded()
-      mocks.communityViewLoaded()
+      mocks.journalViewLoaded()
       return { default: {} }
     })
     vi.doMock('@/api/commentService', () => ({
@@ -155,10 +197,25 @@ describe('prefetch utilities', () => {
     )
     mocks.getPublicPostDetail.mockReset()
     mocks.getPublicPostDetail.mockImplementation(async (postId, fetcher, config) =>
-      fetcher(postId, config)
+      fetcher(postId, { signal: config?.signal })
     )
     mocks.homeViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
+    mocks.scheduleViewLoaded.mockClear()
+    mocks.communityLayoutLoaded.mockClear()
+    mocks.profileLayoutLoaded.mockClear()
+    mocks.discussionDetailViewLoaded.mockClear()
+    mocks.notificationsViewLoaded.mockClear()
+    mocks.securityViewLoaded.mockClear()
     mocks.exploreViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
+    mocks.scheduleViewLoaded.mockClear()
+    mocks.profileSectionLoaded.mockClear()
+    mocks.communityLayoutLoaded.mockClear()
+    mocks.profileLayoutLoaded.mockClear()
+    mocks.discussionDetailViewLoaded.mockClear()
+    mocks.notificationsViewLoaded.mockClear()
+    mocks.securityViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
     mocks.postDetailViewLoaded.mockClear()
     mocks.authorsViewLoaded.mockClear()
@@ -175,12 +232,59 @@ describe('prefetch utilities', () => {
   })
 
   afterEach(() => {
+    vi.doUnmock('@/layouts/CommunityLayout.vue')
+    vi.doUnmock('@/views/DiscussionDetailPage.vue')
+    vi.doUnmock('@/layouts/ProfileLayout.vue')
+    vi.doUnmock('@/views/ProfilePage.vue')
+    vi.doUnmock('@/views/ProfileNotificationsPage.vue')
+    vi.doUnmock('@/views/ProfileSecurityPage.vue')
+    vi.doUnmock('@/views/ProfileSettingsPage.vue')
     vi.doUnmock('@/features/journal/JournalPage.vue')
     vi.doUnmock('@/api/commentService')
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     document.body.innerHTML = ''
+  })
+
+  it.each([
+    { path: '/explore', view: mocks.journalViewLoaded },
+    { path: '/schedule', view: mocks.journalViewLoaded },
+    { path: '/community', view: mocks.journalViewLoaded },
+    {
+      path: '/community/discussions/discussion-one',
+      view: mocks.discussionDetailViewLoaded,
+    },
+    { path: '/profile', view: mocks.profileViewLoaded },
+    {
+      path: '/profile/notifications',
+      view: mocks.notificationsViewLoaded,
+    },
+    { path: '/profile/security', view: mocks.securityViewLoaded },
+    { path: '/profile/favorites', view: mocks.journalViewLoaded },
+    { path: '/profile/settings', view: mocks.settingsViewLoaded },
+  ])('warms the active page and layout for $path', async ({ path, view }) => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = path + '?from=menu#saved'
+    document.body.append(link)
+    setupHoverPrefetch()
+    try {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+      expect(view).toHaveBeenCalledOnce()
+      expect(mocks.communityLayoutLoaded).toHaveBeenCalledTimes(
+        Number(path.startsWith('/community'))
+      )
+      expect(mocks.profileLayoutLoaded).toHaveBeenCalledTimes(Number(path.startsWith('/profile')))
+      expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.scheduleViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
+    } finally {
+      disposeHoverPrefetch()
+    }
   })
 
   it('prefetches routes once, respects network gating, and reports route failures', async () => {
@@ -346,17 +450,20 @@ describe('prefetch utilities', () => {
 
     prefetchCriticalRoutes()
 
-    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.journalViewLoaded).not.toHaveBeenCalled()
 
     window.dispatchEvent(new Event('load'))
     await vi.runOnlyPendingTimersAsync()
     await flushMicrotasks()
 
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledTimes(1)
+    await vi.dynamicImportSettled()
+    expect(mocks.journalViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.searchViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.postDetailViewLoaded).toHaveBeenCalledTimes(1)
     expect(mocks.authorsViewLoaded).toHaveBeenCalledTimes(1)
-    expect(mocks.communityViewLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.communityLayoutLoaded).toHaveBeenCalledTimes(1)
+    expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
+    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
     expect(mocks.profileViewLoaded).toHaveBeenCalledTimes(1)
 
     await vi.runOnlyPendingTimersAsync()
@@ -366,6 +473,46 @@ describe('prefetch utilities', () => {
       posts: [],
       authors: [],
     })
+  })
+
+  it.each([
+    { path: '/explore', view: mocks.journalViewLoaded },
+    { path: '/schedule', view: mocks.journalViewLoaded },
+    { path: '/community', view: mocks.journalViewLoaded },
+    {
+      path: '/community/discussions/discussion-one',
+      view: mocks.discussionDetailViewLoaded,
+    },
+    { path: '/profile', view: mocks.profileViewLoaded },
+    {
+      path: '/profile/notifications',
+      view: mocks.notificationsViewLoaded,
+    },
+    { path: '/profile/security', view: mocks.securityViewLoaded },
+    { path: '/profile/favorites', view: mocks.journalViewLoaded },
+    { path: '/profile/settings', view: mocks.settingsViewLoaded },
+  ])('warms the active page and layout for $path', async ({ path, view }) => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = path + '?from=menu#saved'
+    document.body.append(link)
+    setupHoverPrefetch()
+    try {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+      expect(view).toHaveBeenCalledOnce()
+      expect(mocks.communityLayoutLoaded).toHaveBeenCalledTimes(
+        Number(path.startsWith('/community'))
+      )
+      expect(mocks.profileLayoutLoaded).toHaveBeenCalledTimes(Number(path.startsWith('/profile')))
+      expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.scheduleViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
+    } finally {
+      disposeHoverPrefetch()
+    }
   })
 
   it('passes cancellation through both list caches when explicitly requested', async () => {
@@ -454,7 +601,7 @@ describe('prefetch utilities', () => {
     expect(mocks.getPost).not.toHaveBeenCalled()
     expect(await prefetchPostDetail('new')).toBe(true)
     expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith('new', {
-      signal: expect.objectContaining({ aborted: false }),
+      signal: expect.objectContaining({ aborted: true }),
       skipErrorToast: true,
     })
   })
@@ -497,11 +644,9 @@ describe('prefetch utilities', () => {
       const pending = prefetchPostDetail('post-one', { canStart: () => current })
       await vi.dynamicImportSettled()
       expect(mocks.getPost).toHaveBeenCalledOnce()
-      if (kind === 'hit') await pending
-
       current = false
       response.resolve({ id: 'post-one' })
-      expect(await pending).toBe(kind === 'hit')
+      expect(await pending).toBe(false)
       await vi.advanceTimersByTimeAsync(0)
       expect(mocks.setPostEntity).not.toHaveBeenCalled()
 
@@ -526,8 +671,58 @@ describe('prefetch utilities', () => {
     expect(mocks.getPost.mock.calls[0]?.[1].signal?.aborted).toBe(true)
     expect(mocks.getPostComments.mock.calls[0]?.[2]?.signal.aborted).toBe(true)
     expect(await prefetchPostDetail('post-one')).toBe(true)
-    expect(mocks.getPost.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    expect(mocks.getPost.mock.calls[1]?.[1].signal.aborted).toBe(true)
     expect(mocks.reportClientError).not.toHaveBeenCalled()
+  })
+
+  it.each(['detail', 'comments'] as const)(
+    'cancels only the failed task and its sibling requests after a %s failure',
+    async (failed) => {
+      const { prefetchPostDetail } = await loadPrefetchModule()
+      const detail = Promise.withResolvers<{ id: string }>()
+      const comments = Promise.withResolvers<unknown>()
+      const unrelated = Promise.withResolvers<{ id: string }>()
+      mocks.getPost.mockReturnValueOnce(detail.promise).mockReturnValueOnce(unrelated.promise)
+      mocks.getPostComments.mockReturnValueOnce(comments.promise)
+      const pending = prefetchPostDetail('failed', { includeComments: true })
+      await vi.dynamicImportSettled()
+      const other = prefetchPostDetail('unrelated')
+      await vi.dynamicImportSettled()
+      expect(mocks.getPost.mock.calls[0]?.[1].signal.aborted).toBe(false)
+      expect(mocks.getPostComments.mock.calls[0]?.[2].signal.aborted).toBe(false)
+      if (failed === 'detail') detail.reject(new Error('Detail failed'))
+      else comments.reject(new Error('Comments failed'))
+      expect(await pending).toBe(false)
+      expect(mocks.getPost.mock.calls[0]?.[1].signal.aborted).toBe(true)
+      expect(mocks.getPostComments.mock.calls[0]?.[2].signal.aborted).toBe(true)
+      expect(mocks.getPost.mock.calls[1]?.[1].signal.aborted).toBe(false)
+      detail.resolve({ id: 'failed' })
+      comments.resolve({ items: [] })
+      unrelated.resolve({ id: 'unrelated' })
+      expect(await other).toBe(true)
+    }
+  )
+
+  it('waits for a cached detail refresh instead of declaring an early prefetch success', async () => {
+    const { prefetchPostDetail } = await loadPrefetchModule()
+    const { getPublicPostDetail } = await import('../cache/publicContentCache')
+    mocks.getPublicPostDetail.mockImplementation(getPublicPostDetail)
+    mocks.getPostEntity.mockResolvedValueOnce({ id: 'cached' })
+    const refresh = Promise.withResolvers<{ id: string }>()
+    mocks.getPost.mockReturnValueOnce(refresh.promise)
+    const done = vi.fn()
+    const pending = prefetchPostDetail('cached').then(done)
+    await vi.dynamicImportSettled()
+    expect(mocks.getPublicPostDetail).toHaveBeenCalledWith(
+      'cached',
+      expect.any(Function),
+      expect.objectContaining({ waitForRefresh: true, isCurrent: expect.any(Function) })
+    )
+    expect(done).not.toHaveBeenCalled()
+    refresh.resolve({ id: 'cached' })
+    await pending
+    expect(done).toHaveBeenCalledExactlyOnceWith(true)
+    expect(mocks.setPostEntity).toHaveBeenCalledExactlyOnceWith('cached', { id: 'cached' })
   })
 
   it('cancels pending route imports when disposed before idle work runs', async () => {
@@ -592,7 +787,9 @@ describe('prefetch utilities', () => {
     disposeHoverPrefetch()
 
     expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
-    expect(mocks.exploreViewLoaded).toHaveBeenCalledOnce()
+    expect(mocks.journalViewLoaded).toHaveBeenCalledOnce()
+    expect(mocks.profileLayoutLoaded).toHaveBeenCalledOnce()
+    expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
   })
 
   it.each(['leave', 'remove', 'replace', '2g', 'dispose'])(
@@ -694,7 +891,7 @@ describe('prefetch utilities', () => {
     mocks.getPublicPostDetail
       .mockResolvedValueOnce({ data: cachedPost, source: 'cache', stale: false, key: 'cached' })
       .mockImplementationOnce(async (postId, fetcher, config) => ({
-        data: await fetcher(postId, config),
+        data: await fetcher(postId, { signal: config?.signal }),
         source: 'network',
         stale: false,
         key: 'fresh',

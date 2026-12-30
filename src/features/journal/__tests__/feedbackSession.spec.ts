@@ -44,12 +44,47 @@ function mountFeedback(principal?: string) {
 }
 
 describe('期刊消息的会话边界', () => {
+  it('同帖再次切换收藏后只允许撤销最新操作，保留其他帖子的撤销入口', () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
+    const previous = vi.fn()
+    const other = vi.fn()
+    const latest = vi.fn()
+    feedback.show('已收藏', { label: '撤销', favoritePostId: postId, run: previous })
+    const stale = store.toasts[0]!.action!
+    feedback.show('已收藏', {
+      label: '撤销',
+      favoritePostId: '0195fe30-6f9d-7f31-9e6f-c9a5c478a004',
+      run: other,
+    })
+    feedback.show('已取消收藏', {
+      label: '撤销',
+      favoritePostId: postId.toUpperCase(),
+      run: latest,
+    })
+
+    stale.onClick()
+    expect(previous).not.toHaveBeenCalled()
+    expect(store.toasts.map((toast) => toast.message)).toEqual(['已收藏', '已取消收藏'])
+    store.toasts[0]!.action!.onClick()
+    const current = store.toasts[1]!
+    current.action!.onClick()
+    store.removeToast(current.id)
+    current.action!.onClick()
+    expect(other).toHaveBeenCalledOnce()
+    expect(latest).toHaveBeenCalledOnce()
+  })
+
   it('同一帖子连续反向操作只保留最后一次撤销，不影响其他帖子和来源', async () => {
     const { store, feedback } = mountFeedback('account-a')
     function saved(id: string, value: boolean) {
       const run = vi.fn()
       notifyFavoriteChange(id, value)
-      feedback.show(value ? '已收藏' : '已取消收藏', { label: '撤销', run }, { type: 'success' })
+      feedback.show(
+        value ? '已收藏' : '已取消收藏',
+        { label: '撤销', favoritePostId: id, run },
+        { type: 'success' }
+      )
       return { toast: store.toasts.at(-1)!, run }
     }
     const first = saved('post-a', true)
@@ -76,7 +111,11 @@ describe('期刊消息的会话边界', () => {
     const { store, feedback } = mountFeedback('account-a')
     const undo = vi.fn()
     notifyFavoriteChange('post-a', false)
-    feedback.show('已取消收藏', { label: '撤销', run: undo }, { type: 'success' })
+    feedback.show(
+      '已取消收藏',
+      { label: '撤销', favoritePostId: 'post-a', run: undo },
+      { type: 'success' }
+    )
     const previous = store.toasts[0]!
     notifyFavoriteChange('post-a', false)
     feedback.show('保存失败', { label: '重试', run: vi.fn() }, { type: 'error' })

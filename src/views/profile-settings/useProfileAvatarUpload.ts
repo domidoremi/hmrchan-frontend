@@ -8,7 +8,10 @@ import { resolveAvatarSrc } from '@/utils/avatarPresentation'
 const MAX_FILE_SIZE_MB = 5
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
-export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: string) => void) {
+export function useProfileAvatarUpload(
+  signal: AbortSignal,
+  onUploaded: (url: string) => void | Promise<void>
+) {
   const { t } = useI18n()
   const toastStore = useToastStore()
   const avatarUploaderRef = useTemplateRef<{ clear: () => void; focusPicker: () => void }>(
@@ -17,6 +20,10 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
   const cropImageSrc = ref('')
   const isUploadingAvatar = ref(false)
   const failedAvatarFile = ref<File | null>(null)
+  let generation = 0
+  let pendingUpload: object | null = null
+  let avatarReader: FileReader | null = null
+  let usesUploaderPreview = false
 
   function validateAvatarUpload(file: File): string | null {
     if (!ALLOWED_TYPES.includes(file.type)) return t('profile.avatarTypeError')
@@ -27,21 +34,69 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
   }
 
   function handleAvatarQueueSelected(items: UploadQueueItem[]) {
-    const previewUrl = items[0]?.previewUrl
-    if (!previewUrl) {
+    if (signal.aborted) return
+    if (isUploadingAvatar.value) {
       avatarUploaderRef.value?.clear()
-      toastStore.error(t('common.imageLoadFailed'))
       return
     }
-    cropImageSrc.value = previewUrl
+    const selected = items[0]
+    if (!selected) return
+    const validationError = validateAvatarUpload(selected.file)
+    if (validationError) {
+      toastStore.error(validationError)
+      return
+    }
+    closeCropper()
+    // Reuse the uploader preview while retaining support for file-only selections.
+    if (selected.previewUrl) {
+      usesUploaderPreview = true
+      cropImageSrc.value = selected.previewUrl
+      return
+    }
+    const reader = new FileReader()
+    const readGeneration = generation
+    const isCurrentRead = () =>
+      !signal.aborted && readGeneration === generation && avatarReader === reader
+    avatarReader = reader
+    reader.onload = () => {
+      if (!isCurrentRead()) return
+      avatarReader = null
+      if (typeof reader.result !== 'string' || !reader.result) {
+        toastStore.error(t('error.mediaLoadFailed'))
+        return
+      }
+      cropImageSrc.value = reader.result
+    }
+    reader.onerror = () => {
+      if (!isCurrentRead()) return
+      avatarReader = null
+      toastStore.error(t('error.mediaLoadFailed'))
+    }
+    try {
+      reader.readAsDataURL(selected.file)
+    } catch {
+      if (isCurrentRead()) {
+        avatarReader = null
+        toastStore.error(t('error.mediaLoadFailed'))
+      }
+    } finally {
+      avatarUploaderRef.value?.clear()
+    }
   }
 
   function closeCropper() {
+    const reader = avatarReader
+    avatarReader = null
+    if (reader?.readyState === FileReader.LOADING) reader.abort()
     cropImageSrc.value = ''
-    avatarUploaderRef.value?.clear()
+    if (usesUploaderPreview) avatarUploaderRef.value?.clear()
+    usesUploaderPreview = false
   }
 
   function resetAvatarUpload() {
+    generation += 1
+    pendingUpload = null
+    isUploadingAvatar.value = false
     failedAvatarFile.value = null
     closeCropper()
   }
@@ -63,27 +118,35 @@ export function useProfileAvatarUpload(signal: AbortSignal, onUploaded: (url: st
 
   async function uploadAvatar(file: File) {
     if (signal.aborted || isUploadingAvatar.value) return
+    const request = {}
+    const uploadGeneration = generation
+    const isCurrent = () =>
+      !signal.aborted && uploadGeneration === generation && pendingUpload === request
+    pendingUpload = request
     isUploadingAvatar.value = true
     failedAvatarFile.value = null
 
-    let uploadedUrl: string
+    let uploadCompleted = false
     try {
-      const uploaded = await userService.uploadAvatar(file, { signal, skipErrorToast: true })
+      const uploaded = await userService.uploadAvatar(file, {
+        skipErrorToast: true,
+      })
+      if (!isCurrent()) return
       const url = uploaded?.url
       if (typeof url !== 'string' || !url.trim() || !resolveAvatarSrc(url)) {
         throw new Error('Invalid avatar upload response')
       }
-      uploadedUrl = url
+      uploadCompleted = true
+      await onUploaded(url)
     } catch (err) {
-      if (signal.aborted) return
-      failedAvatarFile.value = file
+      if (!isCurrent()) return
+      // A failed refresh must not turn a completed upload into a duplicate retry.
+      if (!uploadCompleted) failedAvatarFile.value = file
       toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
       return
     } finally {
-      isUploadingAvatar.value = false
+      if (isCurrent()) isUploadingAvatar.value = false
     }
-
-    if (!signal.aborted) onUploaded(uploadedUrl)
   }
 
   return {

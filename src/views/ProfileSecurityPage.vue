@@ -174,7 +174,9 @@
                     type="button"
                     variant="danger"
                     size="sm"
-                    :disabled="otherSessionsCount === 0 || revokingSessionIds.size > 0"
+                    :disabled="
+                      sessionsUnavailable || otherSessionsCount === 0 || revokingSessionIds.size > 0
+                    "
                     :loading="isRevoking"
                     @click="revokeAllOthers"
                   >
@@ -182,7 +184,10 @@
                   </Button>
                 </div>
 
-                <DeviceManagement v-if="!isProfileLoading" :management="sessionManagement" />
+                <DeviceManagement
+                  v-if="!isProfileLoading"
+                  :session-management="sessionManagement"
+                />
               </section>
 
               <section
@@ -219,14 +224,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useRoute, useRouter } from 'vue-router'
 import { Fingerprint, History, Mail, Monitor, RefreshCw, Shield } from '@lucide/vue'
-import { ApiError, auditService, userService, type SecuritySummary, type UserProfile } from '@/api'
-import { useSessionManagement } from '@/composables/useSessionManagement'
+import { useProfileSecurityData } from '@/views/profile-security/useProfileSecurityData'
 import { useAuthStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Button from '@/components/ui/Button.vue'
@@ -243,14 +247,12 @@ import {
   resolveProfileDisplayName,
 } from '@/views/profile-settings/profileSettingsModel'
 import {
-  buildSecurityRefreshTasks,
   buildSecurityPanelCards,
   formatSecurityCount,
   getSecurityPanelHash,
   hasSecurityRiskSignals,
   resolveActiveSecurityPanelCard,
   resolveLastLoginLabel,
-  resolveSecurityLoadErrorMessage,
   resolveSecurityPanelFromHash,
   shouldReplaceSecurityPanelHash,
   type SecurityPanelId,
@@ -261,17 +263,18 @@ defineOptions({ name: 'ProfileSecurityPage' })
 const authStore = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
-const profile = ref<UserProfile | null>(null)
-const profileError = ref<string | null>(null)
-const isProfileLoading = ref(false)
-const securitySummary = ref<SecuritySummary | null>(null)
-const securitySummaryError = ref<string | null>(null)
-let profileController: AbortController | null = null
-let profileRequestToken = 0
-let securitySummaryController: AbortController | null = null
-let securitySummaryRequestToken = 0
+const {
+  profile,
+  profileError,
+  isProfileLoading,
+  securitySummary,
+  securitySummaryError,
+  sessionManagement,
+  fetchProfile,
+  refreshSecurityCenter,
+} = useProfileSecurityData()
 const activePanel = ref<SecurityPanelId>('credentials')
 
 const credentialsPanelRef = ref<HTMLElement | null>(null)
@@ -279,15 +282,8 @@ const mfaPanelRef = ref<HTMLElement | null>(null)
 const devicesPanelRef = ref<HTMLElement | null>(null)
 const activityPanelRef = ref<HTMLElement | null>(null)
 
-const sessionManagement = useSessionManagement()
-const {
-  sessions,
-  isRevoking,
-  revokingSessionIds,
-  otherSessionsCount,
-  fetchSessions,
-  revokeAllOthers,
-} = sessionManagement
+const { sessions, isRevoking, revokingSessionIds, otherSessionsCount, revokeAllOthers } =
+  sessionManagement
 
 const normalizedIdentityProvider = computed(() => {
   return resolveIdentityProvider({
@@ -319,7 +315,12 @@ const securityHeadline = computed(() => {
 const failedLoginCount = computed(() => formatSecurityCount(securitySummary.value?.failed_logins))
 const hasRiskSignals = computed(() => hasSecurityRiskSignals(securitySummary.value?.failed_logins))
 
-const sessionCountLabel = computed(() => formatSecurityCount(sessions.value?.length))
+const sessionsUnavailable = computed(
+  () => sessionManagement.isLoading.value || sessionManagement.fetchFailed.value
+)
+const sessionCountLabel = computed(() =>
+  sessionsUnavailable.value ? '—' : formatSecurityCount(sessions.value.length)
+)
 
 const lastLoginLabel = computed(() =>
   resolveLastLoginLabel({
@@ -368,7 +369,7 @@ const activePanelCard = computed(() =>
 )
 
 function formatDateTime(value?: string | null): string {
-  return formatOptionalIntlDateTime(value, { fallback: '—' })
+  return formatOptionalIntlDateTime(value, { fallback: '—', locale: locale.value })
 }
 
 function currentPanelElement(): HTMLElement | null {
@@ -401,79 +402,17 @@ async function selectPanel(panelId: SecurityPanelId) {
   }
 
   if (shouldReplaceSecurityPanelHash({ currentHash: route.hash, panelId })) {
-    await router.replace({ hash: getSecurityPanelHash(panelId) })
+    await router.replace({ query: route.query, hash: getSecurityPanelHash(panelId) })
   }
 }
 
-async function fetchProfile() {
-  profileController?.abort()
-  const controller = new AbortController()
-  profileController = controller
-  const requestToken = ++profileRequestToken
-  isProfileLoading.value = true
-  profileError.value = null
-
-  try {
-    const result = await userService.getProfile({
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
-    if (controller.signal.aborted || requestToken !== profileRequestToken) return
-    profile.value = result
-  } catch (err) {
-    if (controller.signal.aborted || requestToken !== profileRequestToken) return
-    // A transient failure must not discard a one-time result held by the MFA panel.
-    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) profile.value = null
-    profileError.value = resolveSecurityLoadErrorMessage({
-      error: err,
-      isApiError: (error): error is ApiError => error instanceof ApiError,
-      fallbackMessage: t('common.error'),
-    })
-  } finally {
-    if (requestToken === profileRequestToken) {
-      isProfileLoading.value = false
-      if (profileController === controller) profileController = null
-    }
-  }
-}
-
-async function fetchSecuritySummary() {
-  securitySummaryController?.abort()
-  const controller = new AbortController()
-  securitySummaryController = controller
-  const requestToken = ++securitySummaryRequestToken
-  securitySummaryError.value = null
-
-  try {
-    const result = await auditService.getMySecuritySummary(30, {
-      signal: controller.signal,
-    })
-    if (controller.signal.aborted || requestToken !== securitySummaryRequestToken) return
-    securitySummary.value = result
-  } catch (err) {
-    if (controller.signal.aborted || requestToken !== securitySummaryRequestToken) return
-    securitySummary.value = null
-    securitySummaryError.value = resolveSecurityLoadErrorMessage({
-      error: err,
-      isApiError: (error): error is ApiError => error instanceof ApiError,
-      fallbackMessage: t('common.error'),
-    })
-  } finally {
-    if (requestToken === securitySummaryRequestToken) {
-      if (securitySummaryController === controller) securitySummaryController = null
-    }
-  }
-}
-
-async function refreshSecurityCenter() {
-  await Promise.allSettled(
-    buildSecurityRefreshTasks({
-      fetchProfile,
-      fetchSessions,
-      fetchSecuritySummary,
-    })
-  )
-}
+watch(
+  currentPanelElement,
+  (panel) => {
+    if (panel) route.meta.onAnchorMounted?.(panel)
+  },
+  { flush: 'post' }
+)
 
 watch(
   () => route.hash,
@@ -482,17 +421,6 @@ watch(
   },
   { immediate: true }
 )
-
-onMounted(() => {
-  void refreshSecurityCenter()
-})
-
-onBeforeUnmount(() => {
-  profileController?.abort()
-  profileController = null
-  securitySummaryController?.abort()
-  securitySummaryController = null
-})
 </script>
 
 <style scoped>

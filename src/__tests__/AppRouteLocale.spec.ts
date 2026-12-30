@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, type RouteRecordRaw } from 'vue-rout
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.vue'
 import ContactPage from '@/views/ContactPage.vue'
+import { hasActiveUpdateBlockers } from '@/utils/app-update/updateBlockers'
 import { getLocaleConfig } from '@/config/locale'
 import en from '@/i18n/locales/en.json'
 import ja from '@/i18n/locales/ja.json'
@@ -58,7 +59,7 @@ vi.mock('@/features/journal/JournalShell.vue', async () => {
     default: defineComponent({
       name: 'JournalShell',
       setup(_, { slots }) {
-        return () => h('main', { id: 'main-content' }, slots.default?.())
+        return () => h('main', { id: 'main-content' }, slots['default']?.())
       },
     }),
   }
@@ -71,7 +72,7 @@ vi.mock('@/components/ui/ErrorBoundary.vue', async () => {
       name: 'ErrorBoundary',
       emits: ['retry'],
       setup(_, { slots }) {
-        return () => slots.default?.()
+        return () => slots['default']?.()
       },
     }),
   }
@@ -92,10 +93,16 @@ vi.mock('@/components/appearance', async () => ({
 type TestLocale = 'en' | 'ja' | 'zh-CN' | 'zh-TW'
 const localeSequence: TestLocale[] = ['zh-CN', 'zh-TW', 'en', 'ja']
 const wrappers: VueWrapper[] = []
+const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
 let originalRootAttributes: Array<[string, string]> = []
 
 beforeEach(() => {
   mocks.sendMessage.mockReset()
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  })
   originalRootAttributes = [...document.documentElement.attributes].map((attribute) => [
     attribute.name,
     attribute.value,
@@ -111,6 +118,8 @@ afterEach(async () => {
   for (const [name, value] of originalRootAttributes) {
     document.documentElement.setAttribute(name, value)
   }
+  if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
 })
 
 const AwayPage = defineComponent({
@@ -273,6 +282,22 @@ function expectContactDraft(wrapper: VueWrapper) {
 }
 
 describe('App route instance language changes', () => {
+  it('protects the cached contact draft from automatic refresh on other routes', async () => {
+    const context = await mountApp([route('/contact', ContactPage)], '/contact')
+    expect(hasActiveUpdateBlockers()).toBe(false)
+    await fillContact(context.wrapper)
+    await navigate(context.router, '/away')
+    await changeLocale(context, 'ja')
+    expect(hasActiveUpdateBlockers()).toBe(true)
+    await navigate(context.router, '/contact')
+    expectContactDraft(context.wrapper)
+
+    mocks.sendMessage.mockResolvedValueOnce({ success: true })
+    await context.wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(hasActiveUpdateBlockers()).toBe(false)
+  })
+
   it('retains the actual ContactPage draft, component, DOM, focus, and caret in four languages', async () => {
     const context = await mountApp([route('/contact', ContactPage)], '/contact')
     await fillContact(context.wrapper)
@@ -343,7 +368,7 @@ describe('App route instance language changes', () => {
     expect(context.wrapper.getComponent(ContactPage).vm.$.uid).toBe(page)
     expectContactDraft(context.wrapper)
     expect(context.wrapper.get('[role="alert"]').text()).toBe(
-      context.i18n.global.t('contact.error')
+      context.i18n.global.t('contact.unconfirmed')
     )
     expect(submit.disabled).toBe(false)
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
@@ -431,7 +456,7 @@ describe('App route instance language changes', () => {
     expect(context.wrapper.get<HTMLTextAreaElement>('#route-draft').element.value).toBe(
       'matched route draft'
     )
-    expect(context.router.currentRoute.value.params.id).toBe('two')
+    expect(context.router.currentRoute.value.params['id']).toBe('two')
     expect(page.request).toHaveBeenCalledTimes(1)
     expect(page.aborts).not.toHaveBeenCalled()
   })

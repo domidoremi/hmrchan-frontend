@@ -2,6 +2,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
 import type { MediaFile, PostDetailResponse } from '@/api/postService'
+import { useCachedPost } from '@/composables/useCachedPosts'
+import CommentForm from '@/components/comment/CommentForm.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
@@ -47,6 +49,9 @@ const mocks = vi.hoisted(() => {
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
     toastErrorSpy: vi.fn(),
+    addComment: vi.fn(),
+    getPostMock: vi.fn(),
+    getPostEntityMock: vi.fn(),
     loadCachedPostMock: vi.fn<MockPostLoader>(),
     applyPageMetaMock: vi.fn(),
     reportClientErrorMock: vi.fn(),
@@ -103,7 +108,8 @@ vi.mock('vue-router', async () => {
   }
 })
 
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     locale: i18nLocale,
     t: (key: string, params?: Record<string, unknown>) => {
@@ -118,10 +124,15 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-const auth = { isAuthenticated: ref(true), isInitialized: ref(true) }
+const auth = {
+  user: ref({ id: 'reader-1', username: 'reader' }),
+  isAuthenticated: ref(true),
+  isInitialized: ref(true),
+}
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
+  useCommentsStore: () => ({ addComment: mocks.addComment }),
   useToastStore: () => ({ error: mocks.toastErrorSpy }),
   useSettingsStore: () => ({
     settings: mocks.settingsRef,
@@ -130,20 +141,20 @@ vi.mock('@/stores', () => ({
 
 vi.mock('@/api', () => ({
   postService: {
-    getPost: vi.fn(),
+    getPost: mocks.getPostMock,
   },
   ApiError: mocks.MockApiError,
 }))
 
-vi.mock('@/api/client', () => ({ apiClient: {} }))
+vi.mock('@/api/client', () => ({ apiClient: {}, ApiError: mocks.MockApiError }))
 
 vi.mock('@/composables/useCachedPosts', () => ({
   shouldUseStalePostDetailOnError: vi.fn(() => false),
-  useCachedPost: () => ({
+  useCachedPost: vi.fn(() => ({
     data: ref(null),
     load: mocks.loadCachedPostMock,
     invalidate: vi.fn(),
-  }),
+  })),
 }))
 
 vi.mock('@/utils/performance', async (importOriginal) => {
@@ -165,6 +176,17 @@ vi.mock('@/composables/useViewTracking', () => ({
   trackPostView: vi.fn(),
 }))
 
+vi.mock('@/api/commentService', () => ({ commentService: {} }))
+vi.mock('@/utils/cache/smartPrefetch', () => ({
+  recordAccess: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/utils/cache', () => ({
+  postCache: {
+    getPostEntity: mocks.getPostEntityMock,
+    setPostEntity: vi.fn(),
+    deletePostEntity: vi.fn(),
+  },
+}))
 vi.mock('@/utils/clientReporter', () => ({
   reportClientError: mocks.reportClientErrorMock,
 }))
@@ -224,7 +246,8 @@ vi.mock('@/fallbacks/publicPageFallback', () => ({
   isServiceUnavailableError: mocks.isServiceUnavailableErrorMock,
 }))
 
-vi.mock('@/utils/mediaOptimizer', () => ({
+vi.mock('@/utils/mediaOptimizer', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/mediaOptimizer')>()),
   getMediaStreamUrl: mocks.getMediaStreamUrlMock,
   getMediaThumbnailSrcset: mocks.getMediaThumbnailSrcsetMock,
   getMediaThumbnailUrl: mocks.getMediaThumbnailUrlMock,
@@ -358,6 +381,13 @@ function createDeferred<T>() {
   return { promise, resolve, reject }
 }
 
+async function useRealPostLoaderOnNextMount() {
+  const actual = await vi.importActual<typeof import('@/composables/useCachedPosts')>(
+    '@/composables/useCachedPosts'
+  )
+  vi.mocked(useCachedPost).mockImplementationOnce(actual.useCachedPost)
+}
+
 function mockCachedPost(
   cached: MockPost,
   refresh: () => Promise<MockPostLoadResult> = async () => ({ data: cached, fromCache: false })
@@ -479,6 +509,8 @@ describe('PostDetailPage', () => {
     mocks.pushSpy.mockReset()
     mocks.backSpy.mockReset()
     mocks.loadCachedPostMock.mockReset()
+    mocks.getPostMock.mockReset()
+    mocks.getPostEntityMock.mockReset().mockResolvedValue(null)
     mocks.applyPageMetaMock.mockReset()
     mocks.getFallbackPostDetailMock.mockReset()
     mocks.isServiceUnavailableErrorMock.mockReset()
@@ -1028,7 +1060,7 @@ describe('PostDetailPage', () => {
         if (action === 'slow retry') await vi.advanceTimersByTimeAsync(9_000)
         retry.resolve({ data: basePost, fromCache: false })
         await flushPromises()
-        expect(wrapper.get('.post-title').exists()).toBe(true)
+        expect(wrapper.find('.post-title').exists()).toBe(true)
         if (action === 'slow retry') await vi.advanceTimersByTimeAsync(2_000)
         if (action === 'leave page') {
           wrapper.unmount()
@@ -2057,6 +2089,10 @@ describe('PostDetailPage', () => {
     await body.trigger('keydown', { key: 'Escape' })
     await flushPromises()
     expect(document.activeElement).toBe(trigger.element)
+    vi.advanceTimersToNextFrame()
+    vi.advanceTimersToNextFrame()
+    await flushPromises()
+    expect(wrapper.find('.post-text-overlay').exists()).toBe(false)
   })
 
   it.each([
@@ -2446,5 +2482,267 @@ describe('PostDetailPage', () => {
     expect(mocks.pushSpy).toHaveBeenCalledWith(`/post/${nextPostId}`)
     expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(1)
     expect(sessionStorage.getItem('post-detail-transition')).toBe('left')
+  })
+
+  it.each(['getter', 'operations'] as const)(
+    'loads, changes posts, and unmounts when session storage %s fail',
+    async (failure) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const getter = vi.spyOn(window, 'sessionStorage', 'get')
+      if (failure === 'getter') {
+        getter.mockImplementation(() => {
+          throw new DOMException('Storage denied', 'SecurityError')
+        })
+      } else {
+        const unavailable = () => {
+          throw new DOMException('Storage denied', 'SecurityError')
+        }
+        getter.mockReturnValue({
+          getItem: unavailable,
+          setItem: unavailable,
+          removeItem: unavailable,
+        } as unknown as Storage)
+      }
+      const errorHandler = vi.fn()
+      let wrapper: ReturnType<typeof mountDetailPage> | undefined
+
+      try {
+        wrapper = mountDetailPage({ errorHandler })
+        await flushPromises()
+
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledWith(
+          basePost.id,
+          { signal: expect.any(AbortSignal) },
+          expect.any(Function)
+        )
+        expect(wrapper.find('.post-title').text()).toContain(basePost.title)
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+        const nextPostId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+        mocks.loadCachedPostMock.mockResolvedValueOnce({
+          data: { ...basePost, id: nextPostId, title: 'Next post' },
+          fromCache: false,
+        })
+        mocks.mockedRoute.params.id = nextPostId
+        await flushPromises()
+
+        expect(mocks.loadCachedPostMock).toHaveBeenLastCalledWith(
+          nextPostId,
+          {
+            signal: expect.any(AbortSignal),
+          },
+          expect.any(Function)
+        )
+        expect(wrapper.find('.post-title').text()).toContain('Next post')
+        expect(wrapper.find('.post-shell--skeleton').exists()).toBe(false)
+
+        wrapper.unmount()
+        wrapper = undefined
+        expect(errorHandler).not.toHaveBeenCalled()
+      } finally {
+        wrapper?.unmount()
+        getter.mockRestore()
+      }
+    }
+  )
+
+  it('ignores the first detail response while the next post cache read is pending', async () => {
+    await useRealPostLoaderOnNextMount()
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const firstDetail = createDeferred<typeof basePost>()
+    const nextCache = createDeferred<null>()
+    const nextPost = {
+      ...basePost,
+      id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a337',
+      title: 'Next post',
+    }
+    mocks.getPostMock.mockReturnValueOnce(firstDetail.promise).mockResolvedValueOnce(nextPost)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(mocks.getPostMock).toHaveBeenCalledExactlyOnceWith(basePost.id, {
+      signal: expect.any(AbortSignal),
+    })
+
+    mocks.getPostEntityMock.mockReturnValueOnce(nextCache.promise)
+    mocks.mockedRoute.params.id = nextPost.id
+    mocks.mockedRoute.path = `/post/${nextPost.id}`
+    await flushPromises()
+    expect(mocks.getPostEntityMock).toHaveBeenLastCalledWith(nextPost.id)
+
+    firstDetail.resolve(basePost)
+    await flushPromises()
+    expect(mocks.applyPageMetaMock).not.toHaveBeenCalled()
+    expect(wrapper.find('.post-shell--skeleton').exists()).toBe(true)
+
+    nextCache.resolve(null)
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain(nextPost.title)
+    expect(mocks.applyPageMetaMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: nextPost.title, canonicalPath: mocks.mockedRoute.path })
+    )
+    wrapper.unmount()
+  })
+
+  it('refreshes cached detail and metadata without resetting the selected image', async () => {
+    await useRealPostLoaderOnNextMount()
+    const gallery = {
+      ...basePost,
+      media_count: 2,
+      media_files: [
+        { id: 'media-1', file_type: 'image', width: 1280, height: 720 },
+        { id: 'media-2', file_type: 'image', width: 720, height: 1280 },
+      ],
+    }
+    const refresh = createDeferred<typeof gallery>()
+    mocks.getPostEntityMock.mockResolvedValue(gallery)
+    mocks.getPostMock.mockReturnValue(refresh.promise)
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain(gallery.title)
+    await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
+
+    refresh.resolve({ ...gallery, title: 'Updated gallery' })
+    await flushPromises()
+    expect(wrapper.get('.post-title').text()).toContain('Updated gallery')
+    expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
+    expect(mocks.applyPageMetaMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Updated gallery' })
+    )
+    wrapper.unmount()
+  })
+
+  it.each([false, true])('redirects to not-found on detail 404 (cached: %s)', async (cached) => {
+    const refresh = createDeferred<never>()
+    if (cached) {
+      mockCachedPost(
+        {
+          ...basePost,
+          media_count: 3,
+          media_type: 'image',
+          thumbnail_url: 'https://cdn.example.com/thumb.jpg',
+        },
+        () => refresh.promise
+      )
+    } else mocks.loadCachedPostMock.mockReturnValue(refresh.promise)
+
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    expect(wrapper.find('.post-title').exists()).toBe(cached)
+    expect(wrapper.find('.post-shell--skeleton').exists()).toBe(!cached)
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
+
+    refresh.reject(new mocks.MockApiError('Post not found', 404))
+    await flushPromises()
+    expect(wrapper.find('.post-title').exists()).toBe(false)
+    expect(wrapper.find('.media-skeleton').exists()).toBe(false)
+
+    expect(mocks.replaceSpy).toHaveBeenCalledWith({
+      name: 'not-found',
+      params: { pathMatch: ['post', mocks.mockedRoute.params.id] },
+      query: mocks.mockedRoute.query,
+      hash: mocks.mockedRoute.hash,
+    })
+  })
+
+  it.each([false, true])(
+    'ignores a late 404 after leaving the post route (cached: %s)',
+    async (cached) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      if (cached) mocks.getPostEntityMock.mockResolvedValue(basePost)
+      const pending = createDeferred<never>()
+      mocks.loadCachedPostMock.mockReturnValue(pending.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      mocks.mockedRoute.name = 'user-public-profile'
+      mocks.mockedRoute.params.id = '01900000-0000-7000-8000-000000000042'
+      await flushPromises()
+      pending.reject(new mocks.MockApiError('Post not found', 404))
+      await flushPromises()
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  )
+
+  it.each([false, true])(
+    'uses the navigation summary when detail returns 404 (cached: %s)',
+    async (cached) => {
+      if (cached) mocks.getPostEntityMock.mockResolvedValue(basePost)
+      mocks.getPostNavigationSummaryMock.mockReturnValue({
+        id: basePost.id,
+        platform: 'twitter',
+        title: 'List summary title',
+        content: 'List summary content',
+        thumbnail_url: 'https://cdn.example.com/list-thumb.jpg',
+        media_count: 1,
+        view_count: 99,
+        like_count: 12,
+        comment_count: 7,
+        author_name: 'summary author',
+        author_id: 'author-1',
+        published_at: '2026-04-14T00:00:00Z',
+        created_at: '2026-04-14T00:00:00Z',
+      })
+      mocks.loadCachedPostMock.mockRejectedValue(new mocks.MockApiError('Post not found', 404))
+
+      const wrapper = mountDetailPage({ attachToBody: true })
+      await flushPromises()
+
+      expect(mocks.replaceSpy).not.toHaveBeenCalled()
+      expect(wrapper.find('.post-title').text()).toContain('List summary title')
+      expect(wrapper.find('.post-description').text()).toContain('List summary content')
+      expect(wrapper.find('.post-image').attributes('src')).toContain('list-thumb.jpg?resolved=1')
+    }
+  )
+
+  it('restores the unsent comment after visiting the author without copying it to another post', async () => {
+    transitionAuthSessionScope('reader-1')
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const wrapper = mountDetailPage({ commentList: CommentForm })
+    const showComposer = async () => {
+      await flushPromises()
+      mocks.triggerLazyObserver()
+      await flushPromises()
+      return wrapper.get<HTMLTextAreaElement>('.comment-form textarea')
+    }
+
+    try {
+      const draft = '还没写完的评论'
+      const composer = await showComposer()
+      await composer.setValue(draft)
+      await wrapper.get('.author-link').trigger('click')
+      expect(mocks.pushSpy).toHaveBeenCalledWith('/author/author-1')
+      mocks.mockedRoute.name = 'author-detail'
+      mocks.mockedRoute.params.id = basePost.author_id
+      await flushPromises()
+      expect(wrapper.find('.comment-form').exists()).toBe(false)
+
+      mocks.mockedRoute.name = 'post-detail'
+      mocks.mockedRoute.params.id = basePost.id
+      expect((await showComposer()).element.value).toBe(draft)
+
+      const nextId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: { ...basePost, id: nextId },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextId
+      expect((await showComposer()).element.value).toBe('')
+      expect(mocks.addComment).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      transitionAuthSessionScope(null)
+    }
+  })
+
+  it('replaces a directly opened post with home when there is no previous route', async () => {
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    await wrapper.get('.post-back-fab').trigger('click')
+
+    expect(mocks.replaceSpy).toHaveBeenCalledWith('/')
+    expect(mocks.backSpy).not.toHaveBeenCalled()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

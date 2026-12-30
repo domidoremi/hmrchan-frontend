@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useVideoGestures } from '../useVideoGestures'
 
@@ -33,7 +33,7 @@ function setup(mode: InputMode) {
       template: '<div :key="containerVersion" ref="container" />',
     })
   )
-  if (mode === 'pointer') document.body.appendChild(wrapper.element)
+  document.body.appendChild(wrapper.element)
 
   function send(
     phase: 'start' | 'move' | 'end' | 'cancel',
@@ -147,6 +147,88 @@ it('preserves fallback mouse double clicks', () => {
 })
 
 describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
+  it.each(['svg', 'span'] as const)('ignores a %s nested inside an interactive button', (tag) => {
+    const { send, onTogglePlay, onDoubleTap } = setup(mode)
+    const button = document.createElement('button')
+    const icon =
+      tag === 'svg'
+        ? document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        : document.createElement('span')
+    button.appendChild(icon)
+    wrapper!.element.appendChild(button)
+    send('start', 20, 20, 1, icon)
+    send('end', 20, 20, 1, icon)
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).not.toHaveBeenCalled()
+    expect(onDoubleTap).not.toHaveBeenCalled()
+
+    send('start')
+    send('end')
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).toHaveBeenCalledOnce()
+  })
+
+  it.each(['blur', 'hidden'] as const)(
+    'cancels pending taps and active contact when the page becomes %s',
+    (reason) => {
+      const { send, onTogglePlay, onDoubleTap } = setup(mode)
+      send('start')
+      send('end')
+      send('start')
+      if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+      else {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+        try {
+          document.dispatchEvent(new Event('visibilitychange'))
+        } finally {
+          hidden.mockRestore()
+        }
+      }
+      send('move', 120, 20)
+      send('end')
+      vi.advanceTimersByTime(350)
+      expect(onTogglePlay).not.toHaveBeenCalled()
+      expect(onDoubleTap).not.toHaveBeenCalled()
+
+      send('start')
+      send('end')
+      vi.advanceTimersByTime(350)
+      expect(onTogglePlay).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('ignores a secondary mouse button without turning it into a tap', () => {
+    const { send, onTogglePlay } = setup(mode)
+    const start = new MouseEvent(mode === 'pointer' ? 'pointerdown' : 'mousedown', {
+      bubbles: true,
+      button: 2,
+      buttons: 2,
+    })
+    if (mode === 'pointer') Object.defineProperty(start, 'pointerId', { value: 1 })
+    wrapper!.element.dispatchEvent(start)
+    if (mode === 'pointer') send('end')
+    else wrapper!.element.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 2 }))
+    vi.advanceTimersByTime(350)
+    expect(onTogglePlay).not.toHaveBeenCalled()
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'does not seek from an invalid current time %s',
+    (currentTime) => {
+      const { send, video, onSeek, onTogglePlay } = setup(mode)
+      Object.defineProperties(video, {
+        duration: { configurable: true, value: 120 },
+        currentTime: { configurable: true, value: currentTime },
+      })
+      send('start', 20, 20)
+      send('move', 120, 20)
+      send('end')
+      vi.advanceTimersByTime(350)
+      expect(onSeek).not.toHaveBeenCalled()
+      expect(onTogglePlay).not.toHaveBeenCalled()
+    }
+  )
+
   it.each([Number.NaN, 0, Number.POSITIVE_INFINITY])(
     'ignores horizontal swipes for duration %s without treating them as taps',
     (duration) => {
@@ -406,5 +488,335 @@ describe.each<InputMode>(['pointer', 'touch'])('%s video gestures', (mode) => {
 
     expect(onTogglePlay).not.toHaveBeenCalled()
     expect(onDoubleTap).not.toHaveBeenCalled()
+  })
+})
+
+type ContactPhase = 'start' | 'move' | 'end' | 'cancel'
+type Point = { x: number; y: number }
+
+const eventTypes = {
+  pointer: {
+    start: 'pointerdown',
+    move: 'pointermove',
+    end: 'pointerup',
+    cancel: 'pointercancel',
+  },
+  touch: {
+    start: 'touchstart',
+    move: 'touchmove',
+    end: 'touchend',
+    cancel: 'touchcancel',
+  },
+} as const
+
+function mountGestureHost(input: InputMode) {
+  const containerRef = ref<HTMLElement | null>(null)
+  const videoRef = ref<HTMLVideoElement | null>(null)
+  const surfaceVersion = ref(0)
+  const callbacks = {
+    onTogglePlay: vi.fn<() => void>(),
+    onDoubleTap: vi.fn<() => void>(),
+    onVolumeChange: vi.fn<(volume: number) => void>(),
+    onBrightnessChange: vi.fn<(brightness: number) => void>(),
+    onSeek: vi.fn<(time: number) => void>(),
+  }
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        useVideoGestures({ containerRef, videoRef, ...callbacks })
+        return () =>
+          h('div', { key: surfaceVersion.value, ref: containerRef, 'data-testid': 'surface' }, [
+            h('video', { ref: videoRef }),
+            h('button', { type: 'button', 'data-testid': 'control' }, '播放'),
+            h('div', { class: 'vp__bar' }, [h('div', { 'data-testid': 'progress' })]),
+          ])
+      },
+    })
+  )
+  let video: HTMLVideoElement
+  document.body.appendChild(wrapper.element)
+  function prepareSurface() {
+    const surface = wrapper.get<HTMLElement>('[data-testid="surface"]').element
+    video = wrapper.get<HTMLVideoElement>('video').element
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 240))
+    Object.defineProperty(video, 'duration', { configurable: true, value: 120 })
+    video.currentTime = 30
+  }
+  prepareSurface()
+
+  function send(
+    phase: ContactPhase,
+    point: Point = { x: 200, y: 120 },
+    target: EventTarget = video
+  ) {
+    const active = phase === 'start' || phase === 'move'
+    const type = eventTypes[input][phase]
+    let event: Event
+    if (input === 'pointer') {
+      event = new window.PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        buttons: active ? 1 : 0,
+        clientX: point.x,
+        clientY: point.y,
+        pointerId: 1,
+        pointerType: 'touch',
+        isPrimary: true,
+      })
+    } else {
+      event = new Event(type, { bubbles: true, cancelable: true })
+      const contact = { identifier: 1, target, clientX: point.x, clientY: point.y }
+      Object.defineProperties(event, {
+        touches: { value: active ? [contact] : [] },
+        targetTouches: { value: active ? [contact] : [] },
+        changedTouches: { value: [contact] },
+      })
+    }
+    target.dispatchEvent(event)
+  }
+
+  let unmounted = false
+  function unmount() {
+    if (unmounted) return
+    unmounted = true
+    wrapper.unmount()
+    wrapper.element.remove()
+  }
+
+  return {
+    ...callbacks,
+    get video() {
+      return video
+    },
+    send,
+    unmount,
+    async replaceSurface() {
+      surfaceVersion.value += 1
+      await nextTick()
+      prepareSurface()
+    },
+    controls: {
+      button: wrapper.get('[data-testid="control"]').element,
+      progress: wrapper.get('[data-testid="progress"]').element,
+    },
+    readAdjustments: () => ({
+      volume: callbacks.onVolumeChange.mock.calls.map(([value]) => value),
+      brightness: callbacks.onBrightnessChange.mock.calls.map(([value]) => value),
+      seek: callbacks.onSeek.mock.calls.map(([value]) => value),
+    }),
+  }
+}
+
+async function withGestureHost(
+  input: InputMode,
+  run: (host: ReturnType<typeof mountGestureHost>) => void | Promise<void>
+) {
+  const pointerEventDescriptor = Object.getOwnPropertyDescriptor(window, 'PointerEvent')
+  let host: ReturnType<typeof mountGestureHost> | undefined
+  vi.useFakeTimers({ now: Date.UTC(2026, 11, 7) })
+  try {
+    if (input === 'touch') {
+      // The feature check uses in, so remove the property to enter the touch fallback.
+      Reflect.deleteProperty(window, 'PointerEvent')
+      expect('PointerEvent' in window).toBe(false)
+    }
+    host = mountGestureHost(input)
+    await nextTick()
+    await run(host)
+  } finally {
+    try {
+      host?.unmount()
+    } finally {
+      if (pointerEventDescriptor) {
+        Object.defineProperty(window, 'PointerEvent', pointerEventDescriptor)
+      } else {
+        Reflect.deleteProperty(window, 'PointerEvent')
+      }
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  }
+}
+
+describe.each(['pointer', 'touch'] as const)('视频手势的 %s 输入', (input) => {
+  it.each([
+    { button: 1, buttons: 4 },
+    { button: 2, buttons: 2 },
+  ])('忽略鼠标按钮 $button 且仍接受左键', async ({ button, buttons }) => {
+    await withGestureHost(input, (host) => {
+      const mode = input === 'pointer' ? 'pointer' : 'mouse'
+      const tap = (pressedButton: number, pressedButtons: number) => {
+        for (const phase of ['down', 'up']) {
+          host.video.dispatchEvent(
+            new MouseEvent(mode + phase, {
+              bubbles: true,
+              button: pressedButton,
+              buttons: phase === 'down' ? pressedButtons : 0,
+              clientX: 200,
+              clientY: 120,
+            })
+          )
+        }
+      }
+      tap(button, buttons)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+
+      tap(0, 1)
+      vi.advanceTimersByTime(350)
+      expect(host.onTogglePlay).toHaveBeenCalledOnce()
+    })
+  })
+
+  it('第二次接触取消后再次完整点击时分别结算前后两次合法单击', async () => {
+    await withGestureHost(input, (host) => {
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(80)
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('cancel')
+      vi.advanceTimersByTime(40)
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).toHaveBeenCalledTimes(2)
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    {
+      label: '水平跳转',
+      start: { x: 160, y: 120 },
+      move: { x: 200, y: 120 },
+      later: { x: 260, y: 120 },
+      adjustment: 'seek',
+    },
+    {
+      label: '左侧亮度',
+      start: { x: 80, y: 80 },
+      move: { x: 80, y: 120 },
+      later: { x: 80, y: 180 },
+      adjustment: 'brightness',
+    },
+    {
+      label: '右侧音量',
+      start: { x: 320, y: 80 },
+      move: { x: 320, y: 120 },
+      later: { x: 320, y: 180 },
+      adjustment: 'volume',
+    },
+  ] as const)('$label 拖动取消后忽略后续移动和松开', async (scenario) => {
+    await withGestureHost(input, (host) => {
+      host.send('start', scenario.start)
+      vi.advanceTimersByTime(20)
+      host.send('move', scenario.move)
+      const accepted = host.readAdjustments()
+      expect(accepted[scenario.adjustment]).toHaveLength(1)
+      const acceptedVolume = host.video.volume
+
+      host.send('cancel', scenario.move)
+      host.send('move', scenario.later)
+      host.send('end', scenario.later)
+      vi.advanceTimersByTime(350)
+
+      expect(host.readAdjustments()).toEqual(accepted)
+      expect(host.video.volume).toBe(acceptedVolume)
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
+  it('拖动取消后的一次完整点击不会被识别为双击', async () => {
+    await withGestureHost(input, (host) => {
+      host.send('start', { x: 160, y: 120 })
+      vi.advanceTimersByTime(20)
+      host.send('move', { x: 200, y: 120 })
+      expect(host.onSeek).toHaveBeenCalledTimes(1)
+      host.send('cancel', { x: 200, y: 120 })
+      vi.advanceTimersByTime(40)
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).toHaveBeenCalledTimes(1)
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+      expect(host.onSeek).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('卸载后不会结算待处理的单击或响应新的手势', async () => {
+    await withGestureHost(input, (host) => {
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(100)
+      host.unmount()
+      vi.advanceTimersByTime(350)
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+    })
+  })
+
+  it('替换容器会取消旧接触且不会接受没有重新按下的移动或松开', async () => {
+    await withGestureHost(input, async (host) => {
+      host.send('start', { x: 160, y: 120 })
+      vi.advanceTimersByTime(20)
+      await host.replaceSurface()
+      host.send('move', { x: 220, y: 120 })
+      host.send('end', { x: 220, y: 120 })
+      vi.advanceTimersByTime(350)
+
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+    })
+  })
+
+  it('替换容器后忽略旧节点事件且新容器的首次点击不是双击', async () => {
+    await withGestureHost(input, async (host) => {
+      const previousVideo = host.video
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      await host.replaceSurface()
+      host.send('move', { x: 260, y: 120 }, previousVideo)
+      host.send('end', undefined, previousVideo)
+      host.send('cancel', undefined, previousVideo)
+      host.send('start')
+      vi.advanceTimersByTime(20)
+      host.send('end')
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).toHaveBeenCalledTimes(1)
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+    })
+  })
+
+  it.each(['button', 'progress'] as const)('%s 控件上的点击不会触发手势回调', async (control) => {
+    await withGestureHost(input, (host) => {
+      const target = host.controls[control]
+      host.send('start', undefined, target)
+      vi.advanceTimersByTime(20)
+      host.send('end', undefined, target)
+      vi.advanceTimersByTime(350)
+
+      expect(host.onTogglePlay).not.toHaveBeenCalled()
+      expect(host.onDoubleTap).not.toHaveBeenCalled()
+      expect(host.readAdjustments()).toEqual({ volume: [], brightness: [], seek: [] })
+    })
   })
 })

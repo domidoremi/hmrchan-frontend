@@ -251,7 +251,12 @@ describe('post comment navigation', () => {
     await flushPromises()
     expect(wrapper.find(dialog).exists()).toBe(false)
     expect(commentService.getPostComments).toHaveBeenCalledOnce()
-    expect(create.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      'one',
+      { content: 'Sent once', parent_id: root.id },
+      { skipErrorToast: true }
+    )
+    expect(create.mock.calls[0]?.[2]?.signal?.aborted).not.toBe(true)
     response.resolve({ ...child, id: 'receipt', content: 'Sent once' })
     await flushPromises()
     expect(wrapper.get('#comment-receipt').text()).toContain('Sent once')

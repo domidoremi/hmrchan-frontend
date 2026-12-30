@@ -11,6 +11,7 @@ const exploreMocks = vi.hoisted(() => ({
   cachePostThumbnailPreview: vi.fn(),
   getFallbackExplorePosts: vi.fn(),
   isServiceUnavailableError: vi.fn(),
+  useInfiniteScroll: vi.fn(),
 }))
 
 const i18nLocale = ref('en')
@@ -36,7 +37,7 @@ vi.mock('@/api/client', () => {
   class MockApiError extends Error {
     status: number
 
-    constructor(status: number, message: string) {
+    constructor(message: string, status: number) {
       super(message)
       this.status = status
     }
@@ -61,7 +62,7 @@ vi.mock('@/utils/cache', () => {
 })
 
 vi.mock('@/composables/useInfiniteScroll', () => ({
-  useInfiniteScroll: vi.fn(),
+  useInfiniteScroll: exploreMocks.useInfiniteScroll,
 }))
 
 vi.mock('@/composables/usePreferredPageSize', async () => {
@@ -91,9 +92,54 @@ vi.mock('@/composables/useProgressiveRender', async () => {
   return {
     useProgressiveRender: (source: { value: unknown[] }) => ({
       visibleItems: computed(() => source.value),
-      hasMoreToRender: { value: false },
+      hasMoreToRender: computed(() => false),
       revealNextBatch: vi.fn(),
     }),
+  }
+})
+
+vi.mock('@/composables/useMasonryColumns', async () => {
+  const { ref } = await import('vue')
+
+  return {
+    useMasonryColumns: ({ initialColumnCount }: { initialColumnCount: number }) => {
+      const columnCount = ref(initialColumnCount)
+      const columns = ref<unknown[][]>(Array.from({ length: columnCount.value }, () => []))
+      const columnHeights = ref<number[]>(Array.from({ length: columnCount.value }, () => 0))
+
+      const initColumns = () => {
+        columns.value = Array.from({ length: columnCount.value }, () => [])
+        columnHeights.value = Array.from({ length: columnCount.value }, () => 0)
+      }
+
+      const fillColumns = (items: unknown[]) => {
+        initColumns()
+        items.forEach((item, index) => {
+          columns.value[index % columnCount.value]!.push(item)
+        })
+      }
+
+      return {
+        columns,
+        columnCount,
+        columnHeights,
+        distributePosts: (items: unknown[]) => {
+          items.forEach((item, index) => {
+            columns.value[index % columnCount.value]!.push(item)
+          })
+        },
+        distributePostsRoundRobin: (items: unknown[], startIndex = 0) => {
+          items.forEach((item, index) => {
+            columns.value[(startIndex + index) % columnCount.value]!.push(item)
+          })
+        },
+        redistribute: (items: unknown[]) => {
+          fillColumns(items)
+        },
+        getColumnWidth: () => 320,
+        initColumns,
+      }
+    },
   }
 })
 
@@ -179,7 +225,7 @@ vi.mock('@/components/ui/LoadMoreSection.vue', async () => {
       props: ['count', 'total', 'hasMore', 'loading', 'errorMessage'],
       emits: ['load-more'],
       template:
-        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)" />',
+        '<div data-testid="load-more-section" :data-count="count" :data-total="total" :data-has-more="String(hasMore)" :data-loading="String(loading)"><p v-if="errorMessage" role="status">{{ errorMessage }}</p><button data-testid="load-more-action" @click="$emit(\'load-more\')">{{ errorMessage ? \'common.retry\' : \'common.loadMore\' }}</button></div>',
     }),
   }
 })
@@ -274,7 +320,104 @@ describe('ExplorePage', () => {
     exploreMocks.getFallbackExplorePosts.mockReset()
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
-    vi.mocked(useInfiniteScroll).mockClear()
+    exploreMocks.useInfiniteScroll.mockReset()
+  })
+
+  it('keeps an API-backed feed and retries its cursor when the next page is unavailable', async () => {
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+    exploreMocks.getFallbackExplorePosts.mockReturnValue({
+      items: [{ id: 'snapshot-1', title: 'Snapshot post', platform: 'youtube' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'First post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: 'server-cursor', has_more: true },
+        source: 'cache',
+      })
+      .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-2', title: 'Second post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+    expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'server-cursor',
+      'server-cursor',
+    ])
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First post',
+      'Second post',
+    ])
+    wrapper.unmount()
+  })
+
+  it('continues the bundled feed locally even if the API has recovered', async () => {
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+    exploreMocks.getPublicPostList
+      .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'API post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+    exploreMocks.getFallbackExplorePosts
+      .mockReturnValueOnce({
+        items: [{ id: 'snapshot-1', title: 'First snapshot post', platform: 'youtube' }],
+        next_cursor: '24',
+        has_more: true,
+      })
+      .mockReturnValueOnce({
+        items: [{ id: 'snapshot-2', title: 'Second snapshot post', platform: 'youtube' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+    expect(exploreMocks.getFallbackExplorePosts.mock.calls).toEqual([
+      [{ cursor: null, limit: 24 }],
+      [{ cursor: '24', limit: 24 }],
+    ])
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First snapshot post',
+      'Second snapshot post',
+    ])
+    wrapper.unmount()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {
@@ -342,7 +485,7 @@ describe('ExplorePage', () => {
   it('renders an error state when loading fails outside fallback mode', async () => {
     const { ApiError } = await import('@/api/client')
 
-    exploreMocks.getPublicPostList.mockRejectedValue(new ApiError(500, 'boom'))
+    exploreMocks.getPublicPostList.mockRejectedValue(new ApiError('boom', 500))
 
     const { router } = createWrapper()
     await router.push('/explore')
@@ -368,6 +511,70 @@ describe('ExplorePage', () => {
     )
   })
 
+  it('keeps loaded posts visible after a page fails, pauses automatic loading, and allows retry', async () => {
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'First post', platform: 'youtube' }],
+        total: 2,
+        meta: { next_cursor: 'next-1', has_more: true },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-2', title: 'Second post', platform: 'twitter' }],
+        total: 2,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+        stale: false,
+        key: 'public-content:v1:post-list',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    await router.isReady()
+
+    const wrapper = mount(ExplorePage, {
+      global: {
+        plugins: [router],
+        mocks: { $t: (key: string) => key },
+        stubs: { transition: false },
+      },
+    })
+    await flushPromises()
+
+    const firstCard = wrapper.get('.post-card-stub').element
+    const loadMore = wrapper.get('[data-testid="load-more-action"]')
+    await loadMore.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    expect(wrapper.get('.post-card-stub').element).toBe(firstCard)
+    expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+    expect(wrapper.get('[data-testid="load-more-action"]').text()).toBe('common.retry')
+
+    const observerOptions = exploreMocks.useInfiniteScroll.mock.calls[0]?.[2] as
+      { enabled?: () => boolean } | undefined
+    expect(observerOptions?.enabled?.()).toBe(false)
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('[data-testid="load-more-action"]').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
+    expect(exploreMocks.getPublicPostList).toHaveBeenLastCalledWith(
+      { cursor: 'next-1', pageSize: 24 },
+      expect.any(Function),
+      expect.any(Object)
+    )
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First post',
+      'Second post',
+    ])
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it.each(['generic', 'API'] as const)(
     'handles first-load error locale changes for %s errors without refetching',
     async (kind) => {
@@ -378,7 +585,7 @@ describe('ExplorePage', () => {
         ja: { 'common.error': '投稿を読み込めませんでした' },
       }
       exploreMocks.getPublicPostList.mockRejectedValue(
-        kind === 'API' ? new ApiError(500, apiMessage) : new Error('Explore request failed')
+        kind === 'API' ? new ApiError(apiMessage, 500) : new Error('Explore request failed')
       )
 
       const { router } = createWrapper()
@@ -437,7 +644,7 @@ describe('ExplorePage', () => {
           source: 'network',
         })
         .mockRejectedValueOnce(
-          unavailable ? new ApiError(503, 'Unavailable') : new Error('Pagination failed')
+          unavailable ? new ApiError('Unavailable', 503) : new Error('Pagination failed')
         )
         .mockResolvedValueOnce({
           data: [{ id: 'post-3', title: 'Third post', platform: 'twitter' }],

@@ -22,10 +22,11 @@
     </header>
     <NextCollection
       v-bind="collectionProps"
+      :eager-first-image="!favorites"
       show-type
       @change="changeFilter"
       @reset="resetFilters"
-      @save="(post, event) => $emit('save', post, event)"
+      @save="savePost"
       @open="$emit('open', $event)"
       @more="$emit('more')"
       @retry="$emit('retry')"
@@ -38,12 +39,13 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import JournalIcon from '../JournalIcon.vue'
 import NextCollection from './NextCollection.vue'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import { useBrowseSearch } from '../useBrowseSearch'
+import { favoriteCardKey } from '../context'
 import type { JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const props = defineProps<{
@@ -96,6 +98,35 @@ const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+// JournalPage's favorite-card directive coordinates neighboring result focus.
+const pageManagesSaveFocus = Boolean(inject(favoriteCardKey, null))
+let saveFocus: { id: string; button: HTMLElement } | undefined
+// Move focus before the removed record's preview begins its leave transition.
+watch(
+  () => props.posts.map((post) => post.id),
+  (ids) => {
+    if (!saveFocus) return
+    const { id, button } = saveFocus
+    if (button.ownerDocument.activeElement !== button) {
+      saveFocus = undefined
+      return
+    }
+    if (ids.includes(id)) return
+    saveFocus = undefined
+    if (searchInput.value?.isConnected) searchInput.value.focus()
+  },
+  { flush: 'pre' }
+)
+function savePost(post: JournalPost, event: MouseEvent) {
+  const button = event.currentTarget
+  saveFocus =
+    !pageManagesSaveFocus &&
+    button instanceof HTMLElement &&
+    button.ownerDocument.activeElement === button
+      ? { id: post.id, button }
+      : undefined
+  emit('save', post, event)
+}
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
   emit('reset')
