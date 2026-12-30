@@ -19,7 +19,10 @@ export function useFavoriteCard() {
 }
 
 // A confirmed write and its undo belong to the shell's session, not to one route.
-export function useJournalSaveScope(identity: () => string | undefined) {
+export function useJournalSaveScope(
+  identity: () => string | undefined,
+  dismissFavorite?: (postId: string) => void
+) {
   const pending = shallowReactive(new Set<string>())
   const latestChanges = new Map<string, FavoriteChange>()
   const { capture } = useJournalOperationScope(identity, () => {
@@ -28,8 +31,10 @@ export function useJournalSaveScope(identity: () => string | undefined) {
   })
   useEventListener(defaultDocument, 'journalfavoritechange', (event: Event) => {
     const change = (event as CustomEvent<FavoriteChange>).detail
-    if (isUuidV7String(change?.id) && typeof change.saved === 'boolean' && !change.observed)
-      latestChanges.set(publicIdKey(change.id), change)
+    if (!isUuidV7String(change?.id) || typeof change.saved !== 'boolean' || change.observed) return
+    latestChanges.set(publicIdKey(change.id), change)
+    // Detail and offline writes can supersede an undo without showing another one.
+    dismissFavorite?.(change.id)
   })
   return { pending, capture, latestChanges }
 }

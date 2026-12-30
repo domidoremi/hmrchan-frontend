@@ -3,6 +3,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
+import { useJournalSaveScope } from '../context'
 import { journalFavoriteFeedback } from '../feedback'
 import type { JournalPost } from '../models'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
@@ -145,7 +146,10 @@ beforeEach(() => {
   wrapper = mount(
     defineComponent({
       setup() {
-        dialogs = useJournalDialogs(shallowRef(runtime))
+        dialogs = useJournalDialogs(
+          shallowRef(runtime),
+          useJournalSaveScope(() => mocks.auth.user?.id)
+        )
         return () => h('div')
       },
     }),

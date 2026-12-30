@@ -520,7 +520,7 @@ async function save(post: JournalPost, event: MouseEvent) {
     const result = wasSaved
       ? await favorites.removeFavoriteByPostId(post.id, journalFavoriteFeedback)
       : await favorites.addFavorite(post.id, undefined, journalFavoriteFeedback)
-    if (!currentSession()) return
+    if (!currentSession() || latestChanges.get(key) !== changeAtClick) return
     if (!result.success) {
       runtime.value?.UI.toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
       return

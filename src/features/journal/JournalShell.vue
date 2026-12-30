@@ -254,11 +254,9 @@ const { menuOpen, menuButton, directory } = useJournalDirectory(
   isNext ? '(width > 59rem)' : undefined
 )
 provide(journalKey, runtime)
-provide(
-  journalSavesKey,
-  useJournalSaveScope(() => auth.user?.id)
-)
-useJournalDialogs(runtime)
+const saves = useJournalSaveScope(() => auth.user?.id, feedback.dismissFavorite)
+provide(journalSavesKey, saves)
+useJournalDialogs(runtime, saves)
 useJournalEvents(runtime)
 const navigation = [
   {

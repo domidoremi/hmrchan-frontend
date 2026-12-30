@@ -2285,6 +2285,25 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     expect(current.get('.post-save').attributes('aria-busy')).toBeUndefined()
   })
 
+  it('keeps the latest confirmation if another view updates a pending card', async () => {
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.removeFavoriteByPostId.mockReturnValueOnce(removal.promise)
+    const { wrapper, ids } = await openSavedCards()
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', {
+        detail: { id: ids[0]!.toUpperCase(), saved: true },
+      })
+    )
+    removal.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-busy')).toBeUndefined()
+  })
+
   it('keeps a pending save on a reopened page and permits retry after failure', async () => {
     const removal = Promise.withResolvers<{ success: boolean }>()
     mocks.favorites.removeFavoriteByPostId.mockReturnValueOnce(removal.promise)

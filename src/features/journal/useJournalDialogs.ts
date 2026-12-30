@@ -22,8 +22,10 @@ import {
 } from '@/utils/publicAuthorAvatar'
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
+import type { useJournalSaveScope } from './context'
 import { postModel, platforms, type JournalPost } from './models'
 import {
+  announceFavorite,
   favoriteForUndo,
   journalFavoriteFeedback,
   notifyFavoriteChange,
@@ -35,7 +37,10 @@ import type { JournalRuntime } from './runtime'
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
   Symbol('journal-dialogs')
 
-export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
+export function useJournalDialogs(
+  runtime: ShallowRef<JournalRuntime | null>,
+  saves: ReturnType<typeof useJournalSaveScope>
+) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
@@ -48,12 +53,11 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   // The feed can evict or replace posts while their dialog controls are still visible.
   const dialogPosts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
-  const pendingSaves = new Set<string>()
+  const { pending: pendingSaves, latestChanges } = saves
   const pendingLikes = new Set<string>()
   const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, { saved: boolean }>()
   const operations = useJournalAccount(runtime, 'dialog', () => {
-    pendingSaves.clear()
     pendingLikes.clear()
     liked.clear()
     confirmed.clear()
@@ -464,20 +468,18 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         dialogPosts.has(id) &&
         (active('detail-dialog') || active('journal-real-gallery'))
     )
-  function setSaving(key: string, saving: boolean) {
-    if (saving) pendingSaves.add(key)
-    else pendingSaves.delete(key)
-    refreshSaves()
-  }
+  watch(pendingSaves, refreshSaves, { flush: 'sync' })
   async function toggleSave(id: string, requested: boolean) {
     const key = publicIdKey(id)
     if (!isUuidV7String(id) || pendingSaves.has(key)) return
+    const changeAtClick = latestChanges.get(key)
     const currentSession = await account(id)
-    if (!currentSession?.() || pendingSaves.has(key)) return
-    setSaving(key, true)
+    if (!currentSession?.() || pendingSaves.has(key) || latestChanges.get(key) !== changeAtClick)
+      return
+    pendingSaves.add(key)
     try {
       const previous = await favorites.getFavoriteStatus(id)
-      if (!currentSession()) return
+      if (!currentSession() || latestChanges.get(key) !== changeAtClick) return
       if (previous === undefined) {
         ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
         return
@@ -493,12 +495,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       const result = previous
         ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
         : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
-      if (!currentSession()) return
+      if (!currentSession() || latestChanges.get(key) !== changeAtClick) return
       if (!result.success) {
         ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
         return
       }
-      notifyFavoriteChange(id, requested)
+      const change = announceFavorite(id, requested)
       const receipt = result.data
       if (previous && !receipt) return
       const button = document.querySelector(`[data-dialog-save="${id}" i]`)
@@ -513,9 +515,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           label: t('spatial.undo'),
           favoritePostId: id,
           run: async () => {
-            if (!currentSession()) return
+            if (!currentSession() || latestChanges.get(key) !== change) return
             if (pendingSaves.has(key)) throw new Error('journal-action-busy')
-            setSaving(key, true)
+            pendingSaves.add(key)
             try {
               const result = previous
                 ? await favorites.restoreFavorite(
@@ -524,18 +526,18 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
                     journalFavoriteFeedback
                   )
                 : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback, receipt.id)
-              if (!currentSession()) return
+              if (!currentSession() || latestChanges.get(key) !== change) return
               if (!result.success) throw new Error('journal-action-failed')
-              notifyFavoriteChange(id, previous)
+              announceFavorite(id, previous)
             } finally {
-              if (currentSession()) setSaving(key, false)
+              if (currentSession()) pendingSaves.delete(key)
             }
           },
         },
         { type: 'success' }
       )
     } finally {
-      if (currentSession()) setSaving(key, false)
+      if (currentSession()) pendingSaves.delete(key)
     }
   }
   async function toggleLike(id: string, requested: boolean) {

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteCheckResponse, FavoriteResponse } from '@/api/favoriteService'
 import { useFavoritesStore } from '@/stores/favorites'
 import { assertUuidV7String } from '@/types/publicId'
-import { journalFavoriteFeedback, notifyFavoriteChange } from '../feedback'
+import { useJournalSaveScope } from '../context'
+import { journalFavoriteFeedback, notifyFavoriteChange, notifyFavoriteStatus } from '../feedback'
 import type { JournalPost } from '../models'
 import type { JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
@@ -63,6 +64,7 @@ const post: JournalPost = {
 let pinia: Pinia
 let wrapper: VueWrapper | undefined
 let dialogs: ReturnType<typeof useJournalDialogs>
+let saves: ReturnType<typeof useJournalSaveScope>
 let favorites: ReturnType<typeof useFavoritesStore>
 let favoriteChanges: Array<{ id: string; saved: boolean }>
 const toast = vi.fn<JournalRuntime['UI']['toast']>()
@@ -108,7 +110,8 @@ beforeEach(() => {
   wrapper = mount(
     defineComponent({
       setup() {
-        dialogs = useJournalDialogs(shallowRef(runtime))
+        saves = useJournalSaveScope(() => mocks.auth.user?.id)
+        dialogs = useJournalDialogs(shallowRef(runtime), saves)
         return () => h('div')
       },
     }),
@@ -132,6 +135,80 @@ function saveButton() {
 }
 
 describe('journal dialog favorite request ordering', () => {
+  async function removeFromDialog() {
+    favorites.items = [{ ...favorite, notes: 'Earlier note' }]
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: true })
+    await dialogs.openPost(post)
+    saveButton().click()
+    await flushPromises()
+    const undo = toast.mock.lastCall?.[1]
+    if (!undo) throw new Error('Missing favorite removal undo')
+    return undo
+  }
+
+  it('does not restore earlier notes after a new save and removal in another view', async () => {
+    const undo = await removeFromDialog()
+    notifyFavoriteChange(postId.toUpperCase(), true)
+    notifyFavoriteChange(postId.toUpperCase(), false)
+    await undo.run()
+
+    expect(mocks.favoriteApi.create).not.toHaveBeenCalled()
+    expect(saveButton().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('does not overwrite a newer confirmation when a dialog undo finishes late', async () => {
+    const undo = await removeFromDialog()
+    const restore = Promise.withResolvers<FavoriteResponse>()
+    mocks.favoriteApi.create.mockReturnValueOnce(restore.promise)
+    const undoing = undo.run()
+    expect(mocks.favoriteApi.create).toHaveBeenCalledOnce()
+    notifyFavoriteChange(postId.toUpperCase(), false)
+    restore.resolve(favorite)
+    await undoing
+
+    expect(favoriteChanges.at(-1)).toEqual({ id: postId.toUpperCase(), saved: false })
+    expect(saveButton().getAttribute('aria-pressed')).toBe('false')
+    expect(saveButton().hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('keeps the undo available across status reads and changes to other posts', async () => {
+    const undo = await removeFromDialog()
+    notifyFavoriteStatus(postId, false)
+    notifyFavoriteChange('019ab001-0000-7000-8000-000000000004', true)
+    await undo.run()
+
+    expect(mocks.favoriteApi.create).toHaveBeenCalledOnce()
+    expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('shares the busy state with a card saving the same post', async () => {
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: false })
+    await dialogs.openPost(post)
+    saves.pending.add(postId)
+    expect(saveButton().getAttribute('aria-busy')).toBe('true')
+    saveButton().click()
+    await flushPromises()
+    expect(mocks.favoriteApi.create).not.toHaveBeenCalled()
+    saves.pending.delete(postId)
+    expect(saveButton().hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('does not offer undo for an addition superseded before its response', async () => {
+    const created = Promise.withResolvers<FavoriteResponse>()
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: false })
+    mocks.favoriteApi.create.mockReturnValueOnce(created.promise)
+    await dialogs.openPost(post)
+    saveButton().click()
+    await flushPromises()
+    expect(mocks.favoriteApi.create).toHaveBeenCalledOnce()
+    notifyFavoriteChange(postId.toUpperCase(), false)
+    created.resolve(favorite)
+    await flushPromises()
+    expect(toast).not.toHaveBeenCalled()
+    expect(saveButton().getAttribute('aria-pressed')).toBe('false')
+    expect(saveButton().hasAttribute('aria-busy')).toBe(false)
+  })
+
   it('keeps the folder, notes and tags through partial removal and restore receipts', async () => {
     const metadata = { folder_name: 'Tour', tags: ['live'], notes: 'Start at 12:30' }
     const preview = { id: postId, title: 'On stage' }

@@ -28,6 +28,7 @@ export function notifyFavoriteStatus(id: string, saved: boolean) {
 }
 
 export interface SessionJournalFeedbackAdapter extends JournalFeedbackAdapter {
+  dismissFavorite(postId: string): void
   reset(): void
   dispose(): void
   readonly active: boolean
@@ -76,6 +77,9 @@ export function createJournalFeedbackAdapter(
     get ownedIds() {
       prune()
       return [...source.toasts.keys()]
+    },
+    dismissFavorite(postId) {
+      prune(publicIdKey(postId))
     },
     show(message, action, options) {
       if (disposed) return

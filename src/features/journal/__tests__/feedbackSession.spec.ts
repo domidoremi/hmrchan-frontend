@@ -4,9 +4,11 @@ import { defineComponent, h, onBeforeUnmount, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useToastStore } from '@/stores/toast'
+import { useJournalSaveScope } from '../context'
 import {
   createJournalFeedbackAdapter,
   notifyFavoriteChange,
+  notifyFavoriteStatus,
   useJournalFeedbackScope,
 } from '../feedback'
 
@@ -34,6 +36,7 @@ function mountFeedback(principal?: string) {
     defineComponent({
       setup() {
         capture = useJournalFeedbackScope(() => identity.value, feedback).capture
+        useJournalSaveScope(() => identity.value, feedback.dismissFavorite)
         onBeforeUnmount(() => feedback.dispose())
         return () => h('div')
       },
@@ -44,6 +47,23 @@ function mountFeedback(principal?: string) {
 }
 
 describe('期刊消息的会话边界', () => {
+  it('详情页确认新变更后移除同帖的旧撤销，状态读取和其他帖子不受影响', () => {
+    const { store, feedback } = mountFeedback('account-a')
+    const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
+    const previous = vi.fn()
+    feedback.show('已取消收藏', { label: '撤销', favoritePostId: postId, run: previous })
+    const stale = store.toasts[0]!.action!
+    const other = store.success('其他提示')
+
+    notifyFavoriteStatus(postId, false)
+    notifyFavoriteChange('0195fe30-6f9d-7f31-9e6f-c9a5c478a004', true)
+    expect(store.toasts).toHaveLength(2)
+    notifyFavoriteChange(postId.toUpperCase(), true)
+    expect(store.toasts.map(({ id }) => id)).toEqual([other])
+    stale.onClick()
+    expect(previous).not.toHaveBeenCalled()
+  })
+
   it('同帖再次切换收藏后只允许撤销最新操作，保留其他帖子的撤销入口', () => {
     const { store, feedback } = mountFeedback('account-a')
     const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
