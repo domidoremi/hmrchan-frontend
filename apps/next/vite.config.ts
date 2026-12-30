@@ -14,6 +14,7 @@ import { imagetools } from 'vite-imagetools'
 import {
   asyncCssPlugin,
   bootstrapRecoveryPlugin,
+  compactLocaleMessagesPlugin,
   criticalCSSPlugin,
   obfuscationPlugin,
   serviceWorkerBuildPlugin,
@@ -326,6 +327,7 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
     plugins: [
       ...perfFixturePlugins,
       bootstrapRecoveryPlugin(),
+      compactLocaleMessagesPlugin(),
       vue({
         script: {
           defineModel: true,
