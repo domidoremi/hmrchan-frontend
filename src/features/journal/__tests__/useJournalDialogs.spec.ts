@@ -146,6 +146,65 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 describe('journal dialog requests and real media', () => {
+  it('falls back to the preview and lets the reader retry without losing the post', async () => {
+    const photo = { ...post(), originalImage: '/full.webp' }
+    mocks.getPost.mockResolvedValueOnce(photo)
+    await dialogs.openPost(photo)
+    const image = document.querySelector<HTMLImageElement>('.detail-photo')!
+    expect(image.getAttribute('src')).toBe('/full.webp')
+    image.dispatchEvent(new Event('error'))
+    expect(image.getAttribute('src')).toBe('/preview.webp')
+    expect(document.querySelector('.dialog-image-error')).toBeNull()
+    image.dispatchEvent(new Event('error'))
+    image.dispatchEvent(new Event('error'))
+    expect(document.querySelectorAll('.dialog-image-error')).toHaveLength(1)
+    const retry = document.querySelector<HTMLButtonElement>('.dialog-image-error button')!
+    retry.focus()
+    retry.click()
+    expect(document.activeElement).toBe(document.querySelector('[data-dialog-gallery]'))
+    expect(image.getAttribute('src')).toBe('/full.webp')
+    expect(document.querySelector('.dialog-image-error')).toBeNull()
+    image.dispatchEvent(new Event('error'))
+    expect(image.getAttribute('src')).toBe('/preview.webp')
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it('offers a retry immediately for a single source and keeps the gallery accessible', async () => {
+    await dialogs.openPost(post())
+    document.querySelector('.detail-photo')!.dispatchEvent(new Event('error'))
+    expect(document.querySelector('.dialog-image-error button')).not.toBeNull()
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.dialog-image-error')).toBeNull()
+  })
+
+  it('keeps gallery navigation usable when both image sources and a thumbnail fail', async () => {
+    const next = await openRealGallery()
+    const image = document.querySelector<HTMLImageElement>('.gallery-image')!
+    const zoom = document.querySelector<HTMLButtonElement>('[data-gallery-zoom]')!
+    const thumb = document.querySelector<HTMLButtonElement>('[data-real-gallery-index="1"]')!
+    thumb.querySelector('img')!.dispatchEvent(new Event('error'))
+    expect(thumb.textContent).toBe('2')
+    image.dispatchEvent(new Event('error'))
+    expect(image.getAttribute('src')).toBe('/media/one/thumbnail')
+    image.dispatchEvent(new Event('error'))
+    expect(zoom.disabled).toBe(true)
+    expect(document.activeElement).toBe(next)
+    expect(document.querySelector('.dialog-image-error [role="status"]')).not.toBeNull()
+    document.querySelector<HTMLButtonElement>('.dialog-image-error button')!.click()
+    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(zoom.disabled).toBe(false)
+    expect(document.querySelector('.dialog-image-error')).toBeNull()
+    thumb.click()
+    image.dispatchEvent(new Event('error'))
+    image.dispatchEvent(new Event('error'))
+    expect(document.querySelector('.dialog-image-error')).toBeNull()
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/two/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
   it('plays the video with its cover and keeps the player when details arrive', async () => {
     const clip = { ...post(), videoSrc: '/media/clip/stream?start=0&quality=high' }
     mocks.getPost.mockResolvedValueOnce({ ...clip, title: 'Full video' })

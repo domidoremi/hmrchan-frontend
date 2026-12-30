@@ -188,6 +188,7 @@ import {
   AlertTriangle,
   RefreshCw,
 } from '@lucide/vue'
+import { matchesPublicId } from '@/types/publicId'
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
 import { resolveMediaSources } from '@/utils/mediaOptimizer'
 import { shouldPrefetch } from '@/utils/modernAPIs'
@@ -240,7 +241,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  close: []
+  close: [selection: Pick<MediaItem, 'id' | 'file_type'> | null]
   'update:isOpen': [value: boolean]
 }>()
 
@@ -391,7 +392,7 @@ watch(
       return
     const retainedIndex = selected?.id
       ? props.mediaList.findIndex(
-          (item) => item.id === selected.id && item.file_type === selected.file_type
+          (item) => matchesPublicId(item.id, selected.id) && item.file_type === selected.file_type
         )
       : -1
     selectMedia(retainedIndex < 0 ? currentIndex.value : retainedIndex)
@@ -400,8 +401,9 @@ watch(
 
 function close() {
   if (!props.isOpen) return
+  const selection = selectedMedia && { id: selectedMedia.id, file_type: selectedMedia.file_type }
   emit('update:isOpen', false)
-  emit('close')
+  emit('close', selection)
 }
 
 function handleEscape() {
