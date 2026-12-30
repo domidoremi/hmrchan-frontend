@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, reactive, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ApiError } from '@/api/client'
 import { discussionService, type DiscussionComment } from '@/api/discussionService'
 import { isUuidV7String } from '@/types/publicId'
@@ -18,6 +19,11 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   const protectedReplies = reactive(new Set<symbol>())
   const hasProtectedReplies = () => protectedReplies.size > 0 || failedReplies.size > 0
   useUpdateBlocker('journal-discussion', hasProtectedReplies)
+  useEventListener(
+    () => (hasProtectedReplies() ? defaultWindow : null),
+    'beforeunload',
+    (event) => event.preventDefault()
+  )
   const operations = useJournalAccount(runtime, 'dialog', () => {
     failedReplies.clear()
     document.querySelectorAll('#app-dialog [data-failed-reply]').forEach((row) => row.remove())
@@ -144,7 +150,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       }
     }
     function canRestore() {
-      return !pending && !composing && replyField()?.value === ''
+      return !closed && !pending && !composing && replyField()?.value === ''
     }
     function removeFailure(content: string) {
       const saved = failedReplies.get(protection)
@@ -159,16 +165,20 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     let failureId = 0
     function showFailure(content: string) {
-      const input = replyField()
-      if (!input?.form || !failures) return
+      if (!failures) return
       // Use text rather than extra fields: the dialog snapshots controls by index on Back.
       const id = `failed-reply-${++failureId}`
       const row = document.createElement('div')
       row.className = 'comment-entry'
       row.dataset['failedReply'] = content
       row.innerHTML = `<b>${esc(t('comment.error.addFailed'))}</b><p id="${id}" style="white-space:pre-wrap;user-select:text">${esc(content)}</p><div class="dialog-actions"><button type="button" class="text-button" data-edit-reply aria-describedby="${id}">${esc(t('common.edit'))}</button><button type="button" class="text-button" data-clear-reply aria-describedby="${id}">${esc(t('spatial.clearDraft'))}</button></div>`
+      if (closed) row.querySelector('[data-edit-reply]')?.remove()
       failures.append(row)
-      if (!failures.isConnected) input.form.after(failures)
+      // Closed discussions have no form, but failed submissions still need to be recoverable.
+      if (!failures.isConnected)
+        document
+          .querySelector('#app-dialog.discussion-dialog[open] #dialog-content')
+          ?.append(failures)
     }
     function saveFields() {
       visit++
@@ -272,14 +282,15 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         const button = event.target.closest('[data-edit-reply],[data-clear-reply]')
         const content = button?.closest('[data-failed-reply]')?.getAttribute('data-failed-reply')
         const field = replyField()
-        if (!field || !button || !content || !failedReplies.get(protection)?.has(content)) return
+        if (!button || !content || !failedReplies.get(protection)?.has(content)) return
         if (button.hasAttribute('data-edit-reply')) {
-          if (!canRestore()) return
+          if (!field || !canRestore()) return
           field.value = content
           edited()
         }
         removeFailure(content)
-        field.focus()
+        const target = field ?? document.querySelector<HTMLElement>('#discussion-closed')
+        target?.focus()
         syncReplyState()
       })
       syncReplyState()
