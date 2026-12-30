@@ -149,9 +149,39 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   function detailLocation(id: string) {
     return { name: 'schedule-detail', params: { id }, query: route.query }
   }
-  function openEvent(id: string) {
+  function rememberSavedRow(trigger: HTMLElement) {
+    const list = trigger.closest('[data-journal-page="schedule"]')
+    if (!list || route.query['saved'] !== '1' || document.activeElement !== trigger) return
+    const source = router.currentRoute.value
+    const owner = key.value
+    const titles = () => Array.from(list.querySelectorAll<HTMLElement>('button[data-event]'))
+    const index = titles().indexOf(trigger)
+    document.addEventListener(
+      'dialogclosed',
+      () => {
+        // The dialog restores its opener unless the saved-only filter removed it.
+        if (
+          trigger.isConnected ||
+          !list.isConnected ||
+          source !== router.currentRoute.value ||
+          owner !== key.value
+        )
+          return
+        const active = document.activeElement
+        if (active !== document.body && !active?.closest('#app-dialog')) return
+        const remaining = titles()
+        const target =
+          remaining[Math.min(index, remaining.length - 1)] ??
+          list.querySelector<HTMLElement>('.empty-state h3')
+        target?.focus()
+      },
+      { once: true, signal: lifetime.signal }
+    )
+  }
+  function openEvent(id: string, trigger?: HTMLElement) {
     const item = findEvent(id)
     if (!item) return
+    if (trigger) rememberSavedRow(trigger)
     reminders.value = readReminders() ?? reminders.value
     renderEvent(item, id)
   }
@@ -409,7 +439,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           event.target instanceof Element
             ? event.target.closest<HTMLElement>('[data-event],[data-remind],[data-event-detail]')
             : null
-        if (target?.dataset['event']) openEvent(target.dataset['event'])
+        if (target?.dataset['event']) openEvent(target.dataset['event'], target)
         if (target?.dataset['remind'])
           toggle(target.dataset['remind'], target.getAttribute('aria-pressed'))
         const detailId = target?.dataset['eventDetail']
