@@ -13,7 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client'
 import { scheduleService } from '@/api/scheduleService'
-import { publicIdKey } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
@@ -171,6 +171,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         if (active !== document.body && !active?.closest('#app-dialog')) return
         const remaining = titles()
         const target =
+          remaining.find((button) =>
+            matchesPublicId(trigger.dataset['event'], button.dataset['event'])
+          ) ??
           remaining[Math.min(index, remaining.length - 1)] ??
           list.querySelector<HTMLElement>('.empty-state h3')
         target?.focus()
