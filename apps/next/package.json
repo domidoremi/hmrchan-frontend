@@ -131,8 +131,9 @@
   },
   "overrides": {
     "glob@^13": "14.0.7",
-    "minimatch@^10": "11.0.10",
-    "minimatch@~10": "11.0.10",
+    "minimatch@^10": "11.0.25",
+    "minimatch@~10": "11.0.25",
+    "minimatch@^11": "11.0.25",
     "tinyexec": "1.4.0"
   }
 }
