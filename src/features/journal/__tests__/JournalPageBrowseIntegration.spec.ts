@@ -2026,6 +2026,28 @@ describe('JournalPage visible favorites', () => {
     }
   )
 
+  it.each(['editorial', 'archive'] as const)(
+    'can remove a confirmed favorite with an uppercase post ID in %s',
+    async (edition) => {
+      const id = second.toUpperCase()
+      const data = controlledData()
+      data.posts.value = [post(id)]
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, '/explore', data)
+      const button = wrapper.get(
+        edition === 'archive' ? '.preview-actions [aria-pressed]' : '.post-save'
+      )
+      expect(button.attributes('aria-pressed')).toBe('true')
+      await button.trigger('click')
+      await flushPromises()
+      expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+        id,
+        journalFavoriteFeedback
+      )
+      expect(button.attributes('aria-pressed')).toBe('false')
+    }
+  )
+
   it('checks newly selected previews and only the remaining unseen gallery cards', async () => {
     const data = controlledData()
     const { wrapper } = await renderPage('archive', '/explore', data)

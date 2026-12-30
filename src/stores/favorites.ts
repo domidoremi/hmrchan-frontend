@@ -541,11 +541,12 @@ export const useFavoritesStore = defineStore('favorites', () => {
         ...(original.tags == null ? {} : { tags: [...original.tags] }),
       }
       const requestConfig = feedbackRequestConfig(feedback)
-      const restored = requestConfig
+      const receipt = requestConfig
         ? await favoriteService.create(publicPostId, options, requestConfig)
         : await favoriteService.create(publicPostId, options)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       finishTotalChange()
+      const restored = { ...options, ...receipt }
       const alreadyPresent = items.value.some(
         (item) => publicIdKey(item.post_id) === publicIdKey(restored.post_id)
       )

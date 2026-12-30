@@ -65,6 +65,7 @@ let wrapper: VueWrapper | undefined
 let dialogs: ReturnType<typeof useJournalDialogs>
 let favorites: ReturnType<typeof useFavoritesStore>
 let favoriteChanges: Array<{ id: string; saved: boolean }>
+const toast = vi.fn<JournalRuntime['UI']['toast']>()
 const recordFavoriteChange = (event: Event) => {
   const { id, saved } = (event as CustomEvent<{ id: string; saved: boolean }>).detail
   favoriteChanges.push({ id, saved })
@@ -93,7 +94,7 @@ beforeEach(() => {
     UI: {
       escape,
       icon: () => '<svg></svg>',
-      toast: vi.fn(),
+      toast,
       closeDialog: () => dialog.close(),
       openDialog: (html: string, className: string) => {
         document.dispatchEvent(new Event('dialogwillchange'))
@@ -131,6 +132,56 @@ function saveButton() {
 }
 
 describe('journal dialog favorite request ordering', () => {
+  it('keeps the folder, notes and tags through partial removal and restore receipts', async () => {
+    const metadata = { folder_name: 'Tour', tags: ['live'], notes: 'Start at 12:30' }
+    const preview = { id: postId, title: 'On stage' }
+    favorites.items = [{ ...favorite, ...metadata, post: preview }]
+    favorites.setFilter({ folder: 'Tour', tag: 'live' }, false)
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: true })
+    mocks.favoriteApi.removeByPostId.mockResolvedValue({
+      ...favorite,
+      id: assertUuidV7String(favorite.id.toUpperCase()),
+    })
+    const restored = { ...favorite, id: assertUuidV7String('019ab001-0000-7000-8000-000000000003') }
+    mocks.favoriteApi.create.mockResolvedValue(restored)
+
+    await dialogs.openPost(post)
+    saveButton().click()
+    await flushPromises()
+    expect(favorites.items).toEqual([])
+    const undo = toast.mock.lastCall?.[1]
+    if (!undo) throw new Error('Missing favorite removal undo')
+    await undo.run()
+
+    expect(mocks.favoriteApi.create).toHaveBeenCalledExactlyOnceWith(
+      postId,
+      metadata,
+      journalFavoriteFeedback
+    )
+    expect(favorites.items).toEqual([{ ...restored, ...metadata, post: preview }])
+    expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('respects explicitly cleared metadata in the removal receipt', async () => {
+    favorites.items = [{ ...favorite, folder_name: 'Old', notes: 'Old', tags: ['old'] }]
+    mocks.favoriteApi.check.mockResolvedValue({ is_favorited: true })
+    mocks.favoriteApi.removeByPostId.mockResolvedValue({
+      ...favorite,
+      folder_name: null,
+      notes: null,
+      tags: [],
+    })
+    await dialogs.openPost(post)
+    saveButton().click()
+    await flushPromises()
+    await toast.mock.lastCall?.[1]?.run()
+    expect(mocks.favoriteApi.create).toHaveBeenCalledExactlyOnceWith(
+      postId,
+      { tags: [] },
+      journalFavoriteFeedback
+    )
+  })
+
   it('shares a favorite addition still pending from the previous view', async () => {
     const created = Promise.withResolvers<FavoriteResponse>()
     mocks.favoriteApi.check.mockResolvedValue({ is_favorited: false })

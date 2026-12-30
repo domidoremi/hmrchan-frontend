@@ -13,7 +13,7 @@ import { authorService } from '@/api/authorService'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
-import { isUuidV7String } from '@/types/publicId'
+import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import {
   AUTHOR_AVATAR_FALLBACK,
@@ -23,7 +23,12 @@ import {
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
-import { journalFavoriteFeedback, notifyFavoriteChange, notifyFavoriteStatus } from './feedback'
+import {
+  favoriteForUndo,
+  journalFavoriteFeedback,
+  notifyFavoriteChange,
+  notifyFavoriteStatus,
+} from './feedback'
 import { useJournalAccount } from './useJournalAccount'
 import type { JournalRuntime } from './runtime'
 
@@ -259,18 +264,21 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     input.focus({ preventScroll: true })
   }
   function saved(id: string) {
-    return confirmed.get(id)?.saved ?? favorites.items.some((item) => item.post_id === id)
+    return (
+      confirmed.get(publicIdKey(id))?.saved ??
+      favorites.items.some((item) => matchesPublicId(item.post_id, id))
+    )
   }
   function saveButton(post: JournalPost, dark = true) {
     const value = saved(post.id)
-    const busy = pendingSaves.has(post.id) ? ' aria-busy="true"' : ''
+    const busy = pendingSaves.has(publicIdKey(post.id)) ? ' aria-busy="true"' : ''
     return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${value ? 'saved' : ''}" data-dialog-save="${esc(post.id)}"${busy} aria-pressed="${value}" aria-label="${esc(t(value ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(value ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
   }
   function refreshSaves() {
     for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-save]')) {
       const id = button.dataset['dialogSave']!
       const value = saved(id)
-      if (pendingSaves.has(id)) button.setAttribute('aria-busy', 'true')
+      if (pendingSaves.has(publicIdKey(id))) button.setAttribute('aria-busy', 'true')
       else button.removeAttribute('aria-busy')
       button.classList.toggle('saved', value)
       button.setAttribute('aria-pressed', String(value))
@@ -359,9 +367,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       else renderPost(full)
       if (auth.isAuthenticated) {
         const currentSession = operations.capture()
-        const snapshot = confirmed.get(post.id)
+        const key = publicIdKey(post.id)
+        const snapshot = confirmed.get(key)
         const value = await favorites.getFavoriteStatus(post.id)
-        if (currentSession() && value !== undefined && confirmed.get(post.id) === snapshot) {
+        if (currentSession() && value !== undefined && confirmed.get(key) === snapshot) {
           notifyFavoriteStatus(post.id, value)
         }
       }
@@ -455,16 +464,17 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         dialogPosts.has(id) &&
         (active('detail-dialog') || active('journal-real-gallery'))
     )
-  function setSaving(id: string, saving: boolean) {
-    if (saving) pendingSaves.add(id)
-    else pendingSaves.delete(id)
+  function setSaving(key: string, saving: boolean) {
+    if (saving) pendingSaves.add(key)
+    else pendingSaves.delete(key)
     refreshSaves()
   }
   async function toggleSave(id: string, requested: boolean) {
-    if (!isUuidV7String(id) || pendingSaves.has(id)) return
+    const key = publicIdKey(id)
+    if (!isUuidV7String(id) || pendingSaves.has(key)) return
     const currentSession = await account(id)
-    if (!currentSession?.() || pendingSaves.has(id)) return
-    setSaving(id, true)
+    if (!currentSession?.() || pendingSaves.has(key)) return
+    setSaving(key, true)
     try {
       const previous = await favorites.getFavoriteStatus(id)
       if (!currentSession()) return
@@ -476,8 +486,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         notifyFavoriteChange(id, previous)
         return
       }
-      const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
-      const preview = favorites.items[originalPosition]?.post
+      const originalPosition = favorites.items.findIndex((item) =>
+        matchesPublicId(item.post_id, id)
+      )
+      const cached = favorites.items[originalPosition]
       const result = previous
         ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
         : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
@@ -489,9 +501,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       notifyFavoriteChange(id, requested)
       const receipt = result.data
       if (previous && !receipt) return
-      const button = document.querySelector(`[data-dialog-save="${id}"]`)
+      const button = document.querySelector(`[data-dialog-save="${id}" i]`)
       if (button) runtime.value?.Experience.savedFeedback(button, id, requested)
-      if (receipt?.post_id !== id || !isUuidV7String(receipt.id)) {
+      if (!receipt || !matchesPublicId(receipt.post_id, id) || !isUuidV7String(receipt.id)) {
         if (!previous) ui().toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
         return
       }
@@ -502,12 +514,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           favoritePostId: id,
           run: async () => {
             if (!currentSession()) return
-            if (pendingSaves.has(id)) throw new Error('journal-action-busy')
-            setSaving(id, true)
+            if (pendingSaves.has(key)) throw new Error('journal-action-busy')
+            setSaving(key, true)
             try {
               const result = previous
                 ? await favorites.restoreFavorite(
-                    preview && !receipt.post ? { ...receipt, post: preview } : receipt,
+                    favoriteForUndo(receipt, cached),
                     Math.max(0, originalPosition),
                     journalFavoriteFeedback
                   )
@@ -516,14 +528,14 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
               if (!result.success) throw new Error('journal-action-failed')
               notifyFavoriteChange(id, previous)
             } finally {
-              if (currentSession()) setSaving(id, false)
+              if (currentSession()) setSaving(key, false)
             }
           },
         },
         { type: 'success' }
       )
     } finally {
-      if (currentSession()) setSaving(id, false)
+      if (currentSession()) setSaving(key, false)
     }
   }
   async function toggleLike(id: string, requested: boolean) {
@@ -764,7 +776,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'journalfavoritechange',
       (event) => {
         const value = (event as CustomEvent<{ id: string; saved: boolean }>).detail
-        confirmed.set(value.id, { saved: value.saved })
+        if (!isUuidV7String(value?.id) || typeof value.saved !== 'boolean') return
+        confirmed.set(publicIdKey(value.id), { saved: value.saved })
         refreshSaves()
       },
       { signal: lifetime.signal }
