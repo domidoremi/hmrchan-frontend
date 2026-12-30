@@ -2,7 +2,7 @@ import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
 import { optionalLocalStorage } from './utils/optionalStorage'
-import { createChunkReloadGuard } from './utils/chunkReloadGuard'
+import { installChunkRecovery } from './utils/chunkReloadGuard'
 
 import App from './App.vue'
 import router from './router'
@@ -199,73 +199,22 @@ if (shouldHandleEarlyGooglePopupBridge()) {
 const app = createApp(App)
 app.directive('click-outside', vClickOutside)
 
-const CHUNK_ERROR_RE =
-  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
-const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
-const chunkReloadGuard = typeof window === 'undefined' ? null : createChunkReloadGuard(window)
-
-// One session-scoped reload recovers stale chunk URLs after deployment without a reload loop.
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error ?? '')
-}
-
-function isChunkLoadError(error: unknown): boolean {
-  return CHUNK_ERROR_RE.test(toErrorMessage(error))
-}
-
-function reloadOnceForChunkError(reason: string): void {
-  // Leaving a document can cancel imports; recovery must not replace that navigation.
-  if (typeof window === 'undefined' || !chunkReloadGuard?.canReload()) return
-
-  try {
-    if (sessionStorage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') {
-      if (import.meta.env.DEV) {
-        console.warn('[Chunk Recovery] Skip repeated reload:', reason)
-      }
-      return
-    }
-    sessionStorage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
-  } catch {
-    // ignore storage errors and still try to reload
-  }
-
-  if (import.meta.env.DEV) {
-    console.warn('[Chunk Recovery] Reloading due to chunk error:', reason)
-  }
-  reportClientEvent(
-    'chunk.reload_requested',
-    {
-      reason,
-    },
-    { severity: 'warn' }
-  )
-  window.location.reload()
-}
-
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => chunkReloadGuard?.dispose())
-}
-
 if (typeof window !== 'undefined') {
-  window.addEventListener('vite:preloadError', (event: Event) => {
-    const preloadEvent = event as Event & { payload?: unknown }
-    if (!isChunkLoadError(preloadEvent.payload)) return
-    event.preventDefault()
-    reloadOnceForChunkError(`vite:preloadError: ${toErrorMessage(preloadEvent.payload)}`)
+  const chunkRecovery = installChunkRecovery(window, (reason) => {
+    if (import.meta.env.DEV) {
+      console.warn('[Chunk Recovery] Reloading due to chunk error:', reason)
+    }
+    reportClientEvent('chunk.reload_requested', { reason }, { severity: 'warn' })
+    window.location.reload()
   })
-
-  window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
-    if (!isChunkLoadError(event.reason)) return
-    reloadOnceForChunkError(`unhandledrejection: ${toErrorMessage(event.reason)}`)
+  const removeRouterErrorListener = router.onError((error) => {
+    chunkRecovery.recover('router.onError', error)
+  })
+  import.meta.hot?.dispose(() => {
+    chunkRecovery.dispose()
+    removeRouterErrorListener()
   })
 }
-
-router.onError((error) => {
-  if (!isChunkLoadError(error)) return
-  reloadOnceForChunkError(`router.onError: ${toErrorMessage(error)}`)
-})
 
 app.config.errorHandler = (err, instance, info) => {
   if (import.meta.env.DEV) {
@@ -308,6 +257,9 @@ if (import.meta.hot) {
 }
 
 import { useSettingsStore } from './stores/settings'
+const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
+const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
+
 const settingsStore = useSettingsStore(pinia)
 
 watch(
@@ -485,9 +437,6 @@ function scheduleAuthSurfaceBootstrap(): void {
   scheduleTask(run, { priority: 'background', delay: 12000 })
 }
 
-const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
-const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
-
 function initCloudflareAnalytics(): void {
   if (!import.meta.env.PROD) return
   if (!CF_BEACON_ENABLED) return
@@ -523,7 +472,11 @@ scheduleTask(
   () => {
     if (scheduledTasksDisposed) return
     import('./utils/cache').then(({ registerServiceWorker }) => {
-      registerServiceWorker().then((result) => {
+      if (scheduledTasksDisposed) return
+      const lifetime = import.meta.hot ? new AbortController() : undefined
+      if (lifetime) import.meta.hot?.dispose(() => lifetime.abort())
+      registerServiceWorker(lifetime?.signal).then((result) => {
+        if (scheduledTasksDisposed) return
         if (!result.success && result.error) {
           reportClientError('sw.register_failed', result.error, undefined, { severity: 'warn' })
         } else if (result.success) {
@@ -533,6 +486,7 @@ scheduleTask(
 
       import('./utils/sw-update-checker').then(
         ({ initSwUpdateChecker, disposeSwUpdateChecker }) => {
+          if (scheduledTasksDisposed) return
           initSwUpdateChecker({
             checkInterval: 30 * 60 * 1000,
             showToast: true,

@@ -1,3 +1,5 @@
+import { parseServerDate } from '@/utils/date'
+
 export const PLATFORM_ANIMATIONS: Record<string, string> = {
   youtube: 'sparkle',
   twitter: 'explore',
@@ -117,10 +119,13 @@ export function formatDuration(seconds: number): string {
 }
 
 export function formatPublishedTime(
-  dateStr: string,
+  dateStr: string | null | undefined,
   t: (key: string, params?: { n: number }) => string
 ): string {
-  const date = new Date(dateStr)
+  if (!dateStr) return ''
+  const date = parseServerDate(dateStr)
+  if (!Number.isFinite(date.getTime())) return ''
+
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const diffSec = Math.floor(diffMs / 1000)

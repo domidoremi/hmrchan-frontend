@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IDBCursor as FakeCursor, IDBFactory, IDBIndex } from 'fake-indexeddb'
+import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 vi.mock('@/api/favoriteService', () => ({
   favoriteService: { create: vi.fn(), removeByPostId: vi.fn() },
@@ -290,8 +292,13 @@ describe('offline replay in IndexedDB', () => {
     let finishRemove = () => {}
     vi.mocked(favoriteService.removeByPostId).mockImplementationOnce(
       () =>
-        new Promise<boolean>((resolve) => {
-          finishRemove = () => resolve(true)
+        new Promise<FavoriteResponse>((resolve) => {
+          finishRemove = () =>
+            resolve({
+              id: assertUuidV7String(OTHER_POST_ID),
+              post_id: assertUuidV7String(POST_ID),
+              created_at: '2026-11-11',
+            })
         })
     )
     await addOfflineAction('unfavorite', POST_ID, 'user-a')

@@ -17,8 +17,20 @@ function emptyDraft(): CommentDraft {
   return reactive({ content: '', isSubmitting: false })
 }
 
-export function useCommentDraft(props: { postId: string; replyTo: string | undefined }) {
+export function useCommentDraft(
+  props: { postId: string; replyTo: string | undefined },
+  sessionBoundary?: () => readonly [string | undefined, boolean, number]
+) {
   const draft = shallowRef(emptyDraft())
+  if (sessionBoundary) {
+    watch(
+      [() => sessionBoundary()[0], () => sessionBoundary()[1], () => sessionBoundary()[2]],
+      () => {
+        savedDrafts.value = new Map()
+      },
+      { flush: 'sync' }
+    )
+  }
   watch(
     [savedDrafts, () => props.postId, () => props.replyTo],
     ([saved, postId, replyTo], _, onCleanup) => {

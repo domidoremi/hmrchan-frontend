@@ -5,6 +5,9 @@
     aria-labelledby="appearance-title"
     @close="notifyClose"
     @cancel.prevent="close"
+    @pointerdown="beginBackdropGesture"
+    @pointerup="validateBackdropRelease"
+    @pointercancel="cancelBackdropGesture"
     @click="closeOnBackdrop"
   >
     <header>
@@ -37,10 +40,12 @@ const dialog = ref<HTMLDialogElement | null>(null)
 const settings = ref<InstanceType<typeof JournalDisplaySettings>>()
 let previousFocus: HTMLElement | null = null
 let closing = false
+let backdropPointerId: number | null = null
 
 function notifyClose() {
   if (closing) return
   closing = true
+  cancelBackdropGesture()
   emit('close')
 }
 function close() {
@@ -48,16 +53,30 @@ function close() {
   notifyClose()
 }
 
-function closeOnBackdrop(event: MouseEvent) {
-  if (event.target !== dialog.value || !dialog.value) return
+function isBackdrop(event: MouseEvent) {
+  if (!dialog.value || event.target !== dialog.value) return false
   const bounds = dialog.value.getBoundingClientRect()
-  if (
+  return (
     event.clientX < bounds.left ||
     event.clientX > bounds.right ||
     event.clientY < bounds.top ||
     event.clientY > bounds.bottom
   )
-    close()
+}
+function beginBackdropGesture(event: PointerEvent) {
+  backdropPointerId = event.button === 0 && isBackdrop(event) ? event.pointerId : null
+}
+function validateBackdropRelease(event: PointerEvent) {
+  if (event.pointerId !== backdropPointerId || !isBackdrop(event)) cancelBackdropGesture()
+}
+function cancelBackdropGesture() {
+  backdropPointerId = null
+}
+function closeOnBackdrop(event: MouseEvent) {
+  // A drag from the panel can also produce a click targeting the backdrop.
+  const startedOnBackdrop = backdropPointerId !== null
+  cancelBackdropGesture()
+  if (startedOnBackdrop && isBackdrop(event)) close()
 }
 
 onMounted(() => {
@@ -67,6 +86,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   closing = true
+  cancelBackdropGesture()
   dialog.value?.close()
   document.body.classList.remove('journal-appearance-open')
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })

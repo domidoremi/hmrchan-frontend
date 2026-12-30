@@ -29,6 +29,19 @@ let mediaAccessUpdatePending = false
 const untrustedContentCaches = new Set<string>()
 let apiCacheMutationQueue: Promise<void> = Promise.resolve()
 
+interface PostCacheOperations {
+  readers: number
+  revision: number
+  pending: Promise<void> | null
+}
+const activePostCaches = new Map<string, PostCacheOperations>()
+
+interface PendingContentFetch {
+  headers: Headers
+  superseded: boolean
+}
+const pendingContentFetches = new Map<string, Set<PendingContentFetch>>()
+
 function distrustContentCache(name: string): void {
   if (name === CACHE_NAMES.posts || name === CACHE_NAMES.api) {
     // Invalidation or maintenance failures disable content reuse for this worker's lifetime.
@@ -47,9 +60,14 @@ function enqueueApiCacheMutation(mutate: () => Promise<void>): Promise<void> {
   return mutation
 }
 
-function enqueueApiCacheWrite(cache: Cache, request: Request, response: Response): Promise<void> {
+function enqueueApiCacheWrite(
+  cache: Cache,
+  request: Request,
+  response: Response,
+  signal: AbortSignal
+): Promise<void> {
   return enqueueApiCacheMutation(async () => {
-    if (!isRuntimeCacheTrusted(CACHE_NAMES.api)) return
+    if (signal.aborted || !isRuntimeCacheTrusted(CACHE_NAMES.api)) return
 
     // Keep the complete write and FIFO trim together while network requests run concurrently.
     await cache.put(request, withCacheTimestamp(response))
@@ -124,21 +142,64 @@ function invalidatesCachedResponse(response: Response): boolean {
   )
 }
 
-function getAbortSignalWithTimeout(ms: number): AbortSignal {
-  const abortSignal = AbortSignal as typeof AbortSignal & {
-    timeout?: (timeoutMs: number) => AbortSignal
+function matchesContentVariant(earlier: Headers, current: Headers, vary: string[]): boolean {
+  try {
+    return vary.every((field) => earlier.get(field) === current.get(field))
+  } catch {
+    // A malformed Vary field cannot establish that the older response is independent.
+    return true
+  }
+}
+
+async function fetchContent(request: Request, signal: AbortSignal, cacheName: string) {
+  const key = cacheName + ':' + request.url.split('#', 1)[0]
+  const pending = pendingContentFetches.get(key) ?? new Set<PendingContentFetch>()
+  const current = { headers: request.headers, superseded: false }
+  pending.add(current)
+  pendingContentFetches.set(key, pending)
+  try {
+    const response = await fetch(request, { signal })
+    const invalidate = invalidatesCachedResponse(response)
+    const write = !current.superseded && !signal.aborted && isCacheableResponse(response)
+    if (write || invalidate) {
+      // The mutation queues preserve arrival order. Also fence off earlier fetches still in flight.
+      const vary =
+        response.headers
+          .get('Vary')
+          ?.split(',')
+          .map((field) => field.trim()) ?? []
+      for (const earlier of pending) {
+        if (earlier === current) break
+        if (matchesContentVariant(earlier.headers, current.headers, vary)) earlier.superseded = true
+      }
+    }
+    return { response, write, invalidate }
+  } finally {
+    pending.delete(current)
+    if (!pending.size) pendingContentFetches.delete(key)
+  }
+}
+
+function getAbortSignalWithTimeout(signal: AbortSignal, ms: number): AbortSignal {
+  if (signal.aborted) return signal
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.any([signal, AbortSignal.timeout(ms)])
   }
 
-  if (typeof abortSignal.timeout === 'function') {
-    return abortSignal.timeout(ms)
-  }
-
+  // Keep cancellation active for the response body, not just until fetch returns headers.
   const controller = new AbortController()
-  setTimeout(() => controller.abort(), ms)
+  const abort = () => {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+    controller.abort()
+  }
+  const timeout = setTimeout(abort, ms)
+  signal.addEventListener('abort', abort, { once: true })
   return controller.signal
 }
 
 const NAVIGATION_NETWORK_TIMEOUT_MS = 5000
+const HTTP_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined
@@ -233,10 +294,12 @@ async function resolveNavigationResponse(event: FetchEventLike): Promise<Respons
   try {
     const preload = await withTimeout(event.preloadResponse, NAVIGATION_NETWORK_TIMEOUT_MS)
     const response = preload ?? (await fetchNavigationResponse(request))
-    // Preserve public HTTP client errors as well as non-5xx preload responses.
+    // A manual redirect has status 0 in browsers; pass it through so navigation can follow it.
     if (
       authRoute ||
       response.ok ||
+      response.type === 'opaqueredirect' ||
+      HTTP_REDIRECT_STATUSES.has(response.status) ||
       (response.status >= 400 && response.status < 500) ||
       (preload && response.status < 500)
     ) {
@@ -301,25 +364,31 @@ export async function cacheFirst(request: Request, cacheName: string): Promise<R
     return cached
   }
 
+  let response: Response
   try {
-    const response = await fetch(request)
-    if (cache && isCacheableStaticResponse(response)) {
-      try {
-        await cache.put(request, withCacheTimestamp(response.clone()))
-      } catch (error) {
-        swWarn('[SW] Static cache update failed:', request.url, error)
-      }
-    }
-    return response
+    response = await fetch(request)
   } catch (error) {
     swWarn('[SW] Fetch failed:', request.url, error)
     return new Response('Offline', { status: 503 })
   }
+
+  if (cache && isCacheableStaticResponse(response)) {
+    try {
+      await cache.put(request, withCacheTimestamp(response.clone()))
+    } catch (error) {
+      swWarn('[SW] Static cache update failed:', error)
+    }
+  }
+  return response
 }
 
 export async function cacheFirstMedia(
   request: Request,
-  options: { waitUntil?: FetchEventLike['waitUntil'] } = {}
+  options: {
+    allowPlaceholder?: boolean
+    requireImageResponse?: boolean
+    waitUntil?: FetchEventLike['waitUntil']
+  } = {}
 ): Promise<Response> {
   let finishLifetime = () => {}
   let registered = false
@@ -363,7 +432,7 @@ export async function cacheFirstMedia(
     : undefined
 
   try {
-    return await cacheFirstMediaResponse(request, scheduleAccessUpdate, scheduleCacheWrite)
+    return await cacheFirstMediaResponse(request, options, scheduleAccessUpdate, scheduleCacheWrite)
   } finally {
     // Keep the fetch event alive through the actual admitted helper settlement.
     if (maintenance) void maintenance.then(finishLifetime, finishLifetime)
@@ -373,10 +442,22 @@ export async function cacheFirstMedia(
 
 async function cacheFirstMediaResponse(
   request: Request,
+  options: { allowPlaceholder?: boolean; requireImageResponse?: boolean },
   scheduleAccessUpdate?: (update: () => Promise<void>) => void,
   scheduleCacheWrite?: (cache: Cache, response: Response) => Response
 ): Promise<Response> {
+  const allowPlaceholder = options.allowPlaceholder !== false
+  const requireImageResponse = options.requireImageResponse === true
   if (request.method !== 'GET') {
+    return fetch(request)
+  }
+  if (
+    requireImageResponse &&
+    (request.destination !== 'image' ||
+      request.headers.has('Range') ||
+      request.headers.has('Authorization') ||
+      request.headers.has('Cookie'))
+  ) {
     return fetch(request)
   }
 
@@ -403,8 +484,14 @@ async function cacheFirstMediaResponse(
 
   try {
     const response = await fetch(request)
+    const contentType = response.headers.get('Content-Type')?.toLowerCase() ?? ''
+    const canCache =
+      response.ok &&
+      response.status === 200 &&
+      isCacheableResponse(response) &&
+      (!requireImageResponse || contentType.startsWith('image/'))
 
-    if (cache && response.ok && response.status === 200 && isCacheableResponse(response)) {
+    if (cache && canCache) {
       if (scheduleCacheWrite) return scheduleCacheWrite(cache, response)
       try {
         await manageMediaCache(cache, request, response.clone())
@@ -416,8 +503,50 @@ async function cacheFirstMediaResponse(
     return response
   } catch (error) {
     swWarn('[SW] Media fetch failed:', request.url, error)
+    if (!allowPlaceholder) {
+      return new Response('Media unavailable', {
+        status: 503,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
+      })
+    }
     return getPlaceholderImage()
   }
+}
+
+function enqueuePostCacheMutation(operations: PostCacheOperations, mutate: () => Promise<void>) {
+  operations.revision++
+  const mutation = (operations.pending ?? Promise.resolve()).then(mutate)
+  const settled = mutation.catch(() => undefined)
+  operations.pending = settled
+  return mutation.finally(() => {
+    if (operations.pending === settled) operations.pending = null
+  })
+}
+
+async function readCachedPost(
+  cache: Cache | null,
+  request: Request,
+  operations: PostCacheOperations,
+  offline = false
+): Promise<Response | undefined> {
+  let cached: Response | undefined
+  let revision: number
+  do {
+    // Let a new fetch run alongside a write. Offline reads need its final result.
+    if (operations.pending && !offline) return undefined
+    revision = operations.revision
+    if (operations.pending) await operations.pending
+    cached = await matchRuntimeCache(cache, request, CACHE_NAMES.posts)
+  } while (revision !== operations.revision)
+  if (!cached) return undefined
+  if (isCacheableResponse(cached) && cacheAge(cached) < POST_CACHE_CONFIG.maxAge) return cached
+  await enqueuePostCacheMutation(operations, () =>
+    deleteRuntimeCache(cache, request, CACHE_NAMES.posts)
+  )
+  return undefined
 }
 
 export async function staleWhileRevalidatePost(request: Request): Promise<Response> {
@@ -425,31 +554,47 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
     return fetch(request)
   }
 
-  const cache = await openRuntimeCache(CACHE_NAMES.posts)
   const url = new URL(request.url)
   const normalizedRequest = new Request(`${url.origin}${url.pathname}${url.search}`, {
     method: request.method,
     headers: request.headers,
   })
-  let cached = await matchRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
-  if (cached && (!isCacheableResponse(cached) || cacheAge(cached) >= POST_CACHE_CONFIG.maxAge)) {
-    await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
-    cached = undefined
+  const key = normalizedRequest.url
+  const operations = activePostCaches.get(key) ?? { readers: 0, revision: 0, pending: null }
+  operations.readers++
+  activePostCaches.set(key, operations)
+  try {
+    return await resolvePost(request, normalizedRequest, operations)
+  } finally {
+    operations.readers--
+    if (!operations.readers) activePostCaches.delete(key)
   }
+}
+
+async function resolvePost(
+  request: Request,
+  normalizedRequest: Request,
+  operations: PostCacheOperations
+): Promise<Response> {
+  const cache = await openRuntimeCache(CACHE_NAMES.posts)
+  const cached = await readCachedPost(cache, normalizedRequest, operations)
 
   const fetchAndUpdate = async (): Promise<Response | null> => {
     try {
-      const response = await fetch(request, {
-        signal: getAbortSignalWithTimeout(10000),
-      })
+      const signal = getAbortSignalWithTimeout(request.signal, 10000)
+      const { response, write, invalidate } = await fetchContent(request, signal, CACHE_NAMES.posts)
 
       try {
-        if (cache && isRuntimeCacheTrusted(CACHE_NAMES.posts) && isCacheableResponse(response)) {
-          await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
-          await managePostCache(cache)
-        } else if (invalidatesCachedResponse(response)) {
-          cached = undefined
-          await deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
+        if (write && cache && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
+          await enqueuePostCacheMutation(operations, async () => {
+            if (signal.aborted || !isRuntimeCacheTrusted(CACHE_NAMES.posts)) return
+            await cache.put(normalizedRequest, withCacheTimestamp(response.clone()))
+            await managePostCache(cache)
+          })
+        } else if (invalidate) {
+          await enqueuePostCacheMutation(operations, () =>
+            deleteRuntimeCache(cache, normalizedRequest, CACHE_NAMES.posts)
+          )
         }
       } catch (error) {
         swWarn('[SW] Post cache update failed:', request.url, error)
@@ -457,6 +602,7 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
 
       return response
     } catch (error) {
+      if (request.signal.aborted) throw error
       swLog('[SW] Post fetch failed:', error instanceof Error ? error.message : String(error))
       return null
     }
@@ -474,8 +620,10 @@ export async function staleWhileRevalidatePost(request: Request): Promise<Respon
   if (networkResponse) {
     return networkResponse
   }
-  if (cached && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
-    return addCacheHeader(cached, true)
+  // Revalidation may have raced with another request that replaced or removed this entry.
+  const fallback = await readCachedPost(cache, normalizedRequest, operations, true)
+  if (fallback && isRuntimeCacheTrusted(CACHE_NAMES.posts)) {
+    return addCacheHeader(fallback, cacheAge(fallback) >= POST_CACHE_CONFIG.staleWhileRevalidate)
   }
 
   return new Response(JSON.stringify({ error: 'Offline', message: '帖子数据不可用' }), {
@@ -497,14 +645,13 @@ export async function networkFirstApi(request: Request): Promise<Response> {
   const cache = await openRuntimeCache(CACHE_NAMES.api)
 
   try {
-    const response = await fetch(request, {
-      signal: getAbortSignalWithTimeout(5000),
-    })
+    const signal = getAbortSignalWithTimeout(request.signal, 5000)
+    const { response, write, invalidate } = await fetchContent(request, signal, CACHE_NAMES.api)
 
     try {
-      if (cache && isRuntimeCacheTrusted(CACHE_NAMES.api) && isCacheableResponse(response)) {
-        await enqueueApiCacheWrite(cache, request, response.clone())
-      } else if (invalidatesCachedResponse(response)) {
+      if (write && cache && isRuntimeCacheTrusted(CACHE_NAMES.api)) {
+        await enqueueApiCacheWrite(cache, request, response.clone(), signal)
+      } else if (invalidate) {
         await enqueueApiCacheMutation(() => deleteRuntimeCache(cache, request, CACHE_NAMES.api))
       }
     } catch (error) {
@@ -512,7 +659,8 @@ export async function networkFirstApi(request: Request): Promise<Response> {
     }
 
     return response
-  } catch {
+  } catch (error) {
+    if (request.signal.aborted) throw error
     let pending: Promise<void>
     let cached: Response | undefined
     // Reads wait for preceding mutations without blocking a later invalidation.

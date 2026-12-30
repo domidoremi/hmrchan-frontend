@@ -161,6 +161,7 @@
             :total="undefined"
             :has-more="searchHasMore"
             :loading="isSearchingMore"
+            :error-message="searchLoadMoreError"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
@@ -393,6 +394,7 @@ import { useAuthStore, useDiscussionsStore } from '@/stores'
 import { discussionService, communityService, type Discussion, ApiError } from '@/api'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
+import { prefersReducedMotion } from '@/utils/performance'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
@@ -438,6 +440,7 @@ const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
 const searchError = ref<string | null>(null)
+const searchLoadMoreError = ref<string | null>(null)
 const searchSource = ref<PublicPageDataSource>('live')
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
@@ -551,7 +554,10 @@ function goToExplore() {
 }
 
 function scrollToElement(target: HTMLElement | null) {
-  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target?.scrollIntoView({
+    behavior: prefersReducedMotion() ? 'instant' : 'smooth',
+    block: 'start',
+  })
 }
 
 async function scrollToComposer() {
@@ -568,7 +574,7 @@ async function focusRecentDiscussions() {
 async function focusHotTopics() {
   activeTab.value = 'hot'
   if (hotTopics.value.length === 0) {
-    await fetchHotTopics()
+    void fetchHotTopics()
   }
   await nextTick()
   scrollToElement(hotSectionRef.value)
@@ -605,15 +611,20 @@ async function fetchHotTopics() {
       }
     )
     if (controller.signal.aborted || requestToken !== hotTopicsRequestToken) return
-    hotTopics.value = res.items.slice(0, 6).map((topic) => ({
+    const topics = res.items.slice(0, 6).map((topic) => ({
       id: topic.post_id,
       title: topic.title || t('community.hotTopics'),
       commentsCount: topic.comment_count,
       platformLabel: topic.platform,
       route: topic.post_id ? `/post/${topic.post_id}` : '/community',
     }))
+    hotTopics.value = topics
     hotTopicsSource.value = 'live'
-    await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    try {
+      await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, topics)
+    } catch {
+      // Optional cache persistence must not replace successful live results.
+    }
   } catch (err) {
     if (
       controller.signal.aborted ||
@@ -666,6 +677,7 @@ function clearSearch() {
   isSearching.value = false
   isSearchingMore.value = false
   searchError.value = null
+  searchLoadMoreError.value = null
   searchSource.value = 'live'
   searchNextCursor.value = null
   searchHasMore.value = false
@@ -695,7 +707,10 @@ async function searchDiscussions(
   reset = true
 ): Promise<boolean> {
   const token = requestToken ?? ++searchRequestToken
+  if (signal?.aborted || token !== searchRequestToken) return false
+
   const requestCursor = reset ? null : searchNextCursor.value
+  searchLoadMoreError.value = null
   if (reset) {
     isSearching.value = true
     searchError.value = null
@@ -721,11 +736,16 @@ async function searchDiscussions(
     searchSource.value = 'live'
     searchNextCursor.value = res.next_cursor ?? null
     searchHasMore.value = Boolean(res.has_more && res.next_cursor)
-    await setPublicSnapshot(
-      COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
-      { q, cursor: requestCursor, limit: 20 },
-      res
-    )
+    try {
+      await setPublicSnapshot(
+        COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
+        { q, cursor: requestCursor, limit: 20 },
+        res
+      )
+    } catch {
+      // Optional cache persistence must not turn a successful search into an error.
+    }
+    if (signal?.aborted || token !== searchRequestToken) return false
     return true
   } catch (err: unknown) {
     if (
@@ -763,7 +783,12 @@ async function searchDiscussions(
       searchError.value = null
       return true
     }
-    searchError.value = err instanceof ApiError ? err.message : t('common.error')
+    const message = err instanceof ApiError ? err.message : t('common.error')
+    if (reset) {
+      searchError.value = message
+    } else {
+      searchLoadMoreError.value = message
+    }
     return false
   } finally {
     if (token === searchRequestToken) {
@@ -780,6 +805,7 @@ watch(
       clearTimeout(searchDebounceTimer)
       searchDebounceTimer = null
     }
+    searchLoadMoreError.value = null
 
     if (!query) {
       searchRequestToken += 1
@@ -792,6 +818,14 @@ watch(
       searchHasMore.value = false
       return
     }
+
+    searchResults.value = []
+    isSearching.value = true
+    isSearchingMore.value = false
+    searchError.value = null
+    searchSource.value = 'live'
+    searchNextCursor.value = null
+    searchHasMore.value = false
 
     const controller = new AbortController()
     const requestToken = ++searchRequestToken
@@ -816,6 +850,7 @@ useInfiniteScroll(sentinelRef, loadMore, {
     isPageActive.value &&
     ((searchQuery.value.trim() &&
       searchHasMore.value &&
+      !searchLoadMoreError.value &&
       !isSearching.value &&
       !isSearchingMore.value) ||
       (!searchQuery.value.trim() &&

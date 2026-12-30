@@ -7,6 +7,10 @@ interface PushPayload {
   url?: string
 }
 
+function isPushPayload(value: unknown): value is PushPayload {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export function normalizePushActionUrl(value: unknown): string {
   if (typeof value !== 'string' || !value.trim()) return '/'
 
@@ -37,7 +41,13 @@ function parsePushPayload(
   }
 
   try {
-    payload = event.data.json() as PushPayload
+    const parsed: unknown = event.data.json()
+    payload = isPushPayload(parsed)
+      ? parsed
+      : {
+          title: '新消息',
+          body: '您有新的内容更新',
+        }
   } catch {
     payload = {
       title: '新消息',

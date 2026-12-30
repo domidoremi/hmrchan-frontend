@@ -49,15 +49,24 @@ async function render(chapter?: ChapterContext) {
       global: { provide: chapter ? { [chapterKey as symbol]: chapter } : {} },
     }
   )
+  reportVisibility(wrapper.element, true)
+  await nextTick()
+}
+function reportVisibility(target: Element, ...states: boolean[]) {
   visibility.callbacks[0]!(
-    [{ isIntersecting: true } as IntersectionObserverEntry],
+    states.map((isIntersecting) => ({ target, isIntersecting }) as IntersectionObserverEntry),
     visibility as unknown as IntersectionObserver
   )
-  await nextTick()
 }
 function motion(value: 'full' | 'reduced') {
   document.body.dataset['motion'] = value
   document.dispatchEvent(new CustomEvent('journalmotionchange', { detail: value }))
+}
+function touchPoint(identifier: number, clientX: number, clientY: number) {
+  return { identifier, clientX, clientY } as Touch
+}
+function touchEvent(changedTouches: Touch[], touches: Touch[] = []) {
+  return { changedTouches, touches } as unknown as TouchEvent
 }
 
 beforeEach(() => {
@@ -75,7 +84,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
-  document.body.classList.remove('app-dialog-open')
+  document.body.classList.remove('app-dialog-open', 'journal-directory-open')
   delete document.body.dataset['motion']
 })
 
@@ -112,6 +121,10 @@ describe('recommendation playback', () => {
     expect(playback.selectedId.value).toBe('second')
     playback.step(-1)
     expect(chapter.seek).toHaveBeenCalledWith(0, true)
+    playback.step(-1, false)
+    expect(chapter.seek).toHaveBeenLastCalledWith(1, false)
+    expect(playback.position(2)).toBe(0)
+    playback.selectSheet('first')
     playback.selectSheet('third')
     expect(chapter.seek).toHaveBeenLastCalledWith(1, true)
     playback.paused.value = true
@@ -205,19 +218,71 @@ describe('recommendation playback', () => {
     expect(playback.selectedId.value).toBe('second')
   })
 
+  it.each(['before mount', 'during playback'] as const)(
+    'pauses for a mobile directory opened %s and resumes with a full interval',
+    async (when) => {
+      if (when === 'before mount') document.body.classList.add('journal-directory-open')
+      await render()
+      if (when === 'during playback') {
+        await vi.advanceTimersByTimeAsync(3000)
+        document.body.classList.add('journal-directory-open')
+        await Promise.resolve()
+        await nextTick()
+      }
+      await vi.advanceTimersByTimeAsync(13000)
+      expect(playback.selectedId.value).toBe('first')
+      expect(playback.playing.value).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+
+      document.body.classList.remove('journal-directory-open')
+      await Promise.resolve()
+      await nextTick()
+      expect(playback.playing.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(6499)
+      expect(playback.selectedId.value).toBe('first')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(playback.selectedId.value).toBe('second')
+    }
+  )
+
+  it('uses the last visibility change in a batch when scheduling playback', async () => {
+    await render()
+    const cover = wrapper!.element
+    reportVisibility(cover, true, false)
+    await nextTick()
+    expect(cover.classList.contains('motion-offscreen')).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(playback.selectedId.value).toBe('first')
+    reportVisibility(cover, false, true)
+    await nextTick()
+    expect(cover.classList.contains('motion-offscreen')).toBe(false)
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(playback.selectedId.value).toBe('second')
+  })
+
+  it('waits for the replacement cover and ignores late visibility from the previous one', async () => {
+    await render()
+    const replacement = document.createElement('section')
+    playback.setRoot(replacement)
+    await nextTick()
+    expect(playback.playing.value).toBe(false)
+    reportVisibility(wrapper!.element, true)
+    await nextTick()
+    expect(playback.playing.value).toBe(false)
+    reportVisibility(replacement, true)
+    reportVisibility(wrapper!.element, false)
+    await nextTick()
+    expect(playback.playing.value).toBe(true)
+  })
+
   it('does not run outside the viewport or in a hidden document', async () => {
     await render()
-    visibility.callbacks[0]!(
-      [{ isIntersecting: false } as IntersectionObserverEntry],
-      visibility as unknown as IntersectionObserver
-    )
+    reportVisibility(wrapper!.element, false)
     await nextTick()
     await vi.advanceTimersByTimeAsync(13000)
     expect(playback.selectedId.value).toBe('first')
-    visibility.callbacks[0]!(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
-      visibility as unknown as IntersectionObserver
-    )
+    reportVisibility(wrapper!.element, true)
     hidden = true
     document.dispatchEvent(new Event('visibilitychange'))
     await nextTick()
@@ -267,17 +332,43 @@ describe('recommendation playback', () => {
 
   it('keeps vertical scrolling separate from deliberate horizontal gestures', async () => {
     await render()
-    const touch = (clientX: number, clientY: number) =>
-      ({ changedTouches: [{ clientX, clientY }] }) as unknown as TouchEvent
-    playback.touchStart(touch(100, 100))
-    playback.touchEnd(touch(120, 300))
+    const vertical = touchPoint(1, 100, 100)
+    playback.touchStart(touchEvent([vertical], [vertical]))
+    playback.touchEnd(touchEvent([touchPoint(1, 120, 300)]))
     expect(playback.selectedId.value).toBe('first')
-    playback.touchStart(touch(250, 100))
-    playback.touchEnd(touch(100, 110))
+    const horizontal = touchPoint(2, 250, 100)
+    playback.touchStart(touchEvent([horizontal], [horizontal]))
+    playback.touchEnd(touchEvent([touchPoint(2, 100, 110)]))
     expect(playback.selectedId.value).toBe('second')
-    playback.touchStart(touch(250, 100))
+    const canceled = touchPoint(3, 250, 100)
+    playback.touchStart(touchEvent([canceled], [canceled]))
     playback.touchCancel()
-    playback.touchEnd(touch(100, 110))
+    playback.touchEnd(touchEvent([touchPoint(3, 100, 110)]))
     expect(playback.selectedId.value).toBe('second')
   })
+
+  it.each(['first', 'second', 'both'] as const)(
+    'ignores a stationary two-finger gesture when %s ends and accepts the next single-finger swipe',
+    async (ending) => {
+      await render()
+      const first = touchPoint(1, 100, 100)
+      const second = touchPoint(2, 250, 100)
+      playback.touchStart(touchEvent([first], [first]))
+      playback.touchStart(touchEvent([second], [first, second]))
+
+      const lifted = ending === 'second' ? second : first
+      const remaining = ending === 'second' ? first : second
+      playback.touchEnd(
+        ending === 'both' ? touchEvent([first, second]) : touchEvent([lifted], [remaining])
+      )
+      expect(playback.selectedId.value).toBe('first')
+      if (ending !== 'both') playback.touchEnd(touchEvent([remaining]))
+      expect(playback.selectedId.value).toBe('first')
+
+      const next = touchPoint(3, 250, 100)
+      playback.touchStart(touchEvent([next], [next]))
+      playback.touchEnd(touchEvent([touchPoint(3, 100, 110)]))
+      expect(playback.selectedId.value).toBe('second')
+    }
+  )
 })

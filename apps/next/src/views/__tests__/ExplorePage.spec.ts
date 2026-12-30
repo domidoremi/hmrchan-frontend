@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { ref, toValue } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 
 const exploreMocks = vi.hoisted(() => ({
   getPublicPostList: vi.fn(),
@@ -12,13 +14,21 @@ const exploreMocks = vi.hoisted(() => ({
   useInfiniteScroll: vi.fn(),
 }))
 
+const i18nLocale = ref('en')
+let i18nMessages: Record<string, Record<string, string>> = {}
+
+function translate(key: string) {
+  return i18nMessages[i18nLocale.value]?.[key] ?? key
+}
+
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
 
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: translate,
+      locale: i18nLocale,
     }),
   }
 })
@@ -82,7 +92,7 @@ vi.mock('@/composables/useProgressiveRender', async () => {
   return {
     useProgressiveRender: (source: { value: unknown[] }) => ({
       visibleItems: computed(() => source.value),
-      hasMoreToRender: { value: false },
+      hasMoreToRender: computed(() => false),
       revealNextBatch: vi.fn(),
     }),
   }
@@ -291,6 +301,8 @@ function createWrapper() {
 
 describe('ExplorePage', () => {
   beforeEach(() => {
+    i18nLocale.value = 'en'
+    i18nMessages = {}
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -309,6 +321,103 @@ describe('ExplorePage', () => {
     exploreMocks.isServiceUnavailableError.mockReset()
     exploreMocks.isServiceUnavailableError.mockReturnValue(false)
     exploreMocks.useInfiniteScroll.mockReset()
+  })
+
+  it('keeps an API-backed feed and retries its cursor when the next page is unavailable', async () => {
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+    exploreMocks.getFallbackExplorePosts.mockReturnValue({
+      items: [{ id: 'snapshot-1', title: 'Snapshot post', platform: 'youtube' }],
+      next_cursor: null,
+      has_more: false,
+    })
+    exploreMocks.getPublicPostList
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'First post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: 'server-cursor', has_more: true },
+        source: 'cache',
+      })
+      .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-2', title: 'Second post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual(['First post'])
+    expect(wrapper.get('[role="status"]').text()).toBe('journal.browse.moreRetryHint')
+    expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'server-cursor',
+      'server-cursor',
+    ])
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First post',
+      'Second post',
+    ])
+    wrapper.unmount()
+  })
+
+  it('continues the bundled feed locally even if the API has recovered', async () => {
+    const { ApiError } = await import('@/api/client')
+    exploreMocks.isServiceUnavailableError.mockReturnValue(true)
+    exploreMocks.getPublicPostList
+      .mockRejectedValueOnce(new ApiError('Service unavailable', 503))
+      .mockResolvedValueOnce({
+        data: [{ id: 'post-1', title: 'API post', platform: 'youtube' }],
+        total: 1,
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+    exploreMocks.getFallbackExplorePosts
+      .mockReturnValueOnce({
+        items: [{ id: 'snapshot-1', title: 'First snapshot post', platform: 'youtube' }],
+        next_cursor: '24',
+        has_more: true,
+      })
+      .mockReturnValueOnce({
+        items: [{ id: 'snapshot-2', title: 'Second snapshot post', platform: 'youtube' }],
+        next_cursor: null,
+        has_more: false,
+      })
+
+    const { router } = createWrapper()
+    await router.push('/explore')
+    const wrapper = mount(ExplorePage, {
+      global: { plugins: [router], mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="load-more-section"] button').trigger('click')
+    await flushPromises()
+
+    expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+    expect(exploreMocks.getFallbackExplorePosts.mock.calls).toEqual([
+      [{ cursor: null, limit: 24 }],
+      [{ cursor: '24', limit: 24 }],
+    ])
+    expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+      'First snapshot post',
+      'Second snapshot post',
+    ])
+    wrapper.unmount()
   })
 
   it('renders loaded posts, navigates with "/" shortcut, and requests cursor-based explore data', async () => {
@@ -466,6 +575,144 @@ describe('ExplorePage', () => {
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     wrapper.unmount()
   })
+  it.each(['generic', 'API'] as const)(
+    'handles first-load error locale changes for %s errors without refetching',
+    async (kind) => {
+      const { ApiError } = await import('@/api/client')
+      const apiMessage = 'Explore backend message'
+      i18nMessages = {
+        en: { 'common.error': 'Unable to load explore posts' },
+        ja: { 'common.error': '投稿を読み込めませんでした' },
+      }
+      exploreMocks.getPublicPostList.mockRejectedValue(
+        kind === 'API' ? new ApiError(apiMessage, 500) : new Error('Explore request failed')
+      )
+
+      const { router } = createWrapper()
+      await router.push('/explore')
+      await router.isReady()
+
+      const wrapper = mount(ExplorePage, {
+        global: {
+          plugins: [router],
+          mocks: { $t: translate },
+          stubs: { transition: false },
+        },
+      })
+
+      try {
+        await flushPromises()
+        const errorState = wrapper.get('[data-testid="state-indicator"]')
+        expect(errorState.attributes('data-variant')).toBe('error')
+        expect(errorState.attributes('data-description')).toBe(
+          kind === 'API' ? apiMessage : 'Unable to load explore posts'
+        )
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+
+        i18nLocale.value = 'ja'
+        await flushPromises()
+
+        const localizedErrorState = wrapper.get('[data-testid="state-indicator"]')
+        expect(localizedErrorState.attributes('data-variant')).toBe('error')
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(1)
+        expect(localizedErrorState.attributes('data-description')).toBe(
+          kind === 'API' ? apiMessage : '投稿を読み込めませんでした'
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'pauses pagination and retries the same cursor without losing posts (unavailable: %s)',
+    async (unavailable) => {
+      const { ApiError } = await import('@/api/client')
+      exploreMocks.isServiceUnavailableError.mockReturnValue(unavailable)
+      exploreMocks.getFallbackExplorePosts.mockReturnValue({
+        items: [{ id: 'snapshot', title: 'Offline snapshot', platform: 'twitter' }],
+        next_cursor: null,
+        has_more: false,
+      })
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce({
+          data: [
+            { id: 'post-1', title: 'First post', platform: 'youtube' },
+            { id: 'post-2', title: 'Second post', platform: 'twitter' },
+          ],
+          meta: { next_cursor: 'next-page', has_more: true },
+          source: 'network',
+        })
+        .mockRejectedValueOnce(
+          unavailable ? new ApiError('Unavailable', 503) : new Error('Pagination failed')
+        )
+        .mockResolvedValueOnce({
+          data: [{ id: 'post-3', title: 'Third post', platform: 'twitter' }],
+          meta: { next_cursor: 'following-page', has_more: true },
+          source: 'network',
+        })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=grid')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        const registration = vi.mocked(useInfiniteScroll).mock.lastCall
+        if (!registration) throw new Error('Missing infinite scroll registration')
+        const [, loadMore, options] = registration
+        const loadMoreSection = wrapper.getComponent({ name: 'LoadMoreSection' })
+        expect(toValue(options?.enabled)).toBe(true)
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+        ])
+
+        expect(await loadMore()).toBe(false)
+        await flushPromises()
+
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+        ])
+        expect(loadMoreSection.props('hasMore')).toBe(true)
+        expect(loadMoreSection.props('loading')).toBe(false)
+        expect(loadMoreSection.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
+        expect(toValue(options?.enabled)).toBe(false)
+        expect(exploreMocks.getFallbackExplorePosts).not.toHaveBeenCalled()
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+        expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+          2,
+          { cursor: 'next-page', pageSize: 24 },
+          expect.any(Function),
+          expect.any(Object)
+        )
+
+        loadMoreSection.vm.$emit('load-more')
+        await flushPromises()
+
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(3)
+        expect(exploreMocks.getPublicPostList).toHaveBeenNthCalledWith(
+          3,
+          { cursor: 'next-page', pageSize: 24 },
+          expect.any(Function),
+          expect.any(Object)
+        )
+        expect(wrapper.findAll('.post-card-stub').map((card) => card.text())).toEqual([
+          'First post',
+          'Second post',
+          'Third post',
+        ])
+        expect(loadMoreSection.props('errorMessage')).toBeFalsy()
+        expect(loadMoreSection.props('hasMore')).toBe(true)
+        expect(toValue(options?.enabled)).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('requests original media for editorial and archive images', async () => {
     const mediaId = '123e4567-e89b-12d3-a456-426614174000'
@@ -543,4 +790,105 @@ describe('ExplorePage', () => {
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(3)
     wrapper.unmount()
   })
+
+  it.each([
+    { width: 1280, columnCount: 3 },
+    { width: 1600, columnCount: 4 },
+    { width: 1920, columnCount: 5 },
+  ])(
+    'preserves earlier cards when loading more at width $width',
+    async ({ width, columnCount }) => {
+      const posts = Array.from({ length: 13 }, (_, index) => ({
+        id: `post-${index + 1}`,
+        title: `Post ${index + 1}`,
+        platform: 'twitter',
+      }))
+      exploreMocks.getPublicPostList
+        .mockResolvedValueOnce({
+          data: posts.slice(0, 10),
+          meta: { next_cursor: 'next-page', has_more: true },
+          source: 'network',
+        })
+        .mockResolvedValueOnce({
+          data: posts.slice(10),
+          meta: { next_cursor: null, has_more: false },
+          source: 'network',
+        })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=wall')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.explore-archive .post-card-stub')).toHaveLength(3)
+
+        window.innerWidth = width
+        wrapper.findComponent({ name: 'LoadMoreSection' }).vm.$emit('load-more')
+        await flushPromises()
+
+        expect(exploreMocks.getPublicPostList).toHaveBeenCalledTimes(2)
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(columnCount)
+        expect(
+          wrapper
+            .findAll('.explore-archive .post-card-stub')
+            .map((card) => card.text())
+            .sort()
+        ).toEqual(
+          posts
+            .slice(7)
+            .map((post) => post.title)
+            .sort()
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    { initialWidth: 1023, nextWidth: 1024, initialColumns: 2, nextColumns: 3 },
+    { initialWidth: 1024, nextWidth: 1023, initialColumns: 3, nextColumns: 2 },
+  ])(
+    'updates columns across the $initialWidth/$nextWidth breakpoint',
+    async ({ initialWidth, nextWidth, initialColumns, nextColumns }) => {
+      window.innerWidth = initialWidth
+      const rectSpy = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(0, 0, initialWidth, 800))
+      exploreMocks.getPublicPostList.mockResolvedValue({
+        data: Array.from({ length: 10 }, (_, index) => ({
+          id: `post-${index + 1}`,
+          title: `Post ${index + 1}`,
+          platform: 'twitter',
+        })),
+        meta: { next_cursor: null, has_more: false },
+        source: 'network',
+      })
+      const { router } = createWrapper()
+      await router.push('/explore?layout=wall')
+      await router.isReady()
+      const wrapper = mount(ExplorePage, {
+        global: { plugins: [router], mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await flushPromises()
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(initialColumns)
+
+        window.innerWidth = nextWidth
+        const onResize = exploreMocks.createResizeObserver.mock.calls[0]![0]
+        onResize([{ contentRect: { width: nextWidth } }])
+        await flushPromises()
+
+        expect(wrapper.findAll('.explore-archive .masonry-column')).toHaveLength(nextColumns)
+        expect(wrapper.findAll('.explore-archive .post-card-stub')).toHaveLength(3)
+      } finally {
+        wrapper.unmount()
+        rectSpy.mockRestore()
+      }
+    }
+  )
 })

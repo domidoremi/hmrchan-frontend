@@ -8,6 +8,7 @@
     "src/**/*.ts",
     "src/**/*.vue",
     "build/vite/plugins/serviceWorkerBuild.ts",
+    "build/vite/plugins/compactLocaleMessages.ts",
     "build/vite/plugins/sri.ts",
     "build/vite/plugins/staticPrerender.ts",
     "build/vite/swCacheVersion.ts",
@@ -32,6 +33,7 @@
     "scripts/lib/local-preview-csrf.ts",
     "scripts/lib/local-preview-upstream.ts",
     "scripts/lib/screenshot-mock.ts",
+    "scripts/test-accessibility.ts",
     "scripts/test-performance.ts",
     "env.d.ts"
   ],

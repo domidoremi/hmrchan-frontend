@@ -1,41 +1,37 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { reactive } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionComposer from '../DiscussionComposer.vue'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), success: vi.fn(), error: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  create: vi.fn(),
+  searchPosts: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+  translate: vi.fn((key: string) => key),
+}))
 const auth = reactive({ user: { id: 'alice' } })
 vi.mock('@/api', () => ({
   discussionService: { create: mocks.create },
-  searchService: { searchPosts: vi.fn() },
+  searchService: { searchPosts: mocks.searchPosts },
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
   useToastStore: () => ({ success: mocks.success, error: mocks.error }),
 }))
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => mocks.translate(key) }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
-const wrappers: Array<ReturnType<typeof mount>> = []
 const draftKey = 'momichan:discussion-draft:v1:alice'
-const makeWrapper = (journal = false) => {
+const wrappers: Array<ReturnType<typeof mount>> = []
+const makeWrapper = (journal = false, attachTo?: HTMLElement) => {
   const wrapper = mount(DiscussionComposer, {
+    ...(attachTo ? { attachTo } : {}),
     props: { journal },
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
-        Input: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
-        Textarea: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template:
-            '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
-        },
         Button: { template: '<button class="submit-draft"><slot /></button>' },
         PlainTextToolbar: true,
         ThumbnailImage: true,
@@ -45,8 +41,7 @@ const makeWrapper = (journal = false) => {
   wrappers.push(wrapper)
   return wrapper
 }
-
-async function startPublishing(content = 'The original body is long enough.') {
+async function startSavedPublishing(content = 'The original body is long enough.') {
   let resolve!: (value: unknown) => void
   let reject!: (error: Error) => void
   mocks.create.mockImplementationOnce(
@@ -67,16 +62,721 @@ beforeEach(() => {
   localStorage.clear()
   auth.user = { id: 'alice' }
   transitionAuthSessionScope('alice')
-  vi.resetAllMocks()
+  vi.clearAllMocks()
+  mocks.create.mockReset()
+  mocks.searchPosts.mockReset()
+  mocks.translate.mockImplementation((key: string) => key)
+  vi.useRealTimers()
 })
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   transitionAuthSessionScope(null)
-  vi.restoreAllMocks()
 })
 describe('discussion publishing with a saved draft', () => {
+  it('localizes journal input prompts and draft feedback without replacing the editor', async () => {
+    const locale = ref('en')
+    mocks.translate.mockImplementation((key) => `${locale.value}:${key}`)
+    const wrapper = makeWrapper(true)
+    const title = wrapper.get<HTMLInputElement>('input[name=title]')
+    const body = wrapper.get<HTMLTextAreaElement>('textarea[name=body]')
+    expect(wrapper.get('#dialog-title').text()).toBe('en:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('en:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('en:community.discussionPlaceholder')
+    await title.setValue('Original title')
+    await body.setValue('Original discussion body')
+    body.element.setSelectionRange(2, 5)
+    window.dispatchEvent(new Event('pagehide'))
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.draft-status').text()).toBe('en:spatial.draftSaved')
+    expect(wrapper.get('[data-draft-clear]').text()).toBe('en:spatial.clearDraft')
+    expect(wrapper.get('button[type=submit]').text()).toContain('en:community.publish')
+
+    locale.value = 'ja'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('#dialog-title').text()).toBe('ja:community.newDiscussion')
+    expect(title.attributes('placeholder')).toBe('ja:community.discussionTitle')
+    expect(body.attributes('placeholder')).toBe('ja:community.discussionPlaceholder')
+    expect(wrapper.get('.draft-status').text()).toBe('ja:spatial.draftSaved')
+    expect(wrapper.get('[data-draft-clear]').text()).toBe('ja:spatial.clearDraft')
+    expect(wrapper.get('textarea').element).toBe(body.element)
+    expect(body.element.value).toBe('Original discussion body')
+    expect([body.element.selectionStart, body.element.selectionEnd]).toEqual([2, 5])
+    await wrapper.get('[data-draft-clear]').trigger('click')
+    expect(wrapper.get('[data-draft-undo]').text()).toBe('ja:spatial.undo')
+    await wrapper.get('[data-draft-undo]').trigger('click')
+    expect(title.element.value).toBe('Original title')
+    expect(body.element.value).toBe('Original discussion body')
+
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    await wrapper.get('form').trigger('submit')
+    const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+    expect(submit.text()).toContain('ja:common.loading')
+    expect(submit.element.disabled).toBe(true)
+    locale.value = 'en'
+    await wrapper.vm.$nextTick()
+    expect(submit.text()).toContain('en:common.loading')
+    expect(mocks.create).toHaveBeenCalledOnce()
+    pending.resolve({ id: 'discussion-1' })
+    await flushPromises()
+    expect(submit.text()).toContain('en:community.publish')
+  })
+
+  it.each([true, false])(
+    'keeps keyboard focus through clear and undo and ignores held Enter (journal=%s)',
+    async (journal) => {
+      const wrapper = makeWrapper(journal, document.body)
+      const body = wrapper.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('This is my draft')
+      const action = () =>
+        wrapper.get<HTMLButtonElement>(
+          journal ? '.compose-footer button[type=button]' : '.draft-strip button'
+        )
+      const pressEnter = (repeat: boolean) => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat,
+          bubbles: true,
+          cancelable: true,
+        })
+        action().element.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+
+      action().element.focus()
+      expect(pressEnter(false)).toBe(false)
+      await action().trigger('click')
+      expect(body.element.value).toBe('')
+      expect(action().text()).toBe('spatial.undo')
+      expect(document.activeElement).toBe(action().element)
+      expect(pressEnter(true)).toBe(true)
+
+      expect(pressEnter(false)).toBe(false)
+      await action().trigger('click')
+      expect(body.element.value).toBe('This is my draft')
+      expect(action().text()).toBe('spatial.clearDraft')
+      expect(document.activeElement).toBe(action().element)
+      expect(pressEnter(true)).toBe(true)
+      expect(mocks.create).not.toHaveBeenCalled()
+    }
+  )
+
+  it('localizes a journal draft storage failure when the language changes', async () => {
+    const locale = ref('en')
+    mocks.translate.mockImplementation((key) => `${locale.value}:${key}`)
+    const wrapper = makeWrapper(true)
+    await wrapper.get('input[name=title]').setValue('Unstored draft')
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    try {
+      window.dispatchEvent(new Event('pagehide'))
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.draft-status').text()).toBe('en:spatial.draftFailed')
+      locale.value = 'ja'
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('.draft-status').text()).toBe('ja:spatial.draftFailed')
+      expect(wrapper.get<HTMLInputElement>('input[name=title]').element.value).toBe(
+        'Unstored draft'
+      )
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it.each([false, true])(
+    'restores and undoes clearing a category-only draft (journal=%s)',
+    async (journal) => {
+      const wrapper = makeWrapper(journal)
+      if (journal) {
+        await wrapper.get('select[name=category]').setValue('question')
+      } else {
+        await wrapper.get('.category-btn:nth-child(2)').trigger('click')
+      }
+      wrapper.unmount()
+
+      const reopened = makeWrapper(journal)
+      const selectedCategory = () =>
+        journal
+          ? reopened.get<HTMLSelectElement>('select[name=category]').element.value
+          : reopened.get('.category-btn[aria-pressed=true]').text()
+      const question = journal ? 'question' : 'spatial.question'
+      expect(selectedCategory()).toBe(question)
+      await reopened.get(journal ? '[data-draft-clear]' : '.draft-strip button').trigger('click')
+      expect(selectedCategory()).toBe(journal ? 'general' : 'spatial.general')
+      await reopened.get(journal ? '[data-draft-undo]' : '.draft-strip button').trigger('click')
+      expect(selectedCategory()).toBe(question)
+    }
+  )
+  it.each(['title', 'body'])(
+    'keeps a longer restored %s editable until it fits the journal limit',
+    async (field) => {
+      mocks.create.mockResolvedValue({ id: 'discussion-1' })
+      const title = 'T'.repeat(70)
+      const content = 'C'.repeat(2000)
+      const draft = {
+        version: 1,
+        savedAt: Date.now(),
+        title: field === 'title' ? `${title}!` : title,
+        content: field === 'body' ? `${content}!` : content,
+      }
+      localStorage.setItem('momichan:discussion-draft:v1:alice', JSON.stringify(draft))
+      const wrapper = makeWrapper(true)
+      const submit = wrapper.get<HTMLButtonElement>('button[type=submit]')
+      const input = wrapper.get<HTMLInputElement | HTMLTextAreaElement>(`[name="${field}"]`)
+      await wrapper.get('form').trigger('submit')
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(submit.element.disabled).toBe(true)
+      expect(input.element.value).toBe(field === 'title' ? draft.title : draft.content)
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.text()).toContain(field === 'title' ? '71 / 70' : '2001 / 2000')
+
+      await input.setValue(field === 'title' ? title : content)
+      expect(input.attributes('aria-invalid')).toBeUndefined()
+      expect(submit.element.disabled).toBe(false)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
+        { title, content, category: 'general' },
+        { skipErrorToast: true }
+      )
+    }
+  )
+
+  it.each([
+    { action: 'quote', expected: 'before > 选中🐸文字 after' },
+    { action: 'code', expected: 'before ```text\n选中🐸文字\n``` after' },
+  ])(
+    'preserves the selected draft text and selection after $action',
+    async ({ action, expected }) => {
+      const wrapper = makeWrapper()
+      const body = wrapper.get<HTMLTextAreaElement>('textarea')
+      const selected = '选中🐸文字'
+      await body.setValue('before ' + selected + ' after')
+      body.element.setSelectionRange(7, 7 + selected.length)
+
+      wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', action)
+      await wrapper.vm.$nextTick()
+
+      expect(body.element.value).toBe(expected)
+      expect(body.element.value.slice(body.element.selectionStart, body.element.selectionEnd)).toBe(
+        selected
+      )
+    }
+  )
+
+  it('blocks a toolbar insertion beyond the full composer limit until the text is shortened', async () => {
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Original title')
+    const body = wrapper.get('textarea')
+    await body.setValue('X'.repeat(10000))
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    expect(submit.element.disabled).toBe(false)
+    wrapper.getComponent({ name: 'PlainTextToolbar' }).vm.$emit('action', 'link')
+    await wrapper.vm.$nextTick()
+    expect(body.attributes('aria-invalid')).toBe('true')
+    expect(submit.element.disabled).toBe(true)
+    const edited = body.element.value
+    expect(edited).toContain('https://')
+    wrapper.unmount()
+    const reopened = makeWrapper()
+    const restored = reopened.get('textarea')
+    expect(restored.element.value).toHaveLength(edited.length)
+    expect(restored.element.value).toBe(edited)
+    expect(restored.attributes('aria-invalid')).toBe('true')
+    const restoredSubmit = reopened.get<HTMLButtonElement>('.submit-draft')
+    expect(restoredSubmit.element.disabled).toBe(true)
+    await restored.setValue('Shorter content')
+    expect(restoredSubmit.element.disabled).toBe(false)
+  })
+
+  async function startPublishing(journal: boolean) {
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    const wrapper = makeWrapper(journal)
+    const title = wrapper.get<HTMLInputElement>('input')
+    const body = wrapper.get<HTMLTextAreaElement>('textarea')
+    await title.setValue('Original title')
+    await body.setValue('This draft has enough content.')
+    if (journal) await wrapper.get('form').trigger('submit')
+    else await wrapper.get('.submit-draft').trigger('click')
+    return { wrapper, title, body, pending }
+  }
+
+  it.each([
+    { journal: false, editedTitle: 'A new version' },
+    { journal: true, editedTitle: 'Original title' },
+  ])(
+    'retains the title retyped while publishing (journal=$journal)',
+    async ({ journal, editedTitle }) => {
+      const { wrapper, title, pending } = await startPublishing(journal)
+      await title.setValue('')
+      await title.setValue(editedTitle)
+      window.dispatchEvent(new Event('pagehide'))
+      pending.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(title.element.value).toBe(editedTitle)
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain(editedTitle)
+      const created = { id: 'discussion-1' }
+      expect(wrapper.emitted('created')).toEqual([journal ? [created, 'keep-editing'] : [created]])
+    }
+  )
+
+  it.each([false, true])(
+    'keeps the editor and unfinished composition when publishing succeeds (journal=%s)',
+    async (journal) => {
+      const { wrapper, title, body, pending } = await startPublishing(journal)
+      await body.trigger('compositionstart')
+      body.element.value += 'jixu'
+      await body.trigger('input', { isComposing: true })
+      pending.resolve({ id: 'discussion-1' })
+      await flushPromises()
+      expect(title.element.value).toBe('Original title')
+      expect(body.element.value).toBe('This draft has enough content.jixu')
+      const created = { id: 'discussion-1' }
+      expect(wrapper.emitted('created')).toEqual([journal ? [created, 'keep-editing'] : [created]])
+      const submit = wrapper.get<HTMLButtonElement>(
+        journal ? 'button[type=submit]' : '.submit-draft'
+      )
+      expect(submit.element.disabled).toBe(true)
+      body.element.value = 'This draft has enough content.继续'
+      await body.trigger('compositionend')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain('content.继续')
+      expect(submit.element.disabled).toBe(false)
+      expect(mocks.create).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('ignores a form submit while the title is still composing', async () => {
+    const wrapper = makeWrapper(true)
+    const title = wrapper.get<HTMLInputElement>('input')
+    await title.setValue('Original title')
+    await wrapper.get('textarea').setValue('This draft has enough content.')
+    await title.trigger('compositionstart')
+    title.element.value = 'Original title xin'
+    await title.trigger('input', { isComposing: true })
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create).not.toHaveBeenCalled()
+    title.element.value = 'Original title 新'
+    await title.trigger('compositionend')
+    mocks.create.mockResolvedValueOnce({ id: 'discussion-1' })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create.mock.calls[0]?.[0].title).toBe('Original title 新')
+    expect(title.element.value).toBe('')
+  })
+
+  it.each([
+    { change: 'replaced', savedTitle: 'Newer draft in another tab' },
+    { change: 'cleared', savedTitle: null },
+    { change: 'unreadable', savedTitle: 'Next local draft' },
+  ])(
+    'keeps new edits visible if their saved copy is $change before publication finishes',
+    async ({ change, savedTitle }) => {
+      const { wrapper, title, pending } = await startPublishing(true)
+      await title.setValue('Next local draft')
+      window.dispatchEvent(new Event('pagehide'))
+      const key = 'momichan:discussion-draft:v1:alice'
+      expect(localStorage.getItem(key)).toContain('Next local draft')
+
+      const other = makeWrapper(true)
+      if (change === 'replaced') {
+        await other.get('input').setValue('Newer draft in another tab')
+        window.dispatchEvent(new Event('pagehide'))
+      } else if (change === 'cleared') {
+        localStorage.removeItem(key)
+      }
+      const saved = localStorage.getItem(key)
+      expect(saved === null ? null : JSON.parse(saved).title).toBe(savedTitle)
+      if (change === 'unreadable') {
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+          throw new Error('Storage unavailable')
+        })
+      }
+
+      pending.resolve({ id: 'published' })
+      await flushPromises()
+      expect(wrapper.emitted('created')).toEqual([[{ id: 'published' }, 'keep-editing']])
+      expect(wrapper.get('.draft-status').text()).toBe('spatial.draftFailed')
+      expect(title.element.value).toBe('Next local draft')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem(key)).toBe(saved)
+      expect(mocks.create).toHaveBeenCalledOnce()
+
+      await title.setValue('Local draft edited again')
+      window.dispatchEvent(new Event('pagehide'))
+      expect(localStorage.getItem(key)).toContain('Local draft edited again')
+    }
+  )
+
+  it('protects a reopened draft from an earlier editor finishing its submission', async () => {
+    const pending = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(pending.promise)
+    const original = makeWrapper(true)
+    await original.get('input').setValue('Original title')
+    await original.get('textarea').setValue('Original discussion body')
+    await original.get('form').trigger('submit')
+    const signal = mocks.create.mock.lastCall?.[1]?.signal
+    original.unmount()
+
+    const reopened = makeWrapper(true)
+    await reopened.get('input').setValue('New draft title')
+    window.dispatchEvent(new Event('pagehide'))
+    const key = 'momichan:discussion-draft:v1:alice'
+    expect(localStorage.getItem(key)).toContain('New draft title')
+    pending.resolve({ id: 'old-discussion' })
+    await flushPromises()
+    expect(localStorage.getItem(key)).toContain('New draft title')
+    expect(signal).toBeUndefined()
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it('does not retry a stale validation error or unlock a newer submission', async () => {
+    const old = Promise.withResolvers<{ id: string }>()
+    const current = Promise.withResolvers<{ id: string }>()
+    mocks.create.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Old discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    await submit.trigger('click')
+    const signal = mocks.create.mock.lastCall?.[1]?.signal
+    auth.user = { id: 'bob' }
+    transitionAuthSessionScope('bob')
+    await wrapper.vm.$nextTick()
+    auth.user = { id: 'alice' }
+    transitionAuthSessionScope('alice')
+    await wrapper.vm.$nextTick()
+    await wrapper.get('input').setValue('New discussion')
+    await wrapper.get('textarea').setValue('New body with #tag')
+    await submit.trigger('click')
+    old.reject(Object.assign(new Error('Invalid tag'), { status: 422 }))
+    await flushPromises()
+    expect(signal).toBeUndefined()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create.mock.lastCall?.[0].tags).toEqual(['tag'])
+    expect(submit.element.disabled).toBe(true)
+    expect(mocks.error).not.toHaveBeenCalled()
+    current.resolve({ id: 'new-discussion' })
+    await flushPromises()
+    expect(wrapper.emitted('created')).toEqual([[{ id: 'new-discussion' }]])
+  })
+
+  it('lets the sent untagged retry finish after session reset and ignores its late error', async () => {
+    const retry = Promise.withResolvers<{ id: string }>()
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    await wrapper.get('.submit-draft').trigger('click')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    const config = mocks.create.mock.calls[0]?.[1]
+    expect(mocks.create.mock.lastCall?.[0]).not.toHaveProperty('tags')
+    expect(mocks.create.mock.lastCall?.[1]).toEqual({ skipErrorToast: true })
+    resetPrivateSessionState()
+    retry.reject(new Error('Offline'))
+    await flushPromises()
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(config).toEqual({ skipErrorToast: true })
+  })
+
+  it('reports the active retry failure once and keeps the draft available', async () => {
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
+      .mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = makeWrapper(true)
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('Original body #tag')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.error).toHaveBeenCalledExactlyOnceWith('community.publishFailed')
+    expect(wrapper.get('textarea').element.value).toBe('Original body #tag')
+    expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+  })
+
+  it('clears only the successfully submitted draft', async () => {
+    mocks.create.mockResolvedValue({ id: 'discussion-1' })
+    const wrapper = makeWrapper()
+    await wrapper.find('input').setValue('Ready to publish')
+    await wrapper.find('textarea').setValue('A complete discussion body.')
+    await wrapper.find('.submit-draft').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('')
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
+  })
+  it('retains the draft when publishing fails', async () => {
+    mocks.create.mockRejectedValue(new Error('offline'))
+    const wrapper = makeWrapper()
+    await wrapper.find('input').setValue('Still a draft')
+    await wrapper.find('textarea').setValue('This content should remain.')
+    await wrapper.find('.submit-draft').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
+    expect(mocks.error).toHaveBeenCalled()
+  })
+
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: ' ', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+  ])('leaves $key to the input method when composing a tag', async (composition) => {
+    const wrapper = makeWrapper()
+    const field = wrapper.get<HTMLInputElement>('.tag-input')
+    await field.setValue('音')
+    await field.trigger('compositionstart')
+    field.element.value = '音yue'
+    await field.trigger('input', { isComposing: true })
+    const confirm = new KeyboardEvent('keydown', { ...composition, cancelable: true })
+    field.element.dispatchEvent(confirm)
+    await wrapper.vm.$nextTick()
+    expect(confirm.defaultPrevented).toBe(false)
+    expect(wrapper.find('.tag-badge').exists()).toBe(false)
+    field.element.value = '音乐'
+    await field.trigger('compositionend')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.tag-badge').text()).toContain('#音乐')
+    expect(field.element.value).toBe('')
+  })
+
+  it('restores long tags and unfinished input without merging tags with a shared prefix', async () => {
+    const editor = makeWrapper()
+    const field = editor.get<HTMLInputElement>('.tag-input')
+    const prefix = 'w'.repeat(100)
+    const tags = [prefix + '甲', prefix + '乙']
+    const unfinished = 'y'.repeat(199) + '🎶'
+    for (const tag of tags) {
+      await field.setValue(tag)
+      await field.trigger('keydown', { key: 'Enter' })
+    }
+    await field.setValue(unfinished)
+    window.dispatchEvent(new Event('pagehide'))
+
+    const restored = makeWrapper()
+    expect(restored.get<HTMLInputElement>('.tag-input').element.value).toBe(unfinished)
+    expect(restored.findAll('.tag-badge').map((badge) => badge.text())).toEqual([
+      expect.stringContaining(prefix + '甲'),
+      expect.stringContaining(prefix + '乙'),
+    ])
+    await restored.get('.tag-badge button').trigger('click')
+    expect(restored.findAll('.tag-badge')).toHaveLength(1)
+    expect(restored.get('.tag-badge').text()).toContain(prefix + '乙')
+  })
+
+  it('keeps an extra tag editable until a slot opens', async () => {
+    const wrapper = makeWrapper()
+    await wrapper.get('input').setValue('Tagged discussion')
+    await wrapper.get('textarea').setValue('This body is long enough.')
+    const submit = wrapper.get<HTMLButtonElement>('.submit-draft')
+    const field = wrapper.get<HTMLInputElement>('.tag-input')
+    for (const tag of ['one', 'two', 'three', 'four', 'five', 'six']) {
+      await field.setValue(tag)
+      await field.trigger('keydown', { key: ' ' })
+    }
+    expect(wrapper.findAll('.tag-badge')).toHaveLength(5)
+    expect(field.element.value).toBe('six')
+    expect(field.attributes('aria-invalid')).toBe('true')
+    expect(submit.element.disabled).toBe(true)
+    await wrapper.get('.tag-badge button').trigger('click')
+    expect(field.attributes('aria-invalid')).toBeUndefined()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.get('.tags-list').text()).toContain('#six')
+    expect(field.element.value).toBe('')
+    expect(submit.element.disabled).toBe(false)
+    await field.setValue('#six')
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(wrapper.findAll('.tag-badge')).toHaveLength(5)
+    expect(field.element.value).toBe('')
+  })
+
+  it('does not block the journal form with a hidden tag input from a shared draft', async () => {
+    const saved = {
+      version: 1,
+      savedAt: Date.now(),
+      title: 'Discussion title',
+      content: 'This body is long enough.',
+      tags: ['one', 'two', 'three', 'four', 'five'],
+      tagInput: 'six',
+    }
+    localStorage.setItem('momichan:discussion-draft:v1:alice', JSON.stringify(saved))
+    const wrapper = makeWrapper(true)
+    expect(wrapper.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+  })
+
+  async function showSuggestion() {
+    vi.useFakeTimers()
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: '1', title: 'Result' }] })
+    const wrapper = makeWrapper()
+    const field = wrapper.get('textarea')
+    field.element.value = 'abc @old KEEP'
+    field.element.setSelectionRange(8, 8)
+    await field.trigger('input')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.get('.mention-item').text()).toBe('Result')
+    return { wrapper, field }
+  }
+
+  it('restores all references selected across more than five mention searches', async () => {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper()
+    const field = wrapper.get<HTMLTextAreaElement>('textarea')
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      title: `Referenced post ${index + 1}`,
+    }))
+    for (const [index, reference] of references.entries()) {
+      mocks.searchPosts.mockResolvedValueOnce({ items: [reference] })
+      const nextText = `${field.element.value}@query-${index + 1}`
+      field.element.value = nextText
+      field.element.setSelectionRange(nextText.length, nextText.length)
+      await field.trigger('input')
+      await vi.advanceTimersByTimeAsync(300)
+      await wrapper.get('.mention-item').trigger('click')
+    }
+    expect(wrapper.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+    const content = field.element.value
+    await vi.advanceTimersByTimeAsync(350)
+    expect(wrapper.get('.draft-strip').text()).toContain('spatial.draftSaved')
+    wrapper.unmount()
+
+    const reopened = makeWrapper()
+    expect(reopened.get<HTMLTextAreaElement>('textarea').element.value).toBe(content)
+    expect(reopened.findAll('.selected-post-tag').map((tag) => tag.get('span').text())).toEqual(
+      references.map(({ title }) => `@${title}`)
+    )
+  })
+
+  it('does not replace subsequent text when clicking a suggestion after moving the caret', async () => {
+    const { wrapper, field } = await showSuggestion()
+    field.element.setSelectionRange(13, 13)
+    await wrapper.get('.mention-item').trigger('click')
+    expect(field.element.value).toBe('abc @old KEEP')
+    expect(wrapper.find('.selected-posts').exists()).toBe(false)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+  })
+
+  it('closes suggestions when a selection extends past the query', async () => {
+    const { wrapper, field } = await showSuggestion()
+    field.element.setSelectionRange(8, 13)
+    await field.trigger('selectionchange')
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(field.element.selectionEnd).toBe(13)
+  })
+
+  it('inserts a current suggestion at the caret and preserves the remaining text', async () => {
+    const { wrapper, field } = await showSuggestion()
+    await field.trigger('keydown', { key: 'Enter' })
+    expect(field.element.value).toBe('abc @Result KEEP')
+    expect(field.element.selectionStart).toBe('abc @Result '.length)
+    expect(wrapper.get('.selected-posts').text()).toContain('@Result')
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+  })
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves Enter to the input method for %o',
+    async (composition) => {
+      const { wrapper, field } = await showSuggestion()
+      const enter = new KeyboardEvent('keydown', { ...composition, key: 'Enter', cancelable: true })
+      field.element.dispatchEvent(enter)
+      await wrapper.vm.$nextTick()
+      expect(enter.defaultPrevented).toBe(false)
+      expect(wrapper.find('.selected-posts').exists()).toBe(false)
+    }
+  )
+
+  it('drops the old query during composition and searches only the committed text', async () => {
+    const { wrapper, field } = await showSuggestion()
+    await field.trigger('compositionstart')
+    field.element.value = '@xin'
+    await field.trigger('input', { isComposing: true })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+    field.element.value = '@新'
+    await field.trigger('compositionend')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.searchPosts.mock.lastCall?.[0].q).toBe('新')
+  })
+
+  it('cancels a mention request when the draft is cleared', async () => {
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<{ items: Array<{ id: string; title: string }> }>()
+    mocks.searchPosts.mockReturnValueOnce(pending.promise)
+    const wrapper = makeWrapper()
+    await wrapper.get('textarea').setValue('@pending')
+    await vi.advanceTimersByTimeAsync(300)
+    const signal = mocks.searchPosts.mock.lastCall?.[1].signal
+    await wrapper.get('.draft-strip button').trigger('click')
+    pending.resolve({ items: [{ id: 'old', title: 'Old result' }] })
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.find('.mentions-dropdown').exists()).toBe(false)
+    expect(wrapper.get('textarea').element.value).toBe('')
+  })
+
+  it('ignores an earlier mention result after the query changes', async () => {
+    vi.useFakeTimers()
+    const requests: Array<{
+      resolve: (value: { items: Array<{ id: string; title: string }> }) => void
+      signal: AbortSignal
+    }> = []
+    mocks.searchPosts.mockImplementation(
+      (_params: unknown, { signal }: { signal: AbortSignal }) =>
+        new Promise((resolve) => requests.push({ resolve, signal }))
+    )
+    const wrapper = makeWrapper()
+    const textarea = wrapper.find('textarea').element as HTMLTextAreaElement
+    const input = async (value: string) => {
+      textarea.value = value
+      textarea.setSelectionRange(value.length, value.length)
+      await wrapper.find('textarea').trigger('input')
+    }
+
+    await input('@old')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(requests).toHaveLength(1)
+
+    await input('@new')
+    expect(requests[0]!.signal.aborted).toBe(true)
+    requests[0]!.resolve({ items: [{ id: 'old', title: 'Old result' }] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Old result')
+
+    await vi.advanceTimersByTimeAsync(300)
+    expect(requests).toHaveLength(2)
+    requests[1]!.resolve({ items: [{ id: 'new', title: 'New result' }] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('New result')
+  })
+
+  it('cancels a pending mention search when the text leaves the mention context', async () => {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper()
+    const textarea = wrapper.find('textarea').element as HTMLTextAreaElement
+    const input = async (value: string) => {
+      textarea.value = value
+      textarea.setSelectionRange(value.length, value.length)
+      await wrapper.find('textarea').trigger('input')
+    }
+
+    await input('@pending')
+    await input('plain text')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+  })
+
   it('keeps the replacement draft when a closed dialog receives a late success', async () => {
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     first.wrapper.unmount()
     const next = makeWrapper(true)
     await next.get('input').setValue('Newer idea')
@@ -89,7 +789,7 @@ describe('discussion publishing with a saved draft', () => {
     expect(mocks.success).not.toHaveBeenCalled()
   })
   it('locks a reopened form until the receipt and clears only the published version', async () => {
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     first.wrapper.unmount()
     const next = makeWrapper(true)
     const submit = next.get('button[type="submit"]')
@@ -108,7 +808,7 @@ describe('discussion publishing with a saved draft', () => {
     expect(submit.attributes('disabled')).toBeUndefined()
   })
   it('keeps unsaved edits in a reopened form after success', async () => {
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     first.wrapper.unmount()
     const next = makeWrapper(true)
     await next.get('textarea').setValue('Changed in the new dialog.')
@@ -120,7 +820,7 @@ describe('discussion publishing with a saved draft', () => {
     )
   })
   it('does not retry a stale validation response after closing and allows a manual retry', async () => {
-    const first = await startPublishing('Draft with a #topic tag.')
+    const first = await startSavedPublishing('Draft with a #topic tag.')
     first.wrapper.unmount()
     const next = makeWrapper(true)
     first.reject(Object.assign(new Error('bad tag'), { status: 422 }))
@@ -134,7 +834,7 @@ describe('discussion publishing with a saved draft', () => {
     expect(next.emitted('created')).toHaveLength(1)
   })
   it('keeps the active form fallback for rejected tags', async () => {
-    const first = await startPublishing('Draft with a #topic tag.')
+    const first = await startSavedPublishing('Draft with a #topic tag.')
     mocks.create.mockResolvedValueOnce({ id: 'discussion-1' })
     first.reject(Object.assign(new Error('bad tag'), { status: 422 }))
     await flushPromises()
@@ -145,11 +845,11 @@ describe('discussion publishing with a saved draft', () => {
     expect(localStorage.getItem(draftKey)).toBeNull()
   })
   it('does not release a later submission after the same account signs back in', async () => {
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     first.wrapper.unmount()
     transitionAuthSessionScope(null)
     transitionAuthSessionScope('alice')
-    const next = await startPublishing('Another session is publishing this.')
+    const next = await startSavedPublishing('Another session is publishing this.')
     first.resolve({ id: 'discussion-1' })
     await flushPromises()
     expect(mocks.success).not.toHaveBeenCalled()
@@ -163,7 +863,7 @@ describe('discussion publishing with a saved draft', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new Error('quota')
     })
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     expect(localStorage.getItem(draftKey)).toBeNull()
     first.wrapper.unmount()
     expect(localStorage.getItem(draftKey)).toContain('Original title')
@@ -183,7 +883,7 @@ describe('discussion publishing with a saved draft', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota')
     })
-    const first = await startPublishing()
+    const first = await startSavedPublishing()
     first.resolve({ id: 'discussion-1' })
     await flushPromises()
     expect((first.wrapper.get('input').element as HTMLInputElement).value).toBe('')
@@ -206,43 +906,5 @@ describe('discussion publishing with a saved draft', () => {
     await flushPromises()
     expect(wrapper.emitted('created')).toHaveLength(1)
     expect(localStorage.getItem(draftKey)).toBe(newer)
-  })
-  it('retains edits made while an earlier version is publishing', async () => {
-    let resolve!: (value: unknown) => void
-    mocks.create.mockImplementation(
-      () =>
-        new Promise((done) => {
-          resolve = done
-        })
-    )
-    const wrapper = makeWrapper()
-    await wrapper.find('input').setValue('Original title')
-    await wrapper.find('textarea').setValue('This draft has enough content.')
-    await wrapper.find('.submit-draft').trigger('click')
-    await wrapper.find('input').setValue('A new version')
-    resolve({ id: 'discussion-1' })
-    await flushPromises()
-    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('A new version')
-    expect(wrapper.emitted('created')).toHaveLength(1)
-  })
-  it('clears only the successfully submitted draft', async () => {
-    mocks.create.mockResolvedValue({ id: 'discussion-1' })
-    const wrapper = makeWrapper()
-    await wrapper.find('input').setValue('Ready to publish')
-    await wrapper.find('textarea').setValue('A complete discussion body.')
-    await wrapper.find('.submit-draft').trigger('click')
-    await flushPromises()
-    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('')
-    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBeNull()
-  })
-  it('retains the draft when publishing fails', async () => {
-    mocks.create.mockRejectedValue(new Error('offline'))
-    const wrapper = makeWrapper()
-    await wrapper.find('input').setValue('Still a draft')
-    await wrapper.find('textarea').setValue('This content should remain.')
-    await wrapper.find('.submit-draft').trigger('click')
-    await flushPromises()
-    expect((wrapper.find('input').element as HTMLInputElement).value).toBe('Still a draft')
-    expect(mocks.error).toHaveBeenCalled()
   })
 })

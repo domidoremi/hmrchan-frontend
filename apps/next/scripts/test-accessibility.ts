@@ -2,10 +2,11 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import lighthouse from 'lighthouse'
+import lighthouse, { desktopConfig, type Result } from 'lighthouse'
 import * as chromeLauncher from 'chrome-launcher'
 import { applyLocalAuditEnvToProcess, createLocalAuditEnv } from './lib/audit-env.js'
 import { withBuildArtifactLock } from './lib/build-artifact-lock.js'
+import { resolveChromePath } from './lib/lighthouse-chrome.js'
 import { PreviewShellManager, runBunTask } from './lib/preview-shell.js'
 
 applyLocalAuditEnvToProcess()
@@ -13,14 +14,6 @@ applyLocalAuditEnvToProcess()
 const REPORT_DIR = join(process.cwd(), '.lighthouse-a11y')
 const TEMP_DIR = join(REPORT_DIR, 'tmp')
 const DEFAULT_PREVIEW_PORT = 0
-const ENV_CHROME_PATH =
-  process.env['LIGHTHOUSE_CHROMIUM_PATH'] ??
-  process.env['CHROME_PATH'] ??
-  process.env['CHROME_BIN'] ??
-  process.env['PUPPETEER_EXECUTABLE_PATH'] ??
-  null
-
-let cachedChromePathPromise: Promise<string | null> | null = null
 
 const ROUTES = [
   '/',
@@ -47,15 +40,6 @@ const ROUTES = [
   '/this-route-does-not-exist',
 ]
 
-interface LighthouseRunnerResult {
-  report: string | string[]
-  lhr: {
-    finalDisplayedUrl?: string
-    categories: Record<string, { score: number | null }>
-    audits: Record<string, { score: number | null; title: string; scoreDisplayMode: string }>
-  }
-}
-
 const AUDIT_ENV = {
   ...createLocalAuditEnv(process.env, {
     includeContractFallback: true,
@@ -66,37 +50,7 @@ const AUDIT_ENV = {
   VITE_DISABLE_PREVIEW_PROXY: process.env['VITE_DISABLE_PREVIEW_PROXY'] ?? 'true',
 }
 
-async function resolveChromePath(): Promise<string | null> {
-  if (!cachedChromePathPromise) {
-    cachedChromePathPromise = (async () => {
-      if (ENV_CHROME_PATH) return ENV_CHROME_PATH
-
-      try {
-        const puppeteerModule = await import('puppeteer')
-        const executablePath =
-          puppeteerModule.executablePath?.() ?? puppeteerModule.default?.executablePath?.()
-
-        if (
-          typeof executablePath === 'string' &&
-          executablePath.length > 0 &&
-          existsSync(executablePath)
-        ) {
-          return executablePath
-        }
-      } catch {
-        // ignore puppeteer fallback failures
-      }
-
-      return null
-    })()
-  }
-
-  return cachedChromePathPromise
-}
-
-function getFailingAudits(
-  audits: LighthouseRunnerResult['lhr']['audits']
-): Array<{ id: string; title: string }> {
+function getFailingAudits(audits: Result['audits']): Array<{ id: string; title: string }> {
   return Object.entries(audits)
     .filter(([, audit]) => {
       if (audit.scoreDisplayMode === 'notApplicable') return false
@@ -110,13 +64,16 @@ async function runAccessibilityAudit(
   name: string,
   chromePort: number
 ): Promise<number> {
-  const result = (await lighthouse(url, {
-    port: chromePort,
-    logLevel: 'error',
-    output: ['json'],
-    onlyCategories: ['accessibility'],
-    preset: 'desktop',
-  })) as LighthouseRunnerResult | undefined
+  const result = await lighthouse(
+    url,
+    {
+      port: chromePort,
+      logLevel: 'error',
+      output: ['json'],
+      onlyCategories: ['accessibility'],
+    },
+    desktopConfig
+  )
 
   if (!result) {
     throw new Error(`Lighthouse returned empty result for ${name}`)
@@ -125,7 +82,7 @@ async function runAccessibilityAudit(
   const reportJson = Array.isArray(result.report) ? result.report[0] : result.report
   writeFileSync(join(REPORT_DIR, `${name}.json`), reportJson ?? '{}')
 
-  const score = Math.round((result.lhr.categories.accessibility?.score ?? 0) * 100)
+  const score = Math.round((result.lhr.categories['accessibility']?.score ?? 0) * 100)
   const failing = getFailingAudits(result.lhr.audits)
 
   console.log(`\n[${name}] accessibility: ${score}/100`)
@@ -202,20 +159,26 @@ async function main() {
     console.log(`Need Improve(<100): ${fail}`)
   } catch (error) {
     console.error('❌ Accessibility audit failed:', error)
-    process.exit(1)
+    process.exitCode = 1
   } finally {
     if (chrome) {
       try {
         await chrome.kill()
-      } catch {
-        // ignore
+      } catch (error) {
+        console.error('❌ Failed to stop Lighthouse Chrome:', error)
+        process.exitCode = 1
       }
     }
     if (previewServer) {
       console.log('\n🛑 Stopping preview server...')
-      await previewServer.stop()
+      try {
+        await previewServer.stop()
+      } catch (error) {
+        console.error('❌ Failed to stop the preview server:', error)
+        process.exitCode = 1
+      }
     }
   }
 }
 
-main()
+await main()

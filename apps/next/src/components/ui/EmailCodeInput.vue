@@ -14,7 +14,9 @@
       :disabled="disabled"
       :aria-label="`${$t('auth.twoFactorCode')} ${i + 1}`"
       :aria-invalid="error"
-      @input="handleInput(i)"
+      :aria-describedby="describedBy"
+      @compositionstart="clearResetTimer"
+      @input="handleInput($event, i)"
       @keydown="handleKeydown($event, i)"
       @paste="handlePaste($event)"
       @focus="handleFocus(i)"
@@ -29,6 +31,7 @@ interface Props {
   length?: number
   disabled?: boolean
   error?: boolean
+  describedBy?: string | undefined
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -59,17 +62,23 @@ function getCode(): string {
   return digits.value.join('')
 }
 
-function handleInput(index: number) {
-  // Only keep last digit if multiple chars somehow entered
+function handleInput(event: Event, index: number) {
+  const target = event.target as HTMLInputElement & { composing?: boolean }
+  if ((event as InputEvent).isComposing || target.composing) return
+
+  clearResetTimer()
   const val = digits.value[index] ?? ''
-  if (val.length > 1) {
-    digits.value[index] = val.slice(-1)
+  const inserted = event instanceof InputEvent ? event.data : null
+  if (inserted?.length !== 1 && val.replace(/\D/g, '').length > 1) {
+    applyCode(val)
+    return
   }
+  if (inserted?.length === 1) digits.value[index] = inserted
+  else if (val.length > 1) digits.value[index] = val.slice(-1)
 
   // Strip non-numeric
   if (digits.value[index] && !/^\d$/.test(digits.value[index]!)) {
     digits.value[index] = ''
-    return
   }
 
   modelValue.value = getCode()
@@ -87,10 +96,21 @@ function handleInput(index: number) {
 }
 
 function handleKeydown(event: KeyboardEvent, index: number) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return
   if (event.key === 'Backspace') {
     if (!digits.value[index] && index > 0) {
       // Move to previous input on backspace if current is empty
       event.preventDefault()
+      clearResetTimer()
       digits.value[index - 1] = ''
       inputRefs[index - 1]?.focus()
       modelValue.value = getCode()
@@ -108,11 +128,12 @@ function handlePaste(event: ClipboardEvent) {
   event.preventDefault()
   const pasted = event.clipboardData?.getData('text')?.replace(/\D/g, '').slice(0, props.length)
   if (!pasted) return
+  clearResetTimer()
+  applyCode(pasted)
+}
 
-  for (let i = 0; i < props.length; i++) {
-    digits.value[i] = pasted[i] || ''
-  }
-
+function applyCode(value: string) {
+  digits.value = createDigitsFromCode(value)
   modelValue.value = getCode()
 
   // Focus the next empty or last filled
@@ -131,11 +152,26 @@ function handleFocus(index: number) {
   nextTick(() => inputRefs[index]?.select())
 }
 
-/** Reset all digits */
-function reset() {
+function clearCode() {
+  clearResetTimer()
   digits.value = createDigitsFromCode('')
   modelValue.value = ''
+}
+
+/** Reset all digits */
+function reset() {
+  clearCode()
   nextTick(() => inputRefs[0]?.focus())
+}
+
+function resetAfterError() {
+  const activeInput = inputRefs.find((input) => input === document.activeElement)
+  clearCode()
+  if (activeInput) {
+    nextTick(() => {
+      if (document.activeElement === activeInput) focus()
+    })
+  }
 }
 
 /** Focus first input */
@@ -145,34 +181,69 @@ function focus() {
 
 let resetTimer: ReturnType<typeof setTimeout> | null = null
 
+function clearResetTimer() {
+  if (resetTimer) clearTimeout(resetTimer)
+  resetTimer = null
+}
+
+let focusBeforeDisable: HTMLInputElement | null = null
+
 watch(
-  () => modelValue.value,
-  (code) => {
-    const nextDigits = createDigitsFromCode(code)
-    if (nextDigits.join('') !== digits.value.join('')) {
-      digits.value = nextDigits
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) {
+      // Remember focus before the browser blurs the newly disabled input.
+      focusBeforeDisable = inputRefs.find((input) => input === document.activeElement) ?? null
+      return
     }
+
+    const previousInput = focusBeforeDisable
+    focusBeforeDisable = null
+    if (!previousInput) return
+
+    nextTick(() => {
+      if (
+        !props.disabled &&
+        previousInput.isConnected &&
+        document.activeElement === document.body
+      ) {
+        previousInput.focus()
+      }
+    })
   }
 )
+
+watch([() => modelValue.value, () => props.length], ([code, length], [, previousLength]) => {
+  const lengthChanged = length !== previousLength
+  const currentCode = getCode()
+  const nextDigits =
+    lengthChanged && code === currentCode
+      ? Array.from({ length }, (_, i) => digits.value[i] || '')
+      : createDigitsFromCode(code)
+
+  if (lengthChanged || nextDigits.join('') !== currentCode) {
+    clearResetTimer()
+    digits.value = nextDigits
+  }
+
+  if (lengthChanged) {
+    modelValue.value = getCode()
+  }
+})
 
 // Watch for external error to shake
 watch(
   () => props.error,
   (hasError) => {
+    clearResetTimer()
     if (hasError) {
       // Reset after shake animation
-      if (resetTimer) clearTimeout(resetTimer)
-      resetTimer = setTimeout(() => reset(), 600)
+      resetTimer = setTimeout(resetAfterError, 600)
     }
   }
 )
 
-onUnmounted(() => {
-  if (resetTimer) {
-    clearTimeout(resetTimer)
-    resetTimer = null
-  }
-})
+onUnmounted(clearResetTimer)
 
 defineExpose({ reset, focus })
 </script>

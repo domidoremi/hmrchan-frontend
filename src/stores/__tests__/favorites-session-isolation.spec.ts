@@ -84,6 +84,24 @@ describe('favorites deferred settlement across native private session resets', (
     disposePinia(pinia)
   })
 
+  it('cancels pending removal when the private session resets and allows a new removal', async () => {
+    const store = useFavoritesStore()
+    const pendingRemoval = deferred<FavoriteResponse>()
+    serviceMocks.removeByPostId.mockReturnValueOnce(pendingRemoval.promise)
+    const oldRequest = store.removeFavoriteByPostId(id(1))
+    const oldSignal = serviceMocks.removeByPostId.mock.calls[0]?.[1]?.signal
+    expect(oldSignal?.aborted).toBe(false)
+
+    resetPrivateSessionState()
+    expect(oldSignal?.aborted).toBe(true)
+    pendingRemoval.reject(oldSignal.reason)
+    expect(await oldRequest).toEqual({ success: false })
+
+    serviceMocks.removeByPostId.mockResolvedValueOnce(original)
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
+    expect(serviceMocks.removeByPostId.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+  })
+
   it.each(['add', 'restore', 'remove'] as const)(
     'does not let the old %s request change new-session items, count or checked cache',
     async (action) => {
@@ -92,8 +110,8 @@ describe('favorites deferred settlement across native private session resets', (
       store.total = 1
       serviceMocks.check.mockResolvedValue({ is_favorited: true })
       expect(await store.checkFavorited(id(1))).toBe(true)
-      let settle!: (value: FavoriteResponse | undefined) => void
-      const pending = new Promise<FavoriteResponse | undefined>((resolve) => {
+      let settle!: (value: FavoriteResponse) => void
+      const pending = new Promise<FavoriteResponse>((resolve) => {
         settle = resolve
       })
       if (action === 'remove') serviceMocks.removeByPostId.mockReturnValueOnce(pending)
@@ -129,10 +147,9 @@ describe('favorites deferred settlement across native private session resets', (
       const nextCachedValue = action === 'remove'
       serviceMocks.check.mockResolvedValue({ is_favorited: nextCachedValue })
       expect(await store.checkFavorited(id(1))).toBe(nextCachedValue)
-      settle(action === 'remove' ? undefined : { ...original, id: id(11) })
-      const result = await request
+      settle(action === 'remove' ? original : { ...original, id: id(11) })
+      expect(await request).toEqual({ success: false })
       const observed = {
-        success: result.success,
         items: store.items.map((item) => ({
           id: item.id,
           post_id: item.post_id,
@@ -146,7 +163,6 @@ describe('favorites deferred settlement across native private session resets', (
         summaries: serviceMocks.getSummary.mock.calls.length,
       }
       expect(observed).toEqual({
-        success: false,
         items: expectedItems,
         total: 7,
         folder: 'Session B',
@@ -155,6 +171,65 @@ describe('favorites deferred settlement across native private session resets', (
         checks: 2,
         summaries: 0,
       })
+    }
+  )
+
+  it.each(['stale response', 'failed response'] as const)(
+    'keeps a confirmed save when a pending check finishes with a %s',
+    async (outcome) => {
+      const store = useFavoritesStore()
+      const checked = deferred<{ is_favorited: boolean }>()
+      serviceMocks.check.mockReturnValueOnce(checked.promise)
+      serviceMocks.create.mockResolvedValueOnce(original)
+      const request = store.checkFavorited(id(1))
+      expect((await store.addFavorite(id(1))).success).toBe(true)
+
+      if (outcome === 'stale response') checked.resolve({ is_favorited: false })
+      else checked.reject(new Error('Check timed out'))
+
+      expect(await request).toBe(true)
+      expect(await store.checkFavorited(id(1))).toBe(true)
+      expect(serviceMocks.check).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each([
+    ['stale response', 'independent'],
+    ['failed response', 'independent'],
+    ['stale response', 'shared'],
+    ['failed response', 'shared'],
+  ] as const)(
+    'keeps the latest confirmed write after cache eviction and a %s for %s reads',
+    async (outcome, mode) => {
+      const store = useFavoritesStore()
+      const checked = deferred<{ is_favorited: boolean }>()
+      serviceMocks.check.mockReturnValue(checked.promise)
+      serviceMocks.removeByPostId.mockResolvedValue(undefined)
+      serviceMocks.create.mockResolvedValueOnce(original)
+      const first =
+        mode === 'shared'
+          ? store.getFavoriteStatus(id(1))
+          : store.checkFavorited(id(1), { preserveUnknown: true })
+      const second =
+        mode === 'shared' ? store.getFavoriteStatus(id(1)) : store.checkFavorited(id(1))
+      const initialCalls = mode === 'shared' ? 1 : 2
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls)
+      expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
+      expect((await store.addFavorite(id(1))).success).toBe(true)
+      expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
+
+      // Fill the bounded cache with newer checks so the removed post is evicted.
+      serviceMocks.check.mockResolvedValue({ is_favorited: false })
+      for (let index = 2; index <= 301; index++) {
+        await store.checkFavorited(id(index))
+      }
+      if (outcome === 'stale response') checked.resolve({ is_favorited: true })
+      else checked.reject(new Error('Check timed out'))
+
+      expect(await Promise.all([first, second])).toEqual([false, false])
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls + 300)
+      expect(await store.checkFavorited(id(1))).toBe(false)
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls + 301)
     }
   )
 
@@ -308,7 +383,7 @@ describe('favorites deferred settlement across native private session resets', (
     if (outcome === 'resolution') serviceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
     else serviceMocks.getSummary.mockRejectedValueOnce(new Error('Current summary failed'))
     expect(await store.fetchFavorites(true)).toBe(true)
-    expect(store.total).toBe(outcome === 'resolution' ? 8 : expectedItems.length)
+    expect(store.total).toBe(outcome === 'resolution' ? 8 : 7)
   })
 
   it.each([

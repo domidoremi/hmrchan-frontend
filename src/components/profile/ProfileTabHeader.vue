@@ -1,7 +1,9 @@
 <template>
   <header class="profile-tab-header">
-    <h2 class="profile-tab-header__title">{{ title }}</h2>
-    <span v-if="showCount" class="profile-tab-header__count">{{ count }}</span>
+    <template v-if="!actionsOnly">
+      <h2 class="profile-tab-header__title">{{ title }}</h2>
+      <span v-if="showCount" class="profile-tab-header__count">{{ count }}</span>
+    </template>
     <div v-if="hasActions" class="profile-tab-header__spacer" />
     <div v-if="hasActions" class="profile-tab-header__actions">
       <slot name="actions" />
@@ -17,6 +19,7 @@ defineOptions({ name: 'ProfileTabHeader' })
 const props = defineProps<{
   title: string
   count?: number | undefined
+  actionsOnly?: boolean
 }>()
 
 const slots = useSlots()

@@ -99,7 +99,7 @@
                       fetchpriority="low"
                     />
                     <img
-                      v-if="primaryMedia.file_type === 'image'"
+                      v-if="primaryMediaSources.kind === 'image'"
                       class="post-preview-media-item"
                       :src="imageSrc"
                       :alt="post?.title || ''"
@@ -109,7 +109,8 @@
                     />
 
                     <VideoPlayer
-                      v-else-if="primaryMedia.file_type === 'video'"
+                      ref="videoPlayerRef"
+                      v-else-if="primaryMediaSources.kind === 'video'"
                       class="post-preview-media-video"
                       :src="videoSrc"
                       :poster="videoPoster"
@@ -242,7 +243,6 @@
 import {
   computed,
   defineAsyncComponent,
-  nextTick,
   onBeforeUnmount,
   onWatcherCleanup,
   ref,
@@ -252,10 +252,10 @@ import {
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import { postService, type PostDetailResponse, type PostListItem, ApiError } from '@/api'
-import { useCachedPost } from '@/composables/useCachedPosts'
+import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
+import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { buildFallbackPostDetail } from '@/fallbacks/postFallback'
-import { prefetchPostDetail } from '@/utils/prefetch'
-import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
+import { getMediaThumbnailUrl, resolveMediaSources } from '@/utils/mediaOptimizer'
 import { formatDate } from '@/utils/date'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -290,10 +290,15 @@ const emit = defineEmits<{
 
 const panelRef = useTemplateRef<HTMLElement>('panelRef')
 const sheetRef = useTemplateRef<HTMLElement>('sheetRef')
+const videoPlayerRef = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayerRef')
+
+useFocusTrap(panelRef, () => props.isOpen, {
+  initialFocus: '.post-preview-panel',
+  onEscape: handleEscape,
+})
 
 const sheetDragY = ref(0)
 const isSheetDragging = ref(false)
-const returnFocusTarget = ref<HTMLElement | null>(null)
 
 const sheetDragStyle = computed<Record<string, string>>(() => {
   return { '--sheet-drag-y': `${sheetDragY.value}px` }
@@ -302,10 +307,17 @@ const sheetDragStyle = computed<Record<string, string>>(() => {
 let activePointerId: number | null = null
 let dragStartY = 0
 let didHandleDrag = false
+let hasScrollLock = false
+
+function releaseScrollLock() {
+  if (!hasScrollLock) return
+  hasScrollLock = false
+  unlockBodyScroll()
+}
 
 function onHandlePointerDown(e: PointerEvent) {
   if (e.pointerType === 'mouse' && e.button !== 0) return
-  if (!props.isOpen) return
+  if (!props.isOpen || activePointerId !== null) return
 
   activePointerId = e.pointerId
   dragStartY = e.clientY
@@ -357,14 +369,16 @@ function onHandlePointerUp(e: PointerEvent) {
   finishHandleDrag(shouldClose)
 }
 
-function onHandlePointerCancel() {
-  if (!isSheetDragging.value) return
+function onHandlePointerCancel(e: PointerEvent) {
+  if (!isSheetDragging.value || e.pointerId !== activePointerId) return
   finishHandleDrag(false)
 }
 
-function onHandleClick() {
-  // Only treat as click-to-close when user didn't drag.
-  if (didHandleDrag) return
+function onHandleClick(e: MouseEvent) {
+  // Suppress only the pointer click after dragging, not keyboard activation.
+  const isDragClick = didHandleDrag && e.detail > 0
+  didHandleDrag = false
+  if (isDragClick) return
   requestClose()
 }
 
@@ -389,11 +403,21 @@ function onSheetPointerDown(e: PointerEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') requestClose()
+  if (isFocusTrapCovered(panelRef.value)) return
+  if (e.key !== 'Escape' || e.defaultPrevented || e.repeat) return
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+
+  e.preventDefault()
+  handleEscape()
+}
+
+function handleEscape() {
+  if (!props.isOpen) return
+  if (!videoPlayerRef.value?.dismissPanel()) requestClose()
 }
 
 const HISTORY_MODAL_KEY = '__postPreviewModal'
-let isClosingFromPopState = false
+let isClosePending = false
 
 function hasModalHistoryEntry() {
   if (typeof window === 'undefined') return false
@@ -403,9 +427,10 @@ function hasModalHistoryEntry() {
 }
 
 function requestClose() {
-  // If we injected a history entry for the modal, remove it first so that "Back" always closes the modal.
-  if (typeof window !== 'undefined' && hasModalHistoryEntry()) {
-    isClosingFromPopState = true
+  if (isClosePending) return
+  // Multiple close gestures can arrive before the browser dispatches popstate.
+  if (hasModalHistoryEntry()) {
+    isClosePending = true
     window.history.back()
     return
   }
@@ -415,12 +440,13 @@ function requestClose() {
 
 function onPopState() {
   if (!props.isOpen) return
-  isClosingFromPopState = true
+  isClosePending = true
   emit('update:isOpen', false)
 }
 
 const { load } = useCachedPost<PostDetailResponse>(postService.getPost, {
   revalidate: true,
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
 })
 
 const post = ref<PostDetailResponse | null>(null)
@@ -484,9 +510,20 @@ async function reload() {
   loadError.value = null
 
   try {
-    const res = await load(id, { signal: controller.signal })
+    const res = await load(id, { signal: controller.signal }, (cached) => {
+      if (controller.signal.aborted || seq !== reloadSeq) return
+      post.value = cached
+      hasLiveDetail.value = false
+      clearLoadingTimer(seq)
+      isLoading.value = false
+    })
     if (controller.signal.aborted || seq !== reloadSeq) return
+    const selectedMedia = primaryMedia.value
+    const selectedIndex = selectedMedia
+      ? res.data.media_files?.findIndex(({ id }) => id === selectedMedia.id)
+      : undefined
     post.value = res.data
+    activeMediaIndex.value = Math.max(0, selectedIndex ?? -1)
     hasLiveDetail.value = !res.fromCache
   } catch (e) {
     if (controller.signal.aborted || isAbortError(e) || seq !== reloadSeq) return
@@ -527,13 +564,6 @@ watch(
 
     activeMediaIndex.value = 0
 
-    if (typeof document !== 'undefined') {
-      returnFocusTarget.value =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null
-    }
-
-    void nextTick(() => panelRef.value?.focus({ preventScroll: true }))
-
     if (!id) {
       abortReloadRequest()
       post.value = null
@@ -542,12 +572,7 @@ watch(
       return
     }
 
-    // Load detail (cache-aware) for the preview itself.
     void reload()
-
-    // Warm post comments and other detail-only data for users that click "View detail".
-    // This is especially helpful on mobile where hover prefetch doesn't run.
-    void prefetchPostDetail(id)
   },
   { immediate: true }
 )
@@ -562,6 +587,7 @@ watch(
       sheetDragY.value = 0
       isSheetDragging.value = false
       activePointerId = null
+      didHandleDrag = false
 
       // History integration: add a synthetic entry so Back closes the modal first.
       if (!hasModalHistoryEntry()) {
@@ -569,6 +595,7 @@ watch(
       }
 
       lockBodyScroll({ preserveScrollY: true })
+      hasScrollLock = true
       window.addEventListener('keydown', onKeydown)
       window.addEventListener('popstate', onPopState)
     } else {
@@ -579,18 +606,11 @@ watch(
 
       // NOTE: drag state is cleaned up in <Transition @after-leave> to preserve the dismiss animation.
 
-      unlockBodyScroll()
+      releaseScrollLock()
       window.removeEventListener('keydown', onKeydown)
       window.removeEventListener('popstate', onPopState)
-      void nextTick(() => {
-        returnFocusTarget.value?.focus({ preventScroll: true })
-        returnFocusTarget.value = null
-      })
 
-      // If the modal was closed by popstate, reset the flag.
-      if (isClosingFromPopState) {
-        isClosingFromPopState = false
-      }
+      isClosePending = false
     }
   },
   { immediate: true }
@@ -598,9 +618,8 @@ watch(
 
 onBeforeUnmount(() => {
   abortReloadRequest()
-  unlockBodyScroll()
+  releaseScrollLock()
   clearLoadingTimer()
-  returnFocusTarget.value = null
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('popstate', onPopState)
@@ -608,10 +627,14 @@ onBeforeUnmount(() => {
 })
 
 const primaryMedia = computed(() => post.value?.media_files?.[activeMediaIndex.value] ?? null)
+const primaryMediaSources = computed(() => {
+  const media = primaryMedia.value
+  return resolveMediaSources(media ? { media_id: media.id, ...media } : null)
+})
 
 const subtitlesAvailable = computed(() => {
   const m = primaryMedia.value
-  return Boolean(m && m.file_type === 'video' && (m.subtitles?.length ?? 0) > 0)
+  return Boolean(m && primaryMediaSources.value.kind === 'video' && (m.subtitles?.length ?? 0) > 0)
 })
 
 const displayTitle = computed(
@@ -700,28 +723,14 @@ const durationLabel = computed(() => {
   return `${m}:${s.toString().padStart(2, '0')}`
 })
 
-const videoSrc = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaStreamUrl(m.id)
-})
-
-const videoPoster = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaThumbnailUrl(m.id, 'large')
-})
-
-const imageSrc = computed(() => {
-  const m = primaryMedia.value
-  if (!m) return ''
-  return getMediaThumbnailUrl(m.id, 'large')
-})
+const videoSrc = computed(() => primaryMediaSources.value.streamUrl || '')
+const videoPoster = computed(() => primaryMediaSources.value.posterUrl || '')
+const imageSrc = computed(() => primaryMediaSources.value.displayUrl || '')
 
 const mediaBackdropSrc = computed(() => {
   const m = primaryMedia.value
   if (!m) return initialMediaSrc.value
-  return getMediaThumbnailUrl(m.id, 'medium')
+  return primaryMediaSources.value.posterUrl || getMediaThumbnailUrl(m.id, 'medium')
 })
 
 function close() {
@@ -738,7 +747,7 @@ function onAfterLeave() {
 function closeBeforeInternalNavigation() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
-  unlockBodyScroll()
+  releaseScrollLock()
 }
 
 function openDetail() {

@@ -70,7 +70,46 @@ describe('useDebouncedRef', () => {
     scope.stop()
   })
 
-  it('cancels a pending update and preserves the last committed value', async () => {
+  it.each(['immediately', 'after the source watcher'])(
+    'cancels a pending update %s and accepts later source changes',
+    async (timing) => {
+      const source = ref('base')
+      let controls!: ReturnType<typeof useDebouncedRef<string>>
+      const onChange = vi.fn()
+      const scope = effectScope()
+
+      scope.run(() => {
+        controls = useDebouncedRef(source, 300)
+        watch(controls.debounced, onChange)
+      })
+
+      source.value = 'pending'
+      if (timing === 'after the source watcher') await flushTimers()
+      controls.cancel()
+
+      await flushTimers()
+      vi.advanceTimersByTime(300)
+      await flushTimers()
+
+      expect(controls.debounced.value).toBe('base')
+      expect(onChange).not.toHaveBeenCalled()
+
+      source.value = 'later'
+      await flushTimers()
+      vi.advanceTimersByTime(299)
+      await flushTimers()
+      expect(controls.debounced.value).toBe('base')
+
+      vi.advanceTimersByTime(1)
+      await flushTimers()
+      expect(controls.debounced.value).toBe('later')
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('later', 'base', expect.anything())
+
+      scope.stop()
+    }
+  )
+
+  it('cancels a source update immediately before the debounce delay elapses', async () => {
     const source = ref('base')
     let controls!: ReturnType<typeof useDebouncedRef<string>>
     const scope = effectScope()
@@ -80,9 +119,9 @@ describe('useDebouncedRef', () => {
     })
 
     source.value = 'pending'
-    await flushTimers()
     controls.cancel()
 
+    await flushTimers()
     vi.advanceTimersByTime(300)
     await flushTimers()
 
@@ -204,6 +243,17 @@ describe('useWritableDebouncedRef', () => {
     expect(onChange).toHaveBeenLastCalledWith('next', 'idle', expect.anything())
 
     scope.stop()
+  })
+
+  it('flushes the pending writable value when used as a DOM event callback', () => {
+    const { state, flush } = useWritableDebouncedRef('idle', 300)
+    const onChange: EventListener = flush
+
+    state.value = 'next'
+
+    expect(() => onChange(new Event('change'))).not.toThrow()
+    expect(state.value).toBe('next')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('commits only the last writable value in a burst', async () => {

@@ -1,4 +1,4 @@
-import { idbGet, idbSet, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
+import { idbMutate, idbGetAll, idbClear, idbPruneByIndex, STORES } from './idb'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
@@ -22,16 +22,15 @@ export async function recordAccess(
 ): Promise<void> {
   const id = `${type}-${resourceId}`
 
-  const existing = await idbGet<AccessRecord>(ACCESS_STORE, id)
-
-  if (existing) {
-    existing.accessCount++
-    existing.lastAccess = Date.now()
-    existing.avgTimeSpent =
-      (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
-    await idbSet(ACCESS_STORE, existing)
-  } else {
-    const record: AccessRecord = {
+  await idbMutate<AccessRecord>(ACCESS_STORE, id, (existing) => {
+    if (existing) {
+      existing.accessCount++
+      existing.lastAccess = Date.now()
+      existing.avgTimeSpent =
+        (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
+      return existing
+    }
+    return {
       id,
       type,
       resourceId,
@@ -39,8 +38,7 @@ export async function recordAccess(
       lastAccess: Date.now(),
       avgTimeSpent: timeSpent,
     }
-    await idbSet(ACCESS_STORE, record)
-  }
+  })
 
   await cleanupOldRecords()
 }
@@ -81,11 +79,14 @@ export async function prefetchPopularContent(isCurrent: () => boolean): Promise<
     if (!isCurrent()) break
     if (record.accessCount >= PREFETCH_THRESHOLD) {
       try {
-        await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
-        prefetched++
+        const completed = await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
+        if (!isCurrent()) break
+        if (completed) prefetched++
+        else skipped++
 
         await new Promise((resolve) => setTimeout(resolve, 100))
       } catch {
+        if (!isCurrent()) break
         skipped++
       }
     } else {
@@ -115,17 +116,7 @@ export async function prefetchRelatedContent(
 }
 
 async function cleanupOldRecords(): Promise<void> {
-  const count = await idbCount(ACCESS_STORE)
-  if (count <= MAX_RECORDS) {
-    return
-  }
-
-  const records = await idbGetAll<AccessRecord>(ACCESS_STORE)
-
-  records.sort((a, b) => a.lastAccess - b.lastAccess)
-  const toDelete = records.slice(0, count - MAX_RECORDS)
-
-  await Promise.all(toDelete.map((record) => idbDelete(ACCESS_STORE, record.id)))
+  await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
 }
 
 export async function getAccessStats(): Promise<{

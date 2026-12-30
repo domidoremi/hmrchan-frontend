@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 const {
   claimNext,
@@ -12,6 +15,7 @@ const {
   likePost,
   unlikePost,
   syncRegister,
+  queueStats,
 } = vi.hoisted(() => ({
   claimNext: vi.fn(),
   completeClaim: vi.fn(),
@@ -24,6 +28,7 @@ const {
   likePost: vi.fn(),
   unlikePost: vi.fn(),
   syncRegister: vi.fn(),
+  queueStats: vi.fn(),
 }))
 
 vi.mock('../offlineQueue', () => ({
@@ -32,6 +37,8 @@ vi.mock('../offlineQueue', () => ({
   failClaimedAction: failClaim,
   releaseClaimedAction: releaseClaim,
   cleanupFailedActions: cleanupFailed,
+  getQueueStats: queueStats,
+  setOfflineSyncFallback: vi.fn(),
 }))
 
 vi.mock('@/api/favoriteService', () => ({
@@ -63,14 +70,24 @@ import {
   triggerSync,
 } from '../syncManager'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { useFavoritesStore } from '@/stores/favorites'
+
+const favoriteReceipt = (id: string): FavoriteResponse => ({
+  id: assertUuidV7String('01900000-0000-7000-8000-000000000100'),
+  post_id: assertUuidV7String(id),
+  created_at: '2026-12-17T00:00:00Z',
+})
 
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setActivePinia(createPinia())
     cleanupFailed.mockResolvedValue(undefined)
     completeClaim.mockResolvedValue(true)
     failClaim.mockResolvedValue(true)
     releaseClaim.mockResolvedValue(true)
+    queueStats.mockResolvedValue({ total: 0, pending: 0, failed: 0 })
+    favoriteCreate.mockImplementation(async (id: string) => favoriteReceipt(id))
     transitionAuthSessionScope('user-a')
 
     class MockServiceWorkerRegistration {}
@@ -85,6 +102,10 @@ describe('syncManager', () => {
       value: {
         serviceWorker: {
           controller: {},
+          getRegistration: vi.fn().mockResolvedValue({
+            active: {},
+            sync: { register: syncRegister },
+          }),
           ready: Promise.resolve({
             sync: { register: syncRegister },
           }),
@@ -141,6 +162,74 @@ describe('syncManager', () => {
       failed: 0,
       errors: [],
     })
+  })
+
+  it('publishes confirmed queued favorite changes to the store and Journal views', async () => {
+    const postId = '01900000-0000-7000-8000-000000000004'
+    const favorites = useFavoritesStore()
+    favorites.setKnownFavoriteStatus(postId, false)
+    const changes: Array<{ id: string; saved: boolean }> = []
+    const cachedStatuses: Array<Promise<boolean | undefined>> = []
+    const onFavoriteChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; saved: boolean }>).detail
+      changes.push(detail)
+      cachedStatuses.push(favorites.getFavoriteStatus(detail.id))
+    }
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    claimNext
+      .mockResolvedValueOnce({
+        id: 'favorite-queued',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: postId,
+        idempotencyKey: 'favorite-queued',
+        leaseId: 'lease-favorite-queued',
+      })
+      .mockResolvedValueOnce(undefined)
+
+    try {
+      favoriteCreate.mockResolvedValueOnce(favoriteReceipt(postId))
+      const result = await syncOfflineActions('user-a')
+
+      expect(result).toEqual({ success: 1, failed: 0, errors: [] })
+      expect(changes).toEqual([{ id: postId, saved: true }])
+      await expect(Promise.all(cachedStatuses)).resolves.toEqual([true])
+      await expect(favorites.getFavoriteStatus(postId)).resolves.toBe(true)
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
+  })
+
+  it('does not apply queued favorite results after the session changes during completion', async () => {
+    const postId = '01900000-0000-7000-8000-000000000005'
+    const favorites = useFavoritesStore()
+    favorites.setKnownFavoriteStatus(postId, false)
+    const setStatus = vi.spyOn(favorites, 'setKnownFavoriteStatus')
+    const onFavoriteChange = vi.fn()
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    claimNext.mockResolvedValueOnce({
+      id: 'favorite-session-change',
+      ownerId: 'user-a',
+      type: 'favorite',
+      resourceId: postId,
+      idempotencyKey: 'favorite-session-change',
+      leaseId: 'lease-favorite-session-change',
+    })
+    favoriteCreate.mockResolvedValueOnce(favoriteReceipt(postId))
+    completeClaim.mockImplementationOnce(async () => {
+      transitionAuthSessionScope('user-b')
+      return true
+    })
+
+    try {
+      const result = await syncOfflineActions('user-a')
+
+      expect(result).toMatchObject({ success: 1, failed: 1 })
+      expect(setStatus).not.toHaveBeenCalled()
+      expect(onFavoriteChange).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
   })
 
   it('syncs post like and unlike actions and completes their claims', async () => {
@@ -206,6 +295,123 @@ describe('syncManager', () => {
     expect(retryResult).toEqual({ success: 1, failed: 0, errors: [] })
   })
 
+  it('does not claim work or acknowledge an empty queue to the worker while offline', async () => {
+    Object.assign(navigator, { onLine: false })
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
+
+    await handler.call(navigator.serviceWorker, {
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(claimNext).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ok: false })
+    )
+  })
+
+  it('releases a claim returned after going offline without sending it', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-offline',
+      type: 'like',
+      resourceId: 'post',
+      leaseId: 'lease-offline',
+    })
+    const sync = syncOfflineActions('user-a')
+    Object.assign(navigator, { onLine: false })
+
+    await expect(sync).resolves.toMatchObject({ success: 0, errors: [{ id: 'network' }] })
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('like-offline', 'lease-offline')
+    expect(likePost).not.toHaveBeenCalled()
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+  })
+
+  it('preserves the last retry and the original key if a request fails while offline', async () => {
+    const action = {
+      id: 'favorite-offline',
+      type: 'favorite',
+      resourceId: '01900000-0000-7000-8000-000000000003',
+      idempotencyKey: 'original-key',
+      retryCount: 2,
+    }
+    claimNext.mockResolvedValueOnce({ ...action, leaseId: 'before' })
+    favoriteCreate.mockImplementationOnce(async () => {
+      Object.assign(navigator, { onLine: false })
+      throw new Error('Connection lost')
+    })
+
+    const interrupted = await syncOfflineActions('user-a')
+
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith(action.id, 'before')
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(interrupted).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'network' }] })
+
+    Object.assign(navigator, { onLine: true })
+    claimNext.mockResolvedValueOnce({ ...action, leaseId: 'after' })
+    await expect(syncOfflineActions('user-a')).resolves.toEqual({
+      success: 1,
+      failed: 0,
+      errors: [],
+    })
+    expect(favoriteCreate).toHaveBeenCalledTimes(2)
+    for (const call of favoriteCreate.mock.calls) {
+      expect(call[2]).toMatchObject({ idempotencyKey: 'original-key' })
+    }
+    expect(completeClaim).toHaveBeenCalledExactlyOnceWith(action.id, 'after')
+  })
+
+  it('commits a confirmed write after going offline but does not claim the next action', async () => {
+    const postId = '01900000-0000-7000-8000-000000000004'
+    claimNext.mockResolvedValueOnce({
+      id: 'favorite-confirmed',
+      type: 'favorite',
+      resourceId: postId,
+      leaseId: 'lease-confirmed',
+    })
+    favoriteCreate.mockImplementationOnce(async () => {
+      Object.assign(navigator, { onLine: false })
+      return favoriteReceipt(postId)
+    })
+    const onFavoriteChange = vi.fn()
+    document.addEventListener('journalfavoritechange', onFavoriteChange)
+    try {
+      const result = await syncOfflineActions('user-a')
+
+      expect(claimNext).toHaveBeenCalledOnce()
+      expect(completeClaim).toHaveBeenCalledExactlyOnceWith('favorite-confirmed', 'lease-confirmed')
+      expect(releaseClaim).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ success: 1, errors: [{ id: 'network' }] })
+      expect(onFavoriteChange).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id: postId, saved: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', onFavoriteChange)
+    }
+  })
+
+  it('does not turn a lost completion receipt into a new attempt after a confirmed write', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-confirmed',
+      type: 'like',
+      resourceId: 'post',
+      leaseId: 'lease-confirmed',
+    })
+    completeClaim.mockResolvedValueOnce(false)
+
+    const result = await syncOfflineActions('user-a')
+
+    expect(likePost).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ success: 0, failed: 1, errors: [{ id: 'like-confirmed' }] })
+    expect(failClaim).not.toHaveBeenCalled()
+    expect(releaseClaim).not.toHaveBeenCalled()
+  })
+
   it('does not execute the same queued mutation twice when clients sync concurrently', async () => {
     claimNext
       .mockResolvedValueOnce({
@@ -220,6 +426,64 @@ describe('syncManager', () => {
     await Promise.all([syncOfflineActions('user-a'), syncOfflineActions('user-a')])
 
     expect(favoriteCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an empty claim from the previous session without cleaning up its queue', async () => {
+    const pending = Promise.withResolvers<undefined>()
+    claimNext.mockReturnValueOnce(pending.promise)
+    const sync = syncOfflineActions('user-a')
+    expect(claimNext).toHaveBeenCalledOnce()
+    transitionAuthSessionScope('user-b')
+    pending.resolve(undefined)
+
+    await expect(sync).resolves.toEqual({
+      success: 0,
+      failed: 1,
+      errors: [{ id: 'session', error: 'Authentication session changed during sync' }],
+    })
+    expect(cleanupFailed).not.toHaveBeenCalled()
+    expect(releaseClaim).not.toHaveBeenCalled()
+  })
+
+  it('releases a claim returned to an expired session without sending it', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-a',
+      type: 'like',
+      ownerId: 'user-a',
+      resourceId: 'post',
+      leaseId: 'lease-a',
+    })
+    const sync = syncOfflineActions('user-a')
+    transitionAuthSessionScope('user-b')
+
+    await expect(sync).resolves.toMatchObject({
+      success: 0,
+      failed: 1,
+      errors: [{ id: 'session' }],
+    })
+    expect(releaseClaim).toHaveBeenCalledExactlyOnceWith('like-a', 'lease-a')
+    expect(likePost).not.toHaveBeenCalled()
+    expect(completeClaim).not.toHaveBeenCalled()
+    expect(failClaim).not.toHaveBeenCalled()
+  })
+
+  it('stops claiming actions if the session ends while a completed action is being removed', async () => {
+    claimNext.mockResolvedValueOnce({
+      id: 'like-a',
+      type: 'like',
+      ownerId: 'user-a',
+      resourceId: 'post',
+      leaseId: 'lease-a',
+    })
+    completeClaim.mockImplementationOnce(async () => {
+      transitionAuthSessionScope(null)
+      return true
+    })
+
+    const result = await syncOfflineActions('user-a')
+
+    expect(claimNext).toHaveBeenCalledOnce()
+    expect(result).toMatchObject({ success: 1, failed: 1, errors: [{ id: 'session' }] })
   })
 
   it('releases an in-flight claim without completing it after the authenticated principal changes', async () => {
@@ -277,6 +541,38 @@ describe('syncManager', () => {
     expect(failClaim).not.toHaveBeenCalled()
     expect(result.failed).toBe(1)
     expect(result.errors[0]?.error).toContain('Authentication session changed')
+  })
+
+  it('syncs directly when an old controller remains after unregistration', async () => {
+    vi.mocked(navigator.serviceWorker.getRegistration).mockResolvedValueOnce(undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.anything())
+  })
+
+  it('syncs directly when the background sync constructor is unavailable', async () => {
+    vi.stubGlobal('ServiceWorkerRegistration', undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledOnce()
+  })
+
+  it('falls back to direct sync if registration lookup fails', async () => {
+    vi.mocked(navigator.serviceWorker.getRegistration).mockRejectedValueOnce(
+      new Error('unavailable')
+    )
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).toHaveBeenCalledOnce()
   })
 
   it('falls back to direct sync when background sync registration fails', async () => {
@@ -423,5 +719,111 @@ describe('syncManager', () => {
 
     expect(removeEventListenerSpy).toHaveBeenCalledWith('online', expect.any(Function))
     expect(swRemoveListenerSpy).toHaveBeenCalledWith('message', expect.any(Function))
+  })
+
+  it('does not acknowledge completion while another client holds an action claim', async () => {
+    const request = Promise.withResolvers<void>()
+    favoriteCreate.mockReturnValueOnce(request.promise)
+    claimNext
+      .mockResolvedValueOnce({
+        id: 'favorite-shared',
+        ownerId: 'user-a',
+        type: 'favorite',
+        resourceId: '01900000-0000-7000-8000-000000000002',
+        idempotencyKey: 'favorite-shared',
+        leaseId: 'lease-shared',
+      })
+      .mockResolvedValue(undefined)
+    queueStats.mockResolvedValue({ total: 1, pending: 0, failed: 0 })
+    const activeReply = { postMessage: vi.fn() }
+    const idleReply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
+    expect(handler).toBeTypeOf('function')
+    const send = (reply: typeof activeReply) =>
+      handler.call(navigator.serviceWorker, {
+        data: { type: 'SYNC_OFFLINE_ACTIONS' },
+        ports: [reply],
+      } as unknown as MessageEvent)
+    const activeSync = send(activeReply)
+    await vi.waitFor(() => expect(favoriteCreate).toHaveBeenCalledOnce())
+
+    await send(idleReply)
+
+    expect(idleReply.postMessage).toHaveBeenCalledWith({
+      ok: false,
+      result: { success: 0, failed: 0, errors: [] },
+    })
+    request.reject(new Error('Temporary network failure'))
+    await activeSync
+    expect(activeReply.postMessage).toHaveBeenCalledWith({
+      ok: false,
+      result: {
+        success: 0,
+        failed: 1,
+        errors: [{ id: 'favorite-shared', error: 'Temporary network failure' }],
+      },
+    })
+    expect(queueStats).toHaveBeenCalledWith('user-a')
+  })
+
+  it.each([
+    ['cleanup', cleanupFailed],
+    ['final queue check', queueStats],
+  ] as const)('does not acknowledge a replaced session during %s', async (_, step) => {
+    claimNext.mockResolvedValue(undefined)
+    step.mockImplementationOnce(async () => {
+      transitionAuthSessionScope('user-a')
+      return { total: 0, pending: 0, failed: 0 }
+    })
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
+
+    await handler.call(navigator.serviceWorker, {
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(step).toHaveBeenCalledWith('user-a')
+    expect(reply.postMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ok: false })
+    )
+  })
+
+  it('acknowledges an empty owner queue after synchronization', async () => {
+    claimNext.mockResolvedValue(undefined)
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
+
+    await handler.call(navigator.serviceWorker, {
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(reply.postMessage).toHaveBeenCalledWith({
+      ok: true,
+      result: { success: 0, failed: 0, errors: [] },
+    })
+  })
+
+  it('keeps background synchronization retryable when the queue cannot be read', async () => {
+    claimNext.mockResolvedValue(undefined)
+    queueStats.mockRejectedValueOnce(new Error('Storage unavailable'))
+    const reply = { postMessage: vi.fn() }
+    setupSwSyncListener(() => 'user-a')
+    const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
+
+    await handler.call(navigator.serviceWorker, {
+      data: { type: 'SYNC_OFFLINE_ACTIONS' },
+      ports: [reply],
+    } as unknown as MessageEvent)
+
+    expect(reply.postMessage).toHaveBeenCalledWith({ ok: false, error: 'Storage unavailable' })
   })
 })

@@ -2,6 +2,7 @@ import type { InjectionKey } from 'vue'
 import type { DiscussionComment } from '@/api'
 
 export interface DiscussionCommentTreeContext {
+  readonly closed: boolean
   onDeleted: (commentId: string) => void
   onReplySubmitted: (payload: { parentId: string; comment: DiscussionComment }) => void
   onLikeUpdated: (payload: { commentId: string; isLiked: boolean; likeCount: number }) => void
@@ -9,7 +10,7 @@ export interface DiscussionCommentTreeContext {
     commentId: string
     replies: DiscussionComment[]
     append: boolean
-  }) => void
+  }) => string | null
 }
 
 export const discussionCommentTreeContextKey: InjectionKey<DiscussionCommentTreeContext> = Symbol(

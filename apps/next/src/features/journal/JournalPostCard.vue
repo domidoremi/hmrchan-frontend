@@ -1,5 +1,5 @@
 <template>
-  <article class="post-card" :data-post="post.id">
+  <article v-favorite-card="post.id" class="post-card" :data-post="post.id">
     <button v-if="post.image" class="post-media" :data-open="post.id">
       <JournalImage
         :src="post.image"
@@ -26,6 +26,7 @@
     </button>
     <button
       class="icon-button post-save"
+      v-bind="saveButtonState(post.id)"
       :class="{ saved }"
       :aria-label="
         t(saved ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', {
@@ -71,11 +72,14 @@ import { computed } from 'vue'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from './JournalIcon.vue'
 import JournalImage from './JournalImage.vue'
+import { useFavoriteCard, useSaveButtonState } from './context'
 import { journalContentTypeLabel, journalSourceLabel } from './controlLabels'
 import { useJournalPostTime } from './useJournalPostTime'
 import { platforms, type JournalPost } from './models'
 const { locale, t } = useI18n({ useScope: 'global' })
 const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
+const vFavoriteCard = useFavoriteCard()
+const saveButtonState = useSaveButtonState()
 const props = defineProps<{ post: JournalPost; saved: boolean }>()
 const textLines = computed(() => (props.post.text || props.post.title).split('\n'))
 const distinctText = computed(

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { getAuthorMemo, getPostMemo } from '../search/searchPageModel'
 
 type SearchState = ReturnType<typeof createDefaultSearchState>
 
@@ -33,7 +34,7 @@ vi.mock('@/components/business/AuthorCard.vue', () => ({
     props: ['author'],
     emits: ['click'],
     template:
-      '<button class="author-card-stub" @click="$emit(\'click\', author.id)">{{ author.id }}</button>',
+      '<button class="author-card-stub" :data-verified="author.is_verified" @click="$emit(\'click\', author.id)">{{ author.id }}</button>',
   },
 }))
 
@@ -91,21 +92,13 @@ vi.mock('@/components/business/PostCard.vue', () => ({
     props: ['post'],
     emits: ['click'],
     template:
-      '<button class="post-card-stub" @click="$emit(\'click\', post.id, post.thumbnail_url ?? null)">{{ post.id }}</button>',
+      '<button class="post-card-stub" :data-title="post.title" :data-media-type="post.media_type" @click="$emit(\'click\', post.id, post.thumbnail_url ?? null)">{{ post.id }}</button>',
   },
 }))
 
 vi.mock('@/components/business/PostCardSkeleton.vue', () => ({
   default: {
     template: '<div class="post-card-skeleton-stub" />',
-  },
-}))
-
-vi.mock('@/components/ui/LoadMoreSection.vue', () => ({
-  default: {
-    emits: ['load-more'],
-    template:
-      '<button type="button" class="load-more-stub" @click="$emit(\'load-more\')">load more</button>',
   },
 }))
 
@@ -135,6 +128,7 @@ function createDefaultSearchState() {
     isLoadingMoreAuthors: ref(false),
     isDiscoverLoading: ref(false),
     isHistoryLoading: ref(false),
+    isStatsLoading: ref(false),
     isHistoryMutating: ref(false),
     error: ref<string | null>(null),
     authorError: ref<string | null>(null),
@@ -142,6 +136,7 @@ function createDefaultSearchState() {
     authorsPaginationFailed: ref(false),
     discoverError: ref<string | null>(null),
     historyError: ref<string | null>(null),
+    statsError: ref<string | null>(null),
     hasMore: ref(false),
     hasMoreAuthors: ref(false),
     loadMoreTotal: ref(0),
@@ -160,10 +155,12 @@ function createDefaultSearchState() {
     formatHistoryTime: vi.fn((value: string) => `relative:${value}`),
     runSearch: vi.fn(),
     fetchSearchInsights: vi.fn(),
+    fetchSearchHistory: vi.fn(),
+    fetchSearchStats: vi.fn(),
     deleteSearchHistoryItem: vi.fn(),
     clearSearchHistory: vi.fn(),
-    getPostMemo: vi.fn((post: { id: string }) => [post.id]),
-    getAuthorMemo: vi.fn((author: { id: string }) => [author.id]),
+    getPostMemo: vi.fn(getPostMemo),
+    getAuthorMemo: vi.fn(getAuthorMemo),
   }
 }
 
@@ -171,8 +168,9 @@ function createSearchState(overrides: Partial<SearchState> = {}): SearchState {
   return { ...createDefaultSearchState(), ...overrides }
 }
 
-function mountSearchPage() {
+function mountSearchPage(attachTo?: HTMLElement) {
   return mount(SearchPage, {
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -217,11 +215,22 @@ describe('SearchPage', () => {
     await wrapper.find('.search-history-action').trigger('click')
     expect(mocks.state.fetchSearchInsights).toHaveBeenCalledTimes(1)
 
+    mocks.state.isHistoryMutating.value = true
+    await flushPromises()
+    const deleteButtons = wrapper.findAll('.search-history-item__delete:disabled')
+    expect(deleteButtons.map((button) => button.attributes('aria-label'))).toEqual([
+      'search.deleteHistoryItem cats',
+      'search.deleteHistoryItem dogs',
+    ])
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).not.toHaveBeenCalled()
     await wrapper.find('.search-history-item__main').trigger('click')
     expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
 
-    await wrapper.find('.search-history-item__delete').trigger('click')
-    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledWith('history-1')
+    mocks.state.isHistoryMutating.value = false
+    await flushPromises()
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledExactlyOnceWith('history-1')
 
     await wrapper.find('.search-history-actions .control-button-stub:last-child').trigger('click')
     expect(mocks.state.clearSearchHistory).toHaveBeenCalledTimes(1)
@@ -242,6 +251,7 @@ describe('SearchPage', () => {
       ]),
       total: ref(2),
       hasMore: ref(true),
+      paginationFailed: ref(true),
       loadMoreTotal: ref(22),
       mayHaveMoreResults: ref(true),
     })
@@ -251,13 +261,14 @@ describe('SearchPage', () => {
 
     expect(wrapper.text()).toContain('search.resultsFor')
     expect(wrapper.findAll('.post-card-stub')).toHaveLength(2)
-    expect(wrapper.find('.load-more-stub').exists()).toBe(true)
+    expect(wrapper.get('.load-more-btn').text()).toBe('common.retry')
+    expect(wrapper.get('.sentinel-error').text()).toBe('journal.browse.moreRetryHint')
     expect(wrapper.find('.login-hint').exists()).toBe(true)
 
     await wrapper.find('.back-btn').trigger('click')
     expect(mocks.state.goBack).toHaveBeenCalledTimes(1)
 
-    await wrapper.find('.load-more-stub').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
     expect(mocks.state.loadMoreManually).toHaveBeenCalledTimes(1)
 
     await wrapper.find('.login-hint-btn').trigger('click')
@@ -265,6 +276,44 @@ describe('SearchPage', () => {
 
     await wrapper.find('.post-card-stub').trigger('click')
     expect(mocks.state.goToPost).toHaveBeenCalledWith('post-1', null)
+  })
+
+  it('refreshes post card content and media when the same result is replaced', async () => {
+    mocks.state = createSearchState({
+      query: ref('artists'),
+      results: ref([{ id: 'post-1', title: 'Old title', media_type: 'image' }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.post-card-stub').attributes('data-title')).toBe('Old title')
+
+    mocks.state.isLoading.value = true
+    await flushPromises()
+    mocks.state.results.value = [{ id: 'post-1', title: 'New title', media_type: 'video' }]
+    mocks.state.isLoading.value = false
+    await flushPromises()
+
+    expect(wrapper.get('.post-card-stub').attributes('data-title')).toBe('New title')
+    expect(wrapper.get('.post-card-stub').attributes('data-media-type')).toBe('video')
+    wrapper.unmount()
+  })
+
+  it('refreshes author verification when the same result is replaced without timestamps', async () => {
+    mocks.state = createSearchState({
+      query: ref('artists'),
+      activeTab: ref<'posts' | 'authors'>('authors'),
+      authors: ref([{ id: 'author-1', is_verified: false }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.author-card-stub').attributes('data-verified')).toBe('false')
+
+    mocks.state.isLoadingAuthors.value = true
+    await flushPromises()
+    mocks.state.authors.value = [{ id: 'author-1', is_verified: true }]
+    mocks.state.isLoadingAuthors.value = false
+    await flushPromises()
+
+    expect(wrapper.get('.author-card-stub').attributes('data-verified')).toBe('true')
+    wrapper.unmount()
   })
 
   it('renders author branch error and list interactions', async () => {
@@ -289,6 +338,129 @@ describe('SearchPage', () => {
     expect(wrapper.findAll('.author-card-stub')).toHaveLength(1)
     await wrapper.find('.author-card-stub').trigger('click')
     expect(mocks.state.goToAuthor).toHaveBeenCalledWith('author-1')
+
+    mocks.state.hasMoreAuthors.value = true
+    mocks.state.authorsPaginationFailed.value = true
+    await flushPromises()
+    const retry = wrapper.get('.load-more-btn')
+    expect(wrapper.get('.sentinel-error').text()).toBe('journal.browse.moreRetryHint')
+    await retry.trigger('click')
+    expect(mocks.state.loadMoreAuthorsManually).toHaveBeenCalledOnce()
+    expect(mocks.state.loadMore).not.toHaveBeenCalled()
+  })
+
+  it.each(['posts', 'authors'] as const)(
+    'keeps retry focus and moves to the first appended %s card on success',
+    async (tab) => {
+      const state = createSearchState({ query: ref('cats') })
+      mocks.state = state
+      state.activeTab.value = tab
+      const posts = tab === 'posts'
+      const items = posts ? state.results : state.authors
+      const more = posts ? state.hasMore : state.hasMoreAuthors
+      const busy = posts ? state.isLoadingMore : state.isLoadingMoreAuthors
+      const error = posts ? state.paginationFailed : state.authorsPaginationFailed
+      const load = posts ? state.loadMoreManually : state.loadMoreAuthorsManually
+      load.mockImplementation(() => {
+        busy.value = true
+        error.value = false
+      })
+      items.value = [{ id: 'first' }]
+      more.value = true
+      const wrapper = mountSearchPage(document.body)
+      try {
+        const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        button.element.focus()
+        await button.trigger('click')
+        expect(button.element.disabled).toBe(false)
+        expect(button.attributes('aria-busy')).toBe('true')
+        await button.trigger('click')
+        expect(load).toHaveBeenCalledOnce()
+        busy.value = false
+        error.value = true
+        await flushPromises()
+        expect(document.activeElement).toBe(button.element)
+        expect(button.text()).toBe('common.retry')
+
+        await button.trigger('click')
+        items.value = [...items.value, { id: 'second' }, { id: 'third' }]
+        more.value = false
+        busy.value = false
+        await flushPromises()
+        expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+        expect(document.activeElement).toBe(
+          wrapper.findAll(posts ? '.post-card-stub' : '.author-card-stub')[1]?.element
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it.each([
+    ['posts', 0],
+    ['posts', 1],
+    ['authors', 0],
+    ['authors', 1],
+  ] as const)(
+    'focuses the final message when a page adds no %s (count: %i)',
+    async (tab, count) => {
+      const state = createSearchState({ query: ref('cats') })
+      mocks.state = state
+      state.activeTab.value = tab
+      const items = tab === 'posts' ? state.results : state.authors
+      const more = tab === 'posts' ? state.hasMore : state.hasMoreAuthors
+      more.value = true
+      if (count) items.value = [{ id: 'first' }]
+      const wrapper = mountSearchPage(document.body)
+      try {
+        const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+        button.element.focus()
+        await button.trigger('click')
+        more.value = false
+        await flushPromises()
+        expect(document.activeElement).toBe(
+          wrapper.get(count ? '.load-more-section' : '.state-indicator-stub').element
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('focuses a new result even when another page is available', async () => {
+    const state = createSearchState({ query: ref('cats'), hasMore: ref(true) })
+    mocks.state = state
+    const wrapper = mountSearchPage(document.body)
+    try {
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
+      state.results.value = [{ id: 'post' }]
+      await flushPromises()
+      expect(button.element.isConnected).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('.post-card-stub').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('does not take focus back from a user who moved away during pagination', async () => {
+    const state = createSearchState({ query: ref('cats'), hasMore: ref(true) })
+    mocks.state = state
+    const wrapper = mountSearchPage(document.body)
+    try {
+      const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+      button.element.focus()
+      await button.trigger('click')
+      const tab = wrapper.get<HTMLButtonElement>('.filter-tab').element
+      tab.focus()
+      state.results.value = [{ id: 'post' }]
+      await flushPromises()
+      expect(document.activeElement).toBe(tab)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('renders search loading, empty, and author loading states across tab switches', async () => {
@@ -322,11 +494,44 @@ describe('SearchPage', () => {
     expect(wrapper.find('.state-indicator-stub').text()).toContain('empty:search.noAuthors')
   })
 
+  it.each([
+    { status: 'loading', skeletons: 4, authors: [], indicators: [] },
+    { status: 'empty', skeletons: 0, authors: [], indicators: ['empty:search.noAuthors'] },
+    { status: 'error', skeletons: 0, authors: [], indicators: ['error:search.failed'] },
+    { status: 'results', skeletons: 0, authors: ['author-1'], indicators: [] },
+  ])(
+    'shows author $status while the post search is still loading',
+    async ({ status, skeletons, authors, indicators }) => {
+      mocks.state = createSearchState({
+        query: ref('artists'),
+        activeTab: ref<'posts' | 'authors'>('authors'),
+        isLoading: ref(true),
+        isLoadingAuthors: ref(status === 'loading'),
+        authorError: ref(status === 'error' ? 'search.failed' : null),
+        authors: ref(status === 'results' ? [{ id: 'author-1' }] : []),
+      })
+      const wrapper = mountSearchPage()
+      try {
+        await flushPromises()
+
+        expect(wrapper.find('.post-card-skeleton-stub').exists()).toBe(false)
+        expect(wrapper.findAll('.author-skeleton')).toHaveLength(skeletons)
+        expect(wrapper.findAll('.author-card-stub').map((card) => card.text())).toEqual(authors)
+        expect(wrapper.findAll('.state-indicator-stub').map((state) => state.text())).toEqual(
+          indicators
+        )
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('renders empty authenticated history/discover states and discovery error recovery actions', async () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
       searchHistory: ref([]),
       topSearchQueries: ref([]),
+      searchStats: ref({ search_history_count: 0, browsing_history_count: 0 }),
       discoverPosts: ref([]),
       discoverError: ref('search.discoverFailed'),
       isDiscoverLoading: ref(false),
@@ -357,6 +562,37 @@ describe('SearchPage', () => {
     expect(discoverEmptyIndicator?.exists()).toBe(true)
   })
 
+  it('keeps search history usable without showing missing statistics as zero', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isStatsLoading: ref(true),
+      searchHistory: ref([{ id: 'history-1', query: 'cats', created_at: '2026-04-15' }]),
+      topSearchQueries: ref([{ query: 'cats', count: 0 }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.find('.search-history-stats').exists()).toBe(false)
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+
+    mocks.state.isStatsLoading.value = false
+    mocks.state.statsError.value = 'common.loadingFailed'
+    await flushPromises()
+    expect(wrapper.text()).toContain('common.loadingFailed')
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.find('.search-history-tag').exists()).toBe(false)
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+
+    await wrapper.get('.search-history-action').trigger('click')
+    expect(mocks.state.fetchSearchInsights).toHaveBeenCalledOnce()
+    mocks.state.searchStats.value = { search_history_count: 1, browsing_history_count: 0 }
+    await flushPromises()
+    expect(wrapper.findAll('.search-history-stat__value').map((node) => node.text())).toEqual([
+      '1',
+      '0',
+    ])
+    wrapper.unmount()
+  })
+
   it('renders history loading and history error recovery while hiding destructive actions for empty history', async () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
@@ -382,6 +618,56 @@ describe('SearchPage', () => {
 
     expect(historyIndicator?.exists()).toBe(true)
     await historyIndicator?.trigger('click')
-    expect(mocks.state.fetchSearchInsights).toHaveBeenCalledTimes(1)
+    expect(mocks.state.fetchSearchHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps loaded searches usable during refresh and after a refresh error', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isHistoryLoading: ref(true),
+      searchHistory: ref([{ id: 'history-2', query: 'dogs', created_at: '2026-04-15' }]),
+    })
+    const wrapper = mountSearchPage()
+    expect(wrapper.get('.search-history-item__main').text()).toContain('dogs')
+
+    mocks.state.isHistoryLoading.value = false
+    mocks.state.historyError.value = 'search.historyLoadFailed'
+    await flushPromises()
+
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledExactlyOnceWith('dogs')
+    const error = wrapper
+      .findAll('.state-indicator-stub')
+      .find((node) => node.text().includes('search.historyLoadFailed'))
+    expect(error).toBeDefined()
+    await error?.trigger('click')
+    expect(mocks.state.fetchSearchHistory).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('shows no invented zeros while stats are unavailable and keeps recent history actionable', async () => {
+    mocks.state = createSearchState({
+      isAuthenticated: ref(true),
+      isStatsLoading: ref(true),
+      searchHistory: ref([{ id: 'h1', query: 'cats', created_at: '2026-04-15T00:00:00Z' }]),
+    })
+    const wrapper = mountSearchPage()
+    await flushPromises()
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('search.topSearchesEmpty')
+    await wrapper.get('.search-history-item__main').trigger('click')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+
+    mocks.state.isStatsLoading.value = false
+    mocks.state.statsError.value = 'common.loadingFailed'
+    await flushPromises()
+    expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('search.topSearchesEmpty')
+    await wrapper.get('.search-history-item__delete').trigger('click')
+    expect(mocks.state.deleteSearchHistoryItem).toHaveBeenCalledWith('h1')
+    await wrapper.get('.search-history-section .state-indicator-stub').trigger('click')
+    expect(mocks.state.fetchSearchStats).toHaveBeenCalledTimes(1)
+    expect(mocks.state.fetchSearchHistory).not.toHaveBeenCalled()
+    expect(mocks.state.fetchSearchInsights).not.toHaveBeenCalled()
   })
 })

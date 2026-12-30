@@ -1,8 +1,52 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createChunkReloadGuard } from '../chunkReloadGuard'
+import { createChunkReloadGuard, installChunkRecovery } from '../chunkReloadGuard'
+import { setUpdateBlockerActive } from '../app-update/updateBlockers'
 
 let guard: ReturnType<typeof createChunkReloadGuard> | undefined
 const elements: HTMLElement[] = []
+
+describe('chunk preload recovery', () => {
+  function dispatchPreloadError(
+    error = new TypeError('Failed to fetch dynamically imported module')
+  ) {
+    const event = Object.assign(new Event('vite:preloadError', { cancelable: true }), {
+      payload: error,
+    })
+    window.dispatchEvent(event)
+    return event
+  }
+
+  it('keeps a preload failure visible to the caller while a draft blocks reload', () => {
+    const reload = vi.fn()
+    const recovery = installChunkRecovery(window, reload)
+    const blocker = 'chunk-preload-test:draft'
+    setUpdateBlockerActive(blocker, true)
+    try {
+      expect(dispatchPreloadError().defaultPrevented).toBe(false)
+      expect(reload).not.toHaveBeenCalled()
+    } finally {
+      setUpdateBlockerActive(blocker, false)
+      recovery.dispose()
+    }
+  })
+
+  it('consumes a preload error only when requesting the session reload', () => {
+    const reload = vi.fn()
+    const recovery = installChunkRecovery(window, reload)
+    sessionStorage.removeItem('__chunk_reload_once__')
+    try {
+      expect(dispatchPreloadError(new Error('Invalid locale')).defaultPrevented).toBe(false)
+      expect(dispatchPreloadError().defaultPrevented).toBe(true)
+      expect(dispatchPreloadError().defaultPrevented).toBe(false)
+      expect(reload).toHaveBeenCalledExactlyOnceWith(
+        'vite:preloadError: Failed to fetch dynamically imported module'
+      )
+    } finally {
+      recovery.dispose()
+      sessionStorage.removeItem('__chunk_reload_once__')
+    }
+  })
+})
 
 afterEach(() => {
   guard?.dispose()
@@ -28,6 +72,24 @@ function clickLink(
 }
 
 describe('chunk reload navigation guard', () => {
+  it('does not reload over an unsaved draft, even after focus leaves the editor', () => {
+    guard = createChunkReloadGuard(window)
+    const editor = document.createElement('textarea')
+    document.body.append(editor)
+    elements.push(editor)
+    editor.focus()
+    const blocker = 'chunk-recovery-test:comment-draft'
+    setUpdateBlockerActive(blocker, true)
+    try {
+      editor.blur()
+      expect(guard.canReload()).toBe(false)
+    } finally {
+      setUpdateBlockerActive(blocker, false)
+    }
+
+    expect(guard.canReload()).toBe(true)
+  })
+
   it('allows recovery while the current document is active', () => {
     guard = createChunkReloadGuard(window)
 

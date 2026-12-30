@@ -1,4 +1,5 @@
 import i18nInstance from '@/i18n'
+import { parseRetryAfterSeconds } from './retry-after'
 import type { ApiEnvelope } from './types'
 
 let toastStore: ReturnType<typeof import('@/stores/toast').useToastStore> | null = null
@@ -15,13 +16,22 @@ export class ApiError extends Error {
   status: number
   code: string | undefined
   details: Record<string, unknown> | undefined
+  // Only client-generated messages carry a key; unmarked errors retain their text.
+  messageKey: string | undefined
 
-  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    details?: Record<string, unknown>,
+    messageKey?: string
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.messageKey = messageKey
   }
 }
 
@@ -300,7 +310,7 @@ export async function handleErrorResponse(
 
   if (effectiveStatus === 429) {
     const retryAfter = response.headers.get('Retry-After')
-    const seconds = retryAfter ? parseInt(retryAfter, 10) : 60
+    const seconds = parseRetryAfterSeconds(retryAfter, 60)
     localizedMessage = t('error.tooManyRequestsWithTime', { seconds })
   } else {
     const mappedKey =
@@ -334,7 +344,7 @@ export async function handleTransportError(
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.timeout'))
     }
-    throw new ApiError(t('error.timeout'), 408)
+    throw new ApiError(t('error.timeout'), 408, undefined, undefined, 'error.timeout')
   }
 
   const ErrorType = failedDuringFetch && error instanceof TypeError ? ApiNetworkError : ApiError
@@ -343,7 +353,13 @@ export async function handleTransportError(
       const activeToastStore = await getToastStore()
       activeToastStore.error(t('error.serviceUnavailable'))
     }
-    throw new ErrorType(t('error.serviceUnavailable'), 503)
+    throw new ErrorType(
+      t('error.serviceUnavailable'),
+      503,
+      undefined,
+      undefined,
+      'error.serviceUnavailable'
+    )
   }
 
   if (!skipErrorToast) {
@@ -351,5 +367,5 @@ export async function handleTransportError(
     activeToastStore.error(t('error.networkError'))
   }
 
-  throw new ErrorType(t('error.networkError'), 0)
+  throw new ErrorType(t('error.networkError'), 0, undefined, undefined, 'error.networkError')
 }

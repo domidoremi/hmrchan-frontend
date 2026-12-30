@@ -8,6 +8,7 @@ export {
   getPublicSnapshot,
   setPublicSnapshot,
   deletePublicSnapshot,
+  cleanupPublicSnapshots,
   type PublicSnapshotRecord,
 } from './publicSnapshotCache'
 export {

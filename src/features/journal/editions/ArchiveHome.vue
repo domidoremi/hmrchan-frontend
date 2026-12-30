@@ -15,7 +15,10 @@
             type="search"
             :placeholder="t('journal.search.inputLabel')"
             :aria-label="t('journal.search.inputLabel')"
-            @input="scheduleSearch"
+            @input="composition.handle"
+            @compositionstart="composition.handle"
+            @compositionend="composition.handle"
+            @change="composition.handle"
           />
           <button type="submit" class="icon-button" :aria-label="t('common.search')">
             <JournalIcon name="arrow" />
@@ -33,10 +36,11 @@
         :layout="layout"
         :has-more="hasMore"
         :state="states.posts"
-        v-bind="retry ? { retry } : {}"
+        v-bind="loadMore ? { loadMore } : {}"
+        :retry="retry"
         @change="change"
         @reset="resetFilters"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
         @more="$emit('more')"
         @adjust="searchInput?.focus()"
         @explore="router.push('/explore')"
@@ -95,7 +99,7 @@
               :empty="!events.length"
               empty-message="本月暂无日程"
               empty-message-key="journal.calendar.noneThisMonth"
-              @retry="$emit('retry')"
+              @retry="$emit('retry', 'events')"
             />
           </div>
         </section>
@@ -130,7 +134,7 @@
             :empty="!discussions.length"
             empty-message="暂无讨论"
             empty-message-key="journal.states.noDiscussions"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'discussions')"
           />
         </section>
       </ImmersiveChapter>
@@ -144,6 +148,8 @@ import { RouterLink, useRouter } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useSearchDraft } from '../useBrowseSearch'
+import { createSearchComposition } from '../searchComposition'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
@@ -152,7 +158,7 @@ import EditorialContents from './EditorialContents.vue'
 import ImmersiveChapter from './ImmersiveChapter.vue'
 import MotionTitle from './MotionTitle.vue'
 import NextCollection from './NextCollection.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import '../styles/home-loading.css'
 
@@ -172,11 +178,12 @@ const props = withDefaults(
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
   }>(),
   { query: '', layout: 'list', hasMore: false }
 )
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   open: [post: JournalPost]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
@@ -195,29 +202,40 @@ const contents = computed(() => [
   { id: 'next-community', number: '04', label: t('journal.nav.discussions'), count: null },
 ])
 const router = useRouter()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>()
+const { search, submitDraft, syncSearch, activeQuery } = useSearchDraft(
+  () => props.query,
+  (value) => emit('change', 'q', value.trim())
+)
+const searchInput = ref<HTMLInputElement>()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.sort],
   searchInput
 )
 let timer: ReturnType<typeof setTimeout> | undefined
+const composition = createSearchComposition(
+  () => clearTimeout(timer),
+  (value) => {
+    search.value = value
+    clearTimeout(timer)
+    timer = setTimeout(commitSearch, 300)
+  }
+)
 function commitSearch() {
   clearTimeout(timer)
-  if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
-}
-function scheduleSearch() {
-  clearTimeout(timer)
-  timer = setTimeout(commitSearch, 300)
+  if (composition.isComposing()) return
+  if (search.value.trim() !== activeQuery()) submitDraft()
 }
 function change(key: string, value: string, event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
+  if (key === 'q') clearTimeout(timer)
   if (key === 'platform') emit('platform', value)
   else if (key === 'sort') emit('sort', value)
   else emit('change', key, value)
 }
 function resetFilters(event?: MouseEvent) {
   if (event) rememberFilterFocus(event)
+  clearTimeout(timer)
+  search.value = ''
   emit('reset')
 }
 watch(
@@ -227,8 +245,7 @@ watch(
     onCleanup(() => {
       current = false
     })
-    clearTimeout(timer)
-    search.value = value
+    if (syncSearch(value, composition.isComposing())) clearTimeout(timer)
     if (Boolean(value.trim()) === Boolean(previous.trim())) return
     await nextTick()
     if (current && document.activeElement === searchInput.value)

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAuthSessionController } from '../authSessionController'
 import { ApiError, authService } from '@/api'
 import type { UserResponse } from '@/api/authService'
-import { clearAuthRuntimeSession } from '@/api/client/auth-runtime'
+import { clearAuthRuntimeSession, getAuthRuntimeSession } from '@/api/client/auth-runtime'
 
 const mockRouterPush = vi.hoisted(() => vi.fn())
 const mockSetStoredAuthSource = vi.hoisted(() => vi.fn())
@@ -167,6 +167,230 @@ describe('createAuthSessionController', () => {
       expect.objectContaining({ id: 'user-2', email: 'second@example.com' })
     )
   })
+
+  it('keeps the newer same-principal hydration when an older request finishes afterward', async () => {
+    const state = createState()
+    const controller = createAuthSessionController({ router, state })
+    const getCurrentUser = vi.mocked(authService.getCurrentUser)
+    getCurrentUser.mockResolvedValueOnce(createMeResponse())
+    await controller.establishSession(createSessionSummary())
+
+    const olderUser = createMeResponse({
+      avatar_url: 'https://cdn.example.com/avatars/older.png',
+      permission_version: 2,
+    })
+    const newerAvatar = 'https://cdn.example.com/avatars/newer.png'
+    const newerUser = createMeResponse({
+      avatar_url: newerAvatar,
+      permission_version: 3,
+    })
+    const olderResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+    getCurrentUser.mockReturnValueOnce(olderResponse.promise).mockResolvedValueOnce(newerUser)
+
+    const olderHydration = controller.fetchCurrentUser(false)
+
+    try {
+      await expect(controller.fetchCurrentUser(false)).resolves.toEqual(
+        expect.objectContaining(newerUser)
+      )
+      expect(state.user.value?.avatar_url).toBe(newerAvatar)
+      expect(state.runtimeAuthzCache.value?.version).toBe('3')
+      expect(getAuthRuntimeSession()?.permissionVersion).toBe('3')
+
+      olderResponse.resolve(olderUser)
+      await expect.soft(olderHydration).resolves.toEqual(expect.objectContaining(newerUser))
+
+      expect.soft(state.user.value?.avatar_url).toBe(newerAvatar)
+      expect.soft(state.runtimeAuthzCache.value?.version).toBe('3')
+      expect.soft(getAuthRuntimeSession()?.permissionVersion).toBe('3')
+      expect(mockClearStoredAuthSource).not.toHaveBeenCalled()
+    } finally {
+      olderResponse.resolve(olderUser)
+      await Promise.allSettled([olderHydration])
+      controller.cleanup()
+      getCurrentUser.mockReset()
+    }
+  })
+
+  it.each(['ordinary error', '401'] as const)(
+    'ignores an older same-principal hydration that rejects with %s after a newer request succeeds',
+    async (failureKind) => {
+      const state = createState()
+      const controller = createAuthSessionController({ router, state })
+      const getCurrentUser = vi.mocked(authService.getCurrentUser)
+      getCurrentUser.mockResolvedValueOnce(createMeResponse())
+      await controller.establishSession(createSessionSummary())
+
+      const olderResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+      const newerAvatar = 'https://cdn.example.com/avatars/current.png'
+      const newerUser = createMeResponse({ avatar_url: newerAvatar, permission_version: 3 })
+      getCurrentUser.mockReturnValueOnce(olderResponse.promise).mockResolvedValueOnce(newerUser)
+      const olderHydration = controller.fetchCurrentUser()
+      const olderSignal = getCurrentUser.mock.calls[1]?.[0]?.signal
+      const onOlderRejected = vi.fn()
+      const olderSettled = olderHydration.catch(onOlderRejected)
+      const newerHydration = controller.fetchCurrentUser()
+      const newerSignal = getCurrentUser.mock.calls[2]?.[0]?.signal
+
+      try {
+        expect.soft(olderSignal?.aborted).toBe(true)
+        expect.soft(newerSignal?.aborted).toBe(false)
+        await expect(newerHydration).resolves.toEqual(expect.objectContaining(newerUser))
+
+        olderResponse.reject(
+          failureKind === '401'
+            ? new ApiError('Old refresh unauthorized', 401)
+            : new Error('Old refresh unavailable')
+        )
+        await expect.soft(olderSettled).resolves.toEqual(expect.objectContaining(newerUser))
+
+        expect.soft(onOlderRejected).not.toHaveBeenCalled()
+        expect.soft(state.user.value?.avatar_url).toBe(newerAvatar)
+        expect.soft(state.runtimeAuthzCache.value?.version).toBe('3')
+        expect.soft(getAuthRuntimeSession()?.permissionVersion).toBe('3')
+        expect.soft(mockClearStoredAuthSource).not.toHaveBeenCalled()
+        expect.soft(mockRouterPush).not.toHaveBeenCalled()
+      } finally {
+        olderResponse.resolve(createMeResponse())
+        await Promise.allSettled([olderHydration, olderSettled, newerHydration])
+        controller.cleanup()
+        getCurrentUser.mockReset()
+      }
+    }
+  )
+
+  it('still cancels the pending second hydration when a third begins after the first settles', async () => {
+    const state = createState()
+    const controller = createAuthSessionController({ router, state })
+    const getCurrentUser = vi.mocked(authService.getCurrentUser)
+    getCurrentUser.mockResolvedValueOnce(createMeResponse())
+    await controller.establishSession(createSessionSummary())
+    const initialUser = state.user.value
+
+    const firstResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+    const secondResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+    const latestUser = createMeResponse({
+      avatar_url: 'https://cdn.example.com/avatars/latest.png',
+      permission_version: 4,
+    })
+    getCurrentUser
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockReturnValueOnce(secondResponse.promise)
+      .mockResolvedValueOnce(latestUser)
+    const firstHydration = controller.fetchCurrentUser(false)
+    const secondHydration = controller.fetchCurrentUser(false)
+    const secondSignal = getCurrentUser.mock.calls[2]?.[0]?.signal
+    let latestHydration: Promise<UserResponse | null> | undefined
+
+    try {
+      firstResponse.resolve(createMeResponse({ permission_version: 2 }))
+      await expect(firstHydration).resolves.toEqual(initialUser)
+      expect.soft(secondSignal?.aborted).toBe(false)
+
+      latestHydration = controller.fetchCurrentUser(false)
+      expect.soft(secondSignal?.aborted).toBe(true)
+      expect.soft(getCurrentUser.mock.calls[3]?.[0]?.signal?.aborted).toBe(false)
+      await expect(latestHydration).resolves.toEqual(expect.objectContaining(latestUser))
+
+      secondResponse.resolve(createMeResponse({ permission_version: 3 }))
+      await expect.soft(secondHydration).resolves.toEqual(expect.objectContaining(latestUser))
+      expect.soft(state.user.value).toEqual(expect.objectContaining(latestUser))
+      expect.soft(state.runtimeAuthzCache.value?.version).toBe('4')
+      expect.soft(getAuthRuntimeSession()?.permissionVersion).toBe('4')
+    } finally {
+      firstResponse.resolve(createMeResponse())
+      secondResponse.resolve(createMeResponse())
+      await Promise.allSettled([firstHydration, secondHydration, latestHydration])
+      controller.cleanup()
+      getCurrentUser.mockReset()
+    }
+  })
+
+  it('returns false when a sensitive refresh is superseded while the replacement is still pending', async () => {
+    const state = createState()
+    const controller = createAuthSessionController({ router, state })
+    const getCurrentUser = vi.mocked(authService.getCurrentUser)
+    getCurrentUser.mockResolvedValueOnce(createMeResponse())
+    await controller.establishSession(createSessionSummary())
+
+    const sensitiveResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+    const currentResponse = Promise.withResolvers<ReturnType<typeof createMeResponse>>()
+    const currentUser = createMeResponse({ permission_version: 2 })
+    const refreshedUser = createMeResponse({ permission_version: 3 })
+    getCurrentUser
+      .mockReturnValueOnce(sensitiveResponse.promise)
+      .mockReturnValueOnce(currentResponse.promise)
+      .mockResolvedValueOnce(refreshedUser)
+    const sensitiveCheck = controller.ensureFreshAuthz('sensitive')
+    const sensitiveSignal = getCurrentUser.mock.calls[1]?.[0]?.signal
+    const currentHydration = controller.fetchCurrentUser()
+    const currentSignal = getCurrentUser.mock.calls[2]?.[0]?.signal
+    let currentSensitiveCheck: Promise<boolean> | undefined
+
+    try {
+      expect.soft(sensitiveSignal?.aborted).toBe(true)
+      expect.soft(currentSignal?.aborted).toBe(false)
+      sensitiveResponse.reject(new DOMException('Superseded', 'AbortError'))
+      await expect(sensitiveCheck).resolves.toBe(false)
+      expect(state.runtimeAuthzCache.value?.version).toBe('1')
+
+      currentResponse.resolve(currentUser)
+      await expect(currentHydration).resolves.toEqual(expect.objectContaining(currentUser))
+      currentSensitiveCheck = controller.ensureFreshAuthz('sensitive')
+      await expect(currentSensitiveCheck).resolves.toBe(true)
+      expect(state.runtimeAuthzCache.value?.version).toBe('3')
+      expect(getAuthRuntimeSession()?.permissionVersion).toBe('3')
+    } finally {
+      sensitiveResponse.resolve(createMeResponse())
+      currentResponse.resolve(currentUser)
+      await Promise.allSettled([sensitiveCheck, currentHydration, currentSensitiveCheck])
+      controller.cleanup()
+      getCurrentUser.mockReset()
+    }
+  })
+
+  it.each([
+    { failureKind: 'ordinary error', clearOnAuthError: true, clearsSession: false },
+    { failureKind: '401', clearOnAuthError: true, clearsSession: true },
+    { failureKind: '401', clearOnAuthError: false, clearsSession: false },
+  ] as const)(
+    'preserves current $failureKind handling with clearOnAuthError=$clearOnAuthError',
+    async ({ failureKind, clearOnAuthError, clearsSession }) => {
+      const state = createState()
+      const controller = createAuthSessionController({ router, state })
+      const getCurrentUser = vi.mocked(authService.getCurrentUser)
+      getCurrentUser.mockResolvedValueOnce(createMeResponse())
+      await controller.establishSession(createSessionSummary())
+      const currentUser = state.user.value
+      const currentAuthzCache = state.runtimeAuthzCache.value
+      const currentSession = getAuthRuntimeSession()
+      const failure =
+        failureKind === '401'
+          ? new ApiError('Current refresh unauthorized', 401)
+          : new Error('Current refresh unavailable')
+      getCurrentUser.mockRejectedValueOnce(failure)
+
+      try {
+        const [hydration] = await Promise.allSettled([
+          controller.fetchCurrentUser(clearOnAuthError),
+        ])
+        expect(hydration.status).toBe(clearsSession ? 'fulfilled' : 'rejected')
+        expect('value' in hydration ? hydration.value : undefined).toBe(
+          clearsSession ? null : undefined
+        )
+        expect('reason' in hydration ? hydration.reason : undefined).toBe(
+          clearsSession ? undefined : failure
+        )
+        expect(state.user.value).toEqual(clearsSession ? null : currentUser)
+        expect(state.runtimeAuthzCache.value).toEqual(clearsSession ? null : currentAuthzCache)
+        expect(getAuthRuntimeSession()).toEqual(clearsSession ? null : currentSession)
+        expect(mockClearStoredAuthSource).toHaveBeenCalledTimes(clearsSession ? 1 : 0)
+      } finally {
+        controller.cleanup()
+        getCurrentUser.mockReset()
+      }
+    }
+  )
 
   it('recovers authorization roles from the session-summary user fallback', async () => {
     const state = createState()

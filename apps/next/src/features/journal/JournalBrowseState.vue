@@ -52,7 +52,7 @@
             v-if="phase === 'empty' && hasFilters"
             type="button"
             class="button button-outline browse-state-action"
-            @click="$emit('reset')"
+            @click="$emit('reset', $event)"
           >
             {{ t('journal.states.resetFilters') }}
           </button>
@@ -81,7 +81,7 @@ const emit = defineEmits<{
   retry: []
   adjust: []
   explore: []
-  reset: []
+  reset: [event: MouseEvent]
   settled: [trigger: HTMLButtonElement]
 }>()
 const { t } = useI18n({ useScope: 'global' })
@@ -96,8 +96,12 @@ const busy = computed(() => pending.value || props.state === 'idle' || props.sta
 const phase = computed(() =>
   busy.value ? 'loading' : retryFailed.value || props.state === 'error' ? 'error' : 'empty'
 )
-const visible = computed(() => !props.hasPosts || busy.value || phase.value === 'error')
 const emptyFavorites = computed(() => props.favorites && !props.hasAnyPosts)
+const visible = computed(() => {
+  if (phase.value !== 'empty') return true
+  if (emptyFavorites.value && props.continuation) return false
+  return !props.hasPosts
+})
 const emptyActionKey = computed(() =>
   emptyFavorites.value ? 'journal.nav.posts' : 'journal.browse.adjustSearch'
 )
@@ -122,7 +126,7 @@ const description = computed(() =>
     phase.value === 'loading'
       ? 'journal.browse.loadingHint'
       : phase.value === 'error'
-        ? props.hasAnyPosts
+        ? props.continuation
           ? 'journal.browse.moreRetryHint'
           : 'journal.browse.retryHint'
         : emptyFavorites.value

@@ -6,21 +6,73 @@ import {
   upgradeCacheDatabase,
 } from './idbSchema'
 
+const OPEN_TIMEOUT_MS = 5000
+const abandonedOpens = new Set<Error>()
+
 function openVersion(version: number | undefined): Promise<IDBDatabase> {
+  const [unavailable] = abandonedOpens
+  if (unavailable) return Promise.reject(unavailable)
+
   return new Promise((resolve, reject) => {
     const request =
       version === undefined ? indexedDB.open(CACHE_DB_NAME) : indexedDB.open(CACHE_DB_NAME, version)
+    let abandoned: Error | null = null
+    const abortUpgrade = () => {
+      const transaction = request.transaction
+      if (!transaction) return
+      try {
+        transaction.abort()
+      } catch {
+        // A finishing upgrade may still succeed; its late connection is closed below.
+      }
+      transaction.db.close()
+    }
+    const abandon = (error: Error) => {
+      if (abandoned) return
+      abandoned = error
+      abandonedOpens.add(abandoned)
+      clearTimeout(timer)
+      reject(abandoned)
+      abortUpgrade()
+    }
+    const finish = () => {
+      clearTimeout(timer)
+      if (abandoned) abandonedOpens.delete(abandoned)
+    }
+    // Queued opens may not emit 'blocked' until an older request finishes.
+    const timer = setTimeout(
+      () => abandon(new DOMException('IndexedDB open timed out', 'TimeoutError')),
+      OPEN_TIMEOUT_MS
+    )
     request.onupgradeneeded = (event) => {
+      if (abandoned) {
+        abortUpgrade()
+        return
+      }
       upgradeCacheDatabase(request.result, request.transaction, event.oldVersion)
     }
     request.onsuccess = () => {
+      finish()
       const db = request.result
+      // IDBOpenDBRequest cannot be canceled when its consumer stops waiting.
+      if (abandoned) {
+        db.close()
+        return
+      }
       db.onversionchange = () => db.close()
       resolve(db)
     }
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'))
+    request.onerror = () => {
+      finish()
+      reject(request.error ?? new Error('IndexedDB open failed'))
+    }
     request.onblocked = () => {
-      console.warn('[IDB] Schema upgrade blocked; close older tabs to continue')
+      abandon(
+        new DOMException(
+          'IndexedDB schema upgrade blocked; close older tabs to continue',
+          'InvalidStateError'
+        )
+      )
     }
   })
 }

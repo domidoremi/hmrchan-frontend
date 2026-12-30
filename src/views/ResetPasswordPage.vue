@@ -73,6 +73,8 @@
                 v-model="confirmPassword"
                 :type="showConfirm ? 'text' : 'password'"
                 class="password-input"
+                :error="hasPasswordMismatch"
+                :aria-describedby="hasPasswordMismatch ? 'reset-confirm-password-error' : undefined"
                 autocomplete="new-password"
                 required
               />
@@ -87,7 +89,12 @@
                 <Eye v-else :size="18" />
               </button>
             </div>
-            <p v-if="confirmPassword && !passwordsMatch" class="field-error">
+            <p
+              v-if="hasPasswordMismatch"
+              id="reset-confirm-password-error"
+              class="field-error"
+              role="alert"
+            >
               {{ $t('auth.passwordMismatch') }}
             </p>
           </div>
@@ -195,6 +202,7 @@ const pageSubtitle = computed(() => {
 })
 
 const passwordsMatch = computed(() => newPassword.value === confirmPassword.value)
+const hasPasswordMismatch = computed(() => Boolean(confirmPassword.value) && !passwordsMatch.value)
 
 const canSubmit = computed(() => {
   return (

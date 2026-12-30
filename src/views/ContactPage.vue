@@ -69,11 +69,11 @@
           />
         </div>
         <p
-          v-if="submissionResult === 'error'"
+          v-if="submissionResult === 'error' || submissionResult === 'unconfirmed'"
           class="contact-result contact-result--error"
           role="alert"
         >
-          {{ $t('contact.error') }}
+          {{ $t(submissionResult === 'unconfirmed' ? 'contact.unconfirmed' : 'contact.error') }}
         </p>
         <p v-else-if="submissionResult === 'success'" class="contact-result" role="status">
           {{ $t('contact.success') }}
@@ -98,8 +98,8 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
+import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ArrowUpRight, Check } from '@lucide/vue'
@@ -119,18 +119,33 @@ const topics = computed(() => [
 ])
 const form = reactive({ name: '', email: '', subject: '', message: '' })
 const isSubmitting = ref(false)
-const submissionResult = ref<'success' | 'error' | null>(null)
+const submissionResult = ref<'success' | 'error' | 'unconfirmed' | null>(null)
 const needsProtection = computed(
   () => isSubmitting.value || Object.values(form).some((value) => value.trim())
 )
 useUpdateBlocker('contact-form', needsProtection)
+onBeforeRouteLeave(() => !needsProtection.value || window.confirm(t('contact.leaveDraft')))
 useEventListener(
   () => (needsProtection.value ? defaultWindow : null),
   'beforeunload',
   (event) => event.preventDefault()
 )
 let pendingFocusController: AbortController | null = null
-onBeforeUnmount(() => pendingFocusController?.abort())
+let submissionGeneration = 0
+let isActive = true
+function releasePageOwnership() {
+  isActive = false
+  submissionGeneration++
+  pendingFocusController?.abort()
+  pendingFocusController = null
+  isSubmitting.value = false
+  submissionResult.value = null
+}
+onActivated(() => {
+  isActive = true
+})
+onDeactivated(releasePageOwnership)
+onBeforeUnmount(releasePageOwnership)
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -144,7 +159,9 @@ function revealMessageOnFocus(event: FocusEvent) {
   })
 }
 async function handleSubmit(event: Event) {
-  if (isSubmitting.value) return
+  if (!isActive || isSubmitting.value) return
+  const generation = ++submissionGeneration
+  const ownsSubmission = () => isActive && generation === submissionGeneration
   const activeElement = document.activeElement
   const focusedControl =
     activeElement instanceof HTMLElement &&
@@ -176,26 +193,33 @@ async function handleSubmit(event: Event) {
       ...form,
       subject: topic + '｜' + form.subject,
     })
-    if (response?.success !== true) throw new Error('Contact submission failed')
+    if (!ownsSubmission()) return
+    if (response?.success !== true) {
+      submissionResult.value = response?.success === false ? 'error' : 'unconfirmed'
+      return
+    }
     submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    submissionResult.value = 'error'
+    if (ownsSubmission()) submissionResult.value = 'unconfirmed'
   } finally {
-    isSubmitting.value = false
-    await nextTick()
-    if (
-      submissionResult.value === 'error' &&
-      focusedControl?.isConnected &&
-      !focusController?.signal.aborted &&
-      !focusedControl.matches(':disabled') &&
-      document.activeElement === document.body &&
-      document.hasFocus()
-    ) {
-      focusedControl.focus()
+    if (ownsSubmission()) {
+      isSubmitting.value = false
+      await nextTick()
+      if (
+        ownsSubmission() &&
+        (submissionResult.value === 'error' || submissionResult.value === 'unconfirmed') &&
+        focusedControl?.isConnected &&
+        !focusController?.signal.aborted &&
+        !focusedControl.matches(':disabled') &&
+        document.activeElement === document.body &&
+        document.hasFocus()
+      ) {
+        focusedControl.focus()
+      }
     }
     focusController?.abort()
-    pendingFocusController = null
+    if (pendingFocusController === focusController) pendingFocusController = null
   }
 }
 </script>

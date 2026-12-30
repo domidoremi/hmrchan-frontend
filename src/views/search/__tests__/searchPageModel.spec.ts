@@ -74,7 +74,7 @@ describe('searchPageModel', () => {
     })
   })
 
-  it('derives stable memo keys for posts and authors', () => {
+  it('retains complete search rows in memo keys', () => {
     expect(
       getPostMemo({
         id: 'post-1',
@@ -84,30 +84,23 @@ describe('searchPageModel', () => {
         comment_count: 1,
         thumbnail_url: 'thumb.webp',
       } as never)
-    ).toEqual(['post-1', '2026-03-20T00:00:00Z', 12, 3, 1, 'thumb.webp'])
+    ).toEqual([expect.objectContaining({ id: 'post-1', thumbnail_url: 'thumb.webp' }), false])
 
-    expect(
-      getAuthorMemo({
-        id: 'author-1',
-        platform: 'youtube',
-        is_verified: true,
-        name: 'Momi',
-        username: 'momi',
-        display_name: 'Momi Chan',
-        avatar_url: 'avatar.webp',
-        post_count: 8,
-        follower_count: 99,
-        created_at: '2026-03-01T00:00:00Z',
-      } as AuthorListItem)
-    ).toEqual([
-      'author-1',
-      'youtube',
-      true,
-      '2026-03-01T00:00:00Z',
-      8,
-      99,
-      'avatar.webp',
-      'Momi Chan',
-    ])
+    const author = {
+      id: 'author-1',
+      platform: 'youtube',
+      is_verified: true,
+      name: 'Momi',
+      username: 'momi',
+      display_name: 'Momi Chan',
+      avatar_url: 'avatar.webp',
+      post_count: 8,
+      follower_count: 99,
+      created_at: '2026-03-01T00:00:00Z',
+    } as AuthorListItem
+    const memo = getAuthorMemo(author)
+
+    expect(memo).toEqual([author])
+    expect(memo[0]).toBe(author)
   })
 })

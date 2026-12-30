@@ -1,8 +1,10 @@
-import { idbGet, idbSet, idbGetAll, idbClear, idbDelete, idbCount, STORES } from './idb'
+import { idbClear, idbGetAll, idbMutate, idbPruneByIndex, STORES } from './idb'
+import { getRandomHex } from '../crypto'
 import { prefetchPostDetail } from '../prefetch'
 
 interface AccessRecord {
   id: string
+  generation?: string
   type: 'post' | 'author' | 'tag'
   resourceId: string
   accessCount: number
@@ -20,29 +22,48 @@ export async function recordAccess(
   resourceId: string,
   timeSpent: number = 0
 ): Promise<void> {
+  await saveAccess(type, resourceId, timeSpent)
+}
+
+async function saveAccess(
+  type: AccessRecord['type'],
+  resourceId: string,
+  timeSpent: number
+): Promise<{ id: string; generation: string } | undefined> {
   const id = `${type}-${resourceId}`
 
-  const existing = await idbGet<AccessRecord>(ACCESS_STORE, id)
-
-  if (existing) {
-    existing.accessCount++
-    existing.lastAccess = Date.now()
-    existing.avgTimeSpent =
-      (existing.avgTimeSpent * (existing.accessCount - 1) + timeSpent) / existing.accessCount
-    await idbSet(ACCESS_STORE, existing)
-  } else {
-    const record: AccessRecord = {
+  let generation: string | undefined
+  const saved = await idbMutate<AccessRecord>(ACCESS_STORE, id, (existing) => {
+    const count = existing?.accessCount ?? 0
+    generation = existing?.generation ?? getRandomHex(16)
+    return {
       id,
+      generation,
       type,
       resourceId,
-      accessCount: 1,
+      accessCount: count + 1,
       lastAccess: Date.now(),
-      avgTimeSpent: timeSpent,
+      avgTimeSpent: ((existing?.avgTimeSpent ?? 0) * count + timeSpent) / (count + 1),
     }
-    await idbSet(ACCESS_STORE, record)
-  }
+  })
 
-  await cleanupOldRecords()
+  if (!saved || !generation) return undefined
+  await idbPruneByIndex(ACCESS_STORE, 'lastAccess', MAX_RECORDS)
+  return { id, generation }
+}
+
+export async function startPostVisit(resourceId: string) {
+  const visit = await saveAccess('post', resourceId, 0)
+  if (!visit) return undefined
+
+  return async (elapsed: number) => {
+    await idbMutate<AccessRecord>(ACCESS_STORE, visit.id, (current) => {
+      // Clearing or evicting history can recreate the same key during a visit.
+      if (current?.generation !== visit.generation) return undefined
+      // The visit was counted with zero duration on entry.
+      return { ...current, avgTimeSpent: current.avgTimeSpent + elapsed / current.accessCount }
+    })
+  }
 }
 
 export async function getPopularResources(
@@ -55,12 +76,13 @@ export async function getPopularResources(
     records = records.filter((r) => r.type === type)
   }
 
-  const cutoffTime = Date.now() - RECENT_DAYS * 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const cutoffTime = now - RECENT_DAYS * 24 * 60 * 60 * 1000
   records = records.filter((r) => r.lastAccess > cutoffTime)
 
   records.sort((a, b) => {
-    const scoreA = a.accessCount * 0.7 + (a.lastAccess / Date.now()) * 0.3
-    const scoreB = b.accessCount * 0.7 + (b.lastAccess / Date.now()) * 0.3
+    const scoreA = a.accessCount * 0.7 + (a.lastAccess / now) * 0.3
+    const scoreB = b.accessCount * 0.7 + (b.lastAccess / now) * 0.3
     return scoreB - scoreA
   })
 
@@ -81,9 +103,11 @@ export async function prefetchPopularContent(isCurrent: () => boolean): Promise<
     if (!isCurrent()) break
     if (record.accessCount >= PREFETCH_THRESHOLD) {
       try {
-        await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
-        prefetched++
+        const completed = await prefetchPostDetail(record.resourceId, { canStart: isCurrent })
+        if (completed) prefetched++
+        else skipped++
 
+        if (!isCurrent()) break
         await new Promise((resolve) => setTimeout(resolve, 100))
       } catch {
         skipped++
@@ -112,20 +136,6 @@ export async function prefetchRelatedContent(
       } catch {}
     }
   }
-}
-
-async function cleanupOldRecords(): Promise<void> {
-  const count = await idbCount(ACCESS_STORE)
-  if (count <= MAX_RECORDS) {
-    return
-  }
-
-  const records = await idbGetAll<AccessRecord>(ACCESS_STORE)
-
-  records.sort((a, b) => a.lastAccess - b.lastAccess)
-  const toDelete = records.slice(0, count - MAX_RECORDS)
-
-  await Promise.all(toDelete.map((record) => idbDelete(ACCESS_STORE, record.id)))
 }
 
 export async function getAccessStats(): Promise<{

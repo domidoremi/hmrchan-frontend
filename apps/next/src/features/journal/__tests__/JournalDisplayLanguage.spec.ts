@@ -6,7 +6,17 @@ import JournalDisplaySettings from '../JournalDisplaySettings.vue'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
 
 const mocks = vi.hoisted(() => ({ setLocale: vi.fn() }))
-vi.mock('@/i18n', () => ({ setLocale: mocks.setLocale }))
+vi.mock('@/i18n', async () => {
+  const { ref } = await import('vue')
+  const latestLocaleChange = ref(0)
+  return {
+    latestLocaleChange,
+    setLocale(code: JournalTestLocale) {
+      latestLocaleChange.value++
+      return mocks.setLocale(code)
+    },
+  }
+})
 vi.mock('@/stores', async () => {
   const { defineStore } = await import('pinia')
   return {
@@ -33,7 +43,10 @@ let wrapper: VueWrapper | undefined
 let i18n: ReturnType<typeof createJournalTestI18n>
 function start(locale: JournalTestLocale = 'en') {
   i18n = createJournalTestI18n(locale)
-  wrapper = mount(JournalDisplaySettings, {
+  wrapper = mountSettings()
+}
+function mountSettings() {
+  return mount(JournalDisplaySettings, {
     attachTo: document.body,
     global: {
       plugins: [createPinia(), i18n],
@@ -41,10 +54,8 @@ function start(locale: JournalTestLocale = 'en') {
     },
   })
 }
-function language(code: JournalTestLocale) {
-  return wrapper!.get<HTMLButtonElement>(
-    `.display-language-options button:has(span[lang="${code}"])`
-  )
+function language(code: JournalTestLocale, panel: VueWrapper = wrapper!) {
+  return panel.get<HTMLButtonElement>(`.display-language-options button:has(span[lang="${code}"])`)
 }
 beforeEach(() => {
   mocks.setLocale.mockReset()
@@ -115,6 +126,34 @@ describe('public display language', () => {
     expect(wrapper!.get('.display-motion-options button[aria-pressed="true"]').text()).toBe(
       i18n.global.t('settings.animationReduced')
     )
+  })
+
+  it('unlocks the settings page when a newer selection in the dialog takes over', async () => {
+    start()
+    const first = Promise.withResolvers<void>()
+    mocks.setLocale
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (code: JournalTestLocale) => {
+        i18n.global.locale.value = code
+      })
+    await language('ja').trigger('click')
+    const dialog = mountSettings()
+    try {
+      await language('zh-CN', dialog).trigger('click')
+      await flushPromises()
+      expect(language('zh-CN', dialog).attributes('aria-pressed')).toBe('true')
+      expect(dialog.get('.display-language-status').text()).toBe('')
+    } finally {
+      dialog.unmount()
+    }
+    expect(language('zh-CN').attributes('aria-pressed')).toBe('true')
+    expect(language('ja').attributes('aria-disabled')).toBe('false')
+    expect(wrapper!.get('.display-language-status').text()).toBe('')
+    first.resolve()
+    await flushPromises()
+    expect(wrapper!.get('.display-language-status').text()).toBe('')
+    await language('zh-TW').trigger('click')
+    expect(mocks.setLocale).toHaveBeenLastCalledWith('zh-TW')
   })
 
   it('reports the active fallback locale instead of announcing the requested language', async () => {

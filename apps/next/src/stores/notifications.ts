@@ -1,8 +1,9 @@
-import { computed, ref, shallowRef, onScopeDispose } from 'vue'
+import { computed, ref, shallowReactive, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import type { RequestConfig } from '@/api/client'
+import { ApiError, type RequestConfig } from '@/api/client'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { publicIdKey } from '@/types/publicId'
+import { readFeedCursor } from '@/utils/feedPagination'
 import {
   consumeInboxStream,
   inboxService,
@@ -11,45 +12,64 @@ import {
   type InboxMessage,
   type InboxMessageActionResponse,
   type InboxPreference,
+  type InboxPreferencesResponse,
   type InboxStatus,
   type InboxStreamEvent,
   type InboxSummary,
 } from '@/api/inboxService'
+import {
+  createDefaultPreferences,
+  createEmptySummary,
+  formatCappedCount,
+  normalizeSummary,
+} from './notificationsModel'
 
 type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
 type InboxRowSource = 'first-page' | 'continuation' | 'stream' | 'action'
+type InboxBulkAction = 'markAllAsRead' | 'archiveRead'
+type InboxMessageAction = 'read' | 'archive'
 type InboxWrite = (
   config: RequestConfig
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
 
 const PAGE_LIMIT = 20
+const CONFIRMED_MESSAGE_CACHE_LIMIT = 300
 const MAX_STREAM_RECONNECT_ATTEMPTS = 5
 const STREAM_RECONNECT_BASE_DELAY = 1_000
 const STREAM_RECONNECT_MAX_DELAY = 30_000
+const STREAM_INITIAL_HEAD_START = 150
 const STREAM_IDLE_TIMEOUT = 75_000 // The server sends a heartbeat every 25 seconds.
 
-function createSummaryCounter(count = 0, isCapped = false) {
-  return { count, is_capped: isCapped }
+function isUncertainWrite(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    (error.status === 0 || error.status === 408 || (error.status >= 500 && error.status < 600))
+  )
 }
 
-function createEmptySummary(): InboxSummary {
-  return {
-    total: createSummaryCounter(),
-    categories: {
-      interaction: createSummaryCounter(),
-      security: createSummaryCounter(),
-      system: createSummaryCounter(),
-    },
+// A sparse list may omit other categories; ambiguous or incomplete rows cannot confirm a save.
+function confirmedPreference(
+  response: InboxPreferencesResponse | undefined,
+  category: InboxCategory,
+  expected?: Pick<InboxPreference, 'inbox_enabled' | 'email_enabled'>
+) {
+  if (!Array.isArray(response?.items)) return null
+  const matches = response.items.filter((item) => item?.category === category)
+  if (!matches.length) return undefined
+  const row = matches[0]
+  if (
+    matches.length !== 1 ||
+    typeof row?.inbox_enabled !== 'boolean' ||
+    typeof row.email_enabled !== 'boolean' ||
+    (row.email_enabled && !row.inbox_enabled) ||
+    (expected &&
+      (row.inbox_enabled !== expected.inbox_enabled ||
+        row.email_enabled !== expected.email_enabled))
+  ) {
+    return null
   }
-}
-
-function createDefaultPreferences(): InboxPreference[] {
-  return [
-    { category: 'interaction', inbox_enabled: true, email_enabled: false },
-    { category: 'security', inbox_enabled: true, email_enabled: true },
-    { category: 'system', inbox_enabled: true, email_enabled: true },
-  ]
+  return row
 }
 
 function compareInboxMessages(a: InboxMessage, b: InboxMessage): number {
@@ -79,38 +99,10 @@ function preferInboxMessage(
   return Date.parse(current.updated_at) > Date.parse(incoming.updated_at) ? current : incoming
 }
 
-function normalizeSummary(summary: InboxSummary | null | undefined): InboxSummary {
-  const safe = summary ?? createEmptySummary()
-  return {
-    total: {
-      count: safe.total?.count ?? 0,
-      is_capped: safe.total?.is_capped ?? false,
-    },
-    categories: {
-      interaction: {
-        count: safe.categories?.interaction?.count ?? 0,
-        is_capped: safe.categories?.interaction?.is_capped ?? false,
-      },
-      security: {
-        count: safe.categories?.security?.count ?? 0,
-        is_capped: safe.categories?.security?.is_capped ?? false,
-      },
-      system: {
-        count: safe.categories?.system?.count ?? 0,
-        is_capped: safe.categories?.system?.is_capped ?? false,
-      },
-    },
-  }
-}
-
-function formatCappedCount(count: number, isCapped: boolean): string | undefined {
-  if (count <= 0) return undefined
-  return isCapped ? `${count}+` : `${count}`
-}
-
 export const useNotificationsStore = defineStore('notifications', () => {
   const items = shallowRef<InboxMessage[]>([])
   const nextCursor = ref<string | null>(null)
+  const seenCursors = new Set<string>()
   const hasMore = ref(false)
   const isLoading = ref(false)
   const isSummaryLoading = ref(false)
@@ -125,6 +117,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   const summary = ref<InboxSummary>(createEmptySummary())
   const preferences = ref<InboxPreference[]>(createDefaultPreferences())
   const preferencesLoaded = ref(false)
+  const unconfirmedPreferences = ref<InboxCategory[]>([])
   const hasInitialized = ref(false)
   const savingPreferences = ref<Record<InboxCategory, boolean>>({
     interaction: false,
@@ -139,6 +132,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let fetchSummaryToken = 0
   let fetchPreferencesController: AbortController | null = null
   let fetchPreferencesToken = 0
+  const unverifiedPreferences = new Set<InboxCategory>()
   let streamController: AbortController | null = null
   let streamConnectionToken = 0
   let streamLifecycleToken = 0
@@ -146,8 +140,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   let shouldKeepStreamAlive = false
+  let waitingForStreamRetry = false
+  let waitingForInitialRead = false
   let writeSession = new AbortController()
+  const pendingMessageActions = shallowReactive(new Map<string, Promise<boolean>>())
+  const pendingBulkAction = shallowRef<{ kind: InboxBulkAction; request: Promise<boolean> } | null>(
+    null
+  )
+  const activeBulkAction = computed(() => pendingBulkAction.value?.kind ?? null)
   let summaryRevision = 0
+  let appliedSummaryRevision = 0
   let liveSummaryRevision = 0
   // Keep confirmed updates available even when the active filter removes their row.
   const confirmedMessages = new Map<string, InboxMessage>()
@@ -215,6 +217,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
     streamController = null
   }
 
+  function rememberConfirmedMessage(message: InboxMessage) {
+    const key = publicIdKey(message.id)
+    confirmedMessages.delete(key)
+    confirmedMessages.set(key, message)
+    if (confirmedMessages.size > CONFIRMED_MESSAGE_CACHE_LIMIT) {
+      const oldest = confirmedMessages.keys().next().value
+      if (oldest !== undefined) confirmedMessages.delete(oldest)
+    }
+  }
+
   function applyInboxRows(nextItems: InboxMessage[], source: InboxRowSource) {
     const visible = new Map(items.value.map((item) => [publicIdKey(item.id), item]))
     const previousIds = source === 'continuation' ? new Set(visible.keys()) : undefined
@@ -234,12 +246,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
           streamRowsDuringFirstPage.set(key, preferInboxMessage(previousEvent, row))
         }
       }
-      if (
-        confirmed ||
-        source === 'action' ||
-        (source === 'stream' && (row.is_read || row.archived_at))
-      ) {
-        confirmedMessages.set(key, row)
+      if (confirmed || source === 'action' || row.is_read || row.archived_at) {
+        rememberConfirmedMessage(row)
       }
       if (source !== 'action' || visible.has(key)) merged.set(key, row)
     }
@@ -252,13 +260,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
     )
   }
 
-  function setSummary(nextSummary: InboxSummary) {
-    summaryRevision += 1
+  function setSummary(nextSummary: InboxSummary, sourceRevision = ++summaryRevision) {
+    appliedSummaryRevision = Math.max(appliedSummaryRevision, sourceRevision)
     summary.value = normalizeSummary(nextSummary)
     summaryError.value = null
   }
 
-  async function fetchNotificationPage(reset: boolean): Promise<ReadonlySet<string> | null> {
+  async function fetchNotificationPage(
+    reset: boolean,
+    { afterWrite = false, preserveOnError = false } = {}
+  ): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
     } else if (isLoading.value || !hasMore.value || !nextCursor.value) {
@@ -269,11 +280,13 @@ export const useNotificationsStore = defineStore('notifications', () => {
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
     const streamedRows = reset ? new Map<string, InboxMessage>() : null
+    const preserveLoadedPage = reset && preserveOnError && hasInitialized.value
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
-    error.value = null
+    if (!preserveLoadedPage) error.value = null
 
-    if (reset) {
+    if (reset && !preserveLoadedPage) {
+      seenCursors.clear()
       nextCursor.value = null
       hasMore.value = false
     }
@@ -294,21 +307,25 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
 
+      const next = readFeedCursor(response, reset ? undefined : seenCursors)
       // The response replaces older pages, but it may omit updates delivered during the request.
       const nextItems = streamedRows?.size
         ? [...response.items, ...streamedRows.values()]
         : response.items
       const addedIds = applyInboxRows(nextItems, reset ? 'first-page' : 'continuation')
-      nextCursor.value = response.next_cursor ?? null
-      hasMore.value = Boolean(response.has_more && response.next_cursor)
+      if (reset) seenCursors.clear()
+      if (next) seenCursors.add(next)
+      else seenCursors.clear()
+      nextCursor.value = next
+      hasMore.value = next !== null
       hasInitialized.value = true
+      error.value = null
       return addedIds ?? new Set<string>()
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
-      if (reset) {
-        items.value = []
-        nextCursor.value = null
-        hasMore.value = false
+      if (preserveLoadedPage) return null
+      if (streamedRows && afterWrite) {
+        items.value = items.value.filter(({ id }) => streamedRows.has(publicIdKey(id)))
       }
       error.value = 'notification.error.fetchFailed'
       return null
@@ -319,6 +336,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
           streamRowsDuringFirstPage = null
         }
         isLoading.value = false
+        startStreamWhenReady()
       }
     }
   }
@@ -338,7 +356,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchSummaryController = controller
     const requestToken = ++fetchSummaryToken
-    const liveConnectionAtStart = streamState.value === 'live' ? streamConnectionToken : null
+    const requestRevision = ++summaryRevision
     const liveSummaryAtStart = liveSummaryRevision
     isSummaryLoading.value = true
     summaryError.value = null
@@ -350,16 +368,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
       })
 
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      // Neither transport supplies a revision. Keep updates received during a read on the same live stream.
-      const hasInterveningLiveUpdate =
-        liveConnectionAtStart === streamConnectionToken &&
-        streamState.value === 'live' &&
-        liveSummaryRevision !== liveSummaryAtStart
-      if (!hasInterveningLiveUpdate) setSummary(response)
+      // Shared reads can outlive the stream. Only summary.updated, not its opening snapshot, takes priority.
+      if (liveSummaryRevision === liveSummaryAtStart) setSummary(response, requestRevision)
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchSummaryToken) return false
-      summaryError.value = 'notification.error.summaryFailed'
+      if (liveSummaryRevision === liveSummaryAtStart) {
+        summaryError.value = 'notification.error.summaryFailed'
+      }
       return false
     } finally {
       if (requestToken === fetchSummaryToken) {
@@ -367,12 +383,15 @@ export const useNotificationsStore = defineStore('notifications', () => {
         if (fetchSummaryController === controller) {
           fetchSummaryController = null
         }
+        startStreamWhenReady()
       }
     }
   }
 
   async function fetchPreferences(force = false): Promise<boolean> {
-    if (preferencesLoaded.value && !force) {
+    // A full refresh must not replace a category while its PATCH is settling.
+    if (Object.values(savingPreferences.value).some(Boolean)) return false
+    if (preferencesLoaded.value && !preferencesError.value && !force) {
       return true
     }
     if (isPreferencesLoading.value && !force) {
@@ -392,15 +411,27 @@ export const useNotificationsStore = defineStore('notifications', () => {
       const response = await inboxService.getInboxPreferences({
         signal: controller.signal,
         skipErrorToast: true,
+        cache: 'no-store',
       })
 
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferences.value = response.items.length > 0 ? response.items : createDefaultPreferences()
+      const next = { ...preferencesByCategory.value }
+      for (const category of ['interaction', 'security', 'system'] as const) {
+        const row = confirmedPreference(response, category)
+        if (row) next[category] = row
+        else if (row === null || unverifiedPreferences.has(category)) {
+          preferencesError.value = 'common.loadingFailed'
+          return false
+        }
+      }
+      preferences.value = Object.values(next)
+      unverifiedPreferences.clear()
       preferencesLoaded.value = true
+      unconfirmedPreferences.value = []
       return true
     } catch {
       if (controller.signal.aborted || requestToken !== fetchPreferencesToken) return false
-      preferencesError.value = 'notification.error.preferencesFailed'
+      preferencesError.value = 'common.loadingFailed'
       return false
     } finally {
       if (requestToken === fetchPreferencesToken) {
@@ -419,103 +450,182 @@ export const useNotificationsStore = defineStore('notifications', () => {
       email_enabled?: boolean
     }
   ): Promise<boolean> {
+    if (
+      !preferencesLoaded.value ||
+      unverifiedPreferences.has(inboxCategory) ||
+      isPreferencesLoading.value ||
+      savingPreferences.value[inboxCategory]
+    ) {
+      return false
+    }
+    const { signal } = writeSession
     const current = preferencesByCategory.value[inboxCategory]
+    const inboxEnabled =
+      patch.inbox_enabled ?? (patch.email_enabled === true || current.inbox_enabled)
     const normalized = {
-      inbox_enabled: patch.inbox_enabled ?? current.inbox_enabled,
-      email_enabled: patch.email_enabled ?? current.email_enabled,
+      inbox_enabled: inboxEnabled,
+      email_enabled: inboxEnabled && (patch.email_enabled ?? current.email_enabled),
     }
-
-    if (patch.inbox_enabled === false || normalized.inbox_enabled === false) {
-      normalized.inbox_enabled = false
-      normalized.email_enabled = false
-    } else if (normalized.email_enabled) {
-      normalized.inbox_enabled = true
-    }
-
-    preferencesError.value = null
-    savingPreferences.value = {
-      ...savingPreferences.value,
-      [inboxCategory]: true,
-    }
+    let verifying = false
+    savingPreferences.value[inboxCategory] = true
+    preferencesError.value = unverifiedPreferences.size
+      ? 'notification.error.preferencesUnconfirmed'
+      : null
 
     try {
-      await inboxService.patchInboxPreferences(
-        {
-          [inboxCategory]: normalized,
-        },
-        {
-          skipErrorToast: true,
-        }
-      )
+      const config = { signal, skipErrorToast: true }
+      const receipt = await inboxService
+        .patchInboxPreferences({ [inboxCategory]: normalized }, config)
+        .catch((error: unknown) => {
+          if (!isUncertainWrite(error)) throw error
+          return undefined
+        })
+      if (signal.aborted) return false
+      let confirmed = confirmedPreference(receipt, inboxCategory, normalized)
+      if (!confirmed) {
+        verifying = true
+        const verification = await inboxService.getInboxPreferences({
+          ...config,
+          cache: 'no-store',
+        })
+        if (signal.aborted) return false
+        confirmed = confirmedPreference(verification, inboxCategory, normalized)
+        if (!confirmed) throw new Error('Unconfirmed notification preference after save')
+      }
 
-      await fetchPreferences(true)
+      // Other categories in the response may predate their own successful saves.
+      preferences.value = Object.values({
+        ...preferencesByCategory.value,
+        [inboxCategory]: confirmed,
+      })
       return true
     } catch {
-      preferencesError.value = 'notification.error.preferencesFailed'
+      if (!signal.aborted) {
+        if (verifying) unverifiedPreferences.add(inboxCategory)
+        unconfirmedPreferences.value = [...unverifiedPreferences]
+        preferencesError.value = unverifiedPreferences.size
+          ? 'notification.error.preferencesUnconfirmed'
+          : 'notification.error.preferencesFailed'
+      }
       return false
     } finally {
-      savingPreferences.value = {
-        ...savingPreferences.value,
-        [inboxCategory]: false,
-      }
+      if (!signal.aborted) savingPreferences.value[inboxCategory] = false
     }
   }
 
   function setStatus(nextStatus: InboxStatus) {
     if (status.value === nextStatus) return
     status.value = nextStatus
-    void fetchNotifications(true)
+    // A filter change invalidates the currently rendered page. Clear it before
+    // the replacement request settles so rows from the previous filter cannot
+    // be acted on while the new page is loading.
+    items.value = []
+    hasInitialized.value = false
+    if (!waitingForInitialRead) void fetchNotifications(true)
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
     if (category.value === nextCategory) return
     category.value = nextCategory
-    void fetchNotifications(true)
+    // Keep the list aligned with the newly selected category while it reloads.
+    items.value = []
+    hasInitialized.value = false
+    if (!waitingForInitialRead) void fetchNotifications(true)
   }
 
   async function loadMore(): Promise<boolean> {
     return fetchNotifications(false)
   }
 
-  function loadMoreWithAddedIds(): Promise<ReadonlySet<string> | null> {
-    return fetchNotificationPage(false)
+  function loadMoreWithAddedIds(reset = false): Promise<ReadonlySet<string> | null> {
+    return fetchNotificationPage(reset)
+  }
+
+  function messageActionKey(kind: InboxMessageAction, id: string, aggregateCount?: number) {
+    // New events can reopen a read notification. Archiving applies to the entire row.
+    const key = publicIdKey(id)
+    return kind === 'read' ? `read:${aggregateCount}:${key}` : `archive:${key}`
+  }
+
+  function isMessageActionPending(message: InboxMessage, kind: InboxMessageAction) {
+    return pendingMessageActions.has(messageActionKey(kind, message.id, message.aggregate_count))
+  }
+
+  function runMessageAction(kind: InboxMessageAction, id: string, action: InboxWrite) {
+    const generation =
+      kind === 'read'
+        ? items.value.find((row) => publicIdKey(row.id) === publicIdKey(id))?.aggregate_count
+        : undefined
+    const key = messageActionKey(kind, id, generation)
+    const pending = pendingMessageActions.get(key)
+    if (pending) return pending
+
+    const request = applyInboxAction(action, kind === 'archive').finally(() => {
+      if (pendingMessageActions.get(key) === request) pendingMessageActions.delete(key)
+    })
+    pendingMessageActions.set(key, request)
+    return request
   }
 
   function markAsRead(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.markInboxRead(messageId, config), false)
+    return runMessageAction('read', messageId, (config) =>
+      inboxService.markInboxRead(messageId, config)
+    )
+  }
+
+  function runBulkAction(kind: InboxBulkAction, action: InboxWrite): Promise<boolean> {
+    // Writes outlive the inbox view. Keep both actions locked through the receipt refresh.
+    const pending = pendingBulkAction.value
+    if (pending) return pending.kind === kind ? pending.request : Promise.resolve(false)
+
+    const request = applyInboxAction(action).finally(() => {
+      if (pendingBulkAction.value?.request === request) pendingBulkAction.value = null
+    })
+    pendingBulkAction.value = { kind, request }
+    return request
   }
 
   function markAllAsRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.markAllInboxRead)
+    return runBulkAction('markAllAsRead', inboxService.markAllInboxRead)
   }
 
   function archiveMessage(messageId: string): Promise<boolean> {
-    return applyInboxAction((config) => inboxService.archiveInboxMessage(messageId, config))
+    return runMessageAction('archive', messageId, (config) =>
+      inboxService.archiveInboxMessage(messageId, config)
+    )
   }
 
   function archiveRead(): Promise<boolean> {
-    return applyInboxAction(inboxService.archiveReadInboxMessages)
+    return runBulkAction('archiveRead', inboxService.archiveReadInboxMessages)
   }
 
   async function applyInboxAction(action: InboxWrite, refreshList = true): Promise<boolean> {
     const { signal } = writeSession
-    const summaryAtStart = summaryRevision
+    const summaryAtStart = ++summaryRevision
+    const streamActiveAtStart = shouldKeepStreamAlive
     try {
       const response = await action({ signal, skipErrorToast: true })
       if (signal.aborted) return false
 
       if ('message' in response) applyInboxRows([response.message], 'action')
-      // The acknowledgement has no summary revision; keep any intervening snapshot until revalidation.
-      if (summaryRevision === summaryAtStart) setSummary(response.summary)
+      // Only reads started after this write and intervening updates supersede its acknowledgement.
+      if (appliedSummaryRevision < summaryAtStart) setSummary(response.summary)
 
-      if (refreshList) {
+      if (refreshList && (!streamActiveAtStart || shouldKeepStreamAlive)) {
         // Bulk acknowledgements do not identify which rows the server changed.
-        await Promise.all([fetchNotifications(true), fetchSummary(true)])
+        await Promise.all([fetchNotificationPage(true, { afterWrite: true }), fetchSummary(true)])
       } else {
         await fetchSummary(true)
       }
       return !signal.aborted
-    } catch {
+    } catch (error) {
+      if (!signal.aborted && isUncertainWrite(error)) {
+        // A snapshot can refresh the inbox, but it cannot acknowledge the original write.
+        await Promise.all([
+          fetchNotificationPage(true, { preserveOnError: true }),
+          fetchSummary(true),
+        ])
+      }
       return false
     }
   }
@@ -560,14 +670,33 @@ export const useNotificationsStore = defineStore('notifications', () => {
     reconnectAttempts += 1
 
     const lifecycleToken = streamLifecycleToken
-    streamReconnectTimer = setTimeout(async () => {
-      await Promise.all([fetchNotifications(true), fetchSummary(true)])
-      if (!shouldKeepStreamAlive || lifecycleToken !== streamLifecycleToken) return
-      void openStreamConnection()
+    streamReconnectTimer = setTimeout(() => {
+      if (lifecycleToken !== streamLifecycleToken) return
+      void openStreamConnection(true)
     }, delay)
   }
 
-  async function openStreamConnection(): Promise<void> {
+  async function catchUpAfterDisconnect(signal: AbortSignal) {
+    const results = Promise.all([fetchNotifications(true), fetchSummary(true)])
+    const page = fetchNotificationsController
+    const summary = fetchSummaryController
+    const abort = () => {
+      page?.abort()
+      summary?.abort()
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      const [listReady, summaryReady] = await results
+      return listReady && summaryReady
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
+  }
+
+  async function openStreamConnection(
+    catchUp: boolean,
+    readInitialData?: (signal: AbortSignal) => void
+  ): Promise<void> {
     if (!shouldKeepStreamAlive) return
 
     clearReconnectTimer()
@@ -586,37 +715,93 @@ export const useNotificationsStore = defineStore('notifications', () => {
         scheduleReconnect('notification.error.streamDisconnected')
       }, STREAM_IDLE_TIMEOUT)
     }
-    streamState.value = reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
+    const recovering = reconnectAttempts > 0
+    streamState.value = recovering ? 'reconnecting' : 'connecting'
     streamError.value = null
     waitForStreamEvent()
 
+    let initialReadStarted = false
+    const startInitialRead = () => {
+      if (!readInitialData || initialReadStarted) return
+      initialReadStarted = true
+      clearTimeout(initialReadTimer)
+      readInitialData(controller.signal)
+    }
+    // Give the subscription a chance to cover the first read without blocking it on slow headers.
+    const initialReadTimer = readInitialData
+      ? setTimeout(startInitialRead, STREAM_INITIAL_HEAD_START)
+      : undefined
+    if (readInitialData) {
+      controller.signal.addEventListener('abort', startInitialRead, { once: true })
+    }
+
+    let opened = false
     try {
       const response = await inboxService.openInboxStreamResponse({
         signal: controller.signal,
         skipErrorToast: true,
       })
 
-      if (!isCurrentConnection()) return
+      if (!isCurrentConnection()) {
+        await response.body?.cancel()
+        return
+      }
 
-      streamState.value = 'live'
-      streamError.value = null
+      opened = true
+      const needsCatchUp = catchUp || initialReadStarted
+      startInitialRead()
+      // Capture live rows from the first event, including ones delivered while the REST read runs.
+      const catchUpRead = needsCatchUp ? catchUpAfterDisconnect(controller.signal) : undefined
+      if (!catchUpRead) streamState.value = 'live'
+      let receivedHeartbeat = false
 
-      await consumeInboxStream(response, {
+      const consumption = consumeInboxStream(response, {
         signal: controller.signal,
         onEvent(event) {
           if (isCurrentConnection()) {
             waitForStreamEvent()
             // The initial snapshot can arrive even when the stream cannot stay open.
-            if (event.event === 'heartbeat') reconnectAttempts = 0
-            handleStreamEvent(event)
+            if (event.event === 'heartbeat') {
+              receivedHeartbeat = true
+              if (streamState.value === 'live') reconnectAttempts = 0
+            }
+            // A delayed opening snapshot predates the successful post-subscription catch-up read.
+            if (event.event !== 'snapshot' || !needsCatchUp || streamState.value !== 'live') {
+              handleStreamEvent(event)
+            }
           }
         },
       })
 
+      if (catchUpRead) {
+        // The server acknowledges its subscription before sending headers. Recover missed rows
+        // after that point, while the first-page merge also preserves incoming live events.
+        const caughtUp = await Promise.race([catchUpRead, consumption.then(() => null)])
+        if (!isCurrentConnection()) return
+        if (caughtUp !== true) {
+          abortStream()
+          scheduleReconnect(caughtUp === null ? 'notification.error.streamDisconnected' : undefined)
+          return
+        }
+        streamState.value = 'live'
+        if (receivedHeartbeat) reconnectAttempts = 0
+      }
+
+      await consumption
       if (isCurrentConnection()) scheduleReconnect('notification.error.streamDisconnected')
     } catch {
-      if (isCurrentConnection()) scheduleReconnect('notification.error.streamFailed')
+      if (!isCurrentConnection()) return
+      startInitialRead()
+      if (recovering && !opened) {
+        // REST can still refresh the inbox when the stream endpoint is unavailable.
+        await catchUpAfterDisconnect(controller.signal)
+        if (!isCurrentConnection()) return
+      }
+      abortStream()
+      scheduleReconnect()
     } finally {
+      clearTimeout(initialReadTimer)
+      controller.signal.removeEventListener('abort', startInitialRead)
       if (streamController === controller) {
         clearTimeout(streamIdleTimer)
         streamController = null
@@ -624,86 +809,83 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  async function initialize(): Promise<boolean> {
+  // Keep the manual retry pending if either REST read needs to be retried independently.
+  function startStreamWhenReady() {
+    if (!waitingForStreamRetry || isLoading.value || isSummaryLoading.value) return
+    if (error.value || summaryError.value) {
+      streamState.value = 'degraded'
+      return
+    }
+    waitingForStreamRetry = false
+    void openStreamConnection(true)
+  }
+
+  function resetStreamLifecycle() {
     const lifecycleToken = ++streamLifecycleToken
     shouldKeepStreamAlive = true
     clearReconnectTimer()
+    abortStream()
     reconnectAttempts = 0
+    streamState.value = 'connecting'
     streamError.value = null
+    waitingForStreamRetry = false
+    return lifecycleToken
+  }
 
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
-
-    if (!shouldKeepStreamAlive || lifecycleToken !== streamLifecycleToken) return false
-
-    if (notificationsOk && summaryOk) {
-      hasInitialized.value = true
-      void openStreamConnection()
-    } else {
-      streamState.value = 'idle'
-    }
-
-    return notificationsOk && summaryOk
+  function initialize(): Promise<boolean> {
+    const lifecycleToken = resetStreamLifecycle()
+    const firstRead = Promise.withResolvers<boolean>()
+    abortFetchNotifications()
+    waitingForInitialRead = true
+    error.value = null
+    isLoading.value = true
+    void openStreamConnection(false, (signal) => {
+      if (signal.aborted || lifecycleToken !== streamLifecycleToken) {
+        firstRead.resolve(false)
+        return
+      }
+      waitingForInitialRead = false
+      void Promise.all([fetchNotifications(true), fetchSummary(true)]).then(
+        ([listReady, summaryReady]) => {
+          firstRead.resolve(lifecycleToken === streamLifecycleToken && listReady && summaryReady)
+        }
+      )
+    })
+    return firstRead.promise
   }
 
   function stopStream() {
     streamLifecycleToken += 1
     shouldKeepStreamAlive = false
+    waitingForInitialRead = false
+    waitingForStreamRetry = false
     clearReconnectTimer()
+    abortFetchNotifications()
+    isLoading.value = false
     abortStream()
     streamState.value = 'idle'
     streamError.value = null
   }
 
   async function retryStream(): Promise<boolean> {
-    const lifecycleToken = ++streamLifecycleToken
-    shouldKeepStreamAlive = true
-    clearReconnectTimer()
-    reconnectAttempts = 0
-    streamError.value = null
-
-    const [notificationsOk, summaryOk] = await Promise.all([
-      fetchNotifications(true),
-      fetchSummary(true),
-    ])
-
-    if (!shouldKeepStreamAlive || lifecycleToken !== streamLifecycleToken) return false
-
-    if (!notificationsOk || !summaryOk) {
-      streamState.value = 'degraded'
-      return false
-    }
-
-    void openStreamConnection()
-    return true
+    const lifecycleToken = resetStreamLifecycle()
+    waitingForInitialRead = false
+    waitingForStreamRetry = true
+    await Promise.all([fetchNotifications(true), fetchSummary(true)])
+    return lifecycleToken === streamLifecycleToken && !waitingForStreamRetry
   }
 
-  function $reset() {
+  function cancelPendingRequests() {
     writeSession.abort()
-    writeSession = new AbortController()
-    confirmedMessages.clear()
-    abortFetchNotifications()
+    pendingMessageActions.clear()
+    pendingBulkAction.value = null
     abortFetchSummary()
     abortFetchPreferences()
     stopStream()
-    items.value = []
-    nextCursor.value = null
-    hasMore.value = false
-    isLoading.value = false
+
+    // Pinia retains the state when a disposed store is recreated.
     isSummaryLoading.value = false
     isPreferencesLoading.value = false
-    error.value = null
-    summaryError.value = null
-    preferencesError.value = null
-    streamState.value = 'idle'
-    status.value = 'all'
-    category.value = 'all'
-    summary.value = createEmptySummary()
-    preferences.value = createDefaultPreferences()
-    preferencesLoaded.value = false
-    hasInitialized.value = false
     savingPreferences.value = {
       interaction: false,
       security: false,
@@ -711,6 +893,28 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
+  function $reset() {
+    cancelPendingRequests()
+    writeSession = new AbortController()
+    confirmedMessages.clear()
+    unverifiedPreferences.clear()
+    items.value = []
+    seenCursors.clear()
+    nextCursor.value = null
+    hasMore.value = false
+    error.value = null
+    summaryError.value = null
+    preferencesError.value = null
+    status.value = 'all'
+    category.value = 'all'
+    summary.value = createEmptySummary()
+    preferences.value = createDefaultPreferences()
+    preferencesLoaded.value = false
+    unconfirmedPreferences.value = []
+    hasInitialized.value = false
+  }
+
+  onScopeDispose(cancelPendingRequests)
   onScopeDispose(registerPrivateSessionReset($reset))
 
   return {
@@ -730,12 +934,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
     summary,
     preferences,
     preferencesLoaded,
+    unconfirmedPreferences,
     hasInitialized,
     savingPreferences,
     unreadCount,
     unreadDisplayCount,
     hasUnread,
     hasArchivableReadItems,
+    activeBulkAction,
     preferencesByCategory,
     fetchNotifications,
     fetchSummary,
@@ -745,6 +951,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     setCategory,
     loadMore,
     loadMoreWithAddedIds,
+    isMessageActionPending,
     markAsRead,
     markAllAsRead,
     archiveMessage,

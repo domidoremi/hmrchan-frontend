@@ -11,15 +11,17 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, isAuthenticated: true },
   favorites: {
     items: [] as { post_id: string }[],
-    checkFavorited: vi.fn(),
+    getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
     restoreFavorite: vi.fn(),
   },
   ensureAccount: vi.fn(),
   getPost: vi.fn(),
+  unlikePost: vi.fn(),
   listPosts: vi.fn(),
   searchPosts: vi.fn(),
+  searchAuthors: vi.fn(),
   getAuthor: vi.fn(),
   listAuthorPosts: vi.fn(),
 }))
@@ -33,9 +35,15 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/postService', () => ({
-  postService: { getPost: mocks.getPost, listPosts: mocks.listPosts },
+  postService: {
+    getPost: mocks.getPost,
+    listPosts: mocks.listPosts,
+    unlikePost: mocks.unlikePost,
+  },
 }))
-vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.searchPosts } }))
+vi.mock('@/api/searchService', () => ({
+  searchService: { searchPosts: mocks.searchPosts, searchAuthors: mocks.searchAuthors },
+}))
 vi.mock('@/api/authorService', () => ({
   authorService: { getAuthor: mocks.getAuthor, listAuthorPosts: mocks.listAuthorPosts },
 }))
@@ -62,6 +70,7 @@ vi.mock('../runtime/motion.js', () => ({
 }))
 
 const id = '019ab001-0000-7000-8000-000000000001'
+const favoriteId = '019ab001-0000-7000-8000-000000000002'
 const post = (title = '作者原題「夏」'): JournalPost => ({
   id,
   title,
@@ -97,11 +106,12 @@ beforeEach(() => {
   document.documentElement.lang = 'en'
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.favorites.items = []
-  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(false)
+  mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId.mockResolvedValue({ success: true })
+  mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
-  mocks.getPost.mockResolvedValue({
+  mocks.getPost.mockReset().mockResolvedValue({
     ...post(),
     media_files: [
       { id: 'one', file_type: 'image/jpeg' },
@@ -245,16 +255,19 @@ describe('search result focus handoff', () => {
       expect(document.querySelector('.search-result')?.textContent).toContain('Other result')
     })
     const result = document.querySelector<HTMLButtonElement>('.search-result')!
-    input.value = 'cached query'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
     result.focus()
     expect(document.activeElement).toBe(result)
+    input.value = 'cached query'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
 
     await vi.waitFor(() => {
       expect(result.isConnected).toBe(false)
     })
     expect(document.activeElement).toBe(input)
-    expect(document.querySelector('.search-result')!.textContent).toContain(post().title)
+    await vi.waitFor(() => {
+      expect(document.querySelector('.search-result')?.textContent).toContain(post().title)
+    })
+    expect(document.activeElement).toBe(input)
     expect(mocks.searchPosts).toHaveBeenCalledTimes(2)
   })
 
@@ -409,19 +422,15 @@ describe('gallery opening while post details load', () => {
   })
 
   it.each([false, true])(
-    'keeps the gallery intent when the gallery response finishes first: %s',
-    async (galleryFirst) => {
-      const finishDetails = holdPost(),
-        finishGallery = holdPost()
+    'shares a pending detail request when opening the gallery (repeat click: %s)',
+    async (repeatClick) => {
+      const finishGallery = holdPost()
       const opening = dialogs.openPost(post('Preview'))
       document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
-      expect(mocks.getPost).toHaveBeenCalledTimes(2)
+      if (repeatClick) document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      expect(mocks.getPost).toHaveBeenCalledOnce()
 
-      if (galleryFirst) finishGallery(galleryResponse())
-      else finishDetails(post('Initial detail'))
-      await flushPromises()
-      if (galleryFirst) finishDetails(post('Initial detail'))
-      else finishGallery(galleryResponse())
+      finishGallery(galleryResponse())
       await opening
       await flushPromises()
 
@@ -437,14 +446,13 @@ describe('gallery opening while post details load', () => {
   it.each(['close', 'search'])(
     'does not reopen a pending gallery after choosing %s',
     async (destination) => {
-      const finishDetails = holdPost(),
-        finishGallery = holdPost()
+      const finishGallery = holdPost()
       const opening = dialogs.openPost(post('Preview'))
       document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
       if (destination === 'close') runtime.UI.closeDialog(true)
       else dialogs.openSearch('another view')
       finishGallery(galleryResponse())
-      finishDetails(post('Initial detail'))
+      expect(mocks.getPost).toHaveBeenCalledOnce()
       await opening
       await flushPromises()
 
@@ -509,11 +517,11 @@ describe('imperative dialog language changes', () => {
   it.each([false, true])(
     'does not reverse a favorite action when the button showed saved=%s',
     async (saved) => {
-      mocks.favorites.checkFavorited.mockResolvedValueOnce(saved)
+      mocks.favorites.getFavoriteStatus.mockResolvedValueOnce(saved)
       await dialogs.openPost(post())
       const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
       expect(button.getAttribute('aria-pressed')).toBe(String(saved))
-      mocks.favorites.checkFavorited.mockResolvedValueOnce(!saved)
+      mocks.favorites.getFavoriteStatus.mockResolvedValueOnce(!saved)
       button.click()
       await flushPromises()
       expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
@@ -526,9 +534,9 @@ describe('imperative dialog language changes', () => {
 
   it('does not assume a failed status check means not saved, and allows retry', async () => {
     mocks.favorites.items = [{ post_id: id }]
-    mocks.favorites.checkFavorited
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
+    mocks.favorites.getFavoriteStatus
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(true)
     await dialogs.openPost(post())
     const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
@@ -546,6 +554,81 @@ describe('imperative dialog language changes', () => {
     button.click()
     await flushPromises()
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('keeps the like toggle named and focused when the language changes', async () => {
+    const detail = { ...post(), likes: 7, communityLikes: 3, liked: true }
+    mocks.getPost.mockResolvedValueOnce(detail)
+    await dialogs.openPost(detail)
+    const button = dialog.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    expect(button.getAttribute('aria-label')).toBe('Like this post')
+    expect(document.getElementById(button.getAttribute('aria-describedby')!)?.textContent).toBe('3')
+    button.focus()
+    await language('ja')
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-label')).toBe(i18n.global.t('journal.actions.likePost'))
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('reports a failed unlike in the current language and allows a retry', async () => {
+    const detail = { ...post(), likes: 7, communityLikes: 3, liked: true }
+    mocks.getPost.mockResolvedValueOnce(detail)
+    const removal = Promise.withResolvers<void>()
+    mocks.unlikePost
+      .mockReturnValueOnce(removal.promise)
+      .mockResolvedValueOnce({ is_liked: false, community_like_count: 2 })
+    await dialogs.openPost(detail)
+    const button = dialog.querySelector<HTMLButtonElement>('[data-dialog-like]')!
+    button.click()
+    await flushPromises()
+    await language('zh-CN')
+    removal.reject(new Error('offline'))
+    await flushPromises()
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.toast.likeFailed'),
+      undefined,
+      { type: 'error' }
+    )
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.textContent).toBe('3')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.textContent).toBe('2')
+    expect(button.getAttribute('aria-label')).toBe(i18n.global.t('journal.actions.likePost'))
+  })
+
+  it('keeps a known favorite on check failure and allows a retry to remove it', async () => {
+    mocks.favorites.items = [{ post_id: id }]
+    mocks.favorites.getFavoriteStatus
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(true)
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(runtime.UI.toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.saveFailed'),
+      undefined,
+      {
+        type: 'error',
+      }
+    )
+
+    button.click()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+      id,
+      journalFavoriteFeedback
+    )
     expect(button.getAttribute('aria-pressed')).toBe('false')
   })
 
@@ -575,7 +658,7 @@ describe('imperative dialog language changes', () => {
     await language('zh-TW')
     expect(button.getAttribute('aria-busy')).toBe('true')
     expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
-    finish({ success: true })
+    finish({ success: true, data: { id: favoriteId, post_id: id } })
     await flushPromises()
     expect(button.getAttribute('aria-pressed')).toBe('true')
     expect(button.getAttribute('aria-label')).toBe(
@@ -600,9 +683,107 @@ describe('imperative dialog language changes', () => {
     await flushPromises()
     expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
       id,
-      journalFavoriteFeedback
+      journalFavoriteFeedback,
+      favoriteId
     )
     expect(button.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it.each([undefined, { post_id: id, id: 'invalid' }, { post_id: 'other', id: favoriteId }])(
+    'does not offer a destructive undo without a matching addition receipt (%j)',
+    async (data) => {
+      mocks.favorites.addFavorite.mockResolvedValueOnce({ success: true, data })
+      await dialogs.openPost(post())
+      const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+      button.click()
+      await flushPromises()
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+        i18n.global.t('journal.toast.favoriteAdded'),
+        undefined,
+        { type: 'success' }
+      )
+    }
+  )
+
+  it('restores the actual removed favorite from the gallery, retaining the local post preview', async () => {
+    const preview = { id, title: 'Cached preview' }
+    const cached = { post_id: id, post: preview, notes: 'Old', tags: ['old'] }
+    const removed = { id: favoriteId, post_id: id, notes: 'New', tags: ['live'], folder_name: 'A' }
+    mocks.favorites.items = [{ post_id: 'first' }, cached]
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
+    mocks.favorites.restoreFavorite.mockResolvedValueOnce({ success: true })
+    await dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const button = document.querySelector<HTMLButtonElement>('.gallery-toolbar [data-dialog-save]')!
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    const action = vi.mocked(runtime.UI.toast).mock.lastCall?.[1]
+    if (!action) throw new Error('Expected undo after removal')
+    await action.run()
+    expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      { ...removed, post: preview },
+      1,
+      journalFavoriteFeedback
+    )
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not recreate an already absent favorite from a stale detail view', async () => {
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    button.click()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('restores the removed favorite including metadata when it was not in the local list', async () => {
+    const removed = {
+      id: '019ab001-0000-7000-8000-000000000002',
+      post_id: id,
+      folder_name: 'Watch later',
+      tags: ['original tag'],
+      notes: 'Resume at 12:30',
+      created_at: '2026-11-08T20:30:00Z',
+    }
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    const action = vi.mocked(runtime.UI.toast).mock.calls.at(-1)![1]!
+    await action.run()
+    await flushPromises()
+    expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+      removed,
+      0,
+      journalFavoriteFeedback
+    )
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('does not offer Undo when a previously saved post has already been removed', async () => {
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    await dialogs.openPost(post())
+    const button = document.querySelector<HTMLButtonElement>('[data-dialog-save]')!
+    button.click()
+    await flushPromises()
+    expect(button.getAttribute('aria-pressed')).toBe('false')
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
   })
 
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {
@@ -634,6 +815,73 @@ describe('imperative dialog language changes', () => {
     expect(nextZoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomOut'))
     nextZoom.click()
     expect(nextZoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomIn'))
+  })
+
+  it('resumes an interrupted detail on back and keeps the loaded result on later returns', async () => {
+    const first = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(first.promise)
+    const opening = dialogs.openPost(post('Preview'))
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    await dialogs.openAuthor(id, '作者原名')
+    expect(signal.aborted).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    first.resolve(post('Stale detail'))
+    await opening
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+
+    mocks.listAuthorPosts.mockResolvedValueOnce({ items: [{ ...post(), text: 'Excerpt' }] })
+    await dialogs.openAuthor(id, '作者原名')
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(dialog.querySelector('.dialog-copy')?.textContent).toBe(post().text)
+  })
+
+  it('cancels the author lookup on close before loading a profile', async () => {
+    const lookup = Promise.withResolvers<unknown>()
+    mocks.searchAuthors.mockReturnValueOnce(lookup.promise)
+    const opening = dialogs.openAuthor('', '作者原名')
+    const signal = mocks.searchAuthors.mock.calls[0]![1].signal as AbortSignal
+    runtime.UI.closeDialog(true)
+    expect(signal.aborted).toBe(true)
+    lookup.resolve({ items: [{ id, name: '作者原名' }] })
+    await opening
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('returns from a queued gallery to the loaded post without another detail request', async () => {
+    const opening = dialogs.openPost(post('Preview'))
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await opening
+    expect(dialog.querySelector('.gallery-image')).not.toBeNull()
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(post().title)
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it('restarts both interrupted author reads on back and ignores the previous results', async () => {
+    const profile = Promise.withResolvers<unknown>()
+    const recent = Promise.withResolvers<unknown>()
+    mocks.getAuthor.mockReturnValueOnce(profile.promise)
+    mocks.listAuthorPosts.mockReturnValueOnce(recent.promise)
+    const opening = dialogs.openAuthor(id, '作者原名')
+    const profileSignal = mocks.getAuthor.mock.calls[0]![1].signal as AbortSignal
+    const postsSignal = mocks.listAuthorPosts.mock.calls[0]![2].signal as AbortSignal
+    await dialogs.openPost(post())
+    expect(profileSignal.aborted).toBe(true)
+    expect(postsSignal.aborted).toBe(true)
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    profile.resolve({ id, display_name: 'Stale author' })
+    recent.resolve({ items: [post('Stale post')] })
+    await opening
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe('作者原名')
+    expect(dialog.querySelector('.search-result')?.textContent).toContain(post().title)
+    expect(mocks.getAuthor).toHaveBeenCalledTimes(2)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
   })
 
   it('localizes author statistics without replacing author data or starting new requests', async () => {
@@ -721,6 +969,9 @@ describe('imperative dialog language changes', () => {
     const row = document.querySelector<HTMLButtonElement>('.search-result')!
     const time = row.querySelector<HTMLElement>('[data-post-time]')!
     row.focus()
+    dialogs.remember(
+      Array.from({ length: 120 }, (_, index) => ({ ...post(), id: `other-${index}` }))
+    )
     await language('ja')
     expect(document.querySelector('.search-result')).toBe(row)
     expect(row.querySelector('[data-post-time]')).toBe(time)
@@ -729,5 +980,9 @@ describe('imperative dialog language changes', () => {
     expect(row.textContent).toContain(current.title)
     expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
     expect(current.time).toBe('旧系统时间')
+    row.click()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.querySelector('#dialog-title')?.textContent).toBe(current.title)
   })
 })

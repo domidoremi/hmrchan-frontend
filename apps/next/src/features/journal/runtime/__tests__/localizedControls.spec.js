@@ -65,6 +65,47 @@ afterEach(() => {
 })
 
 describe('runtime language callbacks', () => {
+  it('realigns the selected filter after its localized label changes without replacing the control', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const main = document.querySelector('#main-content')
+    main.innerHTML = '<div class="chips" data-indicator><button aria-pressed="true"></button></div>'
+    const group = main.querySelector('[data-indicator]')
+    const button = group.querySelector('button')
+    button.textContent = i18n.global.t('common.all')
+    vi.spyOn(group, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      top: 200,
+      width: 300,
+      height: 48,
+    })
+    const measure = vi
+      .spyOn(button, 'getBoundingClientRect')
+      .mockImplementation(() =>
+        i18n.global.locale.value === 'ja'
+          ? { left: 112, top: 208, width: 120, height: 40 }
+          : { left: 108, top: 204, width: 80, height: 32 }
+      )
+    runtime.mount()
+    await vi.runAllTimersAsync()
+    const indicator = group.querySelector('.nav-indicator')
+    expect(indicator.style.width).toBe('80px')
+    expect(indicator.style.transform).toBe('translate(8px, 4px)')
+    button.focus()
+    measure.mockClear()
+
+    i18n.global.locale.value = 'ja'
+    button.textContent = i18n.global.t('common.all')
+    runtime.refreshLocalizedControls()
+    await vi.runAllTimersAsync()
+
+    expect(indicator.style.width).toBe('120px')
+    expect(indicator.style.height).toBe('40px')
+    expect(indicator.style.transform).toBe('translate(12px, 8px)')
+    expect(measure).toHaveBeenCalledOnce()
+    expect(group.querySelector('.nav-indicator')).toBe(indicator)
+    expect(group.querySelector('button')).toBe(button)
+    expect(document.activeElement).toBe(button)
+  })
   it('focuses the available Next search field when its keyboard shortcut is used', () => {
     document.querySelector('#main-content').innerHTML =
       '<form class="next-searchbar"><input type="search"></form>'
@@ -81,12 +122,54 @@ describe('runtime language callbacks', () => {
     expect(search).not.toHaveBeenCalled()
     document.removeEventListener('journalsearch', search)
   })
+  it('refocuses the open search dialog without restarting the search', () => {
+    runtime.UI.openDialog(
+      '<input id="global-search" type="search" value="検索draft"><button>Result</button>',
+      'search-dialog'
+    )
+    const input = content.querySelector('#global-search')
+    input.setSelectionRange(2, 5)
+    content.querySelector('button').focus()
+    const search = vi.fn()
+    document.addEventListener('journalsearch', search)
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+      expect(search).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(input)
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+    } finally {
+      document.removeEventListener('journalsearch', search)
+    }
+  })
   it('keeps global search available when no inline Next field is present', () => {
     const search = vi.fn()
     document.addEventListener('journalsearch', search)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', metaKey: true }))
     expect(search).toHaveBeenCalledOnce()
     document.removeEventListener('journalsearch', search)
+  })
+  it.each([
+    { reason: 'composition', options: { isComposing: true }, prevented: false },
+    { reason: 'IME processing', options: { keyCode: 229 }, prevented: false },
+    { reason: 'key repeat', options: { repeat: true }, prevented: true },
+    { reason: 'a handled shortcut', options: {}, handled: true, prevented: true },
+  ])('does not reopen global search during $reason', ({ handled, options, prevented }) => {
+    const search = vi.fn()
+    document.addEventListener('journalsearch', search)
+    try {
+      const event = new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        cancelable: true,
+        ...options,
+      })
+      if (handled) event.preventDefault()
+      document.dispatchEvent(event)
+      expect(search).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(prevented)
+    } finally {
+      document.removeEventListener('journalsearch', search)
+    }
   })
   it('refreshes a return label without replacing fields, changing focus, or reopening the dialog', () => {
     const search = {

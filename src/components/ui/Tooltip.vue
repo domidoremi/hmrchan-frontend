@@ -25,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onDeactivated, onUnmounted } from 'vue'
 
 defineOptions({ name: 'UiTooltip' })
 
@@ -89,6 +89,8 @@ function showTooltip(event: Event) {
   triggerRect.value = target.getBoundingClientRect()
 
   if (showTimeout) clearTimeout(showTimeout)
+  window.addEventListener('scroll', hideTooltip, true)
+  window.addEventListener('resize', hideTooltip)
   showTimeout = setTimeout(() => {
     isVisible.value = true
   }, props.delay)
@@ -100,11 +102,12 @@ function hideTooltip() {
     showTimeout = null
   }
   isVisible.value = false
+  window.removeEventListener('scroll', hideTooltip, true)
+  window.removeEventListener('resize', hideTooltip)
 }
 
-onUnmounted(() => {
-  if (showTimeout) clearTimeout(showTimeout)
-})
+onDeactivated(hideTooltip)
+onUnmounted(hideTooltip)
 </script>
 
 <style scoped>

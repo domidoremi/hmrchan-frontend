@@ -168,17 +168,20 @@ describe('post detail request ownership', () => {
 
   it('does not interpret a cache write failure as a missing network response', async () => {
     const storageError = new ApiError('Write failed', 404, 'STORAGE_ERROR')
+    const fresh = { id: postId, title: 'Fresh' }
+    const save = vi.fn().mockRejectedValue(storageError)
     const invalidate = vi.fn().mockResolvedValue(undefined)
 
     await expect(
       fetchPostDetailWithCache(
         postId,
-        async () => ({ id: postId }),
-        vi.fn().mockRejectedValue(storageError),
+        async () => fresh,
+        save,
         invalidate,
         () => true
       )
-    ).rejects.toBe(storageError)
+    ).resolves.toBe(fresh)
+    expect(save).toHaveBeenCalledExactlyOnceWith(fresh)
     expect(invalidate).not.toHaveBeenCalled()
   })
 })

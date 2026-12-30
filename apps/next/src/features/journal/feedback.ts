@@ -7,6 +7,18 @@ import { useJournalOperationScope } from './useJournalOperationScope'
 // Authentication, challenge, integrity, trust and rate handling stay in client.
 export const journalFavoriteFeedback = { skipErrorToast: true } as const
 
+export { announceFavorite, type FavoriteChange } from '@/services/favoriteChanges'
+
+export function notifyFavoriteChange(id: string, saved: boolean) {
+  document.dispatchEvent(new CustomEvent('journalfavoritechange', { detail: { id, saved } }))
+}
+
+export function notifyFavoriteStatus(id: string, saved: boolean) {
+  document.dispatchEvent(
+    new CustomEvent('journalfavoritechange', { detail: { id, saved, observed: true } })
+  )
+}
+
 export interface SessionJournalFeedbackAdapter extends JournalFeedbackAdapter {
   reset(): void
   dispose(): void
@@ -62,6 +74,20 @@ export function createJournalFeedbackAdapter(
       const post = action?.favoritePostId ? publicIdKey(action.favoritePostId) : undefined
       prune(post)
       const owner = source
+      // Both surfaces can report one failed write. Sticky errors require manual dismissal.
+      const last = store.toasts.at(-1)
+      if (
+        options?.type === 'error' &&
+        (options.duration ?? 0) === 0 &&
+        !action &&
+        last?.type === 'error' &&
+        owner.toasts.has(last.id) &&
+        last.duration === 0 &&
+        !last.action &&
+        last.title === options.title &&
+        last.message === message
+      )
+        return
       const id = store.addToast(options?.type ?? 'info', message, options?.duration, {
         ...(options?.title === undefined ? {} : { title: options.title }),
         ...(action === undefined

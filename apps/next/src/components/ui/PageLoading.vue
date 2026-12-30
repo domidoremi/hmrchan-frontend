@@ -1,7 +1,7 @@
 <template>
   <div class="page-loading" :class="{ 'page-loading--fullscreen': fullscreen }">
     <div class="page-loading__container">
-      <div class="page-loading__visual">
+      <div class="page-loading__visual" aria-hidden="true">
         <div class="page-loading__glow" />
         <div class="page-loading__ring">
           <svg class="page-loading__svg" viewBox="0 0 50 50">
@@ -36,7 +36,7 @@
       </div>
 
       <div class="page-loading__content">
-        <p class="page-loading__text">
+        <p class="page-loading__text" role="status">
           {{ text || $t('common.loading') }}
           <span class="page-loading__dots">
             <span class="page-loading__dot" />

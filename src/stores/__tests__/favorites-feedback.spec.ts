@@ -69,7 +69,7 @@ describe('favorites feedback request boundary', () => {
       id: id(11),
       post: undefined,
     })
-    serviceMocks.removeByPostId.mockResolvedValue(true)
+    serviceMocks.removeByPostId.mockResolvedValue(original)
     serviceMocks.getSummary.mockResolvedValue({ total: 1 })
   })
 
@@ -81,7 +81,7 @@ describe('favorites feedback request boundary', () => {
     { action: 'remove', skipErrorToast: true },
     { action: 'remove', skipErrorToast: false },
   ] as const)(
-    'forwards only the allowed $skipErrorToast flag for $action',
+    'forwards only the allowed caller flag $skipErrorToast for $action',
     async ({ action, skipErrorToast }) => {
       const extraAccess = vi.fn(() => {
         throw new Error('An unrelated feedback field must not be read')
@@ -95,14 +95,18 @@ describe('favorites feedback request boundary', () => {
         baseURL: 'https://ignored.invalid',
         baseUrl: 'https://ignored.invalid',
         headers: { 'X-Feedback-Fixture': 'ignored' },
-        idempotencyKey: 'ignored',
+        idempotencyKey: 'feedback-request-key',
       })
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
-      expect(run.service.mock.calls).toEqual([[...run.legacyArgs, { skipErrorToast }]])
+      const signal = expect.any(AbortSignal)
+      const config =
+        action === 'remove'
+          ? { skipErrorToast, signal, idempotencyKey: 'feedback-request-key' }
+          : { skipErrorToast, idempotencyKey: 'feedback-request-key' }
+      expect(run.service.mock.calls).toEqual([[...run.legacyArgs, config]])
       const forwarded = run.service.mock.calls[0]?.at(-1)
       expect(Object.is(forwarded, feedback)).toBe(false)
-      expect(Object.keys(forwarded as object)).toEqual(['skipErrorToast'])
       expect(extraAccess).not.toHaveBeenCalled()
       expect(feedback.skipErrorToast).toBe(skipErrorToast)
     }
@@ -131,11 +135,13 @@ describe('favorites feedback request boundary', () => {
       feedback: { skipErrorToast: undefined } as UndefinedFeedbackInput as FavoriteFeedbackConfig,
     },
   ] as const)(
-    'keeps legacy service call arity for $action with $kind feedback',
+    'omits the feedback flag for $action with $kind feedback',
     async ({ action, feedback }) => {
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
-      expect(run.service.mock.calls).toEqual([run.legacyArgs])
+      const signal = expect.any(AbortSignal)
+      const expectedArgs = action === 'remove' ? [...run.legacyArgs, { signal }] : run.legacyArgs
+      expect(run.service.mock.calls).toEqual([expectedArgs])
     }
   )
 
@@ -148,8 +154,11 @@ describe('favorites feedback request boundary', () => {
       id(1),
       { folder_name: 'Tour', notes: 'Encore', tags: ['live'] },
     ])
-    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
-    expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([id(1)])
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
+    expect(serviceMocks.removeByPostId.mock.calls[0]).toEqual([
+      id(1),
+      { signal: expect.any(AbortSignal) },
+    ])
   })
 
   it('ignores unrelated feedback fields when the allowed flag is absent', async () => {
@@ -165,9 +174,40 @@ describe('favorites feedback request boundary', () => {
       skipAuth: true,
     }
     const run = invoke('remove', feedback as UndefinedFeedbackInput as FavoriteFeedbackConfig)
-    expect(await run.promise).toEqual({ success: true })
-    expect(run.service.mock.calls).toEqual([run.legacyArgs])
+    expect(await run.promise).toEqual({ success: true, data: original })
+    expect(run.service.mock.calls).toEqual([
+      [...run.legacyArgs, { signal: expect.any(AbortSignal) }],
+    ])
     expect(extraAccess).not.toHaveBeenCalled()
+  })
+
+  it('returns the removed favorite from the server even when it is not in the loaded list', async () => {
+    const store = useFavoritesStore()
+    store.total = 2
+    serviceMocks.removeByPostId.mockResolvedValueOnce(original)
+
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true, data: original })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(1)
+  })
+
+  it('clears stale local state without inventing a removal receipt and rechecks the total', async () => {
+    const store = useFavoritesStore()
+    serviceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+    const summary = Promise.withResolvers<{ total: number }>()
+    serviceMocks.getSummary.mockReturnValueOnce(summary.promise)
+    store.items = [original]
+    store.total = 2
+    serviceMocks.check.mockResolvedValue({ is_favorited: true })
+    expect(await store.checkFavorited(id(1))).toBe(true)
+
+    expect(await store.removeFavoriteByPostId(id(1))).toEqual({ success: true })
+    expect(store.items).toEqual([])
+    expect(store.total).toBe(2)
+    expect(await store.checkFavorited(id(1))).toBe(false)
+    summary.resolve({ total: 1 })
+    await Promise.resolve()
+    expect(store.total).toBe(1)
   })
 
   it.each(['add', 'restore', 'remove'] as const)(
@@ -187,12 +227,14 @@ describe('favorites feedback request boundary', () => {
       else if (action === 'restore')
         result = await store.restoreFavorite(original, 0, { skipErrorToast: true })
       else result = await store.removeFavoriteByPostId(id(1), { skipErrorToast: true })
+      const errorCause = expect.any(Error)
       expect(result).toEqual(
         action === 'restore'
           ? { success: false }
           : {
               success: false,
               error: action === 'add' ? 'favorite.error.addFailed' : 'favorite.error.removeFailed',
+              cause: errorCause,
             }
       )
       expect(store.items.map((item) => item.id)).toEqual([existing.id])

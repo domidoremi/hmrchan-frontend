@@ -29,7 +29,11 @@ function shareSignal(call = 0): AbortSignal {
 async function mountStrip(
   externalLinks: unknown,
   variant: 'default' | 'compact' = 'compact',
-  options: { active?: Ref<boolean>; showFavorite?: boolean } = {}
+  options: {
+    active?: Ref<boolean>
+    showFavorite?: boolean
+    replaceLinkedNavigation?: boolean
+  } = {}
 ) {
   const pinia = createPinia()
   const router = createRouter({
@@ -67,6 +71,7 @@ async function mountStrip(
     externalLinks,
     variant,
     showFavorite: options.showFavorite ?? true,
+    replaceLinkedNavigation: options.replaceLinkedNavigation ?? false,
   }
   const active = options.active
   const component = active
@@ -241,5 +246,27 @@ describe('PostActionStrip', () => {
 
     expect(wrapper.findAll('a[target="_blank"]')).toHaveLength(1)
     expect(wrapper.find(`a[href="/post/${CURRENT_POST_ID}"]`).exists()).toBe(false)
+  })
+
+  it('replaces the current entry when linked navigation must consume a modal entry', async () => {
+    const { wrapper, router } = await mountStrip(
+      [
+        {
+          platform: 'youtube',
+          url: 'https://youtu.be/linked',
+          target_post_id: TARGET_POST_ID,
+        },
+      ],
+      'compact',
+      { replaceLinkedNavigation: true }
+    )
+    const push = vi.spyOn(router, 'push')
+    const replace = vi.spyOn(router, 'replace')
+
+    await wrapper.find(`a[href="/post/${TARGET_POST_ID}"]`).trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/post/${TARGET_POST_ID}`))
+
+    expect(replace).toHaveBeenCalledExactlyOnceWith(`/post/${TARGET_POST_ID}`)
+    expect(push).not.toHaveBeenCalled()
   })
 })

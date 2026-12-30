@@ -13,6 +13,10 @@ function getBrowserInfo(): { name: string; version: string } {
     name = 'Edge'
     const match = ua.match(/Edg\/(\d+\.\d+)/)
     version = match?.[1] ?? ''
+  } else if (ua.includes('Opera') || ua.includes('OPR')) {
+    name = 'Opera'
+    const match = ua.match(/(?:Opera|OPR)\/(\d+\.\d+)/)
+    version = match?.[1] ?? ''
   } else if (ua.includes('Chrome')) {
     name = 'Chrome'
     const match = ua.match(/Chrome\/(\d+\.\d+)/)
@@ -20,10 +24,6 @@ function getBrowserInfo(): { name: string; version: string } {
   } else if (ua.includes('Safari')) {
     name = 'Safari'
     const match = ua.match(/Version\/(\d+\.\d+)/)
-    version = match?.[1] ?? ''
-  } else if (ua.includes('Opera') || ua.includes('OPR')) {
-    name = 'Opera'
-    const match = ua.match(/(?:Opera|OPR)\/(\d+\.\d+)/)
     version = match?.[1] ?? ''
   }
 
@@ -49,12 +49,6 @@ function getOSInfo(): { name: string; version: string } {
       }
       version = versionMap[ntVersion] ?? ntVersion
     }
-  } else if (ua.includes('Mac OS X')) {
-    name = 'macOS'
-    const match = ua.match(/Mac OS X (\d+[._]\d+)/)
-    version = match?.[1]?.replace('_', '.') ?? ''
-  } else if (ua.includes('Linux')) {
-    name = 'Linux'
   } else if (ua.includes('Android')) {
     name = 'Android'
     const match = ua.match(/Android (\d+\.\d+)/)
@@ -63,6 +57,12 @@ function getOSInfo(): { name: string; version: string } {
     name = 'iOS'
     const match = ua.match(/OS (\d+[._]\d+)/)
     version = match?.[1]?.replace('_', '.') ?? ''
+  } else if (ua.includes('Mac OS X')) {
+    name = 'macOS'
+    const match = ua.match(/Mac OS X (\d+[._]\d+)/)
+    version = match?.[1]?.replace('_', '.') ?? ''
+  } else if (ua.includes('Linux')) {
+    name = 'Linux'
   }
 
   return { name, version }

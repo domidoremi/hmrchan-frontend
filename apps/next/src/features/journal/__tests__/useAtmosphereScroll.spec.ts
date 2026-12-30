@@ -81,7 +81,49 @@ describe('continuous atmosphere progress', () => {
     expect(queueHomeFrame).not.toHaveBeenCalled()
     window.dispatchEvent(new Event('scroll'))
     expect(callbacks.reads.size).toBe(0)
+    callbacks.visibility?.(
+      [{ isIntersecting: false }] as IntersectionObserverEntry[],
+      {} as IntersectionObserver
+    )
+    expect(host.attributes('data-scene-away')).toBe('')
+    callbacks.visibility?.(
+      [{ isIntersecting: true }] as IntersectionObserverEntry[],
+      {} as IntersectionObserver
+    )
+    expect(host.attributes('data-scene-away')).toBeUndefined()
+    expect(queueHomeFrame).not.toHaveBeenCalled()
+    flush()
+    expect(host.element.style.getPropertyValue('--scene-progress')).toBe('')
+    expect(HTMLElement.prototype.getBoundingClientRect).not.toHaveBeenCalled()
   })
+
+  it.each([false, true])(
+    'ignores visibility notifications after unmount with native timeline %s',
+    (native) => {
+      nativeTimeline = native
+      const host = render()
+      flush()
+      const element = host.element
+      const notify = callbacks.visibility
+      host.unmount()
+      wrapper = undefined
+      vi.mocked(queueHomeFrame).mockClear()
+      const toggle = vi.spyOn(element, 'toggleAttribute')
+
+      notify?.(
+        [{ isIntersecting: false }] as IntersectionObserverEntry[],
+        {} as IntersectionObserver
+      )
+      notify?.(
+        [{ isIntersecting: true }] as IntersectionObserverEntry[],
+        {} as IntersectionObserver
+      )
+
+      expect(toggle).not.toHaveBeenCalled()
+      expect(queueHomeFrame).not.toHaveBeenCalled()
+      expect(callbacks.reads.size).toBe(0)
+    }
+  )
 
   it('coalesces fallback scroll reads and writes normalized document progress', () => {
     const host = render()
@@ -118,13 +160,13 @@ describe('continuous atmosphere progress', () => {
   it('marks offscreen scenes and disposes observers and pending frames', () => {
     const host = render()
     callbacks.visibility?.(
-      [{ isIntersecting: false } as IntersectionObserverEntry],
+      [{ isIntersecting: true }, { isIntersecting: false }] as IntersectionObserverEntry[],
       {} as IntersectionObserver
     )
     expect(host.attributes('data-scene-away')).toBe('')
     expect(callbacks.reads.size).toBe(0)
     callbacks.visibility?.(
-      [{ isIntersecting: true } as IntersectionObserverEntry],
+      [{ isIntersecting: false }, { isIntersecting: true }] as IntersectionObserverEntry[],
       {} as IntersectionObserver
     )
     expect(host.attributes('data-scene-away')).toBeUndefined()

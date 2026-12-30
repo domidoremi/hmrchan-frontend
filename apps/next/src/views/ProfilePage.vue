@@ -28,11 +28,25 @@
             </div>
           </div>
 
-          <div class="profile-overview__summary">
+          <div class="profile-overview__summary" :aria-busy="summaryLoading">
             <article v-for="item in summaryItems" :key="item.key" class="summary-card">
               <span class="summary-card__label">{{ item.label }}</span>
               <strong class="summary-card__value">{{ item.value }}</strong>
             </article>
+          </div>
+
+          <div v-if="summaryFailed">
+            <p class="profile-overview__hint" role="status">
+              {{ $t(summaryLoading ? 'common.loading' : 'profile.dataSummaryUnavailable') }}
+            </p>
+            <ControlButton
+              class="profile-overview__retry"
+              size="compact"
+              :disabled="summaryLoading"
+              @click="loadProfileOverview"
+            >
+              {{ $t('common.retry') }}
+            </ControlButton>
           </div>
 
           <RouterLink
@@ -88,7 +102,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfilePage' })
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Pencil, Shield } from '@lucide/vue'
@@ -99,6 +113,11 @@ import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstra
 import { profileSections, type ProfileSectionDefinition } from '@/config/profileSections'
 import { userService } from '@/api/userService'
 import { withProfileReturnTo } from '@/utils/profileReturnTo'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import Avatar from '@/components/ui/Avatar.vue'
 import { ControlButton } from '@/components/appearance'
 
@@ -114,6 +133,12 @@ const notifStore = useNotificationsStore()
 const { user } = storeToRefs(authStore)
 
 const dataSummary = ref<AccountDataSummary | null>(null)
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+const summaryLoading = ref(false)
+const summaryFailed = ref(false)
 
 const username = computed(() => user.value?.username ?? '')
 const displayName = computed(() => {
@@ -201,27 +226,65 @@ function editProfile() {
   )
 }
 
+let overviewRequestToken = 0
+let overviewController: AbortController | null = null
+let disposed = false
+
 async function loadProfileOverview() {
-  const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-  if (!ready) {
-    router.push('/login')
-    return
-  }
-
-  const [summaryResult] = await Promise.allSettled([
-    userService.getDataSummary(),
-    notifStore.fetchSummary(),
-  ])
-
-  if (summaryResult.status === 'fulfilled') {
-    dataSummary.value = summaryResult.value as AccountDataSummary
-  } else {
-    dataSummary.value = null
+  const requestToken = ++overviewRequestToken
+  overviewController?.abort()
+  overviewController = null
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !disposed && requestToken === overviewRequestToken && isAuthSessionSnapshotCurrent(session)
+  summaryLoading.value = true
+  try {
+    const ready = await ensureProtectedPageReady(authStore, 'authenticated')
+    if (!isCurrent()) return
+    if (!ready) {
+      void router.push('/login')
+      return
+    }
+    const controller = new AbortController()
+    overviewController = controller
+    void notifStore.fetchSummary()
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent() || controller.signal.aborted) return
+    dataSummary.value = summary
+    summaryFailed.value = false
+  } catch {
+    if (isCurrent()) summaryFailed.value = true
+  } finally {
+    if (isCurrent()) {
+      summaryLoading.value = false
+      overviewController = null
+    }
   }
 }
 
 onMounted(() => {
   void loadProfileOverview()
+})
+
+watch(
+  sessionEpoch,
+  () => {
+    dataSummary.value = null
+    summaryFailed.value = false
+    void loadProfileOverview()
+  },
+  { flush: 'sync' }
+)
+
+onBeforeUnmount(() => {
+  disposed = true
+  overviewRequestToken += 1
+  overviewController?.abort()
+  overviewController = null
+  unsubscribeSession()
 })
 </script>
 

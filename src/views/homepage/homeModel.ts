@@ -563,23 +563,17 @@ export function resolvePostIdFromLink(link: string | null | undefined): string |
   return match?.[1] ?? null
 }
 
+function homePostDetailPath(id: string | null | undefined): string {
+  const postId = getContractResourceId(id)
+  return postId ? `/post/${postId}` : '/explore'
+}
+
 export function resolvePreviewablePostLink(
   link: string | null | undefined,
   fallbackId: string | null | undefined
 ): string {
-  const postId = resolvePostIdFromLink(link)
-  if (postId) {
-    const detailPostId = getContractResourceId(postId)
-    return detailPostId ? `/post/${detailPostId}` : '/explore'
-  }
-
-  const fallback = normalizeText(fallbackId)
-  if (fallback) {
-    const detailPostId = getContractResourceId(fallback)
-    return detailPostId ? `/post/${detailPostId}` : '/explore'
-  }
-
-  return resolvePostLink(link, fallbackId)
+  const postId = resolvePostIdFromLink(link) ?? normalizeText(fallbackId)
+  return postId ? homePostDetailPath(postId) : normalizeText(link) || '/explore'
 }
 
 export function resolvePostLink(
@@ -587,18 +581,9 @@ export function resolvePostLink(
   fallbackId: string | null | undefined
 ): string {
   const value = normalizeText(link)
-  if (value) {
-    const postId = resolvePostIdFromLink(value)
-    if (postId) {
-      const detailPostId = getContractResourceId(postId)
-      return detailPostId ? `/post/${detailPostId}` : '/explore'
-    }
-    return value
-  }
-  const fallback = normalizeText(fallbackId)
-  if (!fallback) return '/explore'
-  const detailPostId = getContractResourceId(fallback)
-  return detailPostId ? `/post/${detailPostId}` : '/explore'
+  if (!value) return homePostDetailPath(fallbackId)
+  const postId = resolvePostIdFromLink(value)
+  return postId ? homePostDetailPath(postId) : value
 }
 
 export function normalizePlatform(value: string | null | undefined, fallback = 'story'): string {
@@ -657,10 +642,13 @@ export function mapFeaturedItemToPost(
   translate: HomeTranslate
 ): PostListItem {
   const author = getPrimaryFeaturedAuthor(item)
+  const related = item.related_posts?.[0]
   const postId =
     resolvePostIdFromLink(item.primary_cta?.target) ||
-    item.related_posts?.[0]?.post_id ||
-    item.related_posts?.[0]?.id ||
+    getContractResourceId(related?.post_id) ||
+    getContractResourceId(related?.id) ||
+    related?.post_id ||
+    related?.id ||
     item.id
 
   return {
@@ -672,7 +660,7 @@ export function mapFeaturedItemToPost(
       ? { description: normalizeText(item.summary || item.subtitle) }
       : {}),
     ...mapHomeImageMedia(item.cover),
-    published_at: item.related_posts?.[0]?.published_at ?? null,
+    published_at: related?.published_at ?? null,
     view_count: 0,
     like_count: 0,
     comment_count: 0,
@@ -764,8 +752,12 @@ export function buildHomePostsFromAggregate(
   return Array.from(deduped.values())
 }
 
-export function resolveStoryDeckTime(item: HomeStoryDeckItem, translate: HomeTranslate): string {
-  if (item.published_at) return formatRelativeTime(item.published_at, translate)
+export function resolveStoryDeckTime(
+  item: HomeStoryDeckItem,
+  translate: HomeTranslate,
+  locale?: string
+): string {
+  if (item.published_at) return formatRelativeTime(item.published_at, translate, locale)
   const meta = normalizeText(item.meta)
   if (!meta) return ''
   const parts = meta
@@ -816,10 +808,12 @@ export function formatScheduleHighlightMeta(
 
 export function formatCommunityHighlightMeta(
   item: HomeCommunityHighlight | null | undefined,
-  translate: HomeTranslate
+  translate: HomeTranslate,
+  locale?: string
 ): string {
   if (!item) return ''
-  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate)}`
+  const updated = formatRelativeTime(item.updated_at, translate, locale)
+  return updated ? `${item.comment_count} · ${updated}` : String(item.comment_count)
 }
 
 export function getPortalPreviewAuthorLabel(preview: HomePortalPreview | null | undefined): string {

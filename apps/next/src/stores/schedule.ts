@@ -2,7 +2,6 @@ import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleService'
 import { ApiError } from '@/api'
-import { isServiceUnavailableError } from '@/fallbacks/publicPageFallback'
 
 export const useScheduleStore = defineStore(
   'schedule',
@@ -33,14 +32,12 @@ export const useScheduleStore = defineStore(
         const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString()
         const end = new Date(now.getFullYear(), now.getMonth() + 3, 0).toISOString()
         const items: ScheduleCalendarItem[] = await scheduleService.calendar({ start, end })
-        if (items.length > 0) {
-          const sorted = items
-            .map((i) => i.start)
-            .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())
-          latestEventTime.value = sorted[0] ?? null
-        }
+        const sorted = items
+          .map((i) => i.start)
+          .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())
+        latestEventTime.value = sorted[0] ?? null
       } catch (err) {
-        if ((err instanceof ApiError && err.status === 404) || isServiceUnavailableError(err)) {
+        if (err instanceof ApiError && err.status === 404) {
           apiAvailable = false
         }
       }

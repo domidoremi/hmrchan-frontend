@@ -222,6 +222,7 @@
       "defaultDescription": "Your current password confirms that this important action belongs to you.",
       "invalidPassword": "Password verification failed. Please try again.",
       "sessionExpired": "Your session has expired. Please sign in again.",
+      "inProgress": "Finish or cancel the current verification before trying this action again.",
       "reasons": {
         "updateSecuritySettings": "A password check accompanies changes to two-factor authentication and other security settings.",
         "revokeSessions": "A password check accompanies device and session removal.",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories."
+    "subtitle": "Meet the voices preserving Himeri and Takane no Nadeshiko memories.",
+    "cachedDirectory": "This list includes saved author information that may be out of date.",
+    "fallbackDirectory": "Showing the offline author directory."
   },
   "post": {
     "by": "by",
@@ -793,7 +796,8 @@
     "sort": {
       "newest": "Newest",
       "oldest": "Oldest",
-      "popular": "Popular"
+      "popular": "Popular",
+      "finishReply": "Send or cancel your reply before changing the sort order."
     },
     "validation": {
       "required": "Comment cannot be empty",
@@ -820,6 +824,7 @@
       "invalidFormat": "Invalid image format. Allowed: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "Image file is too large (max 10MB)",
       "tooManyImages": "Maximum 9 images per comment",
+      "retryOrRemove": "Retry or remove failed images before posting.",
       "totalSizeTooLarge": "Total image size is too large (max 50MB)"
     },
     "toolbar": {
@@ -851,6 +856,9 @@
     "newDiscussion": "New Discussion",
     "discussionTitle": "Discussion Title",
     "discussionPlaceholder": "Share your thoughts...",
+    "contentTooLong": "Discussions can contain up to {max} characters. Shorten the text before inserting more.",
+    "titleLengthExceeded": "Titles can contain up to {max} characters. Shorten the title before publishing.",
+    "contentLengthExceeded": "Discussion bodies can contain up to {max} characters. Shorten the text before publishing.",
     "addTags": "Add tags (press Enter to confirm)",
     "mentionHint": "Type {'@'} to reference a post",
     "tagHint": "Use #hashtags in your text or the tag input (max 5)",
@@ -882,6 +890,10 @@
     "viewDetail": "View Details",
     "prevMonth": "Previous month",
     "nextMonth": "Next month",
+    "prevDay": "Previous day",
+    "nextDay": "Next day",
+    "prevWeek": "Previous week",
+    "nextWeek": "Next week",
     "goToday": "Go to today",
     "today": "Today",
     "filterLabel": "Category filter",
@@ -955,6 +967,8 @@
     "sending": "Sending...",
     "success": "Message sent successfully!",
     "error": "Failed to send message",
+    "unconfirmed": "We could not confirm delivery. Your message is still here. Sending it again may create a duplicate.",
+    "leaveDraft": "Leave this page now? Your unsent message may be lost.",
     "feedbackTitle": "Product Feedback",
     "feedbackSubtitle": "Share bugs, ideas, and anything we should improve.",
     "feedbackCategory": "Feedback Type",
@@ -1061,10 +1075,15 @@
     "newPassword": "New Password",
     "confirmPassword": "Confirm New Password",
     "updateSuccess": "Profile updated successfully",
+    "unsavedChanges": "You have unsaved profile changes.",
     "passwordChanged": "Password changed successfully",
     "passwordMismatch": "Passwords do not match",
     "passwordTooShort": "Use 8 or more characters for your password",
     "cropAvatar": "Crop Avatar",
+    "cropHorizontalPosition": "Horizontal position",
+    "cropVerticalPosition": "Vertical position",
+    "cropSize": "Crop size",
+    "cropFailed": "Couldn’t crop the image. Try again or choose another image.",
     "summary": "Account overview",
     "activity": "Recent activity",
     "activityHint": "Manage your saved content and interactions",
@@ -1150,6 +1169,12 @@
     "dataSummaryUnavailable": "Account data summary is unavailable right now. Please refresh and try again.",
     "accountStatusLabel": "Account status",
     "accountStatusLoadingHint": "Syncing your account status. Please wait a moment.",
+    "accountStatusUnavailable": "Account status unavailable",
+    "accountStatusUnavailableHint": "We couldn’t confirm your account status. Please try again.",
+    "accountDeletionSubmittedHint": "Your request was submitted. Retry later to check the status without submitting it again.",
+    "accountDeletionUnconfirmedHint": "We couldn’t confirm whether your deletion request was submitted. Retry to check the status without submitting it again.",
+    "accountRestoreUnavailableHint": "Account recovery is currently unavailable.",
+    "accountRestoreAvailableHint": "Sign in again to cancel the deletion request.",
     "accountActive": "Active",
     "accountActiveHint": "You can export your account data or request account deletion after confirmation.",
     "accountDeletionPending": "Deletion requested",
@@ -1388,6 +1413,7 @@
       "fetchFailed": "Failed to load notifications, please try again later",
       "summaryFailed": "Failed to update notification counts",
       "preferencesFailed": "Failed to save notification preferences",
+      "preferencesUnconfirmed": "We couldn’t confirm that your notification preferences were saved. Refresh before making more changes.",
       "streamFailed": "Live notifications could not connect",
       "streamDisconnected": "Live notifications disconnected",
       "streamDegraded": "Live notifications are paused for now"
@@ -1685,7 +1711,8 @@
       "reminded": "Event saved",
       "removeFavorite": "Remove from favorites: {title}",
       "removeReminderNamed": "Remove saved event: {title}",
-      "saved": "Saved"
+      "saved": "Saved",
+      "likePost": "Like this post"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1735,7 +1762,9 @@
       "eventCount": "{count} events",
       "noneThisMonth": "No events this month",
       "partialLoad": "Some events couldn't be loaded",
-      "taipeiTime": "Taipei time"
+      "removeMissing": "Remove missing events ({count})",
+      "taipeiTime": "Taipei time",
+      "removeUnavailable": "Remove unavailable events ({count})"
     },
     "community": {
       "closed": "Discussion closed",
@@ -1753,7 +1782,8 @@
       "readNamed": "Read: {title}",
       "more": "More discussions",
       "preview": "Discussion preview",
-      "readAndReply": "Read and reply"
+      "readAndReply": "Read and reply",
+      "discardReplies": "Closing will discard your reply drafts. Close anyway?"
     },
     "content": {
       "photo": "Photographs",
@@ -1852,7 +1882,8 @@
       "postFailed": "Couldn't load the full post.",
       "reminderRemoved": "Event removed",
       "saveFailed": "Couldn't save. Try again.",
-      "storageFailed": "Couldn't save this preference."
+      "storageFailed": "Couldn't save this preference.",
+      "likeFailed": "Couldn't update your like. Try again."
     },
     "views": {
       "gallery": "Gallery",

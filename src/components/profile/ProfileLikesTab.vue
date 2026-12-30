@@ -1,8 +1,14 @@
 <template>
-  <div class="likes-tab" data-testid="profile-likes-tab">
+  <div ref="root" class="likes-tab" data-testid="profile-likes-tab" tabindex="-1">
     <ProfileTabHeader v-if="showHeader" :title="$t('profile.tabs.likes')" :count="displayTotal" />
 
-    <StateIndicator v-if="error" variant="error" :description="error" @action="fetchLikes" />
+    <StateIndicator
+      v-if="error"
+      variant="error"
+      :description="error"
+      tabindex="-1"
+      @action="fetchLikes"
+    />
 
     <div v-else-if="isLoading && comments.length === 0" class="loading-skeleton">
       <div v-for="i in 4" :key="i" class="skeleton-item">
@@ -17,17 +23,20 @@
 
     <template v-else>
       <StateIndicator
-        v-if="comments.length === 0"
+        v-if="isEmpty"
         variant="empty"
         :description="$t('profile.noLikes')"
+        tabindex="-1"
       />
 
-      <div v-else class="timeline content-auto-xl">
+      <div v-else-if="comments.length > 0" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
-          :key="comment.id"
+          :key="profileRowKey(comment.id)"
           v-memo="getLikedCommentMemo(comment)"
           class="timeline-item"
+          :data-pagination-id="profileRowKey(comment.id)"
+          tabindex="-1"
           :style="{ '--stagger': idx }"
         >
           <div class="timeline-rail">
@@ -55,18 +64,18 @@
             <p class="comment-text">{{ comment.content }}</p>
 
             <div class="card-bottom">
-              <div v-if="comment.post_title" class="comment-source">
+              <div v-if="comment.target" class="comment-source">
                 <Heart :size="12" class="source-icon" />
                 <span>{{ $t('profile.likedOn') }}</span>
-                <button type="button" class="post-link" @click="goToPost(comment.post_uuid)">
-                  {{ comment.post_title }}
+                <button type="button" class="post-link" @click="goToComment(comment)">
+                  {{ comment.post_title || $t('profile.unknownPost') }}
                 </button>
               </div>
               <button
                 type="button"
                 class="unlike-btn"
-                :disabled="unlikingId === comment.id"
-                @click.stop="handleUnlike(comment)"
+                :aria-disabled="unlikingId !== null || undefined"
+                @click.stop="handleUnlike(comment, $event)"
               >
                 <HeartOff :size="12" />
                 <span>{{ $t('profile.unlike') }}</span>
@@ -77,11 +86,12 @@
       </div>
 
       <LoadMoreSection
-        v-if="hasMore"
+        v-if="hasMore && !isLoading"
         :count="comments.length"
         :total="displayTotal"
         :has-more="hasMore"
         :loading="isLoadingMore"
+        :error-message="paginationFailed ? $t('journal.browse.moreRetryHint') : null"
         @load-more="loadMore"
       />
     </template>
@@ -98,19 +108,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, shallowRef, computed, onUnmounted, watch, nextTick, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, HeartOff } from '@lucide/vue'
 import { ApiError, commentService, historyService, type MyLikeHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
+import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
+import { getCommentTarget } from './commentTarget'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { profileRowKey, removeProfileRow, useProfilePagination } from './profilePagination'
 import { defineAsyncComponent } from 'vue'
 
 const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'))
@@ -128,6 +148,7 @@ interface LikedComment {
   id: string | number
   content: string
   post_uuid: string
+  target: string | null
   post_title?: string
   like_count: number
   reply_count?: number
@@ -136,7 +157,8 @@ interface LikedComment {
 
 function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   return {
-    id: item.id ?? item.comment_id,
+    id: item.comment_id ?? item.id,
+    target: getCommentTarget(item),
     content: item.content ?? item.comment_content ?? '',
     post_uuid: item.post_uuid ?? item.post_id ?? '',
     ...(item.post_title === undefined ? {} : { post_title: item.post_title }),
@@ -146,9 +168,14 @@ function normalizeLikedComment(item: MyLikeHistoryItem): LikedComment {
   }
 }
 
-const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const authStore = useAuthStore()
 const toastStore = useToastStore()
+const navigate = useNavigationFeedback(() => t('profile.tabs.likes'), [() => authStore.user?.id])
+const removal = useCommentHistoryRemoval('likes')
+const root = useTemplateRef<HTMLElement>('root')
+const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
+const removalFocus = useProfileRemovalFocus(root, '.unlike-btn')
 
 const comments = ref<LikedComment[]>([])
 const unlikingId = ref<LikedComment['id'] | null>(null)
@@ -156,37 +183,90 @@ const showConfirmDialog = ref(false)
 const pendingUnlikeComment = ref<LikedComment | null>(null)
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
-const nextCursor = ref<string | null>(null)
+const paginationFailed = ref(false)
+const errorSource = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const source = errorSource.value
+  if (source instanceof ApiError) return source.message
+  return source ? t(source) : null
+})
+const { nextCursor, hasMore, applyPage, clearPagination } = useProfilePagination()
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+let disposed = false
+let scopeVersion = 0
+let activeLikesScope: (() => boolean) | null = null
+let pendingUnlikeScope: (() => boolean) | null = null
 let likesController: AbortController | null = null
 let likesRequestToken = 0
+let pendingLikeRemovals: Set<string> | null = null
+let likesSummaryController: AbortController | null = null
+let likesSummaryRequestToken = 0
+let likesSummaryQueued = false
+let unlikeController: AbortController | null = null
+let unlikeRequestToken = 0
 
-const hasMoreState = ref(false)
-const hasMore = computed(() => hasMoreState.value)
+const isEmpty = computed(() => comments.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
 function abortLikesRequest() {
   likesController?.abort()
   likesController = null
+  pendingLikeRemovals = null
+}
+
+function cancelLikesSummary() {
+  likesSummaryRequestToken += 1
+  likesSummaryController?.abort()
+  likesSummaryController = null
+}
+
+function cancelUnlikeRequest() {
+  unlikeRequestToken += 1
+  unlikeController?.abort()
+  unlikeController = null
+}
+
+function captureLikesScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    scopeVersion === version &&
+    currentUserId.value === ownerId &&
+    isAuthSessionSnapshotCurrent(session)
 }
 
 async function fetchLikes(reset = true): Promise<boolean> {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.()) return false
   if (reset) {
     abortLikesRequest()
+    cancelLikesSummary()
     isLoading.value = true
-    nextCursor.value = null
+    isLoadingMore.value = false
   } else {
     if (isLoadingMore.value || isLoading.value) return false
     isLoadingMore.value = true
   }
-  error.value = null
+  paginationFailed.value = false
+  errorSource.value = null
   const controller = new AbortController()
   likesController = controller
+  const removedIds = new Set<string>()
+  pendingLikeRemovals = removedIds
   const requestToken = ++likesRequestToken
 
   try {
+    const ready = removal.ready
+    if (ready) await ready
+    if (!isCurrent() || controller.signal.aborted) return false
     const res = await historyService.getMyLikes(
       {
         limit: pageSize.value,
@@ -197,33 +277,37 @@ async function fetchLikes(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    const nextItems = (Array.isArray(res.items) ? res.items : []).map(normalizeLikedComment)
-
-    if (reset) {
-      comments.value = nextItems
-    } else {
-      const existingIds = new Set(comments.value.map((comment) => String(comment.id)))
-      comments.value.push(...nextItems.filter((comment) => !existingIds.has(String(comment.id))))
-    }
-    nextCursor.value = res.next_cursor ?? null
-    hasMoreState.value = Boolean(res.has_more && res.next_cursor)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
+      return false
+    const nextItems = (Array.isArray(res.items) ? res.items : [])
+      .map(normalizeLikedComment)
+      .filter((comment) => !removedIds.has(profileRowKey(comment.id)))
+    const rows = applyPage(res, comments.value, nextItems, reset)
+    const restoreFocus = reset || hasMore.value ? null : paginationFocus.prepareCompletion()
+    comments.value = rows
     if (reset) {
       void refreshLikesSummary()
     }
+    void restoreFocus?.(
+      () => isCurrent() && !controller.signal.aborted && requestToken === likesRequestToken
+    )
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== likesRequestToken) return false
-    if (comments.value.length === 0) {
-      error.value = err instanceof ApiError ? err.message : t('common.error')
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesRequestToken)
+      return false
+    if (!reset) {
+      paginationFailed.value = true
+    } else if (isEmpty.value) {
+      errorSource.value = err instanceof ApiError ? err : 'common.error'
     }
     return false
   } finally {
-    if (requestToken === likesRequestToken) {
+    if (isCurrent() && requestToken === likesRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (likesController === controller) {
         likesController = null
+        pendingLikeRemovals = null
       }
     }
   }
@@ -235,74 +319,198 @@ async function loadMore() {
 }
 
 async function refreshLikesSummary() {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.()) return
+  if (unlikingId.value !== null) {
+    likesSummaryQueued = true
+    return
+  }
+  likesSummaryQueued = false
+  cancelLikesSummary()
+  const controller = new AbortController()
+  likesSummaryController = controller
+  const requestToken = likesSummaryRequestToken
+  const config = { signal: controller.signal, skipErrorToast: true }
+
   try {
-    const summary = await historyService.getSummary()
+    const summary = await historyService.getSummary(config)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
+      return
     const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.likes
-    if (total.value === null) {
-      const stats = await historyService.getStats()
-      total.value = normalizeHistorySummaryCounts(stats).likes
+    let count = counts.likes
+    if (count === null) {
+      const stats = await historyService.getStats(config)
+      if (!isCurrent() || controller.signal.aborted || requestToken !== likesSummaryRequestToken)
+        return
+      count = normalizeHistorySummaryCounts(stats).likes
     }
+    total.value = count ?? total.value
   } catch {
-    total.value = comments.value.length > 0 ? comments.value.length : null
+    // Keep unknown totals unset so the visible row count remains a live fallback.
+  } finally {
+    if (isCurrent() && likesSummaryController === controller) {
+      likesSummaryController = null
+    }
   }
 }
 
 function getLikedCommentMemo(comment: LikedComment) {
   return [
     comment.id,
+    locale.value,
+    comment.content,
     comment.created_at,
     comment.like_count ?? 0,
     comment.reply_count ?? 0,
-    comment.post_uuid,
+    comment.target,
     comment.post_title ?? '',
+    unlikingId.value !== null,
   ]
 }
 
+watch(comments, (rows, previousRows) => {
+  const pendingId = pendingUnlikeComment.value?.id
+  if (
+    !showConfirmDialog.value ||
+    pendingId === null ||
+    pendingId === undefined ||
+    rows.some((row) => profileRowKey(row.id) === profileRowKey(pendingId))
+  )
+    return
+  const isCurrent = activeLikesScope
+  const pendingIndex = previousRows.findIndex(
+    (row) => profileRowKey(row.id) === profileRowKey(pendingId)
+  )
+  const previousRow = root.value?.querySelectorAll('.timeline-item')[pendingIndex]
+  const active = document.activeElement
+  const restoreFocus =
+    active instanceof HTMLElement &&
+    Boolean(active.closest('[role="alertdialog"]') || previousRow?.contains(active))
+  const requestToken = likesRequestToken
+  const controller = likesController
+  pendingUnlikeComment.value = null
+  pendingUnlikeScope = null
+  showConfirmDialog.value = false
+  void nextTick(() => {
+    const container = root.value
+    if (
+      !restoreFocus ||
+      !isCurrent?.() ||
+      !container?.isConnected ||
+      showConfirmDialog.value ||
+      requestToken !== likesRequestToken ||
+      controller?.signal.aborted ||
+      (document.activeElement !== active && document.activeElement !== document.body)
+    )
+      return
+    const buttons = container.querySelectorAll<HTMLButtonElement>(
+      '.unlike-btn:not([disabled]):not([aria-disabled="true"])'
+    )
+    const target = buttons[Math.min(Math.max(pendingIndex, 0), buttons.length - 1)] ?? container
+    target.focus({ preventScroll: true })
+  })
+})
 watch(pageSize, () => {
-  if (comments.value.length === 0 && !isLoading.value) return
+  if (isEmpty.value && !isLoading.value) return
   void fetchLikes(true)
 })
+
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    activeLikesScope = null
+    scopeVersion += 1
+    abortLikesRequest()
+    cancelLikesSummary()
+    likesSummaryQueued = false
+    cancelUnlikeRequest()
+    comments.value = []
+    clearPagination()
+    total.value = null
+    paginationFailed.value = false
+    errorSource.value = null
+    isLoading.value = false
+    isLoadingMore.value = false
+    showConfirmDialog.value = false
+    pendingUnlikeComment.value = null
+    pendingUnlikeScope = null
+    unlikingId.value = null
+    if (currentUserId.value) {
+      activeLikesScope = captureLikesScope()
+      void fetchLikes()
+    }
+  },
+  { immediate: true }
+)
 
 function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
 }
 
-function goToPost(postUuid: string) {
-  router.push(`/post/${postUuid}`)
+function goToComment(comment: LikedComment) {
+  return comment.target ? navigate(comment.target) : undefined
 }
 
-function handleUnlike(comment: LikedComment) {
+function handleUnlike(comment: LikedComment, event?: MouseEvent) {
+  const isCurrent = activeLikesScope
+  if (!isCurrent?.() || unlikingId.value !== null) return
+  removalFocus.remember(event)
+  pendingUnlikeScope = isCurrent
   pendingUnlikeComment.value = comment
   showConfirmDialog.value = true
 }
 
 async function confirmUnlike() {
+  const isCurrent = pendingUnlikeScope
+  if (!isCurrent?.() || unlikingId.value !== null) return
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
+  const restoreFocus = removalFocus.prepareRemoval()
+  if (likesSummaryController) likesSummaryQueued = true
+  cancelLikesSummary()
+  const controller = new AbortController()
+  unlikeController = controller
+  const requestToken = ++unlikeRequestToken
   unlikingId.value = comment.id
 
   try {
-    await commentService.unlikeComment(String(comment.id))
-    comments.value = comments.value.filter((c) => c.id !== comment.id)
+    await removal.track(
+      commentService.unlikeComment(String(comment.id), {
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+    )
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
+    const index = removeProfileRow(comments.value, comment.id, pendingLikeRemovals)
+    void restoreFocus(index, () => isCurrent() && requestToken === unlikeRequestToken)
     if (typeof total.value === 'number') {
       total.value = Math.max(0, total.value - 1)
     }
     toastStore.success(t('profile.unlikeSuccess'))
+    void refreshLikesSummary()
   } catch (err) {
+    if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    unlikingId.value = null
-    pendingUnlikeComment.value = null
+    if (isCurrent() && requestToken === unlikeRequestToken) {
+      unlikingId.value = null
+      pendingUnlikeComment.value = null
+      if (unlikeController === controller) {
+        unlikeController = null
+      }
+      if (likesSummaryQueued) void refreshLikesSummary()
+    }
   }
 }
 
-onMounted(() => {
-  void fetchLikes()
-})
-
 onUnmounted(() => {
+  disposed = true
+  activeLikesScope = null
+  unsubscribeSession()
+  cancelLikesSummary()
+  likesSummaryQueued = false
   abortLikesRequest()
+  cancelUnlikeRequest()
 })
 </script>
 
@@ -529,18 +737,19 @@ onUnmounted(() => {
     transform var(--duration-fast) var(--ease-bounce-soft);
 }
 
-.timeline-card:hover .unlike-btn {
+.timeline-card:hover .unlike-btn,
+.unlike-btn:focus-visible {
   opacity: 1;
 }
 
-.unlike-btn:hover:not(:disabled) {
+.unlike-btn:hover:not([aria-disabled='true']) {
   border-color: var(--color-error);
   color: var(--color-error);
   background: rgba(239, 68, 68, 0.08);
   transform: none;
 }
 
-.unlike-btn:disabled {
+.unlike-btn[aria-disabled='true'] {
   opacity: 0.4;
   cursor: not-allowed;
 }

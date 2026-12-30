@@ -25,7 +25,12 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
 
   function estimateCardHeight(post: PostListItem, colWidth: number): number {
     let imgHeight = 0
-    if (post.thumbnail_width && post.thumbnail_height && post.thumbnail_width > 0) {
+    if (
+      post.thumbnail_width &&
+      post.thumbnail_height &&
+      post.thumbnail_width > 0 &&
+      post.thumbnail_height > 0
+    ) {
       imgHeight = Math.round((post.thumbnail_height / post.thumbnail_width) * colWidth)
     } else {
       const platform = post.platform?.toLowerCase()
@@ -44,7 +49,8 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
 
     const titleLength = post.title?.length || 0
 
-    // A hidden container may report zero width before layout completes.
+    // A hidden or not-yet-laid-out container can report zero width. Keep the
+    // estimate finite so one transient resize cannot poison all column heights.
     const charsPerLine = Math.max(1, Math.floor(colWidth / 20))
     const titleLines = Math.max(1, Math.ceil(titleLength / charsPerLine))
     const titleHeight = Math.min(titleLines * 24, 72)
@@ -124,6 +130,12 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
     distributePosts(allPosts, colWidth, false)
   }
 
+  function recalculateColumnHeights(colWidth: number) {
+    columnHeights.value = columns.value.map((column) =>
+      column.reduce((height, post) => height + estimateCardHeight(post, colWidth), 0)
+    )
+  }
+
   function getColumnWidth(containerWidth: number): number {
     const gap = 16
     const totalGap = gap * (columnCount.value - 1)
@@ -140,6 +152,7 @@ export function useMasonryColumns(options: MasonryOptions = {}) {
     distributePost,
     distributePostsRoundRobin,
     redistribute,
+    recalculateColumnHeights,
     getColumnWidth,
     initColumns,
   }

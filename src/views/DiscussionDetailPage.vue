@@ -7,14 +7,24 @@
       </Button>
 
       <StateIndicator
-        v-if="error && !isUsingFallback"
-        :variant="discStore.error === 'common.notFound' ? 'not-found' : 'error'"
-        :description="error"
-        @action="fetchDiscussion"
+        ref="readState"
+        v-if="error"
+        tabindex="-1"
+        :variant="'key' in error && error.key === 'common.notFound' ? 'not-found' : 'error'"
+        :description="errorDescription"
+        @action="retryDiscussion"
       />
 
       <div v-else>
-        <div v-if="isLoading" class="discussion-skeleton empty-surface">
+        <div
+          v-if="isLoading"
+          ref="discussionSkeleton"
+          class="discussion-skeleton empty-surface"
+          tabindex="-1"
+          role="status"
+          :aria-label="t('common.loading')"
+          aria-busy="true"
+        >
           <Skeleton variant="title" width="60%" />
           <Skeleton width="40%" height="1rem" />
           <Skeleton width="100%" height="7.5rem" />
@@ -26,7 +36,9 @@
         >
           <header class="discussion-header">
             <div class="title-row">
-              <h1 class="discussion-title">{{ discussion.title }}</h1>
+              <h1 ref="discussionTitle" class="discussion-title" tabindex="-1">
+                {{ discussion.title }}
+              </h1>
               <span v-if="discussion.is_pinned" class="discussion-pin">
                 {{ $t('community.pinned') }}
               </span>
@@ -69,9 +81,12 @@
                 variant="ghost"
                 size="sm"
                 class="action-danger"
-                @click="showDeleteDialog = true"
+                :aria-busy="isDeleting || undefined"
+                :aria-disabled="isDeleting || undefined"
+                @click="requestDeletion"
               >
-                <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
+                <span v-if="isDeleting" class="spinner spinner-sm" aria-hidden="true" />
+                <AnimatedIcon v-else name="loading" :fallback-icon="Trash2" size="sm" />
                 {{ $t('community.deleteDiscussion') }}
               </Button>
             </div>
@@ -88,17 +103,19 @@
           />
         </article>
 
-        <section v-if="discussion" class="discussion-comments">
+        <section v-if="!isLoading && discussion" class="discussion-comments">
           <DiscussionCommentList
             :discussion-id="discussion.id"
             :discussion-author-id="discussion.author.id"
+            :closed="discussion.is_closed === true"
           />
         </section>
       </div>
     </div>
 
     <ConfirmDialog
-      v-model:is-open="showDeleteDialog"
+      :is-open="!!deleteTarget"
+      @update:is-open="deleteTarget = null"
       :title="$t('community.confirmDeleteTitle')"
       :message="$t('community.confirmDeleteMessage')"
       :confirm-text="$t('common.delete')"
@@ -106,19 +123,38 @@
       :loading="isDeleting"
       @confirm="handleDeleteDiscussion"
     />
+    <DraftLeaveGuard
+      route-name="discussion-detail"
+      :dirty="hasCommentDrafts"
+      :title="$t('comment.discardTitle')"
+      :message="$t('comment.discardMessage')"
+      :confirm-text="$t('comment.discardAndLeave')"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  nextTick,
+  useTemplateRef,
+  onScopeDispose,
+  onWatcherCleanup,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
+import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { isUuidV7String } from '@/types/publicId'
+import { hasKnownRouterBackEntry } from '@/router/backEntry'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -127,8 +163,10 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import Avatar from '@/components/ui/Avatar.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import DiscussionCommentList from '@/components/community/DiscussionCommentList.vue'
+import { provideCommentDrafts } from '@/components/comment/shared/useCommentDrafts'
 import ReferencedPostPreview from '@/components/community/ReferencedPostPreview.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -137,15 +175,49 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const discStore = useDiscussionsStore()
 const { user } = storeToRefs(authStore)
+const { hasCommentDrafts } = provideCommentDrafts()
 
 const discussionId = computed(() => route.params['id'] as string)
-const discussion = computed(() => discStore.currentDiscussion)
+const discussion = computed(() => {
+  const current = discStore.currentDiscussion
+  const id = discussionId.value
+  if (!current || !id) return null
+  if (current.id === id) return current
+  return isUuidV7String(id) && current.id.toLowerCase() === id.toLowerCase() ? current : null
+})
 const isLoading = ref(false)
-const error = ref<string | null>(null)
-const showDeleteDialog = ref(false)
+const requestError = ref<{ key: string } | { message: string } | null>(null)
+const error = computed(() => {
+  if (isLoading.value) return null
+  return (
+    requestError.value ?? (discStore.discussionError ? { key: discStore.discussionError } : null)
+  )
+})
+const errorDescription = computed(() => {
+  const failure = error.value
+  if (!failure) return ''
+  if ('key' in failure) return failure.key === 'common.notFound' ? '' : t(failure.key)
+  return failure.message || t('common.error')
+})
+const deleteTarget = ref<{ id: string; routeId: string } | null>(null)
 const isDeleting = ref(false)
-let fetchDiscussionToken = 0
-const isUsingFallback = computed(() => discStore.source === 'fallback')
+let deletionVersion = 0
+const reloadVersion = ref(0)
+const readState = useTemplateRef<InstanceType<typeof StateIndicator>>('readState')
+const discussionSkeleton = useTemplateRef<HTMLElement>('discussionSkeleton')
+const discussionTitle = useTemplateRef<HTMLHeadingElement>('discussionTitle')
+let retryOwnsFocus = false
+
+function getRetryButton() {
+  return (readState.value?.$el as HTMLElement | undefined)?.querySelector<HTMLButtonElement>(
+    'button'
+  )
+}
+
+function retryDiscussion() {
+  retryOwnsFocus = getRetryButton()?.matches(':focus') ?? false
+  reloadVersion.value += 1
+}
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
@@ -171,10 +243,10 @@ function formatCategory(category: string): string {
 }
 
 function goBack() {
-  if (window.history.length > 1) {
+  if (hasKnownRouterBackEntry()) {
     router.back()
   } else {
-    router.push('/community')
+    void router.push('/community')
   }
 }
 
@@ -182,59 +254,102 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-async function fetchDiscussion(targetDiscussionId = discussionId.value, signal?: AbortSignal) {
+async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) {
   if (!targetDiscussionId) return
-  const requestToken = ++fetchDiscussionToken
-
+  const ownsFocus = retryOwnsFocus
+  retryOwnsFocus = false
   isLoading.value = true
-  error.value = null
+  requestError.value = null
+
+  if (ownsFocus) {
+    await nextTick()
+    if (signal.aborted) return
+    if (document.activeElement === document.body) discussionSkeleton.value?.focus()
+  }
 
   try {
     await authStore.ensureAuthInitialized()
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
-    await discStore.fetchDiscussion(targetDiscussionId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchDiscussionToken) return
-    if (discStore.error) {
-      error.value = t(discStore.error)
-    }
+    if (signal.aborted) return
+    await discStore.fetchDiscussion(targetDiscussionId, { signal })
   } catch (err) {
-    if (signal?.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
-    if (err instanceof ApiError) {
-      error.value = err.message
-    } else {
-      error.value = t('common.error')
-    }
+    if (signal.aborted || isAbortError(err)) return
+    requestError.value =
+      err instanceof ApiError ? { message: err.message } : { key: 'common.error' }
   } finally {
-    if (!signal?.aborted && requestToken === fetchDiscussionToken) {
+    if (!signal.aborted) {
+      const restoreFocus = ownsFocus && discussionSkeleton.value?.matches(':focus')
       isLoading.value = false
+      if (restoreFocus) {
+        await nextTick()
+        if (!signal.aborted && document.activeElement === document.body) {
+          if (error.value) getRetryButton()?.focus()
+          else discussionTitle.value?.focus()
+        }
+      }
     }
   }
 }
 
+function requestDeletion() {
+  if (!discussion.value || !canDelete.value || isDeleting.value) return
+  deleteTarget.value = { id: discussion.value.id, routeId: discussionId.value }
+}
+
 async function handleDeleteDiscussion() {
-  if (!discussion.value || isDeleting.value) return
+  const target = deleteTarget.value
+  if (
+    !target ||
+    isDeleting.value ||
+    !canDelete.value ||
+    target.id !== discussion.value?.id ||
+    target.routeId !== discussionId.value
+  ) {
+    return
+  }
+  const version = ++deletionVersion
+  const isCurrent = () => version === deletionVersion && discussionId.value === target.routeId
   isDeleting.value = true
   try {
-    await discussionService.delete(discussion.value.id)
+    await discussionService.delete(target.id, { skipErrorToast: true })
+    void discStore.invalidateDeletedDiscussion(target.id, target.routeId)
+    if (!isCurrent()) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
+    if (!isCurrent() || isVerificationCancelledError(err)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    isDeleting.value = false
+    if (isCurrent()) isDeleting.value = false
   }
 }
 
+function resetDeletion() {
+  deletionVersion += 1
+  deleteTarget.value = null
+  isDeleting.value = false
+}
+
+onScopeDispose(
+  registerPrivateSessionReset(() => {
+    retryOwnsFocus = false
+    resetDeletion()
+    reloadVersion.value += 1
+  })
+)
+
 watch(
-  [discussionId, () => user.value?.id],
+  [discussionId, () => user.value?.id, reloadVersion],
   ([nextDiscussionId]) => {
     const controller = new AbortController()
     void fetchDiscussion(nextDiscussionId, controller.signal)
-    onWatcherCleanup(() => controller.abort())
+    onWatcherCleanup(() => {
+      controller.abort()
+      resetDeletion()
+    })
   },
   { immediate: true }
 )
@@ -390,7 +505,11 @@ watch(
   color: var(--color-error);
 }
 
-.action-danger:hover {
+.action-danger[aria-disabled='true'] {
+  cursor: wait;
+}
+
+.action-danger:not([aria-disabled]):hover {
   background: var(--color-error-alpha);
 }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { execFileSync } from 'node:child_process'
@@ -25,6 +26,7 @@ import {
   validateReleaseRouteContract,
 } from './lib/release-route-contract.js'
 import {
+  buildValidationFailureAnnotation,
   buildValidationMarkdownSummary,
   buildValidationStageArtifactDir,
   buildValidationSummary,
@@ -35,6 +37,8 @@ import {
 } from './lib/validate-release.js'
 import { sanitizeValidationArtifact } from './lib/validation-artifact-sanitizer.js'
 import { CommandRunError, runCommand } from './lib/command-runner.js'
+import { buildVitestFailureSummary } from './lib/vitest-failure-summary.js'
+import { buildBundleBudgetFailureSummary } from './lib/bundle-budget.js'
 
 const STATIC_GATE_COMMAND_TIMEOUT_MS = Number(
   process.env.VALIDATION_STATIC_COMMAND_TIMEOUT_MS ?? 10 * 60 * 1000
@@ -144,11 +148,6 @@ function readGitOutput(args, fallback = '') {
 }
 
 function resolveGitDiffRange(branch) {
-  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
-  if (explicitRange) {
-    return explicitRange
-  }
-
   const upstreamDiff = readGitOutput(['diff', '--name-only', 'origin/main...HEAD'])
   if (upstreamDiff.length > 0) {
     return 'origin/main...HEAD'
@@ -162,9 +161,19 @@ function resolveGitDiffRange(branch) {
   return 'HEAD~1..HEAD'
 }
 
-function resolveChangedFiles(diffRange) {
+function resolveChangedFiles(diffRange, requireValidRange) {
+  const committed = readGitOutput(
+    ['diff', '--name-only', '--end-of-options', diffRange, '--'],
+    null
+  )
+  if (committed === null && requireValidRange) {
+    throw new Error(
+      `Unable to read Git diff for VALIDATION_GIT_RANGE=${JSON.stringify(diffRange)}. Check that the revisions exist in this repository.`
+    )
+  }
+
   const outputs = [
-    readGitOutput(['diff', '--name-only', diffRange]),
+    committed,
     readGitOutput(['diff', '--name-only', '--staged']),
     readGitOutput(['diff', '--name-only']),
     readGitOutput(['ls-files', '--others', '--exclude-standard']),
@@ -185,12 +194,13 @@ function resolveChangedFiles(diffRange) {
 function resolveGitContext() {
   const branch = readGitOutput(['rev-parse', '--abbrev-ref', 'HEAD'], 'unknown')
   const commitSha = readGitOutput(['rev-parse', 'HEAD'], 'unknown')
-  const diffRange = resolveGitDiffRange(branch)
+  const explicitRange = process.env.VALIDATION_GIT_RANGE?.trim()
+  const diffRange = explicitRange || resolveGitDiffRange(branch)
   return {
     branch,
     commitSha,
     diffRange,
-    changedFiles: resolveChangedFiles(diffRange),
+    changedFiles: resolveChangedFiles(diffRange, Boolean(explicitRange)),
   }
 }
 
@@ -231,17 +241,61 @@ function buildCommandArtifactDir(stageRecord, command, index) {
   )
 }
 
+function buildUnitTestCommand(command, artifactDir, quiet) {
+  if (!quiet || command.length !== 3 || command.join(' ') !== 'bun run test:unit') {
+    return { command, reportPath: null }
+  }
+
+  const reportPath = path.join(artifactDir, `vitest-${randomUUID()}.json`)
+  return {
+    command: [
+      ...command,
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile.json=${reportPath}`,
+    ],
+    reportPath,
+  }
+}
+
+async function readUnitTestFailureSummary(reportPath) {
+  try {
+    return buildVitestFailureSummary(JSON.parse(await readFile(reportPath, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
+function buildBundleBudgetReportPath(command, artifactDir, quiet) {
+  if (!quiet || command.length !== 3 || command.join(' ') !== 'bun run check:bundle-budget') {
+    return null
+  }
+  return path.join(artifactDir, `bundle-budget-${randomUUID()}.json`)
+}
+
+async function readBundleBudgetFailureSummary(reportPath) {
+  try {
+    return buildBundleBudgetFailureSummary(JSON.parse(await readFile(reportPath, 'utf8')))
+  } catch {
+    return null
+  }
+}
+
 async function runStageCommands(stageRecord, commands, env, options = {}) {
   const results = []
   for (let index = 0; index < commands.length; index += 1) {
     const command = commands[index]
     const artifactDir = buildCommandArtifactDir(stageRecord, command, index)
+    const unitTestCommand = buildUnitTestCommand(command, artifactDir, options.quiet)
+    const bundleBudgetReportPath = buildBundleBudgetReportPath(command, artifactDir, options.quiet)
     if (options.quiet) {
       console.log(`  → ${command.join(' ')} (artifacts: ${artifactDir})`)
     }
     try {
-      const result = await runCommand(command, {
-        env,
+      const result = await runCommand(unitTestCommand.command, {
+        env: bundleBudgetReportPath
+          ? { ...env, BUNDLE_BUDGET_REPORT_FILE: bundleBudgetReportPath }
+          : env,
         timeoutMs: options.timeoutMs,
         artifactDir,
         stdio: options.quiet ? 'pipe' : 'inherit',
@@ -260,6 +314,25 @@ async function runStageCommands(stageRecord, commands, env, options = {}) {
         timedOut: error instanceof CommandRunError ? error.timedOut : false,
         exitCode: error instanceof CommandRunError ? error.exitCode : null,
         signal: error instanceof CommandRunError ? error.signal : null,
+      }
+      if (
+        unitTestCommand.reportPath &&
+        result.status === 'failed' &&
+        result.exitCode != null &&
+        !result.timedOut
+      ) {
+        const summary = await readUnitTestFailureSummary(unitTestCommand.reportPath)
+        if (summary) result.testFailureSummary = summary
+      }
+      if (
+        bundleBudgetReportPath &&
+        result.status === 'failed' &&
+        result.exitCode != null &&
+        !result.timedOut &&
+        !result.signal
+      ) {
+        const summary = await readBundleBudgetFailureSummary(bundleBudgetReportPath)
+        if (summary) result.bundleBudgetFailureSummary = summary
       }
       results.push(result)
       const stageError = new Error(result.reason)
@@ -499,16 +572,14 @@ async function runProductionPreflightStage(stageRecord, baseUrl) {
     SECONDARY_EMAIL_MODE: process.env.SECONDARY_EMAIL_MODE?.trim() || 'user-assisted',
   }
   const command = ['bun', 'run', 'test:prod:regression', '--preflight']
-  await runCommand(command, {
-    env,
-    artifactDir: buildCommandArtifactDir(stageRecord, command, 0),
-    stdio: stageRecord.quiet ? 'pipe' : 'inherit',
+  const commandResults = await runStageCommands(stageRecord, [command], env, {
+    quiet: stageRecord.quiet,
   })
 
   return finalizeStage(stageRecord, {
     status: 'passed',
     reason: 'Production preflight passed.',
-    commands: [command.join(' ')],
+    commands: commandResults,
   })
 }
 
@@ -521,16 +592,14 @@ async function runProductionRegressionStage(stageRecord, baseUrl) {
     SECONDARY_EMAIL_MODE: process.env.SECONDARY_EMAIL_MODE?.trim() || 'user-assisted',
   }
   const command = ['node', 'scripts/prod-regression-runner.mjs']
-  await runCommand(command, {
-    env,
-    artifactDir: buildCommandArtifactDir(stageRecord, command, 0),
-    stdio: stageRecord.quiet ? 'pipe' : 'inherit',
+  const commandResults = await runStageCommands(stageRecord, [command], env, {
+    quiet: stageRecord.quiet,
   })
 
   return finalizeStage(stageRecord, {
     status: 'passed',
     reason: 'Production deep regression passed.',
-    commands: [command.join(' ')],
+    commands: commandResults,
   })
 }
 
@@ -726,6 +795,9 @@ async function main() {
       console.log(`  ${stageRecords[index].status}: ${stageRecords[index].reason ?? 'completed'}`)
 
       if (stageRecords[index].status === 'failed') {
+        if (process.env.GITHUB_ACTIONS === 'true') {
+          console.error(buildValidationFailureAnnotation(stageRecords[index]))
+        }
         break
       }
     }

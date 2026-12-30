@@ -114,6 +114,7 @@ describe('comment shell primitives', () => {
     expect(keydown('button', 'Enter', true)).toBe(true)
     expect(keydown('button', ' ', true)).toBe(false)
     expect(keydown('textarea', 'Enter', true)).toBe(false)
+    wrapper.unmount()
   })
 
   it('renders comment item identity, reply modifier, and optional slots', () => {

@@ -35,7 +35,10 @@
           </div>
         </template>
 
-        <PageToolbar v-if="!searchQuery" class="community-tabs page-toolbar-shell--comfortable">
+        <PageToolbar
+          v-if="!normalizedSearchQuery"
+          class="community-tabs page-toolbar-shell--comfortable"
+        >
           <ControlButton
             v-for="tab in tabs"
             :key="tab.id"
@@ -51,7 +54,7 @@
         </PageToolbar>
       </PageHeroShell>
 
-      <section v-if="!searchQuery" class="community-priority-grid content-auto-lg">
+      <section v-if="!normalizedSearchQuery" class="community-priority-grid content-auto-lg">
         <article class="community-priority-card surface-editorial">
           <div class="community-priority-card__copy">
             <span class="community-priority-card__eyebrow">
@@ -110,21 +113,21 @@
       </section>
 
       <!-- Search Results -->
-      <section v-if="searchQuery" class="community-section">
+      <section v-if="normalizedSearchQuery" class="community-section">
         <h2 class="sr-only">{{ $t('community.searchPlaceholder') }}</h2>
 
         <div v-if="isSearching" class="loading-state">
           <div class="spinner" />
         </div>
         <StateIndicator
-          v-else-if="searchError && !isUsingSearchFallback"
+          v-else-if="searchError"
           variant="error"
           title-tag="h2"
-          :description="searchError"
-          @action="() => searchDiscussions(searchQuery.trim())"
+          :description="searchError.message ?? t('common.error')"
+          @action="() => searchDiscussions(normalizedSearchQuery)"
         />
         <StateIndicator
-          v-else-if="searchResults.length === 0 && searchQuery.trim()"
+          v-else-if="searchResults.length === 0"
           variant="empty"
           title-tag="h2"
           :description="$t('common.noResults')"
@@ -161,13 +164,14 @@
             :total="undefined"
             :has-more="searchHasMore"
             :loading="isSearchingMore"
+            :error-message="searchLoadMoreError"
             :sentinel-ref="setSentinelRef"
             @load-more="loadMore"
           />
         </div>
       </section>
 
-      <template v-if="!searchQuery">
+      <template v-if="!normalizedSearchQuery">
         <!-- Discussion Composer -->
         <div v-if="isAuthenticated" ref="composerSectionRef" class="composer-section">
           <DiscussionComposer @created="handleDiscussionCreated" />
@@ -199,18 +203,18 @@
             </div>
           </div>
 
-          <div v-if="isLoading && discussions.length === 0" class="loading-state">
+          <div v-if="isLoading && discussions.length === 0 && !hasMore" class="loading-state">
             <div class="spinner" />
           </div>
           <StateIndicator
-            v-else-if="error && !isUsingRecentFallback"
+            v-else-if="error"
             variant="error"
             title-tag="h2"
             :description="error"
             @action="fetchDiscussions"
           />
           <StateIndicator
-            v-else-if="discussions.length === 0"
+            v-else-if="discussions.length === 0 && !hasMore"
             variant="empty"
             title-tag="h2"
             :description="$t('common.noResults')"
@@ -294,11 +298,10 @@
             </article>
 
             <LoadMoreSection
-              v-if="discussions.length > 0"
               :count="discussions.length"
               :total="total ?? undefined"
               :has-more="hasMore"
-              :loading="isLoadingMore"
+              :loading="isLoading"
               :sentinel-ref="setSentinelRef"
               @load-more="loadMore"
             />
@@ -332,7 +335,7 @@
             v-else-if="hotTopicsError && !isUsingHotFallback && hotTopics.length === 0"
             variant="error"
             title-tag="h2"
-            :description="hotTopicsError"
+            :description="hotTopicsError.message ?? t('common.error')"
             @action="fetchHotTopics"
           />
           <StateIndicator
@@ -394,6 +397,8 @@ import { discussionService, communityService, type Discussion, ApiError } from '
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { getPreferredScrollBehavior } from '@/utils/performance'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import {
@@ -429,20 +434,23 @@ const isLoading = computed(() => discStore.isLoading)
 const error = computed(() => (discStore.error ? t(discStore.error) : null))
 const total = computed(() => discStore.total)
 const hasMore = computed(() => discStore.hasMore)
-const isLoadingMore = computed(() => discStore.isLoading && discStore.items.length > 0)
-const isUsingRecentFallback = computed(() => discStore.source === 'fallback')
 
 // Discussion search (local state - not in store)
 const searchQuery = ref('')
+const normalizedSearchQuery = computed(() => searchQuery.value.trim())
 const searchResults = ref<Discussion[]>([])
 const isSearching = ref(false)
 const isSearchingMore = ref(false)
-const searchError = ref<string | null>(null)
+const searchError = ref<{ message: string | null } | null>(null)
+const searchLoadMoreError = ref<string | null>(null)
 const searchSource = ref<PublicPageDataSource>('live')
 const searchNextCursor = ref<string | null>(null)
 const searchHasMore = ref(false)
+const seenSearchCursors = new Set<string>()
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let searchRequestToken = 0
+let searchController: AbortController | null = null
+let resumeSearchOnActivation = false
 
 type HotTopicCard = {
   id: string
@@ -454,7 +462,7 @@ type HotTopicCard = {
 
 // Hot topics (local state)
 const isLoadingHot = ref(false)
-const hotTopicsError = ref<string | null>(null)
+const hotTopicsError = ref<{ message: string | null } | null>(null)
 const hotTopics = ref<HotTopicCard[]>([])
 const hotTopicsSource = ref<PublicPageDataSource>('live')
 let hotTopicsController: AbortController | null = null
@@ -474,7 +482,6 @@ const tabs = computed(() => [
   { id: 'recent' as const, label: t('community.recentDiscussions'), icon: MessageSquare },
   { id: 'hot' as const, label: t('community.hotTopics'), icon: Flame },
 ])
-const isUsingSearchFallback = computed(() => searchSource.value === 'fallback')
 const isUsingHotFallback = computed(() => hotTopicsSource.value === 'fallback')
 const COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE = 'community/hot-topics'
 const COMMUNITY_SEARCH_SNAPSHOT_SCOPE = 'community/search'
@@ -551,7 +558,7 @@ function goToExplore() {
 }
 
 function scrollToElement(target: HTMLElement | null) {
-  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  target?.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'start' })
 }
 
 async function scrollToComposer() {
@@ -568,7 +575,7 @@ async function focusRecentDiscussions() {
 async function focusHotTopics() {
   activeTab.value = 'hot'
   if (hotTopics.value.length === 0) {
-    await fetchHotTopics()
+    void fetchHotTopics()
   }
   await nextTick()
   scrollToElement(hotSectionRef.value)
@@ -579,9 +586,9 @@ async function fetchDiscussions(): Promise<boolean> {
 }
 
 async function loadMore(): Promise<boolean> {
-  if (searchQuery.value.trim()) {
+  if (normalizedSearchQuery.value) {
     if (!searchHasMore.value || isSearching.value || isSearchingMore.value) return false
-    return searchDiscussions(searchQuery.value.trim(), undefined, undefined, false)
+    return searchDiscussions(normalizedSearchQuery.value, false)
   }
   if (!hasMore.value || isLoading.value) return false
   return discStore.loadMore()
@@ -613,7 +620,11 @@ async function fetchHotTopics() {
       route: topic.post_id ? `/post/${topic.post_id}` : '/community',
     }))
     hotTopicsSource.value = 'live'
-    await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    try {
+      await setPublicSnapshot(COMMUNITY_HOT_TOPICS_SNAPSHOT_SCOPE, { limit: 6 }, hotTopics.value)
+    } catch {
+      // Optional offline persistence must not replace a successful live response.
+    }
   } catch (err) {
     if (
       controller.signal.aborted ||
@@ -645,11 +656,7 @@ async function fetchHotTopics() {
     if (hotTopics.value.length > 0 || isServiceUnavailableError(err)) {
       return
     }
-    if (err instanceof ApiError) {
-      hotTopicsError.value = err.message
-    } else {
-      hotTopicsError.value = t('common.error')
-    }
+    hotTopicsError.value = { message: err instanceof ApiError ? err.message : null }
   } finally {
     if (requestToken === hotTopicsRequestToken) {
       isLoadingHot.value = false
@@ -661,172 +668,184 @@ async function fetchHotTopics() {
 }
 
 function clearSearch() {
+  searchController?.abort()
+  searchController = null
+  resumeSearchOnActivation = false
   searchQuery.value = ''
   searchResults.value = []
   isSearching.value = false
   isSearchingMore.value = false
   searchError.value = null
+  searchLoadMoreError.value = null
   searchSource.value = 'live'
   searchNextCursor.value = null
   searchHasMore.value = false
+  seenSearchCursors.clear()
   if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = null
 }
 
 function cleanupCommunityTransientState() {
+  resumeSearchOnActivation ||= Boolean(searchDebounceTimer) || isSearching.value
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer)
     searchDebounceTimer = null
   }
+  searchController?.abort()
+  searchController = null
   searchRequestToken += 1
   isSearching.value = false
   isSearchingMore.value = false
-  searchNextCursor.value = null
-  searchHasMore.value = false
   hotTopicsRequestToken += 1
   hotTopicsController?.abort()
   hotTopicsController = null
   isLoadingHot.value = false
 }
 
-async function searchDiscussions(
-  q: string,
-  signal?: AbortSignal,
-  requestToken?: number,
-  reset = true
-): Promise<boolean> {
-  const token = requestToken ?? ++searchRequestToken
+async function searchDiscussions(q: string, reset = true): Promise<boolean> {
+  if (!isPageActive.value) return false
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+  searchController?.abort()
+  const controller = new AbortController()
+  searchController = controller
+  const { signal } = controller
+  const token = ++searchRequestToken
   const requestCursor = reset ? null : searchNextCursor.value
+  searchLoadMoreError.value = null
   if (reset) {
+    resumeSearchOnActivation = false
     isSearching.value = true
     searchError.value = null
   } else {
     isSearchingMore.value = true
   }
   try {
-    const res = await discussionService.search(
-      q,
-      { limit: 20, cursor: requestCursor },
-      signal ? { signal } : undefined
-    )
-    if (signal?.aborted || token !== searchRequestToken) return false
-    if (reset) {
-      searchResults.value = res.items
-    } else {
-      const existingIds = new Set(searchResults.value.map((item) => item.id))
-      searchResults.value = [
-        ...searchResults.value,
-        ...res.items.filter((item) => !existingIds.has(item.id)),
-      ]
+    let res: { items: Discussion[]; next_cursor?: string | null; has_more: boolean }
+    let responseSource: PublicPageDataSource = 'live'
+    try {
+      res = await discussionService.search(q, { limit: 20, cursor: requestCursor }, { signal })
+    } catch (err) {
+      if (signal.aborted || token !== searchRequestToken) return false
+      if (!isServiceUnavailableError(err)) throw err
+      const cachedResults = await getPublicSnapshot<typeof res>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, {
+        q,
+        cursor: requestCursor,
+        limit: 20,
+      })
+      if (signal.aborted || token !== searchRequestToken) return false
+      res =
+        cachedResults ?? searchFallbackDiscussionsCursor(q, { limit: 20, cursor: requestCursor })
+      responseSource = cachedResults ? 'cached' : 'fallback'
     }
-    searchSource.value = 'live'
-    searchNextCursor.value = res.next_cursor ?? null
-    searchHasMore.value = Boolean(res.has_more && res.next_cursor)
-    await setPublicSnapshot(
-      COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
-      { q, cursor: requestCursor, limit: 20 },
-      res
-    )
-    return true
+    if (signal.aborted || token !== searchRequestToken) return false
+    const next = readFeedCursor(res, reset ? undefined : seenSearchCursors)
+    searchResults.value = mergeById(reset ? [] : searchResults.value, res.items)
+    if (reset || !next) seenSearchCursors.clear()
+    if (next) seenSearchCursors.add(next)
+    searchNextCursor.value = next
+    searchHasMore.value = next !== null
+    searchSource.value = responseSource
+    searchError.value = null
+    if (responseSource === 'live') {
+      try {
+        await setPublicSnapshot(
+          COMMUNITY_SEARCH_SNAPSHOT_SCOPE,
+          { q, cursor: requestCursor, limit: 20 },
+          res
+        )
+      } catch {
+        // Keep the confirmed result and cursor if offline persistence is unavailable.
+      }
+    }
+    return !signal.aborted && token === searchRequestToken
   } catch (err: unknown) {
     if (
-      signal?.aborted ||
+      signal.aborted ||
       (err instanceof DOMException && err.name === 'AbortError') ||
       token !== searchRequestToken
     ) {
       return false
     }
-    if (isServiceUnavailableError(err)) {
-      const snapshotKey = { q, cursor: requestCursor, limit: 20 }
-      const cachedResults = await getPublicSnapshot<{
-        items: Discussion[]
-        next_cursor?: string | null
-        has_more: boolean
-      }>(COMMUNITY_SEARCH_SNAPSHOT_SCOPE, snapshotKey)
-      if (signal?.aborted || token !== searchRequestToken) return false
-      const fallbackRes = searchFallbackDiscussionsCursor(q, {
-        limit: 20,
-        cursor: requestCursor,
-      })
-      const resolved = cachedResults ?? fallbackRes
-      if (reset) {
-        searchResults.value = resolved.items
-      } else {
-        const existingIds = new Set(searchResults.value.map((item) => item.id))
-        searchResults.value = [
-          ...searchResults.value,
-          ...resolved.items.filter((item) => !existingIds.has(item.id)),
-        ]
-      }
-      searchSource.value = cachedResults ? 'cached' : 'fallback'
-      searchNextCursor.value = resolved.next_cursor ?? null
-      searchHasMore.value = Boolean(resolved.has_more && resolved.next_cursor)
-      searchError.value = null
-      return true
-    }
-    searchError.value = err instanceof ApiError ? err.message : t('common.error')
+    if (reset) searchError.value = { message: err instanceof ApiError ? err.message : null }
+    else searchLoadMoreError.value = err instanceof ApiError ? err.message : t('common.error')
     return false
   } finally {
     if (token === searchRequestToken) {
       isSearching.value = false
       isSearchingMore.value = false
     }
+    if (searchController === controller) {
+      searchController = null
+    }
   }
 }
 
 watch(
-  () => searchQuery.value.trim(),
+  () => normalizedSearchQuery.value,
   (query) => {
     if (searchDebounceTimer) {
       clearTimeout(searchDebounceTimer)
       searchDebounceTimer = null
     }
+    searchController?.abort()
+    searchController = null
+    searchRequestToken += 1
+    isSearching.value = Boolean(query) && isPageActive.value
+    isSearchingMore.value = false
+    searchResults.value = []
+    searchError.value = null
+    searchSource.value = 'live'
+    searchNextCursor.value = null
+    searchHasMore.value = false
+    searchLoadMoreError.value = null
+    seenSearchCursors.clear()
+    resumeSearchOnActivation = Boolean(query)
 
     if (!query) {
-      searchRequestToken += 1
       searchResults.value = []
-      isSearching.value = false
-      isSearchingMore.value = false
       searchError.value = null
-      searchSource.value = 'live'
-      searchNextCursor.value = null
-      searchHasMore.value = false
       return
     }
 
-    const controller = new AbortController()
-    const requestToken = ++searchRequestToken
-
-    searchDebounceTimer = setTimeout(() => {
-      void searchDiscussions(query, controller.signal, requestToken)
-    }, 350)
+    if (isPageActive.value) {
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null
+        void searchDiscussions(query)
+      }, 350)
+    }
 
     onWatcherCleanup(() => {
       if (searchDebounceTimer) {
         clearTimeout(searchDebounceTimer)
         searchDebounceTimer = null
       }
-      controller.abort()
+      searchController?.abort()
+      searchController = null
     })
-  }
+  },
+  { flush: 'sync' }
 )
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
   enabled: () =>
     isPageActive.value &&
-    ((searchQuery.value.trim() &&
+    ((normalizedSearchQuery.value &&
       searchHasMore.value &&
+      !searchLoadMoreError.value &&
       !isSearching.value &&
       !isSearchingMore.value) ||
-      (!searchQuery.value.trim() &&
+      (!normalizedSearchQuery.value &&
         activeTab.value === 'recent' &&
         hasMore.value &&
-        !isLoading.value &&
-        !isLoadingMore.value)),
+        !isLoading.value)),
 })
 
 onMounted(() => {
-  if (discStore.items.length === 0) {
+  if (discussions.value.length === 0 && !hasMore.value) {
     void discStore.fetchDiscussions(true)
   }
   if (hotTopics.value.length === 0) {
@@ -836,7 +855,10 @@ onMounted(() => {
 
 onActivated(() => {
   isPageActive.value = true
-  if (activeTab.value === 'recent' && discStore.items.length === 0) {
+  if (resumeSearchOnActivation && normalizedSearchQuery.value) {
+    void searchDiscussions(normalizedSearchQuery.value)
+  }
+  if (activeTab.value === 'recent' && discussions.value.length === 0 && !hasMore.value) {
     void discStore.fetchDiscussions(true)
   }
   if (hotTopics.value.length === 0) {

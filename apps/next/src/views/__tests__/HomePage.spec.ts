@@ -1,5 +1,6 @@
-import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,6 +37,34 @@ function setViewport(width: number, height: number) {
     writable: true,
     value: height,
   })
+}
+
+function mockHomeMediaQueries() {
+  const mediaQuery = Object.assign(new EventTarget(), {
+    matches: window.innerWidth <= 1200,
+    media: '(max-width: 1200px)',
+  })
+  const reducedMotionQuery = Object.assign(new EventTarget(), {
+    matches: false,
+    media: '(prefers-reduced-motion: reduce)',
+  })
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => (query === reducedMotionQuery.media ? reducedMotionQuery : mediaQuery))
+  )
+
+  return {
+    mediaQuery,
+    resize(width: number) {
+      setViewport(width, window.innerHeight)
+      mediaQuery.matches = width <= 1200
+      mediaQuery.dispatchEvent(Object.assign(new Event('change'), { matches: mediaQuery.matches }))
+    },
+    setReducedMotion(matches: boolean) {
+      reducedMotionQuery.matches = matches
+      reducedMotionQuery.dispatchEvent(Object.assign(new Event('change'), { matches }))
+    },
+  }
 }
 
 function resolveBubbleRect(element: HTMLElement): DOMRect {
@@ -86,6 +115,9 @@ const mocks = vi.hoisted(() => ({
   storePostNavigationContext: vi.fn(),
   prewarmPublicHomeContent: vi.fn(),
   buildHomepageBootstrapFallback: vi.fn(),
+  createScrollTrigger: vi.fn(),
+  registerGsapPlugin: vi.fn(),
+  ensureSmoothScrollTriggerBridge: vi.fn(),
   throttleRAF: vi.fn((fn: (...args: unknown[]) => void) => {
     const wrapped = (...args: unknown[]) => fn(...args)
     ;(wrapped as typeof wrapped & { cancel?: () => void }).cancel = vi.fn()
@@ -118,8 +150,19 @@ vi.mock('@/api/homeService', () => ({
 }))
 
 vi.mock('@/utils/performance', () => ({
-  prefersReducedMotion: () => false,
   throttleRAF: mocks.throttleRAF,
+}))
+
+vi.mock('gsap', () => ({
+  default: { registerPlugin: mocks.registerGsapPlugin },
+}))
+
+vi.mock('gsap/ScrollTrigger', () => ({
+  ScrollTrigger: { create: mocks.createScrollTrigger },
+}))
+
+vi.mock('@/composables/useSmoothScroll', () => ({
+  ensureSmoothScrollTriggerBridge: mocks.ensureSmoothScrollTriggerBridge,
 }))
 
 vi.mock('@/utils/modernAPIs', () => ({
@@ -182,6 +225,7 @@ function createSectionModuleStub(name: string) {
         : '<section ref="element" :class="sectionClasses"><slot /></section>'
 
     return {
+      __esModule: true,
       default: defineComponent({
         name,
         props: {
@@ -273,6 +317,7 @@ vi.mock('@/components/business/PostCard.vue', async () => {
 vi.mock('@/components/business/PostCardSkeleton.vue', async () => {
   const { defineComponent } = await import('vue')
   return {
+    __esModule: true,
     default: defineComponent({
       name: 'PostCardSkeleton',
       template: '<div data-stub="PostCardSkeleton"><slot /></div>',
@@ -563,6 +608,22 @@ function buildAggregateNeedingSupportRefresh() {
   return aggregate
 }
 
+function buildAggregateWithStoryDeck() {
+  const aggregate = buildInteractiveAggregate()
+  aggregate.story_deck.items = Array.from({ length: 3 }, (_, index) => {
+    const id = `0195fe30-6f9d-7f31-9e6f-c9a5c478a7${String(index + 1).padStart(2, '0')}`
+    return {
+      ...aggregate.story_deck.items[0]!,
+      rank: index + 1,
+      post_id: id,
+      title: `Fixture story ${index + 1}`,
+      deep_link: `/post/${id}`,
+    }
+  })
+  aggregate.story_deck.total = aggregate.story_deck.items.length
+  return aggregate
+}
+
 function buildAggregateNeedingCommunityRefreshOnly() {
   const aggregate = buildInteractiveAggregate()
   aggregate.trends = {
@@ -604,8 +665,7 @@ function buildAggregateWithTrendingAuthors() {
   return aggregate
 }
 
-async function mountHomePage() {
-  const { default: HomePage } = await import('../HomePage.vue')
+async function createHomeRouter() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -618,12 +678,18 @@ async function mountHomePage() {
 
   await router.push('/')
   await router.isReady()
+  return router
+}
 
+async function mountHomePage(options: { renderStoryDeck?: boolean } = {}) {
+  const { default: HomePage } = await import('../HomePage.vue')
+  const router = await createHomeRouter()
   return shallowMount(HomePage, {
     global: {
       plugins: [router, i18n],
       renderStubDefaultSlot: true,
       stubs: {
+        StoryDeckSection: !options.renderStoryDeck,
         RouterLink: {
           template: '<a><slot /></a>',
         },
@@ -632,9 +698,83 @@ async function mountHomePage() {
   })
 }
 
+async function mountKeptAliveHomePage() {
+  const { default: HomePage } = await import('../HomePage.vue')
+  const router = await createHomeRouter()
+  const active = ref(true)
+  const wrapper = mount(
+    defineComponent({
+      setup: () => () => h(KeepAlive, null, { default: () => (active.value ? h(HomePage) : null) }),
+    }),
+    {
+      global: {
+        plugins: [router, i18n],
+        stubs: {
+          AppFooter: true,
+          HomeQuickNav: true,
+          PhotoBook: true,
+          SpatialGallery: true,
+          StoryDeckSection: true,
+          RouterLink: { template: '<a><slot /></a>' },
+        },
+      },
+    }
+  )
+  const setActive = async (value: boolean) => {
+    active.value = value
+    await nextTick()
+    await flushPromises()
+  }
+  await flushPromises()
+  return { wrapper, setActive }
+}
+
+function mockHomeAggregate(payload: HomeAggregateResponse) {
+  mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+    payload,
+    visibility: 'public',
+    etag: null,
+    source: 'aggregate',
+    reason: null,
+  })
+}
+
+function communitySupportResponse(items: HomeCommunityHighlight[]) {
+  return {
+    payload: { items, generated_at: '2026-03-20T00:00:00.000Z' },
+    visibility: 'public',
+    etag: null,
+  }
+}
+
 async function settleHomeMotion(ms = 96) {
   await vi.advanceTimersByTimeAsync(ms)
   await flushPromises()
+}
+
+async function runHomeEnhancementTask(delay: number) {
+  const task = mocks.scheduleTask.mock.calls.findLast(
+    ([, options]) => (options as { delay?: number } | undefined)?.delay === delay
+  )
+  if (!task) throw new Error(`Missing home enhancement task with delay ${delay}`)
+  await (task[0] as () => void | Promise<void>)()
+  await flushPromises()
+}
+
+function mockBubbleCanvasContext() {
+  const clearRect = vi.fn()
+  const gradient = { addColorStop: vi.fn() }
+  const context = {
+    clearRect,
+    setTransform: vi.fn(),
+    createRadialGradient: vi.fn(() => gradient),
+    fillRect: vi.fn(),
+    beginPath: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+  } as unknown as CanvasRenderingContext2D
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context)
+  return { clearRect }
 }
 
 enableAutoUnmount(afterEach)
@@ -659,6 +799,12 @@ describe('HomePage', () => {
     mocks.storePostNavigationContext.mockReset()
     mocks.prewarmPublicHomeContent.mockReset()
     mocks.buildHomepageBootstrapFallback.mockReset()
+    mocks.createScrollTrigger.mockReset().mockImplementation(() => ({
+      animation: { kill: vi.fn() },
+      kill: vi.fn(),
+    }))
+    mocks.registerGsapPlugin.mockReset()
+    mocks.ensureSmoothScrollTriggerBridge.mockReset().mockResolvedValue(undefined)
     mocks.throttleRAF.mockClear()
 
     mocks.scheduleTask.mockImplementation(() => Promise.resolve(undefined))
@@ -844,6 +990,149 @@ describe('HomePage', () => {
     expect(wrapper.text()).not.toContain('Fixture creator 5')
   })
 
+  it('limits the stacked story deck to its active card and restores the full list at 1200px', async () => {
+    setViewport(1201, 900)
+    const { mediaQuery, resize } = mockHomeMediaQueries()
+    const addMediaListener = vi.spyOn(mediaQuery, 'addEventListener')
+    const removeMediaListener = vi.spyOn(mediaQuery, 'removeEventListener')
+    mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+      payload: buildAggregateWithStoryDeck(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    const cards = wrapper.findAll('.media-slice')
+    expect(cards).toHaveLength(3)
+    expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, true, true])
+    expect(window.matchMedia).toHaveBeenCalledWith('(max-width: 1200px)')
+
+    for (const width of [1200, 760]) {
+      resize(width)
+      await flushPromises()
+      expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, false, false])
+    }
+
+    resize(1201)
+    await flushPromises()
+    expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual([false, true, true])
+
+    const changeListener = addMediaListener.mock.calls.find(([event]) => event === 'change')?.[1]
+    expect(changeListener).toEqual(expect.any(Function))
+    wrapper.unmount()
+    expect(removeMediaListener).toHaveBeenCalledWith('change', changeListener, { passive: true })
+  })
+
+  it('restores story card interaction as scrolling changes the active desktop card', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    setReducedMotion(true)
+    mocks.loadHomepageBootstrap.mockResolvedValueOnce({
+      payload: buildAggregateWithStoryDeck(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+
+    const wrapper = await mountHomePage({ renderStoryDeck: true })
+    await flushPromises()
+    const cards = wrapper.findAll('.media-slice')
+    const storySection = wrapper.find('#home-media').element
+    Object.defineProperties(storySection, {
+      offsetTop: { value: 1000 },
+      offsetHeight: { value: 2700 },
+    })
+    Object.defineProperty(wrapper.find('.story-stage').element, 'offsetHeight', { value: 900 })
+    vi.stubGlobal('scrollY', 1000)
+
+    const startupTask = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+    )
+    expect(startupTask).toBeTruthy()
+    ;(startupTask![0] as () => void)()
+    await flushPromises()
+    window.dispatchEvent(new Event('keydown'))
+    const sceneTask = mocks.scheduleTask.mock.calls.find(
+      ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+    )
+    expect(sceneTask).toBeTruthy()
+    await (sceneTask![0] as () => Promise<void>)()
+    await settleHomeMotion()
+
+    for (const [scrollY, activeIndex] of [
+      [1900, 1],
+      [2800, 2],
+      [1000, 0],
+    ] as const) {
+      vi.stubGlobal('scrollY', scrollY)
+      window.dispatchEvent(new Event('scroll'))
+      await settleHomeMotion()
+      expect(cards.map((card) => card.classes().includes('is-active'))).toEqual(
+        cards.map((_, index) => index === activeIndex)
+      )
+      expect(cards.map((card) => card.element.hasAttribute('inert'))).toEqual(
+        cards.map((_, index) => index !== activeIndex)
+      )
+    }
+  })
+
+  it('reveals the editorial card after leaving before its entrance delay finishes', async () => {
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    const title = wrapper.get('.hero-editorial__title').text()
+    expect(wrapper.get('.hero-editorial').classes()).not.toContain('hero-editorial--loaded')
+
+    await setActive(false)
+    await settleHomeMotion(300)
+    await setActive(true)
+
+    expect(wrapper.get('.hero-editorial').classes()).toContain('hero-editorial--loaded')
+    expect(wrapper.get('.hero-editorial__title').text()).toBe(title)
+  })
+
+  it.each([
+    { lifecycle: 'active', elapsed: 0 },
+    { lifecycle: 'deactivate', elapsed: 0 },
+    { lifecycle: 'unmount', elapsed: 0 },
+    { lifecycle: 'deactivate', elapsed: 16 },
+    { lifecycle: 'unmount', elapsed: 16 },
+  ])(
+    'keeps delayed scene listeners within the active page ($lifecycle after $elapsed ms)',
+    async ({ lifecycle, elapsed }) => {
+      setViewport(1280, 900)
+      mockHomeMediaQueries()
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      const startupTask = mocks.scheduleTask.mock.calls.find(
+        ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
+      )
+      if (!startupTask) throw new Error('Missing home startup task')
+      ;(startupTask[0] as () => void)()
+      await flushPromises()
+      window.dispatchEvent(new Event('keydown'))
+      const sceneTask = mocks.scheduleTask.mock.calls.find(
+        ([, options]) => (options as { delay?: number } | undefined)?.delay === 0
+      )
+      if (!sceneTask) throw new Error('Missing home scene task')
+      await (sceneTask[0] as () => Promise<void>)()
+      await settleHomeMotion(elapsed)
+
+      if (lifecycle === 'deactivate') await setActive(false)
+      if (lifecycle === 'unmount') wrapper.unmount()
+      const addListener = vi.spyOn(window, 'addEventListener')
+      await settleHomeMotion(64)
+      const sceneEvents = addListener.mock.calls
+        .map(([event]) => event)
+        .filter((event) => String(event) === 'scroll' || String(event) === 'resize')
+
+      expect([...new Set(sceneEvents)].sort()).toEqual(
+        lifecycle === 'active' ? ['resize', 'scroll'] : []
+      )
+    }
+  )
+
   it('adds hover-active and persistent-selected states to latest-text bubbles', async () => {
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -910,6 +1199,302 @@ describe('HomePage', () => {
       firstBubble.classes().includes('is-under-pressure') ||
         firstBubble.element.style.getPropertyValue('--bubble-live-y') !== '0rem'
     ).toBe(true)
+  })
+
+  it('kills active scroll triggers when reduced motion is enabled and recreates them when restored', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    mockHomeAggregate(buildAggregateWithStoryDeck())
+    const wrapper = await mountHomePage({ renderStoryDeck: true })
+    await flushPromises()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion()
+
+    expect(mocks.registerGsapPlugin).toHaveBeenCalledOnce()
+    expect(mocks.createScrollTrigger).toHaveBeenCalled()
+    const activeTriggers = mocks.createScrollTrigger.mock.results.map(({ value }) => value)
+    expect(activeTriggers.every((trigger) => trigger.kill.mock.calls.length === 0)).toBe(true)
+
+    setReducedMotion(true)
+    await flushPromises()
+    await settleHomeMotion()
+
+    for (const trigger of activeTriggers) {
+      expect(trigger.animation.kill).toHaveBeenCalledOnce()
+      expect(trigger.kill).toHaveBeenCalledOnce()
+    }
+    expect(mocks.createScrollTrigger).toHaveBeenCalledTimes(activeTriggers.length)
+
+    setReducedMotion(false)
+    await flushPromises()
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion()
+
+    expect(mocks.createScrollTrigger.mock.calls.length).toBeGreaterThan(activeTriggers.length)
+    wrapper.unmount()
+    for (const { value: trigger } of mocks.createScrollTrigger.mock.results) {
+      expect(trigger.kill).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('discards older pending scroll setup after reduced-motion round trips', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    let resolveBridge!: () => void
+    const bridgeReady = new Promise<void>((resolve) => {
+      resolveBridge = resolve
+    })
+    mocks.ensureSmoothScrollTriggerBridge.mockReturnValueOnce(bridgeReady)
+    mockHomeAggregate(buildAggregateWithStoryDeck())
+    const wrapper = await mountHomePage({ renderStoryDeck: true })
+    await flushPromises()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+
+    setReducedMotion(true)
+    await flushPromises()
+    setReducedMotion(false)
+    await flushPromises()
+    vi.advanceTimersByTime(16)
+    await flushPromises()
+
+    expect(mocks.ensureSmoothScrollTriggerBridge).toHaveBeenCalledOnce()
+    expect(mocks.createScrollTrigger).not.toHaveBeenCalled()
+
+    setReducedMotion(true)
+    await flushPromises()
+    setReducedMotion(false)
+    await flushPromises()
+    await settleHomeMotion(16)
+
+    expect(mocks.createScrollTrigger).toHaveBeenCalled()
+    const latestTriggers = mocks.createScrollTrigger.mock.results.map(({ value }) => value)
+    expect(latestTriggers.every((trigger) => trigger.kill.mock.calls.length === 0)).toBe(true)
+
+    resolveBridge()
+    await flushPromises()
+    await settleHomeMotion()
+
+    expect(mocks.createScrollTrigger).toHaveBeenCalledTimes(latestTriggers.length)
+    wrapper.unmount()
+    for (const { value: trigger } of mocks.createScrollTrigger.mock.results) {
+      expect(trigger.animation.kill).toHaveBeenCalledOnce()
+      expect(trigger.kill).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('stops drawing and scheduling canvas frames during reduced motion and resumes afterward', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    const { clearRect } = mockBubbleCanvasContext()
+    const cancelFrame = vi.spyOn(window, 'cancelAnimationFrame')
+    const requestFrame = vi.mocked(window.requestAnimationFrame)
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+
+    dispatchPointerEvent(wrapper.get('.bubble-stage').element, 'pointerenter', {
+      clientX: 420,
+      clientY: 330,
+    })
+    await settleHomeMotion()
+
+    const canvasFrame = requestFrame.mock.calls.find(
+      ([callback]) => callback.name === 'renderBubbleCanvasFrame'
+    )?.[0]
+    expect(canvasFrame).toBeDefined()
+    expect(clearRect).toHaveBeenCalled()
+    const canvasFrameCalls = () =>
+      requestFrame.mock.calls.flatMap(([callback], index) =>
+        callback === canvasFrame ? [requestFrame.mock.results[index]?.value as number] : []
+      )
+    const framesBeforeReducedMotion = canvasFrameCalls()
+    const drawsBeforeReducedMotion = clearRect.mock.calls.length
+
+    setReducedMotion(true)
+    await flushPromises()
+    await settleHomeMotion()
+
+    expect(cancelFrame).toHaveBeenCalledWith(framesBeforeReducedMotion.at(-1))
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeReducedMotion)
+    expect(canvasFrameCalls()).toHaveLength(framesBeforeReducedMotion.length)
+
+    setReducedMotion(false)
+    await flushPromises()
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+
+    expect(clearRect.mock.calls.length).toBeGreaterThan(drawsBeforeReducedMotion)
+    expect(canvasFrameCalls().length).toBeGreaterThan(framesBeforeReducedMotion.length)
+    wrapper.unmount()
+    const drawsBeforeUnmount = clearRect.mock.calls.length
+    const framesBeforeUnmount = canvasFrameCalls().length
+    await settleHomeMotion()
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeUnmount)
+    expect(canvasFrameCalls()).toHaveLength(framesBeforeUnmount)
+  })
+
+  it('pauses canvas drawing until 120ms after the final scroll', async () => {
+    setViewport(1280, 900)
+    mockHomeMediaQueries()
+    const { clearRect } = mockBubbleCanvasContext()
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+    dispatchPointerEvent(wrapper.get('.bubble-stage').element, 'pointerenter', {
+      clientX: 420,
+      clientY: 330,
+    })
+    await settleHomeMotion()
+    expect(clearRect).toHaveBeenCalled()
+    expect(wrapper.get('.home-page').classes()).not.toContain('home-page--scrolling')
+
+    window.dispatchEvent(new Event('scroll'))
+    await nextTick()
+    expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+    const drawsBeforeIdle = clearRect.mock.calls.length
+    await settleHomeMotion(80)
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeIdle)
+
+    window.dispatchEvent(new Event('scroll'))
+    await settleHomeMotion(119)
+    expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+    expect(clearRect).toHaveBeenCalledTimes(drawsBeforeIdle)
+
+    await settleHomeMotion(1)
+    expect(wrapper.get('.home-page').classes()).not.toContain('home-page--scrolling')
+    await settleHomeMotion(16)
+    expect(clearRect.mock.calls.length).toBeGreaterThan(drawsBeforeIdle)
+  })
+
+  it.each(['unmount', 'deactivate'] as const)(
+    'does not restart canvas from a pending scroll idle timeout after %s',
+    async (lifecycle) => {
+      setViewport(1280, 900)
+      mockHomeMediaQueries()
+      const { clearRect } = mockBubbleCanvasContext()
+      const requestFrame = vi.mocked(window.requestAnimationFrame)
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      await runHomeEnhancementTask(140)
+      window.dispatchEvent(new Event('keydown'))
+      await runHomeEnhancementTask(0)
+      await settleHomeMotion(256)
+      expect(clearRect).toHaveBeenCalled()
+
+      window.dispatchEvent(new Event('scroll'))
+      await settleHomeMotion(60)
+      expect(wrapper.get('.home-page').classes()).toContain('home-page--scrolling')
+      if (lifecycle === 'deactivate') await setActive(false)
+      else wrapper.unmount()
+      const drawsAfterExit = clearRect.mock.calls.length
+      const canvasFrames = () =>
+        requestFrame.mock.calls.filter(([callback]) => callback.name === 'renderBubbleCanvasFrame')
+          .length
+      const framesAfterExit = canvasFrames()
+
+      await settleHomeMotion(256)
+      expect(clearRect).toHaveBeenCalledTimes(drawsAfterExit)
+      expect(canvasFrames()).toBe(framesAfterExit)
+    }
+  )
+
+  it('keeps primed bubble resources stopped during reduced-motion changes in inactive KeepAlive', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    const { clearRect } = mockBubbleCanvasContext()
+    const requestFrame = vi.mocked(window.requestAnimationFrame)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    await runHomeEnhancementTask(140)
+    window.dispatchEvent(new Event('keydown'))
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+
+    const stage = wrapper.get('.bubble-stage')
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
+    const bubbleOffsetX = () =>
+      Number.parseFloat(firstBubble.element.style.getPropertyValue('--bubble-live-x'))
+    const movePointer = () => {
+      dispatchPointerEvent(stage.element, 'pointerenter', { clientX: 420, clientY: 330 })
+      dispatchPointerEvent(stage.element, 'pointermove', { clientX: 420, clientY: 330 })
+    }
+    movePointer()
+    await settleHomeMotion()
+    expect(clearRect).toHaveBeenCalled()
+    expect(Math.abs(bubbleOffsetX())).toBeGreaterThan(0)
+
+    await setActive(false)
+    const drawsAfterDeactivation = clearRect.mock.calls.length
+    const framesAfterDeactivation = requestFrame.mock.calls.length
+    const offsetAfterDeactivation = bubbleOffsetX()
+
+    setReducedMotion(true)
+    await flushPromises()
+    await settleHomeMotion()
+    setReducedMotion(false)
+    await flushPromises()
+    await settleHomeMotion(256)
+
+    expect(clearRect).toHaveBeenCalledTimes(drawsAfterDeactivation)
+    expect(requestFrame).toHaveBeenCalledTimes(framesAfterDeactivation)
+    expect(bubbleOffsetX()).toBe(offsetAfterDeactivation)
+
+    await setActive(true)
+    await runHomeEnhancementTask(0)
+    await settleHomeMotion(256)
+    movePointer()
+    await settleHomeMotion()
+
+    expect(clearRect.mock.calls.length).toBeGreaterThan(drawsAfterDeactivation)
+    expect(Math.abs(bubbleOffsetX())).toBeGreaterThan(0)
+  })
+
+  it('stops and resumes home motion when the system preference changes while mounted', async () => {
+    setViewport(1280, 900)
+    const { setReducedMotion } = mockHomeMediaQueries()
+    const wrapper = await mountHomePage()
+    await flushPromises()
+    await settleHomeMotion(128)
+
+    const hero = wrapper.getComponent({ name: 'HeroSection' })
+    const stage = wrapper.get('.bubble-stage')
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
+    const bubbleOffsetX = () =>
+      Number.parseFloat(firstBubble.element.style.getPropertyValue('--bubble-live-x'))
+    const movePointer = () => {
+      dispatchPointerEvent(stage.element, 'pointerenter', { clientX: 420, clientY: 330 })
+      dispatchPointerEvent(stage.element, 'pointermove', { clientX: 420, clientY: 330 })
+    }
+    movePointer()
+    await settleHomeMotion()
+
+    expect(hero.attributes('animated')).toBe('true')
+    expect(Math.abs(bubbleOffsetX())).toBeGreaterThan(0)
+
+    setReducedMotion(true)
+    await flushPromises()
+    await settleHomeMotion()
+
+    expect(hero.attributes('animated')).toBe('false')
+    expect(bubbleOffsetX()).toBe(0)
+    movePointer()
+    await settleHomeMotion()
+    expect(bubbleOffsetX()).toBe(0)
+
+    setReducedMotion(false)
+    await flushPromises()
+    movePointer()
+    await settleHomeMotion()
+
+    expect(hero.attributes('animated')).toBe('true')
+    expect(Math.abs(bubbleOffsetX())).toBeGreaterThan(0)
   })
 
   it('settles pressure motion instead of snapping immediately when the pointer leaves the stage', async () => {
@@ -1053,5 +1638,145 @@ describe('HomePage', () => {
     expect(wrapper.findComponent({ name: 'FeaturedRailSection' }).exists()).toBe(true)
     expect(mocks.getScheduleHighlights).not.toHaveBeenCalled()
     expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['before', 'after'] as const)(
+    'resumes interrupted support in KeepAlive and ignores an old response arriving %s the replacement',
+    async (order) => {
+      const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+      const fresh = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+      mockHomeAggregate(buildAggregateNeedingCommunityRefreshOnly())
+      mocks.getCommunityHighlights
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(fresh.promise)
+      const { wrapper, setActive } = await mountKeptAliveHomePage()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      const signal = mocks.getCommunityHighlights.mock.calls[0]![1].signal as AbortSignal
+      await setActive(false)
+      expect(signal.aborted).toBe(true)
+      await setActive(true)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+      expect(mocks.getScheduleHighlights).not.toHaveBeenCalled()
+
+      const staleItems = TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({
+        ...item,
+        title: 'Stale discussion',
+      }))
+      if (order === 'before') {
+        old.resolve(communitySupportResponse(staleItems))
+        await flushPromises()
+      }
+      expect(wrapper.text()).not.toContain('Stale discussion')
+      fresh.resolve(
+        communitySupportResponse(
+          TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Fresh discussion' }))
+        )
+      )
+      await flushPromises()
+      if (order === 'after') {
+        old.resolve(communitySupportResponse(staleItems))
+        await flushPromises()
+      }
+      expect(wrapper.text()).toContain('Fresh discussion')
+      expect(wrapper.text()).not.toContain('Stale discussion')
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each([false, true])(
+    'does not repeat completed support in KeepAlive when empty=%s',
+    async (empty) => {
+      mockHomeAggregate(buildAggregateNeedingSupportRefresh())
+      mocks.getCommunityHighlights.mockResolvedValueOnce(
+        communitySupportResponse(empty ? [] : structuredClone(TEST_COMMUNITY_HIGHLIGHTS))
+      )
+      const { setActive } = await mountKeptAliveHomePage()
+      expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      await setActive(false)
+      await setActive(true)
+      expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+      expect(mocks.getCommunityHighlights).toHaveBeenCalledOnce()
+      expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps a completed sibling and resumes only unfinished support in KeepAlive', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    mockHomeAggregate(buildAggregateNeedingSupportRefresh())
+    mocks.getCommunityHighlights.mockReturnValueOnce(old.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    await setActive(false)
+    await setActive(true)
+    expect(mocks.getScheduleHighlights).toHaveBeenCalledOnce()
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('Fixture stream')
+    expect(wrapper.text()).toContain('Fixture discussion')
+    old.resolve(
+      communitySupportResponse(
+        TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Stale discussion' }))
+      )
+    )
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale discussion')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+  })
+
+  it('resumes an interrupted bootstrap without letting its old completion stop loading', async () => {
+    const old = Promise.withResolvers<never>()
+    const fresh = Promise.withResolvers<Awaited<ReturnType<typeof mocks.loadHomepageBootstrap>>>()
+    mocks.loadHomepageBootstrap.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(true)
+    const signal = mocks.loadHomepageBootstrap.mock.calls[0]![0].signal as AbortSignal
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(2)
+    old.reject(new DOMException('aborted', 'AbortError'))
+    await flushPromises()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(true)
+    expect(mocks.buildHomepageBootstrapFallback).not.toHaveBeenCalled()
+    fresh.resolve({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await flushPromises()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(false)
+    expect(wrapper.findAll('.latest-bubble').length).toBeGreaterThan(0)
+  })
+
+  it('retains a newer interrupted support request after an old request settles in KeepAlive', async () => {
+    const old = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    const fresh = Promise.withResolvers<ReturnType<typeof communitySupportResponse>>()
+    mockHomeAggregate(buildAggregateNeedingCommunityRefreshOnly())
+    mocks.getCommunityHighlights.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    await setActive(false)
+    await setActive(true)
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(2)
+    const signal = mocks.getCommunityHighlights.mock.calls[1]![1].signal as AbortSignal
+    old.reject(new DOMException('aborted', 'AbortError'))
+    await flushPromises()
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.getCommunityHighlights).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('Fixture discussion')
+    fresh.resolve(
+      communitySupportResponse(
+        TEST_COMMUNITY_HIGHLIGHTS.map((item) => ({ ...item, title: 'Stale replacement' }))
+      )
+    )
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Stale replacement')
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
   })
 })

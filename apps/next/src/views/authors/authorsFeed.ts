@@ -1,5 +1,8 @@
 import type { CursorCollectionResponse } from '@/api'
 import type { AuthorListItem, ListAuthorsParams } from '@/api/authorService'
+import { publicIdKey } from '@/types/publicId'
+import { mergeById } from '@/utils/mergeById'
+export { isCachedAuthorList } from '@/utils/authorList'
 
 export interface AuthorsCursorState {
   nextCursor: string | null
@@ -19,10 +22,12 @@ export function buildAuthorsListParams(options: {
 export function extractAuthorsCursorState(
   response: Pick<CursorCollectionResponse<AuthorListItem>, 'next_cursor' | 'has_more'>
 ): AuthorsCursorState {
-  const nextCursor = response.next_cursor ?? null
+  const cursor = response.next_cursor
+  const nextCursor =
+    response.has_more && typeof cursor === 'string' && cursor.trim() ? cursor : null
   return {
     nextCursor,
-    hasMore: Boolean(response.has_more && nextCursor),
+    hasMore: nextCursor !== null,
   }
 }
 
@@ -30,18 +35,5 @@ export function mergeUniqueAuthorsById(
   existing: AuthorListItem[],
   incoming: AuthorListItem[]
 ): AuthorListItem[] {
-  if (existing.length === 0) {
-    return incoming.slice()
-  }
-
-  const seen = new Set(existing.map((author) => author.id))
-  const merged = existing.slice()
-
-  for (const author of incoming) {
-    if (seen.has(author.id)) continue
-    seen.add(author.id)
-    merged.push(author)
-  }
-
-  return merged
+  return mergeById(existing, incoming, publicIdKey)
 }

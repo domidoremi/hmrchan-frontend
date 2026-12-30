@@ -4,7 +4,11 @@
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="isReady ? commentsCount : null">
+    <CommentThreadHeader
+      :title="t('comment.title')"
+      :count="commentsCount"
+      :subtitle="sortHint ?? ''"
+    >
       <template #actions>
         <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
@@ -13,6 +17,8 @@
             class="sort-btn"
             size="compact"
             :pressed="currentSort === option.value"
+            :aria-disabled="hasReplyDraft || undefined"
+            :aria-description="sortHint"
             @click="changeSort(option.value)"
           >
             {{ option.label }}
@@ -66,7 +72,7 @@
       </ControlButton>
     </div>
 
-    <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
+    <TransitionGroup v-if="hasComments" name="list" tag="div" class="comments-list">
       <CommentCard
         v-for="(comment, index) in comments"
         :key="comment.id"
@@ -80,7 +86,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || pageState" class="comment-page-footer">
+    <div v-if="hasMore || isLoadingMore || (pageState && hasComments)" class="comment-page-footer">
       <ControlButton
         v-if="hasMore || isLoadingMore"
         ref="loadMoreControl"
@@ -124,6 +130,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ControlGroup from '@/components/appearance/ControlGroup.vue'
 import CommentThreadHeader from '@/components/comment/shared/CommentThreadHeader.vue'
+import { provideCommentDrafts } from '@/components/comment/shared/useCommentDrafts'
 
 interface Props {
   postId: string
@@ -137,6 +144,9 @@ const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
 
 const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
+const { hasReplyDrafts, isSendingReply } = provideCommentDrafts()
+const hasReplyDraft = computed(() => hasReplyDrafts.value || isSendingReply.value)
+const sortHint = computed(() => (hasReplyDraft.value ? t('comment.sort.finishReply') : undefined))
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
 const pageState = ref<'loading' | 'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
@@ -161,18 +171,18 @@ const comments = computed<Comment[]>(() => {
   return commentsStore.getCommentsByPostId(props.postId)
 })
 
-const commentsCount = computed(() => {
-  return commentsStore.getCommentsCount(props.postId)
-})
-
 const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
-const isEmpty = computed(() => isReady.value && comments.value.length === 0)
-const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
+const hasComments = computed(() => isReady.value && comments.value.length > 0)
 const hasMore = computed(
   () =>
     isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
 )
+const isEmpty = computed(() => isReady.value && !hasComments.value && !hasMore.value)
+const commentsCount = computed(() =>
+  hasComments.value || isEmpty.value ? commentsStore.getCommentsCount(props.postId) : null
+)
+const showSort = computed(() => keepSortControls.value || hasComments.value || hasMore.value)
 const isLoadingMore = computed(() => pageState.value === 'loading')
 const showPageStatus = computed(
   () =>
@@ -213,6 +223,7 @@ function retryComments() {
 }
 
 function changeSort(sort: 'newest' | 'oldest' | 'popular') {
+  if (hasReplyDraft.value) return
   currentSort.value = sort
 }
 
@@ -250,7 +261,7 @@ async function loadMore() {
   // The final page removes the button; earlier pages leave it in place.
   if (signal.aborted || doc.activeElement !== (hasNextPage ? button : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-page-anchor')
-  const target = anchor ?? (hasNextPage ? null : pageStatus.value)
+  const target = anchor ?? (isEmpty.value ? readStatus.value : pageStatus.value)
   target?.focus()
 }
 
@@ -286,7 +297,8 @@ watch(
     await nextTick()
     if (signal.aborted || doc.activeElement !== doc.body) return
     const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-read-anchor')
-    const target = anchor ?? readStatus.value
+    const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+    const target = anchor ?? more ?? readStatus.value
     target?.focus()
   },
   { immediate: true }
@@ -336,6 +348,10 @@ watch(
 
 .sort-btn.page-control {
   box-shadow: none;
+}
+
+.sort-btn[aria-disabled='true'] {
+  cursor: not-allowed;
 }
 
 .sort-btn.page-control:hover,

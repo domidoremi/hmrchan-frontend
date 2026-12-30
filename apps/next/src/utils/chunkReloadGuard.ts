@@ -1,3 +1,6 @@
+import { isEditableElement } from './app-update/policy'
+import { hasActiveUpdateBlockers } from './app-update/updateBlockers'
+
 export function createChunkReloadGuard(target: Window) {
   let leaving = false
   const onLeaving = () => {
@@ -55,12 +58,83 @@ export function createChunkReloadGuard(target: Window) {
   for (const name of resumeEvents) target.addEventListener(name, onResume, true)
 
   return {
-    canReload: () => !leaving && target.navigator.onLine !== false,
+    canReload: () =>
+      !leaving &&
+      target.navigator.onLine !== false &&
+      !hasActiveUpdateBlockers() &&
+      !isEditableElement(target.document.activeElement),
     dispose() {
       target.removeEventListener('click', onLinkClick)
       target.removeEventListener('submit', onSubmit)
       target.removeEventListener('pagehide', onLeaving)
       for (const name of resumeEvents) target.removeEventListener(name, onResume, true)
+    },
+  }
+}
+
+const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
+
+export function claimChunkReload(readStorage: () => Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  try {
+    const storage = readStorage()
+    if (storage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') return false
+    storage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
+    return true
+  } catch {
+    // Automatic recovery needs a persisted marker to stay bounded across documents.
+    return false
+  }
+}
+
+const CHUNK_ERROR_RE =
+  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error ?? '')
+}
+
+export function createChunkErrorRecovery(options: {
+  canReload: () => boolean
+  readStorage: () => Pick<Storage, 'getItem' | 'setItem'>
+  reload: (reason: string) => void
+}) {
+  function recover(error: unknown, source: string): boolean {
+    const message = toErrorMessage(error)
+    if (!CHUNK_ERROR_RE.test(message) || !options.canReload()) return false
+    if (!claimChunkReload(options.readStorage)) return false
+    options.reload(`${source}: ${message}`)
+    return true
+  }
+
+  return {
+    recover,
+    onPreloadError(event: Event) {
+      const preloadEvent = event as Event & { payload?: unknown }
+      if (recover(preloadEvent.payload, 'vite:preloadError')) event.preventDefault()
+    },
+  }
+}
+
+export function installChunkRecovery(target: Window, reload: (reason: string) => void) {
+  const guard = createChunkReloadGuard(target)
+  const recovery = createChunkErrorRecovery({
+    canReload: guard.canReload,
+    readStorage: () => target.sessionStorage,
+    reload,
+  })
+  const recover = (source: string, error: unknown) => recovery.recover(error, source)
+  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+    recover('unhandledrejection', event.reason)
+  }
+  target.addEventListener('vite:preloadError', recovery.onPreloadError)
+  target.addEventListener('unhandledrejection', onUnhandledRejection)
+  return {
+    recover,
+    dispose() {
+      target.removeEventListener('vite:preloadError', recovery.onPreloadError)
+      target.removeEventListener('unhandledrejection', onUnhandledRejection)
+      guard.dispose()
     },
   }
 }

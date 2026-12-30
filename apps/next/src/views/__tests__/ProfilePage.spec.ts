@@ -1,6 +1,9 @@
 import { reactive, toRefs } from 'vue'
-import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+
+enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
   routerPush: vi.fn(),
@@ -101,6 +104,15 @@ vi.mock('@/components/appearance', () => ({
 import ProfilePage from '../ProfilePage.vue'
 import { profileSections } from '@/config/profileSections'
 
+function renderProfile() {
+  return mount(ProfilePage, {
+    global: {
+      stubs: { RouterLink: RouterLinkStub },
+      mocks: { $t: (key: string) => key },
+    },
+  })
+}
+
 const groupedProfileSectionRoutes = ['content', 'activity', 'network', 'account'].flatMap((group) =>
   profileSections
     .filter((section) => section.group === group)
@@ -114,6 +126,7 @@ const groupedProfileSectionRoutes = ['content', 'activity', 'network', 'account'
 
 describe('ProfilePage', () => {
   beforeEach(() => {
+    transitionAuthSessionScope('user-1')
     state.routerPush.mockReset()
     state.notificationsStore.fetchSummary.mockClear()
     state.ensureProtectedPageReady.mockClear()
@@ -135,17 +148,89 @@ describe('ProfilePage', () => {
     })
   })
 
-  it('renders overview summary cards and section links for every profile child route', async () => {
-    const wrapper = mount(ProfilePage, {
+  function mountOverview() {
+    return mount(ProfilePage, {
       global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
+        stubs: { RouterLink: RouterLinkStub },
+        mocks: { $t: (key: string) => key },
       },
     })
+  }
+
+  it('cancels the previous overview synchronously when the same account starts a new session', async () => {
+    let finish!: (value: unknown) => void
+    state.getDataSummary.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const wrapper = mountOverview()
+    await flushPromises()
+    const previousSignal = state.getDataSummary.mock.calls[0]![0].signal as AbortSignal
+    state.getDataSummary.mockResolvedValueOnce({ data_counts: { favorites: 23 } })
+    transitionAuthSessionScope('user-1')
+    expect(previousSignal.aborted).toBe(true)
+    await flushPromises()
+    expect(state.getDataSummary).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.summary-card').text()).toContain('23')
+    finish({ data_counts: { favorites: 999 } })
+    await flushPromises()
+    expect(wrapper.get('.summary-card').text()).toContain('23')
+    expect(wrapper.text()).not.toContain('999')
+  })
+
+  it('aborts the pending summary when the profile is unmounted', async () => {
+    let finish!: (value: unknown) => void
+    state.getDataSummary.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const wrapper = mountOverview()
+    await flushPromises()
+    const signal = state.getDataSummary.mock.calls[0]![0].signal as AbortSignal
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    finish({ data_counts: { favorites: 999 } })
+    await flushPromises()
+    expect(state.routerPush).not.toHaveBeenCalled()
+  })
+
+  it('ignores an old bootstrap failure after the session has been replaced', async () => {
+    let finish!: (value: boolean) => void
+    state.ensureProtectedPageReady.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const wrapper = mountOverview()
+    transitionAuthSessionScope('user-1')
+    await flushPromises()
+    finish(false)
+    await flushPromises()
+    expect(state.routerPush).not.toHaveBeenCalled()
+    expect(state.getDataSummary).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.summary-card').text()).toContain('5')
+  })
+
+  it.each([true, false])('ignores a late bootstrap result of %s after unmount', async (ready) => {
+    let finish!: (value: boolean) => void
+    state.ensureProtectedPageReady.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const wrapper = mountOverview()
+    wrapper.unmount()
+    finish(ready)
+    await flushPromises()
+    expect(state.getDataSummary).not.toHaveBeenCalled()
+    expect(state.notificationsStore.fetchSummary).not.toHaveBeenCalled()
+    expect(state.routerPush).not.toHaveBeenCalled()
+  })
+
+  it('renders overview summary cards and section links for every profile child route', async () => {
+    const wrapper = renderProfile()
 
     await flushPromises()
 
@@ -193,19 +278,75 @@ describe('ProfilePage', () => {
     expect(wrapper.text()).toContain('profile.securityHubTitle')
   })
 
+  it('shows account counts while the notification summary is still loading', async () => {
+    const notifications = Promise.withResolvers<boolean>()
+    state.notificationsStore.fetchSummary.mockReturnValueOnce(notifications.promise)
+    const wrapper = renderProfile()
+    await flushPromises()
+    expect(state.notificationsStore.fetchSummary).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('.summary-card__value').map((item) => item.text())).toEqual([
+      '5',
+      '3',
+      '11',
+      '7',
+    ])
+    notifications.resolve(false)
+  })
+
+  it.each([true, false])(
+    'ignores a late page readiness result (%s) after leaving',
+    async (ready) => {
+      const bootstrap = Promise.withResolvers<boolean>()
+      state.ensureProtectedPageReady.mockReturnValueOnce(bootstrap.promise)
+      const wrapper = renderProfile()
+      wrapper.unmount()
+      bootstrap.resolve(ready)
+      await flushPromises()
+      expect(state.routerPush).not.toHaveBeenCalled()
+      expect(state.getDataSummary).not.toHaveBeenCalled()
+      expect(state.notificationsStore.fetchSummary).not.toHaveBeenCalled()
+    }
+  )
+
+  it('cancels the pending account summary when leaving the page', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>()
+    state.getDataSummary.mockReturnValueOnce(pending.promise)
+    const wrapper = renderProfile()
+    await flushPromises()
+    const signal = state.getDataSummary.mock.lastCall?.[0]?.signal
+    expect(signal?.aborted).toBe(false)
+    wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    pending.reject(new Error('Cancelled'))
+    await flushPromises()
+  })
+
+  it.each(['bootstrap', 'summary'])('allows one retry after a failed %s', async (failed) => {
+    const request = failed === 'bootstrap' ? state.ensureProtectedPageReady : state.getDataSummary
+    request.mockRejectedValueOnce(new Error('Offline'))
+    const wrapper = renderProfile()
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('profile.dataSummaryUnavailable')
+    expect(state.routerPush).not.toHaveBeenCalled()
+    const pending = Promise.withResolvers<Record<string, unknown>>()
+    state.getDataSummary.mockReturnValueOnce(pending.promise)
+    const retry = wrapper.get('.profile-overview__retry')
+    await retry.trigger('click')
+    await retry.trigger('click')
+    await flushPromises()
+    expect(state.getDataSummary).toHaveBeenCalledTimes(failed === 'bootstrap' ? 1 : 2)
+    expect(wrapper.get('.profile-overview__summary').attributes('aria-busy')).toBe('true')
+    pending.resolve({ data_counts: { favorites: 0 } })
+    await flushPromises()
+    expect(wrapper.get('.summary-card__value').text()).toBe('0')
+    expect(wrapper.text()).not.toContain('profile.dataSummaryUnavailable')
+    expect(wrapper.find('.profile-overview__retry').exists()).toBe(false)
+  })
+
   it('redirects to login when protected bootstrap fails and routes edit button to profile settings', async () => {
     state.ensureProtectedPageReady.mockResolvedValueOnce(false)
 
-    const wrapper = mount(ProfilePage, {
-      global: {
-        stubs: {
-          RouterLink: RouterLinkStub,
-        },
-        mocks: {
-          $t: (key: string) => key,
-        },
-      },
-    })
+    const wrapper = renderProfile()
 
     await flushPromises()
 

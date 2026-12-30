@@ -1,5 +1,6 @@
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useToastStore } from '../toast'
 
 let pinia: ReturnType<typeof createPinia>
@@ -133,6 +134,25 @@ describe('toast reading time', () => {
     vi.advanceTimersByTime(500)
     expect(store.toasts).toHaveLength(0)
   })
+  it('clears visible and queued session-scoped actions without dropping unrelated notices', () => {
+    const store = useToastStore()
+    const action = { label: 'Undo', onClick: vi.fn(), sessionScoped: true }
+    const current = store.info('Removed', 8000, { action })
+    const queued = store.info('Another removal', 8000, { action })
+    const reminder = store.info('Update', 0, { action: { label: 'Reload', onClick: vi.fn() } })
+    const message = store.error('Offline')
+    store.setVisibleToasts([current])
+    expect(vi.getTimerCount()).toBe(1)
+
+    resetPrivateSessionState()
+
+    expect(store.toasts.map((toast) => toast.id)).toEqual([reminder, message])
+    expect(store.timings.has(current)).toBe(false)
+    expect(store.timings.has(queued)).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(action.onClick).not.toHaveBeenCalled()
+  })
+
   it('cleans active timers and pause state when cleared or disposed', () => {
     const { store, id } = displayed()
     store.pauseTimer(id)

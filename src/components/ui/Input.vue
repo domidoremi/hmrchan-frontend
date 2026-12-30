@@ -1,23 +1,24 @@
 <template>
   <input
+    ref="inputRef"
+    v-model="inputModel"
     :id="inputId"
     :class="inputClass"
     :type="type"
-    :value="model"
     :disabled="disabled"
     :readonly="readonly"
-    :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @input="handleInput"
+    :aria-invalid="error ? 'true' : ariaInvalid"
   />
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId } from 'vue'
+import { computed, useAttrs, useId, useTemplateRef, type AriaAttributes } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiInput' })
 
 interface Props {
+  value?: string | number
   type?: string
   size?: 'sm' | 'default' | 'lg'
   disabled?: boolean
@@ -34,26 +35,29 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const model = defineModel<string | number>()
+const inputRef = useTemplateRef<HTMLInputElement>('inputRef')
+const inputModel = computed({
+  get: () => props.value ?? model.value,
+  set: (value) => {
+    model.value = typeof value === 'number' ? (inputRef.value?.value ?? String(value)) : value
+  },
+})
 
 const attrs = useAttrs()
 const generatedId = useId()
 const inputId = computed(() => (attrs['id'] as string | undefined) ?? generatedId)
 
-const ariaInvalid = computed(() => attrs['aria-invalid'] === 'true')
+const ariaInvalid = computed(() => attrs['aria-invalid'] as AriaAttributes['aria-invalid'])
 
 const inputClass = computed(() => [
   'ui-input',
   `ui-input--${props.size}`,
   {
-    'ui-input--error': props.error || ariaInvalid.value,
+    'ui-input--error': props.error || ariaInvalid.value === true || ariaInvalid.value === 'true',
     'ui-input--disabled': props.disabled,
     'ui-input--readonly': props.readonly,
   },
 ])
-
-function handleInput(event: Event) {
-  model.value = (event.target as HTMLInputElement).value
-}
 </script>
 
 <style scoped>

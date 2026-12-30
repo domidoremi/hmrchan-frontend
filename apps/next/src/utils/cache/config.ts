@@ -92,19 +92,19 @@ export const CACHE_STRATEGIES: Record<string, CacheStrategy> = {
 // ============================================
 
 export function isCacheExpired(cachedAt: number, ttl: number): boolean {
-  return Date.now() - cachedAt > ttl
+  return getCacheRemainingTTL(cachedAt, ttl) === 0
 }
 
 export function getCacheRemainingTTL(cachedAt: number, ttl: number): number {
-  const remaining = ttl - (Date.now() - cachedAt)
-  return Math.max(0, remaining)
+  if (!Number.isFinite(cachedAt)) return 0
+  const age = Date.now() - cachedAt
+  return age >= 0 && age < ttl ? ttl - age : 0
 }
 
 export function generateCacheKey(prefix: string, params: object): string {
   const sorted = Object.entries(params)
     .filter(([, v]) => v !== undefined && v !== null)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('&')
-  return `${prefix}:${sorted || 'default'}`
+
+  return `${prefix}:v2:${JSON.stringify(sorted)}`
 }

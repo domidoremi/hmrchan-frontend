@@ -5,12 +5,10 @@
     role="button"
     tabindex="0"
     @click="$emit('select', preview)"
-    @keydown.enter.prevent="$emit('select', preview)"
-    @keydown.space.prevent="$emit('select', preview)"
+    @keydown.enter.space.self.prevent="!$event.repeat && $emit('select', preview)"
   >
     <div class="post-preview-card__media">
       <ThumbnailImage
-        v-if="hasThumbnail"
         class="post-preview-card__thumbnail"
         :src="preview.thumbnailUrl"
         :alt="preview.title"
@@ -18,16 +16,21 @@
         responsive
         loading="lazy"
         decoding="async"
-      />
-      <div v-else class="post-preview-card__placeholder">
-        <div class="post-preview-card__placeholder-icon">
-          <ImageOff :size="18" />
-        </div>
-        <div class="post-preview-card__placeholder-copy">
-          <span class="post-preview-card__placeholder-label">{{ emptyLabel }}</span>
-          <span class="post-preview-card__placeholder-hint">{{ emptyHint }}</span>
-        </div>
-      </div>
+      >
+        <template #fallback>
+          <div class="post-preview-card__placeholder">
+            <div class="post-preview-card__placeholder-icon">
+              <ImageOff :size="18" />
+            </div>
+            <div class="post-preview-card__placeholder-copy">
+              <span class="post-preview-card__placeholder-label">{{ emptyLabel }}</span>
+              <span v-if="emptyHint" class="post-preview-card__placeholder-hint">{{
+                emptyHint
+              }}</span>
+            </div>
+          </div>
+        </template>
+      </ThumbnailImage>
 
       <div v-if="$slots['badge']" class="post-preview-card__badge">
         <slot name="badge" />
@@ -52,15 +55,15 @@
   </article>
 </template>
 
-<script setup lang="ts">
+<script setup lang="ts" generic="Preview extends ProfilePreviewModel">
 import { computed } from 'vue'
 import { ImageOff } from '@lucide/vue'
 import ThumbnailImage from '@/components/ui/ThumbnailImage.vue'
-import type { PostPreviewModel } from './postPreview'
+import type { ProfilePreviewModel } from './postPreview'
 
 const props = withDefaults(
   defineProps<{
-    preview: PostPreviewModel
+    preview: Preview
     variant?: 'masonry' | 'grid'
     sizes?: string
     emptyLabel?: string
@@ -75,7 +78,7 @@ const props = withDefaults(
 )
 
 defineEmits<{
-  select: [preview: PostPreviewModel]
+  select: [preview: Preview]
 }>()
 
 const hasThumbnail = computed(() => Boolean(props.preview.thumbnailUrl))

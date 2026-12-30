@@ -8,6 +8,29 @@ export interface SearchQueryCount {
   count: number
 }
 
+function hasText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function assertSearchInsights(history: SearchHistoryItem[], stats: HistoryStats | null) {
+  const top = stats?.top_searches ?? []
+  if (!Array.isArray(history) || !Array.isArray(top)) throw new Error('Invalid search insights')
+  for (const item of history) {
+    if (
+      !hasText(item?.id) ||
+      !hasText(item.query) ||
+      (item.created_at != null && typeof item.created_at !== 'string')
+    ) {
+      throw new Error('Invalid search history item')
+    }
+  }
+  for (const item of top) {
+    if (!hasText(item?.query) || (item.count != null && !Number.isFinite(item.count))) {
+      throw new Error('Invalid top search')
+    }
+  }
+}
+
 export function buildTopSearchQueries(
   searchStats: HistoryStats | null,
   searchHistory: SearchHistoryItem[]
@@ -64,28 +87,10 @@ export function isAbortError(err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-export function getPostMemo(post: PostListItem): (string | number)[] {
-  return [
-    post.id,
-    post.created_at ?? post.published_at ?? '',
-    post.view_count ?? 0,
-    post.like_count ?? 0,
-    post.comment_count ?? 0,
-    post.thumbnail_url ?? '',
-  ]
+export function getPostMemo(post: PostListItem, priority = false): [PostListItem, boolean] {
+  return [post, priority]
 }
 
-export function getAuthorMemo(
-  author: AuthorListItem
-): (string | number | boolean | null | undefined)[] {
-  return [
-    author.id,
-    author.platform,
-    author.is_verified,
-    author.updated_at ?? author.created_at ?? '',
-    author.post_count ?? 0,
-    author.follower_count ?? 0,
-    author.avatar_url ?? '',
-    author.display_name ?? author.name ?? author.username,
-  ]
+export function getAuthorMemo(author: AuthorListItem): [AuthorListItem] {
+  return [author]
 }

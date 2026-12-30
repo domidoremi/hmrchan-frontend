@@ -50,6 +50,60 @@ describe('pageMeta', () => {
     expect(truncated?.endsWith('…')).toBe(true)
   })
 
+  it.each([
+    {
+      boundary: 'exactly 160 ASCII code units',
+      input: 'x'.repeat(160),
+      expected: 'x'.repeat(160),
+    },
+    {
+      boundary: '161 ASCII code units',
+      input: 'x'.repeat(161),
+      expected: `${'x'.repeat(159)}…`,
+    },
+    {
+      boundary: 'an emoji ending at the 160-code-unit limit',
+      input: `${'x'.repeat(158)}😀`,
+      expected: `${'x'.repeat(158)}😀`,
+    },
+    {
+      boundary: 'an emoji crossing the truncation point',
+      input: `${'x'.repeat(158)}😀y`,
+      expected: `${'x'.repeat(158)}…`,
+    },
+    {
+      boundary: 'an emoji entirely before the truncation point',
+      input: `${'x'.repeat(157)}😀yz`,
+      expected: `${'x'.repeat(157)}😀…`,
+    },
+    {
+      boundary: 'an emoji entirely after the truncation point',
+      input: `${'x'.repeat(159)}😀`,
+      expected: `${'x'.repeat(159)}…`,
+    },
+  ])('handles $boundary without splitting a surrogate pair', ({ input, expected }) => {
+    const description = normalizeMetaDescription(input)
+
+    expect(description).toBe(expected)
+    expect(description?.length).toBeLessThanOrEqual(160)
+  })
+
+  it('applies the same complete Unicode description to document and social metadata', () => {
+    applyPageMeta({
+      canonicalPath: '/explore',
+      description: `${'x'.repeat(158)}😀y`,
+    })
+
+    const expected = `${'x'.repeat(158)}…`
+    const descriptions = [
+      'meta[name="description"]',
+      'meta[property="og:description"]',
+      'meta[name="twitter:description"]',
+    ].map((selector) => document.querySelector(selector)?.getAttribute('content'))
+
+    expect(descriptions).toEqual([expected, expected, expected])
+  })
+
   it('applies canonical, robots, social, locale, and structured data metadata', () => {
     applyPageMeta({
       title: 'Notifications',

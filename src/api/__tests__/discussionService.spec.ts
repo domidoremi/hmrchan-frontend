@@ -23,6 +23,30 @@ describe('discussionService', () => {
     vi.clearAllMocks()
   })
 
+  it('leaves deletion feedback to the current page without dropping verification', async () => {
+    await discussionService.delete('discussion-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/discussion-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
+  it.each([{}, { id: 'other' }, { uuid: 'other', id: 'target' }, { id: ['target'] }])(
+    'rejects a discussion detail without the requested identity (%j)',
+    async (data) => {
+      clientMocks.get.mockResolvedValueOnce(data)
+      await expect(discussionService.get('target')).rejects.toThrow()
+    }
+  )
+
+  it('matches UUIDs independently of route case and keeps legacy numeric detail IDs', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    clientMocks.get.mockResolvedValueOnce({ uuid: id, id: 42 }).mockResolvedValueOnce({ id: 42 })
+
+    await expect(discussionService.get(id.toUpperCase())).resolves.toMatchObject({ id })
+    await expect(discussionService.get('42')).resolves.toMatchObject({ id: '42' })
+  })
+
   it('builds cursor-based discussion list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
@@ -237,6 +261,149 @@ describe('discussionService', () => {
     expect(clientMocks.get).toHaveBeenCalledWith(
       '/discussions/comments/comment-2/replies?limit=20',
       undefined
+    )
+  })
+
+  it('forwards thread request options and normalizes the discussion root and replies', async () => {
+    clientMocks.get.mockResolvedValueOnce({
+      discussion_id: 'discussion-1',
+      depth: 1,
+      root_comment: { uuid: 'root', author: { name: 'Alice' }, replies_count: 3 },
+      thread: [{ uuid: 'reply', parent_id: 'root', likes_count: 2 }],
+    })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    const result = await discussionService.getCommentThread('discussion-1', 'reply', config)
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/comments/reply/thread',
+      config
+    )
+    expect(result).toMatchObject({
+      discussion_id: 'discussion-1',
+      depth: 1,
+      root_comment: { id: 'root', user: { username: 'Alice' }, reply_count: 3 },
+      thread: [{ id: 'reply', parent_id: 'root', like_count: 2 }],
+    })
+  })
+
+  it('reads a discussion thread without a separate root or request config', async () => {
+    clientMocks.get.mockResolvedValueOnce({
+      discussion_id: 'discussion-1',
+      depth: 0,
+      thread: [{ uuid: 'root' }],
+    })
+
+    const result = await discussionService.getCommentThread('discussion-1', 'root')
+
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/comments/root/thread',
+      undefined
+    )
+    expect(result).not.toHaveProperty('root_comment')
+    expect(result.thread).toMatchObject([{ id: 'root' }])
+  })
+
+  const topic = { title: 'New topic', content: 'Discussion body', category: 'general' } as const
+
+  it('forwards cancellation and toast preferences when publishing a discussion', async () => {
+    clientMocks.post.mockResolvedValueOnce({ ...topic, uuid: 'discussion-1' })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    const result = await discussionService.create(topic, config)
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith('/discussions', topic, config)
+    expect(result).toMatchObject({ ...topic, id: 'discussion-1' })
+  })
+
+  it('forwards request config when adding a discussion comment', async () => {
+    vi.mocked(clientMocks.post).mockResolvedValueOnce({
+      id: 'comment-1',
+      content: 'reply',
+    })
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await discussionService.addComment('discussion-1', { content: 'reply' }, config)
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/discussion-1/comments',
+      { content: 'reply' },
+      config
+    )
+  })
+
+  it.each([
+    undefined,
+    null,
+    { success: true },
+    { success: false },
+    { id: '  ' },
+    { uuid: {} },
+    { id: true },
+    { id: ['unexpected'] },
+    { uuid: 1.5 },
+  ])('rejects creation without a usable resource ID (%j)', async (response) => {
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.create(topic)).rejects.toThrow()
+
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.addComment('thread', { content: 'reply' })).rejects.toThrow()
+    expect(clientMocks.post).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [{ id: 'comment-id', uuid: 'discussion-id' }, 'discussion-id', 'comment-id'],
+    [{ uuid: '  uuid-only  ' }, 'uuid-only', 'uuid-only'],
+    [{ id: 42 }, '42', '42'],
+  ] as const)('keeps creation ID aliases and precedence (%j)', async (response, id, replyId) => {
+    clientMocks.post.mockResolvedValueOnce(response)
+    await expect(discussionService.create(topic)).resolves.toMatchObject({ id })
+
+    clientMocks.post.mockResolvedValueOnce(response)
+    const reply = await discussionService.addComment('thread', { content: 'reply' })
+    expect(reply.id).toBe(replyId)
+  })
+
+  it('forwards deletion cancellation while retaining content verification', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.delete('discussion-1', config)
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/discussion-1', {
+      ...config,
+      verificationAction: 'delete_content',
+    })
+  })
+
+  it('forwards request config when liking and unliking a discussion comment', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.likeComment('comment-1', config)
+    await discussionService.unlikeComment('comment-1', config)
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/comments/comment-1/like',
+      null,
+      config
+    )
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/comments/comment-1/like', config)
+  })
+
+  it('forwards comment deletion config without overriding content verification', async () => {
+    const config = { signal: new AbortController().signal, skipErrorToast: true }
+    await discussionService.deleteComment('comment-1', { ...config, verificationAction: 'other' })
+
+    expect(clientMocks.delete).toHaveBeenCalledWith('/discussions/comments/comment-1', {
+      ...config,
+      verificationAction: 'delete_content',
+    })
+  })
+
+  it('forwards report cancellation and keeps errors owned by the reporting form', async () => {
+    const signal = new AbortController().signal
+    await discussionService.reportComment('comment-1', 'spam', 'duplicate', {
+      signal,
+      skipErrorToast: false,
+    })
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/discussions/comments/comment-1/report',
+      { reason: 'spam', description: 'duplicate' },
+      { signal, skipErrorToast: true }
     )
   })
 })

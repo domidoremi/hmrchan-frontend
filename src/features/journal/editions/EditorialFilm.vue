@@ -33,9 +33,10 @@
       @keydown="keydown"
       @pointerdown="pointerdown"
       @pointermove="pointermove"
+      @pointerleave="pointerleave"
       @pointerup="pointerend"
       @pointercancel="pointerend"
-      @lostpointercapture="pointerend"
+      @lostpointercapture.self="pointerend"
       @click.capture="click"
       @dragstart.prevent
     >
@@ -106,6 +107,7 @@ const {
   keydown,
   pointerdown,
   pointermove,
+  pointerleave,
   pointerend,
   click,
 } = useFilmstrip(computed(() => props.posts))

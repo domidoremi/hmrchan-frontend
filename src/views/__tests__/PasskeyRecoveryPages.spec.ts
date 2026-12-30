@@ -149,9 +149,10 @@ describe('Passkey recovery pages', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith({
-      identifier: 'tester@example.com',
-    })
+    expect(state.api.startPasskeyRecovery).toHaveBeenCalledWith(
+      { identifier: 'tester@example.com' },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(wrapper.text()).toContain('auth.passkeyRecovery.codeSent')
 
     await wrapper.get('#recovery-code').setValue('123456')
@@ -159,15 +160,196 @@ describe('Passkey recovery pages', () => {
     await wrapper.get('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledWith({
-      identifier: 'tester@example.com',
-      verification_code: '123456',
-      password: 'password123',
-    })
+    expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledWith(
+      {
+        identifier: 'tester@example.com',
+        verification_code: '123456',
+        password: 'password123',
+      },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(state.router.push).toHaveBeenCalledWith({
       name: 'passkey-recovery-detail',
       params: { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001' },
     })
+  })
+
+  it('ignores a pending start result after its email is edited and starts recovery for the new email', async () => {
+    const firstStart = deferred<{ success: boolean }>()
+    const secondStart = deferred<{ success: boolean }>()
+    state.api.startPasskeyRecovery
+      .mockReturnValueOnce(firstStart.promise)
+      .mockReturnValueOnce(secondStart.promise)
+    const wrapper = mount(PasskeyRecoveryPage, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      const email = wrapper.get('#recovery-email')
+      const submit = wrapper.get('button[type="submit"]')
+      await email.setValue('first@example.com')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(state.api.startPasskeyRecovery).toHaveBeenCalledExactlyOnceWith(
+        { identifier: 'first@example.com' },
+        { signal: expect.any(AbortSignal) }
+      )
+      expect(email.attributes('disabled')).toBeUndefined()
+      expect(submit.attributes('aria-busy')).toBe('true')
+      const signal = state.api.startPasskeyRecovery.mock.calls[0]?.[1]?.signal
+
+      await email.setValue('second@example.com')
+      await flushPromises()
+
+      expect.soft(signal?.aborted).toBe(true)
+      expect.soft(submit.attributes('aria-busy')).toBeUndefined()
+      expect.soft(submit.attributes('disabled')).toBeUndefined()
+
+      firstStart.resolve({ success: true })
+      await flushPromises()
+
+      expect.soft(wrapper.find('#recovery-code').exists()).toBe(false)
+      expect.soft(wrapper.text()).not.toContain('auth.passkeyRecovery.codeSent')
+      expect.soft((email.element as HTMLInputElement).value).toBe('second@example.com')
+      expect.soft(email.attributes('disabled')).toBeUndefined()
+      expect.soft(state.api.verifyPasskeyRecovery).not.toHaveBeenCalled()
+
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect.soft(state.api.startPasskeyRecovery).toHaveBeenCalledTimes(2)
+      expect.soft(state.api.startPasskeyRecovery.mock.calls[1]?.[0]).toEqual({
+        identifier: 'second@example.com',
+      })
+      expect.soft(submit.attributes('aria-busy')).toBe('true')
+      expect.soft(wrapper.find('#recovery-code').exists()).toBe(false)
+
+      secondStart.resolve({ success: true })
+      await flushPromises()
+
+      expect(wrapper.find('#recovery-code').exists()).toBe(true)
+      expect((email.element as HTMLInputElement).value).toBe('second@example.com')
+      expect(submit.attributes('aria-busy')).toBeUndefined()
+      await wrapper.get('#recovery-code').setValue('654321')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledExactlyOnceWith(
+        { identifier: 'second@example.com', verification_code: '654321' },
+        { signal: expect.any(AbortSignal) }
+      )
+    } finally {
+      firstStart.resolve({ success: true })
+      secondStart.resolve({ success: true })
+      await flushPromises()
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['success', 'error'] as const)(
+    'retries immediately after returning from verification and ignores its late %s',
+    async (outcome) => {
+      const verification = deferred<{ recovery_id: string }>()
+      const nextStart = deferred<{ success: boolean }>()
+      state.api.startPasskeyRecovery
+        .mockResolvedValueOnce({ success: true })
+        .mockReturnValueOnce(nextStart.promise)
+      state.api.verifyPasskeyRecovery.mockReturnValueOnce(verification.promise)
+      const wrapper = mount(PasskeyRecoveryPage, {
+        global: { mocks: { $t: (key: string) => key } },
+      })
+
+      try {
+        await wrapper.get('#recovery-email').setValue('tester@example.com')
+        await wrapper.get('form').trigger('submit.prevent')
+        await flushPromises()
+        await wrapper.get('#recovery-code').setValue('123456')
+        await wrapper.get('form').trigger('submit.prevent')
+        await flushPromises()
+
+        expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledOnce()
+        expect(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBe('true')
+        const signal = state.api.verifyPasskeyRecovery.mock.calls[0]?.[1]?.signal
+
+        await wrapper.get('.auth-shell__back').trigger('click')
+        await flushPromises()
+
+        expect(wrapper.find('#recovery-code').exists()).toBe(false)
+        expect(wrapper.get('#recovery-email').attributes('disabled')).toBeUndefined()
+        expect.soft(signal?.aborted).toBe(true)
+        expect.soft(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+        expect.soft(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBeUndefined()
+
+        await wrapper.get('#recovery-email').setValue('retry@example.com')
+        await wrapper.get('form').trigger('submit.prevent')
+        await flushPromises()
+
+        expect.soft(state.api.startPasskeyRecovery).toHaveBeenCalledTimes(2)
+        expect.soft(state.api.startPasskeyRecovery.mock.calls[1]?.[0]).toEqual({
+          identifier: 'retry@example.com',
+        })
+        expect.soft(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBe('true')
+
+        if (outcome === 'success') {
+          verification.resolve({ recovery_id: 'old-recovery' })
+        } else {
+          verification.reject(new Error('old verification failed'))
+        }
+        await flushPromises()
+
+        expect.soft(state.router.push).not.toHaveBeenCalled()
+        expect.soft(wrapper.find('.field-error').exists()).toBe(false)
+        expect.soft(wrapper.find('#recovery-code').exists()).toBe(false)
+        expect.soft(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBe('true')
+        expect.soft(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+
+        nextStart.resolve({ success: true })
+        await flushPromises()
+
+        expect.soft(wrapper.find('#recovery-code').exists()).toBe(true)
+        expect
+          .soft((wrapper.get('#recovery-email').element as HTMLInputElement).value)
+          .toBe('retry@example.com')
+        expect.soft(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBeUndefined()
+      } finally {
+        verification.resolve({ recovery_id: 'old-recovery' })
+        nextStart.resolve({ success: true })
+        await flushPromises()
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('aborts pending verification on unmount and ignores its late navigation', async () => {
+    const verification = deferred<{ recovery_id: string }>()
+    state.api.verifyPasskeyRecovery.mockReturnValueOnce(verification.promise)
+    const wrapper = mount(PasskeyRecoveryPage, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+
+    try {
+      await wrapper.get('#recovery-email').setValue('tester@example.com')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      await wrapper.get('#recovery-code').setValue('123456')
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(state.api.verifyPasskeyRecovery).toHaveBeenCalledOnce()
+      const signal = state.api.verifyPasskeyRecovery.mock.calls[0]?.[1]?.signal
+      wrapper.unmount()
+
+      expect.soft(signal?.aborted).toBe(true)
+      verification.resolve({ recovery_id: 'old-recovery' })
+      await flushPromises()
+
+      expect(state.router.push).not.toHaveBeenCalled()
+    } finally {
+      verification.resolve({ recovery_id: 'old-recovery' })
+      await flushPromises()
+      wrapper.unmount()
+    }
   })
 
   it.each([null, { id: 'not-a-public-key-credential', type: 'password' }])(

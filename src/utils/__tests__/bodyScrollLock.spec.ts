@@ -41,25 +41,34 @@ describe('bodyScrollLock', () => {
     expect(document.body.style.paddingRight).toContain('20px')
   })
 
-  it('restores styles and scroll position only after the final unlock', () => {
-    document.body.style.paddingRight = '4px'
+  it.each(['auto', 'smooth'])(
+    'restores styles and scroll position immediately only after the final unlock with %s scrolling',
+    (behavior) => {
+      document.documentElement.style.scrollBehavior = behavior
+      document.body.style.paddingRight = '4px'
 
-    lockBodyScroll()
-    lockBodyScroll()
-    unlockBodyScroll()
+      lockBodyScroll()
+      lockBodyScroll()
+      unlockBodyScroll()
 
-    expect(document.body.style.position).toBe('fixed')
-    expect(window.scrollTo).not.toHaveBeenCalled()
+      expect(document.body.style.position).toBe('fixed')
+      expect(window.scrollTo).not.toHaveBeenCalled()
 
-    unlockBodyScroll()
+      unlockBodyScroll()
 
-    expect(document.documentElement.style.overflow).toBe('')
-    expect(document.body.style.overflow).toBe('')
-    expect(document.body.style.position).toBe('')
-    expect(document.body.style.top).toBe('')
-    expect(document.body.style.paddingRight).toBe('4px')
-    expect(window.scrollTo).toHaveBeenCalledWith(0, 180)
-  })
+      expect(document.documentElement.style.overflow).toBe('')
+      expect(document.body.style.overflow).toBe('')
+      expect(document.body.style.position).toBe('')
+      expect(document.body.style.top).toBe('')
+      expect(document.body.style.paddingRight).toBe('4px')
+      expect(document.documentElement.style.scrollBehavior).toBe(behavior)
+      expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        left: 0,
+        top: 180,
+        behavior: 'instant',
+      })
+    }
+  )
 
   it('can release a lock without restoring the previous scroll offset', () => {
     lockBodyScroll({ preserveScrollY: false })

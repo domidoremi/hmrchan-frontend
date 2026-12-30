@@ -8,6 +8,29 @@ export interface SearchQueryCount {
   count: number
 }
 
+function hasText(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+export function assertSearchInsights(history: SearchHistoryItem[], stats: HistoryStats | null) {
+  const top = stats?.top_searches ?? []
+  if (!Array.isArray(history) || !Array.isArray(top)) throw new Error('Invalid search insights')
+  for (const item of history) {
+    if (
+      !hasText(item?.id) ||
+      !hasText(item.query) ||
+      (item.created_at != null && typeof item.created_at !== 'string')
+    ) {
+      throw new Error('Invalid search history item')
+    }
+  }
+  for (const item of top) {
+    if (!hasText(item?.query) || (item.count != null && !Number.isFinite(item.count))) {
+      throw new Error('Invalid top search')
+    }
+  }
+}
+
 export function buildTopSearchQueries(
   searchStats: HistoryStats | null,
   searchHistory: SearchHistoryItem[]

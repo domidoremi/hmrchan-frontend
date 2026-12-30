@@ -14,13 +14,16 @@ export function useHomeScroll() {
   let instance: Lenis | undefined
   let observer: MutationObserver | undefined
   let mounted = false
+  let bodyScrollLocked = false
   function destroy() {
     if (active === instance) active = undefined
     instance?.destroy()
     instance = undefined
   }
   function lock() {
-    if (document.hidden || document.querySelector('dialog[open]')) instance?.stop()
+    bodyScrollLocked = document.documentElement.style.overflow === 'hidden'
+    if (document.hidden || bodyScrollLocked || document.querySelector('dialog[open]'))
+      instance?.stop()
     else instance?.start()
   }
   async function sync() {
@@ -39,7 +42,11 @@ export function useHomeScroll() {
         syncTouch: false,
         respectReducedMotion: false,
         prevent: (node) =>
-          Boolean(node.closest('dialog, input, textarea, select, [data-lenis-prevent]')),
+          Boolean(
+            node.closest(
+              'dialog, [aria-modal="true"], input, textarea, select, [data-lenis-prevent]'
+            )
+          ),
         virtualScroll: ({ event, deltaX, deltaY }) =>
           !event.defaultPrevented &&
           !event.ctrlKey &&
@@ -60,8 +67,15 @@ export function useHomeScroll() {
     document.addEventListener('journalmotionchange', sync, options)
     document.addEventListener('visibilitychange', lock, options)
     window.addEventListener('resize', sync, options)
-    observer = new MutationObserver(lock)
+    observer = new MutationObserver((records) => {
+      if (
+        records.some((record) => record.attributeName === 'open') ||
+        bodyScrollLocked !== (document.documentElement.style.overflow === 'hidden')
+      )
+        lock()
+    })
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     void sync()
   })
   onBeforeUnmount(() => {

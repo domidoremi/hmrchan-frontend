@@ -56,6 +56,7 @@ export function scheduleTask<T>(
   options: { priority?: TaskPriority; delay?: number } = {}
 ): Promise<T> {
   const { priority = 'user-visible', delay = 0 } = options
+  const execute = () => new Promise<T>((resolve) => resolve(callback()))
 
   const runWithDelay = (runner: () => Promise<T>): Promise<T> => {
     const execute = (): Promise<T> => {
@@ -89,11 +90,7 @@ export function scheduleTask<T>(
           const timeoutMs = 5000
           ric.requestIdleCallback(
             () => {
-              try {
-                resolve(callback() as T)
-              } catch (error) {
-                reject(error)
-              }
+              execute().then(resolve, reject)
             },
             { timeout: timeoutMs }
           )
@@ -101,7 +98,7 @@ export function scheduleTask<T>(
     )
   }
 
-  return runWithDelay(() => Promise.resolve(callback() as T))
+  return runWithDelay(execute)
 }
 
 export function yieldToMain(): Promise<void> {
@@ -154,9 +151,23 @@ export function createVisibilityObserver(
   callback: (entries: IntersectionObserverEntry[]) => void,
   options: IntersectionObserverInit & { trackVisibility?: boolean; delay?: number } = {}
 ): IntersectionObserver {
+  if (typeof IntersectionObserver !== 'function') {
+    return {
+      root: options.root ?? null,
+      rootMargin: options.rootMargin ?? '0px',
+      scrollMargin: options.scrollMargin ?? '0px',
+      thresholds: [options.threshold ?? 0].flat(),
+      observe: () => undefined,
+      unobserve: () => undefined,
+      disconnect: () => undefined,
+      takeRecords: () => [],
+    }
+  }
   const { trackVisibility, delay, ...baseOptions } = options
 
-  const supportsV2 = 'isVisible' in IntersectionObserverEntry.prototype
+  const supportsV2 =
+    typeof IntersectionObserverEntry === 'function' &&
+    'isVisible' in IntersectionObserverEntry.prototype
 
   const observerOptions: IntersectionObserverInit = {
     ...baseOptions,
@@ -279,20 +290,25 @@ export async function copyToClipboard(text: string, signal?: AbortSignal): Promi
   }
   if (signal?.aborted) return false
 
+  const previousFocus = document.activeElement
+  const textarea = document.createElement('textarea')
   try {
-    const textarea = document.createElement('textarea')
     textarea.value = text
     textarea.style.position = 'fixed'
     textarea.style.left = '-9999px'
     textarea.style.top = '-9999px'
     document.body.appendChild(textarea)
-    textarea.focus()
+    textarea.focus({ preventScroll: true })
     textarea.select()
-    const success = document.execCommand('copy')
-    document.body.removeChild(textarea)
-    return success
+    return document.execCommand('copy')
   } catch {
     return false
+  } finally {
+    const restoreFocus = document.activeElement === textarea
+    textarea.remove()
+    if (restoreFocus && previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+      previousFocus.focus({ preventScroll: true })
+    }
   }
 }
 

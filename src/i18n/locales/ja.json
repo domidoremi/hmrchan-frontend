@@ -222,6 +222,7 @@
       "defaultDescription": "大切な操作を本人のものとして確認するため、現在のパスワードを使います。",
       "invalidPassword": "パスワード確認に失敗しました。もう一度お試しください。",
       "sessionExpired": "セッションの有効期限が切れました。もう一度ログインしてください。",
+      "inProgress": "現在の本人確認を完了またはキャンセルしてから、もう一度お試しください。",
       "reasons": {
         "updateSecuritySettings": "二段階認証などのセキュリティ設定の変更には、パスワード確認が添えられます。",
         "revokeSessions": "デバイスやセッションの取り消しには、パスワード確認が添えられます。",
@@ -642,7 +643,9 @@
     }
   },
   "authors": {
-    "subtitle": "ひめりと高嶺のなでしこの思い出を綴る、みんなの便り。"
+    "subtitle": "ひめりと高嶺のなでしこの思い出を綴る、みんなの便り。",
+    "cachedDirectory": "保存済みの作者情報が含まれています。最新の情報と異なる場合があります。",
+    "fallbackDirectory": "オフラインの作者一覧を表示しています。"
   },
   "post": {
     "by": "作者",
@@ -793,7 +796,8 @@
     "sort": {
       "newest": "新着",
       "oldest": "古い順",
-      "popular": "人気"
+      "popular": "人気",
+      "finishReply": "並び順を変更するには、先に返信を送信するかキャンセルしてください。"
     },
     "validation": {
       "required": "コメントを入力してください",
@@ -820,6 +824,7 @@
       "invalidFormat": "画像形式が無効です。使用可能: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "画像ファイルが大きすぎます（最大10MB）",
       "tooManyImages": "1コメントにつき最大9枚の画像",
+      "retryOrRemove": "アップロードに失敗した画像を再試行するか、削除してください。",
       "totalSizeTooLarge": "画像の合計サイズが大きすぎます（最大50MB）"
     },
     "toolbar": {
@@ -851,6 +856,9 @@
     "newDiscussion": "新規ディスカッション",
     "discussionTitle": "ディスカッションタイトル",
     "discussionPlaceholder": "あなたの考えを共有...",
+    "contentTooLong": "本文は {max} 文字までです。挿入する前に文章を短くしてください。",
+    "titleLengthExceeded": "タイトルは {max} 文字までです。短くしてから投稿してください。",
+    "contentLengthExceeded": "本文は {max} 文字までです。短くしてから投稿してください。",
     "addTags": "タグを追加（Enterで確定）",
     "mentionHint": "{'@'} で投稿を参照",
     "tagHint": "本文の # かタグ入力で追加（最大5件）",
@@ -882,6 +890,10 @@
     "viewDetail": "詳細を見る",
     "prevMonth": "前月",
     "nextMonth": "翌月",
+    "prevDay": "前日",
+    "nextDay": "翌日",
+    "prevWeek": "前週",
+    "nextWeek": "翌週",
     "goToday": "今日に戻る",
     "today": "今日",
     "filterLabel": "カテゴリフィルター",
@@ -955,6 +967,8 @@
     "sending": "送信中...",
     "success": "送信完了！",
     "error": "送信に失敗しました",
+    "unconfirmed": "送信結果を確認できませんでした。入力内容は残っています。再送すると重複する場合があります。",
+    "leaveDraft": "このページを離れますか？未送信のメッセージが失われる可能性があります。",
     "feedbackTitle": "フィードバック",
     "feedbackSubtitle": "不具合や改善案、気づいたことを教えてください。",
     "feedbackCategory": "種別",
@@ -1061,10 +1075,15 @@
     "newPassword": "新しいパスワード",
     "confirmPassword": "新しいパスワード（確認）",
     "updateSuccess": "プロフィールが更新されました",
+    "unsavedChanges": "プロフィールに未保存の変更があります。",
     "passwordChanged": "パスワードが変更されました",
     "passwordMismatch": "パスワードが一致しません",
     "passwordTooShort": "パスワードは8文字以上で入力できます",
     "cropAvatar": "アバターをトリミング",
+    "cropHorizontalPosition": "水平位置",
+    "cropVerticalPosition": "垂直位置",
+    "cropSize": "切り抜き範囲の大きさ",
+    "cropFailed": "画像をトリミングできませんでした。再試行するか、別の画像を選んでください。",
     "summary": "アカウント概要",
     "activity": "最近のアクティビティ",
     "activityHint": "保存済みコンテンツと操作履歴を管理",
@@ -1150,6 +1169,12 @@
     "dataSummaryUnavailable": "現在アカウントデータ概要を取得できません。しばらくしてから更新してください。",
     "accountStatusLabel": "アカウント状態",
     "accountStatusLoadingHint": "アカウント状態を同期しています。少々お待ちください。",
+    "accountStatusUnavailable": "アカウントの状態が不明です",
+    "accountStatusUnavailableHint": "アカウントの状態を確認できませんでした。もう一度お試しください。",
+    "accountDeletionSubmittedHint": "削除申請は受け付けられました。しばらくしてから再試行すると、申請を再送せずに状態を確認できます。",
+    "accountDeletionUnconfirmedHint": "削除申請が受け付けられたか確認できませんでした。再試行すると、申請を再送せずに状態を確認できます。",
+    "accountRestoreUnavailableHint": "現在、このアカウントは復元できません。",
+    "accountRestoreAvailableHint": "再ログインして削除申請を取り消せます。",
     "accountActive": "利用中",
     "accountActiveHint": "アカウントデータをエクスポートしたり、確認後に削除申請を行えます。",
     "accountDeletionPending": "削除申請中",
@@ -1381,6 +1406,7 @@
       "fetchFailed": "通知を読み込めませんでした。しばらくしてからもう一度お試しください",
       "summaryFailed": "通知件数を更新できませんでした",
       "preferencesFailed": "通知設定を保存できませんでした",
+      "preferencesUnconfirmed": "通知設定が保存されたか確認できません。再読み込みしてから変更してください。",
       "streamFailed": "リアルタイム通知に接続できませんでした",
       "streamDisconnected": "リアルタイム通知の接続が切れました",
       "streamDegraded": "リアルタイム通知は現在停止しています"
@@ -1685,7 +1711,8 @@
       "reminded": "保存済み",
       "removeFavorite": "お気に入りから削除：{title}",
       "removeReminderNamed": "保存した予定を削除：{title}",
-      "saved": "保存済み"
+      "saved": "保存済み",
+      "likePost": "この投稿にいいねする"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1735,7 +1762,9 @@
       "eventCount": "予定{count}件",
       "noneThisMonth": "今月の予定はありません",
       "partialLoad": "一部の予定を読み込めませんでした",
-      "taipeiTime": "台北時間"
+      "removeMissing": "見つからない予定を削除（{count}件）",
+      "taipeiTime": "台北時間",
+      "removeUnavailable": "利用できなくなった予定を削除（{count}件）"
     },
     "community": {
       "closed": "このスレッドは終了しています",
@@ -1753,7 +1782,8 @@
       "readNamed": "読む：{title}",
       "more": "スレッドをもっと見る",
       "preview": "スレッドのプレビュー",
-      "readAndReply": "読んで返信する"
+      "readAndReply": "読んで返信する",
+      "discardReplies": "閉じると返信の下書きが失われます。閉じますか？"
     },
     "content": {
       "photo": "写真",
@@ -1852,7 +1882,8 @@
       "postFailed": "投稿の全文を読み込めませんでした。",
       "reminderRemoved": "保存した予定を削除しました",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
-      "storageFailed": "この設定を保存できませんでした。"
+      "storageFailed": "この設定を保存できませんでした。",
+      "likeFailed": "いいねの状態を更新できませんでした。もう一度お試しください。"
     },
     "views": {
       "gallery": "ギャラリー",

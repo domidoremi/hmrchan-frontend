@@ -178,6 +178,38 @@ describe('videoPlayerModel', () => {
     expect(pickDefaultSubtitle({ tracks: [], preferredLanguage: 'en', locale: 'en' })).toBeNull()
   })
 
+  it.each([
+    { preferredLanguage: 'zh-TW', locale: 'en' },
+    { preferredLanguage: 'ZH-tw', locale: 'en' },
+    { preferredLanguage: null, locale: 'zh-TW' },
+    { preferredLanguage: 'ja', locale: 'zh-TW' },
+  ])('prefers an exact subtitle language before regional fallback: %j', (selection) => {
+    const tracks = [
+      { language: 'zh-CN', label: '简体中文', src: '/zh-cn.vtt' },
+      { language: 'zh-TW', label: '繁體中文', src: '/zh-tw.vtt' },
+    ]
+
+    expect(pickDefaultSubtitle({ tracks, ...selection })).toBe('zh-TW')
+  })
+
+  it('prefers an exact base language while retaining the saved preference over the locale', () => {
+    const tracks = [
+      { language: 'en-US', label: 'English (US)', src: '/en-us.vtt' },
+      { language: 'en', label: 'English', src: '/en.vtt' },
+      { language: 'ja', label: '日本語', src: '/ja.vtt' },
+    ]
+
+    expect(pickDefaultSubtitle({ tracks, preferredLanguage: null, locale: 'en' })).toBe('en')
+    expect(pickDefaultSubtitle({ tracks, preferredLanguage: 'en', locale: 'ja' })).toBe('en')
+    expect(
+      pickDefaultSubtitle({
+        tracks: tracks.filter((track) => track.language !== 'en'),
+        preferredLanguage: 'en',
+        locale: 'ja',
+      })
+    ).toBe('en-US')
+  })
+
   it('detects subtitle sources that require VTT fetch fallback', () => {
     expect(isSrtTrack({ language: 'en', label: 'EN', src: '/subtitles/en.srt' })).toBe(true)
     expect(
@@ -195,6 +227,22 @@ describe('videoPlayerModel', () => {
     )
   })
 
+  it.each([
+    '/subtitles/en.srt?version=2',
+    'https://example.com/subtitles/en.SRT?download=1#track',
+    '/subtitles/en.srt#track',
+  ])('converts SRT paths with URL parameters: %s', (src) => {
+    const track = { language: 'en', label: 'EN', src }
+    expect(isSrtTrack(track)).toBe(true)
+    expect(needsFetchFallback(track)).toBe(true)
+  })
+
+  it.each(['/subtitles/en.vtt?name=en.srt', '/subtitles/en.vtt#en.srt'])(
+    'does not infer SRT format from URL parameters: %s',
+    (src) => {
+      expect(isSrtTrack({ language: 'en', label: 'EN', src })).toBe(false)
+    }
+  )
   it('normalizes fetched subtitle fallback text into VTT', () => {
     expect(normalizeSubtitleFallbackText('1\r\n00:00:01,000 --> 00:00:02,000\r\nHello')).toBe(
       'WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nHello\n'

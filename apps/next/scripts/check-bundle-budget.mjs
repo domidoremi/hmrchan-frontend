@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -31,6 +31,20 @@ const metrics = collectBundleBudgetMetrics({ distDir })
 const result = analyzeBundleBudget(metrics, budget)
 
 console.log(formatBundleBudgetReport(result))
+
+if (process.env.BUNDLE_BUDGET_REPORT_FILE) {
+  try {
+    const reportPath = path.resolve(rootDir, process.env.BUNDLE_BUDGET_REPORT_FILE)
+    mkdirSync(path.dirname(reportPath), { recursive: true })
+    writeFileSync(
+      reportPath,
+      `${JSON.stringify({ status: result.status, violations: result.violations })}\n`,
+      'utf8'
+    )
+  } catch {
+    console.error('[bundle-budget] Failed to write optional structured report.')
+  }
+}
 
 if (result.status !== 'passed') {
   process.exit(1)

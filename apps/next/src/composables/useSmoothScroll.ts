@@ -1,7 +1,7 @@
 import { onBeforeUnmount, onMounted, watch, type Ref } from 'vue'
 import type Lenis from 'lenis'
 import type { AnimationIntensity } from '@/stores/settings'
-import { prefersReducedMotion } from '@/utils/performance'
+import { getPreferredScrollBehavior, prefersReducedMotion } from '@/utils/performance'
 
 type SmoothScrollMode = 'disabled' | 'reduced' | 'normal'
 
@@ -41,7 +41,7 @@ function resolveMode(
 function nativeScrollTo(target: number | string | HTMLElement, options: ScrollToOptions = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-  const behavior: ScrollBehavior = options.immediate ? 'auto' : 'smooth'
+  const behavior: ScrollBehavior = options.immediate ? 'instant' : getPreferredScrollBehavior()
   const offset = options.offset ?? 0
 
   if (typeof target === 'number') {
@@ -102,7 +102,7 @@ function bindSmoothScrollIntentListeners() {
   window.addEventListener('wheel', onIntent, { once: true, passive: true })
   window.addEventListener('touchstart', onIntent, { once: true, passive: true })
   window.addEventListener('pointerdown', onIntent, { once: true, passive: true })
-  window.addEventListener('keydown', onKeydown, { once: true })
+  window.addEventListener('keydown', onKeydown)
 
   smoothScrollIntentCleanup = () => {
     window.removeEventListener('wheel', onIntent)
@@ -120,6 +120,8 @@ async function bindScrollTrigger(nextLenis: Lenis) {
     import('gsap'),
     import('gsap/ScrollTrigger'),
   ])
+
+  if (lenis !== nextLenis) return
 
   gsap.registerPlugin(ScrollTrigger)
 
@@ -150,14 +152,15 @@ export async function ensureSmoothScrollTriggerBridge(): Promise<void> {
 
   if (!scrollTriggerBridgePromise) {
     const activeLenis = lenis
-    scrollTriggerBridgePromise = bindScrollTrigger(activeLenis)
+    const bridgePromise = bindScrollTrigger(activeLenis)
       .catch((error) => {
-        startFallbackRafLoop(activeLenis)
+        if (lenis === activeLenis) startFallbackRafLoop(activeLenis)
         throw error
       })
       .finally(() => {
-        scrollTriggerBridgePromise = null
+        if (scrollTriggerBridgePromise === bridgePromise) scrollTriggerBridgePromise = null
       })
+    scrollTriggerBridgePromise = bridgePromise
   }
 
   await scrollTriggerBridgePromise
@@ -276,7 +279,7 @@ export function scrollWithSmoothScroll(
 
   lenis.scrollTo(target, {
     offset: options.offset ?? 0,
-    immediate: options.immediate ?? false,
+    immediate: options.immediate ?? getPreferredScrollBehavior() !== 'smooth',
     lock: options.lock ?? false,
   })
 }
@@ -295,12 +298,12 @@ export function useSmoothScroll(
 ) {
   const sync = () => {
     const nextMode = resolveMode(enableAnimations.value, animationIntensity.value)
-    if (nextMode === activeMode) return
-
     if (nextMode === 'disabled') {
       destroyLenis()
       return
     }
+
+    if (nextMode === activeMode) return
 
     desiredMode = nextMode
 

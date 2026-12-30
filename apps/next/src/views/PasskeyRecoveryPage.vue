@@ -16,7 +16,7 @@
               v-model="email"
               type="email"
               autocomplete="email"
-              :disabled="step === 'verify'"
+              :disabled="step === 'verify' || isSubmitting"
               :placeholder="$t('auth.emailPlaceholder')"
               required
             />
@@ -87,26 +87,37 @@
 <script setup lang="ts">
 defineOptions({ name: 'PasskeyRecoveryPage' })
 
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
 import { AuthEntryShell } from '@/components/auth/entry'
+import { backOrReplace } from '@/router/backEntry'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
+import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 
 type Step = 'start' | 'verify'
+type RecoveryErrorKey = 'auth.emailRequired' | 'auth.error.codeRequired' | 'auth.error.unknown'
 
 const router = useRouter()
 const { t } = useI18n()
+const recoveryRequests = useAuthEntryAttempt()
 
 const step = ref<Step>('start')
 const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
-const errorMessage = ref('')
-const successMessage = ref('')
-const isSubmitting = ref(false)
+const recoveryError = ref<{ key: RecoveryErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = recoveryError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
+const showCodeSent = ref(false)
+const successMessage = computed(() =>
+  showCodeSent.value ? t('auth.passkeyRecovery.codeSent') : ''
+)
+const isSubmitting = recoveryRequests.busy
 
 const pageTitle = computed(() =>
   step.value === 'start' ? t('auth.passkeyRecovery.title') : t('auth.passkeyRecovery.verifyTitle')
@@ -121,63 +132,77 @@ function handleBack() {
     return
   }
 
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/login')
+  recoveryRequests.cancel()
+  backOrReplace(router, '/login')
 }
 
 function resetToStart() {
+  recoveryRequests.cancel()
   step.value = 'start'
   verificationCode.value = ''
   password.value = ''
-  errorMessage.value = ''
+  recoveryError.value = null
 }
+
+watch(
+  email,
+  () => {
+    resetToStart()
+    showCodeSent.value = false
+  },
+  { flush: 'sync' }
+)
 
 async function handleSubmit() {
   if (isSubmitting.value) return
 
-  errorMessage.value = ''
-  successMessage.value = ''
+  recoveryError.value = null
+  showCodeSent.value = false
 
-  if (!email.value.trim()) {
-    errorMessage.value = t('auth.emailRequired')
+  const identifier = email.value.trim()
+  if (!identifier) {
+    recoveryError.value = { key: 'auth.emailRequired' }
     return
   }
 
-  isSubmitting.value = true
+  const submittedStep = step.value
+  const attempt = recoveryRequests.begin()
+  if (!attempt) return
 
   try {
-    if (step.value === 'start') {
-      await authService.startPasskeyRecovery({
-        identifier: email.value.trim(),
-      })
+    if (submittedStep === 'start') {
+      await authService.startPasskeyRecovery({ identifier }, { signal: attempt.signal })
+      if (!attempt.isCurrent()) return
       step.value = 'verify'
-      successMessage.value = t('auth.passkeyRecovery.codeSent')
+      showCodeSent.value = true
       return
     }
 
     if (!verificationCode.value.trim()) {
-      errorMessage.value = t('auth.error.codeRequired')
+      recoveryError.value = { key: 'auth.error.codeRequired' }
       return
     }
 
-    const result = await authService.verifyPasskeyRecovery({
-      identifier: email.value.trim(),
-      verification_code: verificationCode.value.trim(),
-      ...(password.value ? { password: password.value } : {}),
-    })
+    const result = await authService.verifyPasskeyRecovery(
+      {
+        identifier,
+        verification_code: verificationCode.value.trim(),
+        ...(password.value ? { password: password.value } : {}),
+      },
+      { signal: attempt.signal }
+    )
 
+    if (!attempt.isCurrent()) return
     await router.push({
       name: 'passkey-recovery-detail',
       params: { id: result.recovery_id },
     })
   } catch (error) {
-    errorMessage.value = error instanceof ApiError ? error.message : t('auth.error.unknown')
+    if (!attempt.isCurrent()) return
+    recoveryError.value =
+      error instanceof ApiError ? { message: error.message } : { key: 'auth.error.unknown' }
   } finally {
-    isSubmitting.value = false
+    attempt.dispose()
   }
 }
 </script>

@@ -20,6 +20,7 @@
         v-if="link.target_post_id"
         v-slot="{ href, navigate }"
         :to="`/post/${link.target_post_id}`"
+        :replace="replaceLinkedNavigation"
         custom
       >
         <a
@@ -66,21 +67,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount, onDeactivated } from 'vue'
+import { defaultDocument, useEventListener } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bookmark, Clock3, ExternalLink, MessagesSquare, RefreshCw, Share2 } from '@lucide/vue'
 import {
-  favoriteService,
   ApiError,
   ApiNetworkError,
   normalizePostExternalLinks,
   type PostExternalLink,
   type PostExternalLinkPlatform,
 } from '@/api'
-import { useAuthStore, useToastStore } from '@/stores'
+import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import { notifyFavoriteChange } from '@/features/journal/feedback'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { generateUUID } from '@/utils/crypto'
 import { addOfflineAction, getQueuedFavoriteChange } from '@/utils/cache/offlineQueue'
 import { isUuidV7String, type PublicResourceId } from '@/types/publicId'
@@ -92,6 +99,7 @@ const props = withDefaults(
     showFavorite?: boolean
     showShare?: boolean
     subtitlesAvailable?: boolean
+    replaceLinkedNavigation?: boolean
     externalLinks?: PostExternalLink[] | unknown
   }>(),
   {
@@ -99,6 +107,7 @@ const props = withDefaults(
     showFavorite: true,
     showShare: true,
     subtitlesAvailable: false,
+    replaceLinkedNavigation: false,
     externalLinks: () => [],
   }
 )
@@ -109,6 +118,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const authStore = useAuthStore()
+const favoritesStore = useFavoritesStore()
 const toastStore = useToastStore()
 const { t } = useI18n()
 
@@ -132,6 +142,16 @@ function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
   )
 }
 
+function syncConfirmedFavoriteStatus(
+  postId: PublicResourceId,
+  ownerId: string | undefined,
+  saved: boolean
+) {
+  if (!ownerId || authStore.user?.id !== ownerId) return
+  favoritesStore.setKnownFavoriteStatus(postId, saved)
+  notifyFavoriteChange(postId, saved)
+}
+
 function navigateToLinkedPost(
   event: MouseEvent,
   postId: string,
@@ -145,7 +165,16 @@ function navigateToLinkedPost(
 
 const favoriteStatus = ref<boolean>()
 const queuedFavorite = ref<'favorite' | 'unfavorite'>()
-const isFavoriteLoading = ref(false)
+const isReadingFavorite = ref(false)
+const isSavingFavorite = ref(false)
+const isFavoriteLoading = computed(() => isReadingFavorite.value || isSavingFavorite.value)
+let favoriteReadVersion = 0
+let shareController: AbortController | null = null
+const sessionVersion = ref(0)
+const unsubscribeSessionScope = subscribeAuthSessionScope(() => {
+  sessionVersion.value++
+})
+onBeforeUnmount(unsubscribeSessionScope)
 const isFavorited = computed(() => favoriteStatus.value === true)
 const canCheckFavorite = computed(() => !!authStore.user?.id && isUuidV7String(props.postId))
 const needsFavoriteCheck = computed(
@@ -162,13 +191,31 @@ const favoriteLabel = computed(() => {
 })
 let favoriteScope: AbortSignal | undefined
 
+useEventListener(defaultDocument, 'journalfavoritechange', (event) => {
+  const detail = (event as CustomEvent<{ id: string; saved: boolean }>).detail
+  if (
+    !authStore.user?.id ||
+    typeof detail?.id !== 'string' ||
+    detail.id.toLowerCase() !== props.postId.toLowerCase() ||
+    typeof detail.saved !== 'boolean'
+  )
+    return
+  favoriteReadVersion++
+  favoritesStore.setKnownFavoriteStatus(props.postId, detail.saved)
+  isReadingFavorite.value = false
+  queuedFavorite.value = undefined
+  favoriteStatus.value = detail.saved
+})
+
 async function fetchFavoriteStatus(
   postId: PublicResourceId,
   ownerId: string,
   signal: AbortSignal,
   retry = false
 ) {
-  isFavoriteLoading.value = true
+  const version = ++favoriteReadVersion
+  const isCurrent = () => !signal.aborted && version === favoriteReadVersion
+  isReadingFavorite.value = true
   let failureKey = 'favorite.error.fetchFailed'
   try {
     const pending = await getQueuedFavoriteChange(ownerId, postId).catch((error: unknown) => {
@@ -183,28 +230,32 @@ async function fetchFavoriteStatus(
       if (error.name === 'TimeoutError') failureKey = 'post.favoriteQueueTimeout'
       throw error
     })
-    if (signal.aborted) return
+    if (!isCurrent()) return
     queuedFavorite.value = pending
     if (pending) {
       if (retry) toastStore.info(t('post.favoriteSyncWaiting'))
       return
     }
     // An entry can disappear after a failed sync, too. Only trust a fresh server check.
-    const result = await favoriteService.check(postId, { signal })
-    if (!signal.aborted) favoriteStatus.value = result.is_favorited
+    const result = await favoritesStore.getFavoriteStatus(postId)
+    if (!isCurrent()) return
+    favoriteStatus.value = result
+    if (result === undefined && retry) toastStore.error(t(failureKey))
   } catch {
-    if (!signal.aborted && retry) toastStore.error(t(failureKey))
+    if (isCurrent() && retry) toastStore.error(t(failureKey))
   } finally {
-    if (!signal.aborted) isFavoriteLoading.value = false
+    if (isCurrent()) isReadingFavorite.value = false
   }
 }
 
 watch(
-  [() => props.postId, () => authStore.user?.id, () => props.showFavorite],
+  [() => props.postId, () => authStore.user?.id, () => props.showFavorite, sessionVersion],
   ([postId, ownerId, visible], _, onCleanup) => {
+    favoriteReadVersion++
     favoriteStatus.value = undefined
     queuedFavorite.value = undefined
-    isFavoriteLoading.value = false
+    isReadingFavorite.value = false
+    isSavingFavorite.value = false
     if (!visible || !ownerId || !isUuidV7String(postId)) return
 
     const controller = new AbortController()
@@ -217,6 +268,10 @@ watch(
   },
   { immediate: true, flush: 'sync' }
 )
+
+watch([() => props.postId, () => authStore.user?.id, sessionVersion], cancelShare, {
+  flush: 'sync',
+})
 
 async function queueFavoriteChange(
   action: 'favorite' | 'unfavorite',
@@ -248,17 +303,27 @@ async function toggleFavorite() {
     return
   }
 
+  const snapshot = captureAuthSessionSnapshot()
   const actionType = isFavorited.value ? 'unfavorite' : 'favorite'
   let idempotencyKey: string | undefined
-  isFavoriteLoading.value = true
+  isSavingFavorite.value = true
   try {
-    const config = { signal, skipErrorToast: true }
+    const config = { skipErrorToast: true }
     if (actionType === 'unfavorite') {
-      await favoriteService.removeByPostId(postId, config)
+      const removed = await favoritesStore.removeFavoriteByPostId(postId, config)
+      if (!removed.success) throw removed.cause ?? new Error(t(removed.error ?? 'common.error'))
+      if (isAuthSessionSnapshotCurrent(snapshot))
+        syncConfirmedFavoriteStatus(postId, ownerId, false)
+      if (signal.aborted) return
+      favoriteStatus.value = false
+      if (removed.data) toastStore.success(t('post.unfavorite'))
+      return
     } else {
       idempotencyKey = generateUUID()
-      await favoriteService.create(postId, {}, { ...config, idempotencyKey })
+      const created = await favoritesStore.addFavorite(postId, {}, { ...config, idempotencyKey })
+      if (!created.success) throw created.cause ?? new Error(t(created.error ?? 'common.error'))
     }
+    if (isAuthSessionSnapshotCurrent(snapshot)) syncConfirmedFavoriteStatus(postId, ownerId, true)
     if (signal.aborted) return
     favoriteStatus.value = actionType === 'favorite'
     toastStore.success(actionType === 'favorite' ? t('post.favorite') : t('post.unfavorite'))
@@ -279,18 +344,15 @@ async function toggleFavorite() {
       toastStore.error(t('common.error'))
     }
   } finally {
-    if (!signal.aborted) isFavoriteLoading.value = false
+    if (!signal.aborted) isSavingFavorite.value = false
   }
 }
-
-let shareController: AbortController | null = null
 
 function cancelShare() {
   shareController?.abort()
   shareController = null
 }
 
-watch([() => props.postId, () => authStore.user?.id], cancelShare, { flush: 'sync' })
 onDeactivated(cancelShare)
 onBeforeUnmount(cancelShare)
 

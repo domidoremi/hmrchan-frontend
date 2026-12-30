@@ -1,51 +1,57 @@
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { historyService } from '@/api/historyService'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
-import { cleanupViewRecords, trackPostView } from '../useViewTracking'
+import { cleanupViewRecords, clearViewRecords, trackPostView } from '../useViewTracking'
 
-interface StoredViewRecord {
+interface ViewRecord {
   key: string
   postId: string
   viewedAt: number
 }
 
-const viewMocks = vi.hoisted(() => ({
-  records: new Map<string, StoredViewRecord>(),
-  get: vi.fn<(store: string, key: IDBValidKey) => Promise<StoredViewRecord | undefined>>(),
-  getAll: vi.fn<(store: string) => Promise<StoredViewRecord[]>>(),
-  set: vi.fn<(store: string, record: StoredViewRecord) => Promise<void>>(),
-  delete: vi.fn<(store: string, key: IDBValidKey) => Promise<void>>(),
-  recordBrowsing: vi.fn<typeof historyService.recordBrowsing>(),
+const mocks = vi.hoisted(() => ({
+  records: new Map<string, ViewRecord>(),
+  get: vi.fn(),
+  deleteExpired: vi.fn(),
+  beforeWrite: vi.fn<() => Promise<void>>(),
+  getAllKeys: vi.fn(),
+  deleteMany: vi.fn(),
+  recordBrowsing: vi.fn<typeof import('@/api/historyService').historyService.recordBrowsing>(),
 }))
 
+vi.mock('@/api', () => ({ historyService: { recordBrowsing: mocks.recordBrowsing } }))
 vi.mock('@/utils/cache/idb', () => ({
   STORES: { META: 'meta' },
-  idbGet: viewMocks.get,
-  idbGetAll: viewMocks.getAll,
-  idbSet: viewMocks.set,
-  idbDelete: viewMocks.delete,
+  idbGet: mocks.get,
+  idbDeleteExpired: mocks.deleteExpired,
+  idbMutate: async (
+    _store: string,
+    key: string,
+    mutate: (value: ViewRecord | undefined) => ViewRecord | null | undefined
+  ) => {
+    await mocks.beforeWrite()
+    const update = mutate(mocks.records.get(key))
+    if (update === undefined) return false
+    if (update === null) return mocks.records.delete(key)
+    mocks.records.set(key, update)
+    return true
+  },
+  idbGetAllKeys: mocks.getAllKeys,
+  idbDeleteMany: mocks.deleteMany,
 }))
 
-vi.mock('@/api', () => ({
-  historyService: { recordBrowsing: viewMocks.recordBrowsing },
-}))
-
-describe('useViewTracking', () => {
+describe('post browsing history tracking', () => {
   beforeEach(() => {
     vi.resetAllMocks()
-    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 9))
-    viewMocks.records.clear()
-    transitionAuthSessionScope('user-a')
-    viewMocks.get.mockImplementation(async (_store, key) => viewMocks.records.get(String(key)))
-    viewMocks.getAll.mockImplementation(async () => [...viewMocks.records.values()])
-    viewMocks.set.mockImplementation(async (_store, record) => {
-      viewMocks.records.set(record.key, record)
+    mocks.records.clear()
+    mocks.beforeWrite.mockResolvedValue(undefined)
+    mocks.get.mockImplementation(async (_store: string, key: string) => mocks.records.get(key))
+    mocks.getAllKeys.mockImplementation(async () => [...mocks.records.keys()])
+    mocks.deleteMany.mockImplementation(async (_store: string, keys: string[]) => {
+      for (const key of keys) mocks.records.delete(key)
     })
-    viewMocks.delete.mockImplementation(async (_store, key) => {
-      viewMocks.records.delete(String(key))
-    })
-    viewMocks.recordBrowsing.mockResolvedValue(undefined)
+    mocks.recordBrowsing.mockResolvedValue(undefined)
+    transitionAuthSessionScope(null)
   })
 
   afterEach(() => {
@@ -53,214 +59,307 @@ describe('useViewTracking', () => {
     vi.restoreAllMocks()
   })
 
-  it('records a signed-in visit after the same post was visited anonymously', async () => {
-    transitionAuthSessionScope(null)
-    await trackPostView('post-1', false)
-
-    transitionAuthSessionScope('user-a')
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
-    expect(viewMocks.get).toHaveBeenCalledTimes(1)
-    expect(viewMocks.set).toHaveBeenCalledTimes(1)
-  })
-
-  it('retries the next visit after a history upload fails', async () => {
-    viewMocks.recordBrowsing.mockRejectedValueOnce(new Error('History temporarily unavailable'))
-
-    await trackPostView('post-1', true)
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    expect(viewMocks.set).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([
-    { authenticated: false, principalId: 'user-a' },
-    { authenticated: true, principalId: null },
-  ])('does no tracking without both authentication and a principal (%j)', async (session) => {
-    transitionAuthSessionScope(session.principalId)
-
-    await trackPostView('post-1', session.authenticated)
-
-    expect(viewMocks.get).not.toHaveBeenCalled()
-    expect(viewMocks.set).not.toHaveBeenCalled()
-    expect(viewMocks.recordBrowsing).not.toHaveBeenCalled()
-  })
-
-  it('only persists a completed upload and skips later visits by the same user', async () => {
-    const upload = Promise.withResolvers<void>()
-    viewMocks.recordBrowsing.mockReturnValueOnce(upload.promise)
-
-    const pending = trackPostView('post-1', true)
-    await flushPromises()
-
-    const signal = viewMocks.recordBrowsing.mock.calls[0]?.[3]?.signal
-    expect(signal).toBeInstanceOf(AbortSignal)
-    expect(viewMocks.set).not.toHaveBeenCalled()
-
-    upload.resolve()
-    await pending
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.records.get('viewed:user-a:post-1')).toEqual({
-      key: 'viewed:user-a:post-1',
-      postId: 'post-1',
-      viewedAt: Date.now(),
-    })
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
-
-    transitionAuthSessionScope('user-b')
-    expect(signal?.aborted).toBe(false)
-  })
-
-  it.each([
-    { age: 7 * 24 * 60 * 60 * 1000, expectedUploads: 0 },
-    { age: 7 * 24 * 60 * 60 * 1000 + 1, expectedUploads: 1 },
-  ])('expires upload markers only after seven days (%j)', async ({ age, expectedUploads }) => {
-    viewMocks.records.set('viewed:user-a:post-1', {
-      key: 'viewed:user-a:post-1',
-      postId: 'post-1',
-      viewedAt: Date.now() - age,
-    })
-
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(expectedUploads)
-    expect(viewMocks.set).toHaveBeenCalledTimes(expectedUploads)
-  })
-
-  it('keeps upload markers separate for users viewing the same post', async () => {
-    await trackPostView('post-1', true)
-    transitionAuthSessionScope('user-b')
-    await trackPostView('post-1', true)
-    transitionAuthSessionScope('user-a')
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    expect([...viewMocks.records.keys()]).toEqual(['viewed:user-a:post-1', 'viewed:user-b:post-1'])
-  })
-
-  it('does not attribute legacy markers to the current user', async () => {
-    const legacyRecord = { key: 'viewed:post-1', postId: 'post-1', viewedAt: Date.now() }
-    viewMocks.records.set(legacyRecord.key, legacyRecord)
-
-    await trackPostView('post-1', true)
-
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
-    expect(viewMocks.records.get(legacyRecord.key)).toEqual(legacyRecord)
-    expect(viewMocks.records.has('viewed:user-a:post-1')).toBe(true)
-  })
-
-  it.each(['user-b', 'user-a', null])(
-    'does not upload after the session changes during a marker read (%s)',
-    async (nextPrincipal) => {
-      const read = Promise.withResolvers<StoredViewRecord | undefined>()
-      viewMocks.get.mockReturnValueOnce(read.promise)
-
-      const pending = trackPostView('post-1', true)
-      transitionAuthSessionScope(nextPrincipal)
-      read.resolve(undefined)
-      await pending
-
-      expect(viewMocks.recordBrowsing).not.toHaveBeenCalled()
-      expect(viewMocks.set).not.toHaveBeenCalled()
-    }
-  )
-
-  it('cancels an upload on a user switch and ignores a late successful response', async () => {
-    const upload = Promise.withResolvers<void>()
-    viewMocks.recordBrowsing.mockReturnValueOnce(upload.promise)
-
-    const pending = trackPostView('post-1', true)
-    await flushPromises()
-    const signal = viewMocks.recordBrowsing.mock.calls[0]?.[3]?.signal
-    expect(signal?.aborted).toBe(false)
-
-    transitionAuthSessionScope('user-b')
-    expect(signal?.aborted).toBe(true)
-    upload.resolve()
-    await pending
-
-    expect(viewMocks.set).not.toHaveBeenCalled()
-    await trackPostView('post-1', true)
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-1'])
-  })
-
-  it('coalesces visits while the marker read, upload, and marker write are pending', async () => {
-    const read = Promise.withResolvers<StoredViewRecord | undefined>()
+  it('coalesces visits through marker reads, uploads, and durable writes', async () => {
+    transitionAuthSessionScope('account-a')
+    const read = Promise.withResolvers<ViewRecord | undefined>()
     const upload = Promise.withResolvers<void>()
     const write = Promise.withResolvers<void>()
-    viewMocks.get.mockReturnValueOnce(read.promise)
-    viewMocks.recordBrowsing.mockReturnValueOnce(upload.promise)
-    viewMocks.set.mockImplementationOnce(async (_store, record) => {
-      await write.promise
-      viewMocks.records.set(record.key, record)
-    })
+    mocks.get.mockReturnValueOnce(read.promise)
+    mocks.recordBrowsing.mockReturnValueOnce(upload.promise)
+    mocks.beforeWrite.mockReturnValueOnce(write.promise)
 
     const pending = trackPostView('post-1', true)
     await trackPostView('post-1', true)
-    expect(viewMocks.get).toHaveBeenCalledTimes(1)
-
+    expect(mocks.get).toHaveBeenCalledTimes(1)
     read.resolve(undefined)
     await flushPromises()
     await trackPostView('post-1', true)
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
-
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(1)
     upload.resolve()
     await flushPromises()
     await trackPostView('post-1', true)
-    expect(viewMocks.set).toHaveBeenCalledTimes(1)
-
+    expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
+    expect(mocks.records.size).toBe(0)
     write.resolve()
     await pending
     await trackPostView('post-1', true)
-    expect(viewMocks.get).toHaveBeenCalledTimes(2)
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(1)
+    expect(mocks.get).toHaveBeenCalledTimes(2)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(1)
+    expect([...mocks.records.keys()]).toEqual(['viewed:account-a:post-1'])
   })
 
-  it('does not let an old operation block or release tracking in a new session for the same user', async () => {
-    const previousUpload = Promise.withResolvers<void>()
-    const currentUpload = Promise.withResolvers<void>()
-    viewMocks.recordBrowsing
-      .mockReturnValueOnce(previousUpload.promise)
-      .mockReturnValueOnce(currentUpload.promise)
-
+  it('does not let an old upload release a new session for the same user', async () => {
+    transitionAuthSessionScope('account-a')
+    const oldUpload = Promise.withResolvers<void>()
+    const newUpload = Promise.withResolvers<void>()
+    mocks.recordBrowsing
+      .mockReturnValueOnce(oldUpload.promise)
+      .mockReturnValueOnce(newUpload.promise)
     const previous = trackPostView('post-1', true)
     await flushPromises()
-    const previousSignal = viewMocks.recordBrowsing.mock.calls[0]?.[3]?.signal
-
-    transitionAuthSessionScope('user-a')
+    const previousSignal = mocks.recordBrowsing.mock.calls[0]?.[3]?.signal
+    transitionAuthSessionScope('account-a')
     expect(previousSignal?.aborted).toBe(true)
     const current = trackPostView('post-1', true)
     await flushPromises()
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    expect(viewMocks.recordBrowsing.mock.calls[1]?.[3]?.signal?.aborted).toBe(false)
-
-    previousUpload.resolve()
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.recordBrowsing.mock.calls[1]?.[3]?.signal?.aborted).toBe(false)
+    oldUpload.resolve()
     await previous
-    expect(viewMocks.set).not.toHaveBeenCalled()
+    expect(mocks.beforeWrite).not.toHaveBeenCalled()
     await trackPostView('post-1', true)
-    expect(viewMocks.recordBrowsing).toHaveBeenCalledTimes(2)
-
-    currentUpload.resolve()
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    newUpload.resolve()
     await current
-    expect(viewMocks.set).toHaveBeenCalledTimes(1)
-    expect([...viewMocks.records.keys()]).toEqual(['viewed:user-a:post-1'])
+    expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
+    expect([...mocks.records.keys()]).toEqual(['viewed:account-a:post-1'])
   })
 
-  it('cleans expired legacy and user markers while retaining current and unrelated records', async () => {
-    const expiredAt = Date.now() - 8 * 24 * 60 * 60 * 1000
-    const records = [
-      { key: 'viewed:old-post', postId: 'old-post', viewedAt: expiredAt },
-      { key: 'viewed:user-a:post-1', postId: 'post-1', viewedAt: expiredAt },
-      { key: 'viewed:user-b:post-2', postId: 'post-2', viewedAt: Date.now() },
-      { key: 'other-metadata', postId: 'post-3', viewedAt: expiredAt },
-    ]
-    for (const record of records) viewMocks.records.set(record.key, record)
+  it('records a post after a guest visit followed by login', async () => {
+    await trackPostView('post-1', false)
+    expect(mocks.get).not.toHaveBeenCalled()
+    expect(mocks.recordBrowsing).not.toHaveBeenCalled()
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
 
-    expect(await cleanupViewRecords()).toBe(2)
-    expect([...viewMocks.records.keys()]).toEqual(['viewed:user-b:post-2', 'other-metadata'])
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it('records the same post for each account', async () => {
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    transitionAuthSessionScope('account-b')
+    await trackPostView('post-1', true)
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.size).toBe(2)
+  })
+
+  it('retries on the next visit after the recording request fails', async () => {
+    transitionAuthSessionScope('account-a')
+    mocks.recordBrowsing.mockRejectedValueOnce(new Error('Offline'))
+    await trackPostView('post-1', true)
+    expect(mocks.records.size).toBe(0)
+    await trackPostView('post-1', true)
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it('only skips successful visits for the same account and post within seven days', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+
+    await trackPostView('post-2', true)
+    clock.mockReturnValue(7 * 24 * 60 * 60 * 1000 + 1)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(3)
+    expect(mocks.records.size).toBe(2)
+  })
+
+  it('records a revisit after the clock moves behind a successful visit marker', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    clock.mockReturnValue(0)
+    await trackPostView('post-1', true)
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.get('viewed:account-a:post-1')?.viewedAt).toBe(0)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([Infinity, NaN, '10000', null])(
+    'records a visit when the cached marker has invalid timestamp %s',
+    async (viewedAt) => {
+      vi.spyOn(Date, 'now').mockReturnValue(10_000)
+      transitionAuthSessionScope('account-a')
+      mocks.get.mockResolvedValueOnce({
+        key: 'viewed:account-a:post-1',
+        postId: 'post-1',
+        viewedAt,
+      })
+      await trackPostView('post-1', true)
+
+      expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+      expect(mocks.records.get('viewed:account-a:post-1')?.viewedAt).toBe(10_000)
+    }
+  )
+
+  it('coalesces repeat visits while the first request is still pending', async () => {
+    transitionAuthSessionScope('account-a')
+    const response = Promise.withResolvers<void>()
+    mocks.recordBrowsing.mockReturnValueOnce(response.promise)
+    const first = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
+    const repeat = trackPostView('post-1', true)
+    response.resolve()
+    await Promise.all([first, repeat])
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it('only expires view markers older than seven days and returns the committed count', async () => {
+    const week = 7 * 24 * 60 * 60 * 1000
+    mocks.deleteExpired.mockResolvedValueOnce(2)
+
+    await expect(cleanupViewRecords()).resolves.toBe(2)
+    expect(mocks.deleteExpired).toHaveBeenCalledExactlyOnceWith(
+      'meta',
+      'viewedAt',
+      week,
+      'viewed:',
+      'exclusive'
+    )
+  })
+
+  it('keeps a newer success if a visit reads an expired marker and fails to report', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(7 * 24 * 60 * 60 * 1000 + 1)
+    transitionAuthSessionScope('account-a')
+    const key = 'viewed:account-a:post-1'
+    const fresh = { key, postId: 'post-1', viewedAt: Date.now() }
+    mocks.get.mockImplementationOnce(async () => {
+      mocks.records.set(key, fresh)
+      return { ...fresh, viewedAt: 0 }
+    })
+    mocks.recordBrowsing.mockRejectedValueOnce(new Error('Offline'))
+    await trackPostView('post-1', true)
+    await trackPostView('post-1', true)
+
+    expect(mocks.records.get(key)).toEqual(fresh)
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+  })
+
+  it('does not use a legacy guest marker as a successful account visit', async () => {
+    mocks.records.set('viewed:post-1', {
+      key: 'viewed:post-1',
+      postId: 'post-1',
+      viewedAt: Date.now(),
+    })
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+
+    expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
+  })
+
+  it('records revisits after clearing post markers for the requested account only', async () => {
+    for (const key of ['viewed:post-1', 'author:account-a:post-1']) {
+      mocks.records.set(key, { key, postId: 'post-1', viewedAt: Date.now() })
+    }
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    await trackPostView('post-2', true)
+    transitionAuthSessionScope('account-ab')
+    await trackPostView('post-1', true)
+    transitionAuthSessionScope('account-a:secondary')
+    await trackPostView('post-1', true)
+
+    await clearViewRecords('account-a')
+    expect([...mocks.records.keys()]).toEqual([
+      'viewed:post-1',
+      'author:account-a:post-1',
+      'viewed:account-ab:post-1',
+      'viewed:account-a%3Asecondary:post-1',
+    ])
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(4)
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(5)
+  })
+
+  it('waits for local deletion before checking a post revisited during a clear', async () => {
+    transitionAuthSessionScope('account-a')
+    await trackPostView('post-1', true)
+    const keys = Promise.withResolvers<string[]>()
+    mocks.getAllKeys.mockReturnValueOnce(keys.promise)
+    const clearing = clearViewRecords('account-a')
+    const repeat = clearViewRecords('account-a')
+    const revisit = trackPostView('post-1', true)
+    keys.resolve([...mocks.records.keys()])
+    await Promise.all([clearing, repeat, revisit])
+
+    expect(mocks.deleteMany).toHaveBeenCalledOnce()
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it('prevents a late response from recreating a cleared marker or releasing a new visit', async () => {
+    transitionAuthSessionScope('account-a')
+    const response = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<void>()
+    mocks.recordBrowsing.mockReturnValueOnce(response.promise).mockReturnValueOnce(retry.promise)
+    const first = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
+    await clearViewRecords('account-a')
+    expect(mocks.recordBrowsing.mock.calls[0]?.[3]?.signal?.aborted).toBe(true)
+
+    const revisit = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2))
+    response.resolve()
+    await first
+    expect(mocks.records.size).toBe(0)
+    await trackPostView('post-1', true)
+    expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+    retry.resolve()
+    await revisit
+    expect(mocks.records.size).toBe(1)
+  })
+
+  it.each(['history clear', 'account change'])(
+    'does not persist a delayed cache write after %s',
+    async (invalidation) => {
+      transitionAuthSessionScope('account-a')
+      const write = Promise.withResolvers<void>()
+      mocks.beforeWrite.mockReturnValueOnce(write.promise)
+      const pending = trackPostView('post-1', true)
+      try {
+        await vi.waitFor(() => expect(mocks.beforeWrite).toHaveBeenCalledOnce())
+        if (invalidation === 'history clear') await clearViewRecords('account-a')
+        else transitionAuthSessionScope('account-b')
+      } finally {
+        write.resolve()
+        await pending
+      }
+
+      expect(mocks.records.size).toBe(0)
+      await trackPostView('post-1', true)
+      expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
+      expect(mocks.records.size).toBe(1)
+    }
+  )
+
+  it('does not record a previous account visit after a delayed cache read', async () => {
+    transitionAuthSessionScope('account-a')
+    const read = Promise.withResolvers<ViewRecord | undefined>()
+    mocks.get.mockReturnValueOnce(read.promise)
+    const pending = trackPostView('post-1', true)
+    transitionAuthSessionScope('account-b')
+    read.resolve(undefined)
+    await pending
+
+    expect(mocks.recordBrowsing).not.toHaveBeenCalled()
+    expect(mocks.records.size).toBe(0)
+  })
+
+  it('aborts an active recording on account change without persisting success', async () => {
+    transitionAuthSessionScope('account-a')
+    const response = Promise.withResolvers<void>()
+    mocks.recordBrowsing.mockReturnValueOnce(response.promise)
+    const pending = trackPostView('post-1', true)
+    await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
+    const config = mocks.recordBrowsing.mock.calls[0]?.[3]
+    transitionAuthSessionScope('account-b')
+    response.resolve()
+    await pending
+
+    expect(config?.signal?.aborted).toBe(true)
+    expect(mocks.records.size).toBe(0)
   })
 })

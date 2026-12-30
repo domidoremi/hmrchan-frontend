@@ -1,4 +1,11 @@
+import { parseScheduleInstant } from '@/utils/scheduleSourceTime'
 import { normalizeHttpUrl } from '@/utils/security'
+import {
+  isBrowseDateInRange,
+  MAX_BROWSE_YEAR,
+  MIN_BROWSE_YEAR,
+  parseLocalDate,
+} from '@/utils/browseState'
 import type {
   ScheduleCalendarItem,
   ScheduleCategory,
@@ -71,6 +78,32 @@ export function formatCalendarDateKey(date: Date): string {
   const month = `${date.getMonth() + 1}`.padStart(2, '0')
   const day = `${date.getDate()}`.padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+const CIVIL_DAY = /^\d{4}-\d{2}-\d{2}$/
+
+function isCalendarDate(value: unknown, allDay: boolean): boolean {
+  const civil = allDay && typeof value === 'string' && CIVIL_DAY.test(value)
+  return parseScheduleInstant(civil ? `${value}T00:00:00Z` : value) !== null
+}
+
+export function isScheduleCalendar(events: unknown): events is ScheduleCalendarItem[] {
+  if (!Array.isArray(events)) return false
+  for (const event of events) {
+    if (
+      !event ||
+      ![event.id, event.title, event.category].every((v) => typeof v === 'string' && v.trim()) ||
+      typeof event.allDay !== 'boolean' ||
+      !isCalendarDate(event.start, event.allDay) ||
+      (event.end != null && !isCalendarDate(event.end, event.allDay)) ||
+      [event.venue, event.description, event.color, event.url].some(
+        (v) => v != null && typeof v !== 'string'
+      )
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 function parseScheduleEventStart({
@@ -380,7 +413,10 @@ export function resolveSchedulePlannerStepTarget(
   if (view === 'month') return null
 
   const offsetDays = view === 'week' ? 7 * direction : direction
-  return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + offsetDays)
+  const target = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + offsetDays)
+  if (target.getFullYear() < MIN_BROWSE_YEAR) return new Date(MIN_BROWSE_YEAR, 0, 1)
+  if (target.getFullYear() > MAX_BROWSE_YEAR) return new Date(MAX_BROWSE_YEAR, 11, 31)
+  return target
 }
 
 export function resolveScheduleDateJumpValue({
@@ -399,10 +435,9 @@ export function resolveScheduleDateJumpValue({
 }
 
 export function parseScheduleDateJumpValue(value: string | null | undefined): Date | null {
-  if (!value) return null
-
-  const parsed = new Date(`${value}T00:00:00`)
-  return Number.isNaN(parsed.getTime()) ? null : parsed
+  const parsed = parseLocalDate(value)
+  if (parsed) parsed.setHours(0, 0, 0, 0)
+  return parsed
 }
 
 export function resolveScheduleAgendaJumpTargetDate({
@@ -416,7 +451,7 @@ export function resolveScheduleAgendaJumpTargetDate({
 }): Date | null {
   const targetDate =
     target === 'today' ? now : upcomingEvent ? parseScheduleEventStart(upcomingEvent) : null
-  if (!targetDate || Number.isNaN(targetDate.getTime())) return null
+  if (!targetDate || !isBrowseDateInRange(targetDate)) return null
 
   return targetDate
 }
@@ -451,9 +486,10 @@ export function resolveScheduleMonthStep(
   year: number
   month: number
   transition: ScheduleMonthTransitionName
-} {
+} | null {
   const transition = direction > 0 ? 'month-slide-left' : 'month-slide-right'
   const next = new Date(year, month + direction, 1)
+  if (!isBrowseDateInRange(next)) return null
   return {
     year: next.getFullYear(),
     month: next.getMonth(),
@@ -466,10 +502,20 @@ export function resolveScheduleTodayTransition(
   currentMonth: number,
   today = new Date()
 ): ScheduleMonthTransitionName {
-  if (today.getMonth() < currentMonth || today.getFullYear() < currentYear) {
+  if (
+    today.getFullYear() < currentYear ||
+    (today.getFullYear() === currentYear && today.getMonth() < currentMonth)
+  ) {
     return 'month-slide-right'
   }
   return 'month-slide-left'
+}
+
+export function formatScheduleCalendarDateLabel(date: Date, locale: string): string {
+  return date.toLocaleDateString(locale, {
+    month: 'short',
+    day: 'numeric',
+  })
 }
 
 export function formatEventDateLabel(
@@ -638,7 +684,13 @@ export function linkifyScheduleDescriptionLine(text: string): string {
 }
 
 export function isSameScheduleDate(a: string, b: string): boolean {
-  return a.slice(0, 10) === b.slice(0, 10)
+  const start = new Date(a)
+  const end = new Date(b)
+  return (
+    Number.isFinite(start.getTime()) &&
+    Number.isFinite(end.getTime()) &&
+    formatCalendarDateKey(start) === formatCalendarDateKey(end)
+  )
 }
 
 export function resolveScheduleDetailLinks(

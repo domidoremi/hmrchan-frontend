@@ -10,6 +10,7 @@ export function usePhotoMasonry(gallery: Readonly<Ref<HTMLElement | null>>, item
       const cards = Array.from(grid.querySelectorAll<HTMLElement>(':scope > .next-gallery-card'))
       if (!cards.length) return
       let queued = false
+      let resizeFrame: number | undefined
       let disposed = false
       let observingCards = false
       const lifetime = new AbortController()
@@ -44,7 +45,14 @@ export function usePhotoMasonry(gallery: Readonly<Ref<HTMLElement | null>>, item
         queued = true
         queueMicrotask(pack)
       }
-      const observer = createResizeObserver(schedule)
+      const observer = createResizeObserver(() => {
+        if (disposed || resizeFrame !== undefined) return
+        // Pack outside ResizeObserver delivery to avoid feeding layout changes back into it.
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = undefined
+          pack()
+        })
+      })
       if (!observer) return
       observer.observe(grid)
       const preferences = new MutationObserver(schedule)
@@ -61,6 +69,7 @@ export function usePhotoMasonry(gallery: Readonly<Ref<HTMLElement | null>>, item
       pack()
       onCleanup(() => {
         disposed = true
+        if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame)
         lifetime.abort()
         preferences.disconnect()
         observer.disconnect()

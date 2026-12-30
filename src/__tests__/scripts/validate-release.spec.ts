@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -8,6 +9,7 @@ import {
   formatFatalAuthBootstrapProbe,
 } from '../../../scripts/lib/auth-bootstrap.js'
 import {
+  buildValidationFailureAnnotation,
   buildValidationMarkdownSummary,
   buildValidationSummary,
   classifyValidationChanges,
@@ -21,7 +23,186 @@ import {
   sanitizeValidationArtifact,
 } from '../../../scripts/lib/validation-artifact-sanitizer.js'
 
+const offlineGitPreflight = String.raw`
+import fsPromises from 'node:fs/promises'
+import { registerHooks, syncBuiltinESMExports } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+fsPromises.mkdir = async () => {}
+syncBuiltinESMExports()
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context)
+    if (specifier !== './lib/validate-release.js') return resolved
+    const stub = 'export * from ' + JSON.stringify(resolved.url) + '\n' +
+      'export function getValidationStagePlan() { process.exit(0) }'
+    return { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true }
+  },
+})
+
+const script = process.argv[1]
+process.argv = [process.execPath, script, '--mode', 'hook']
+await import(pathToFileURL(script).href)
+`
+
+function runValidationGitPreflight(range: string) {
+  return spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      offlineGitPreflight,
+      '--',
+      path.resolve('scripts/validate-release.mjs'),
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, VALIDATION_GIT_RANGE: range },
+      timeout: 5000,
+    }
+  )
+}
+
 describe('validate release helpers', () => {
+  it('rejects an invalid explicit Git range before running validation stages', () => {
+    const result = runValidationGitPreflight('missing-release-fixture-ref..HEAD')
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('VALIDATION_GIT_RANGE')
+    expect(result.stderr).toContain('missing-release-fixture-ref..HEAD')
+  })
+
+  it('accepts a valid explicit Git range with no committed changes', () => {
+    const result = runValidationGitPreflight('HEAD..HEAD')
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('')
+  })
+
+  it('annotates the failed validation command without including earlier successful commands', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        { command: 'bun run format:check', status: 'passed' },
+        { command: 'bun run test:unit', status: 'failed', exitCode: 1 },
+      ],
+    })
+
+    expect(annotation).toBe(
+      '::error title=Release validation failed::Validation failed in stage-1-local-static. Failed command: bun run test:unit. Exit code: 1. See validation artifacts for details.'
+    )
+  })
+
+  it('identifies a command timeout without inventing an exit code', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-hook-static',
+      commands: [
+        { command: 'bun run type-check', status: 'timed-out', exitCode: null, timedOut: true },
+      ],
+    })
+
+    expect(annotation).toContain('Failed command: bun run type-check.')
+    expect(annotation).toContain('Command timed out.')
+    expect(annotation).not.toContain('Exit code:')
+  })
+
+  it('reports a failed stage without exposing its diagnostic details', () => {
+    const stage = {
+      id: 'stage-0-contract-self-check' as const,
+      reason: 'Detailed diagnostic output',
+      target: 'https://example.test/private-target',
+      artifactDir: '/tmp/private-validation-artifacts',
+    }
+
+    expect(buildValidationFailureAnnotation(stage)).toBe(
+      '::error title=Release validation failed::Validation failed in stage-0-contract-self-check. See validation artifacts for details.'
+    )
+  })
+
+  it('includes the projected unit-test file summary without diagnostic text', () => {
+    const stage = {
+      id: 'stage-1-local-static' as const,
+      reason: 'Synthetic diagnostic detail',
+      commands: [
+        {
+          command: 'bun run test:unit',
+          status: 'failed',
+          exitCode: 1,
+          reason: 'Synthetic assertion detail',
+          testFailureSummary: {
+            failedFileCount: 1,
+            totalFileCount: 12,
+            failedFiles: ['src/__tests__/example.spec.ts'],
+          },
+        },
+      ],
+    }
+
+    const annotation = buildValidationFailureAnnotation(stage)
+
+    expect(annotation).toContain('Failed command: bun run test:unit. Exit code: 1.')
+    expect(annotation).toContain('Failed test files (1/12): src/__tests__/example.spec.ts.')
+    expect(annotation).not.toContain('Synthetic')
+  })
+
+  it('indicates when the safe unit-test file list was capped', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        {
+          command: 'bun run test:unit',
+          status: 'failed',
+          testFailureSummary: {
+            failedFileCount: 12,
+            totalFileCount: 20,
+            failedFiles: ['src/__tests__/example.spec.ts'],
+          },
+        },
+      ],
+    })
+
+    expect(annotation).toContain(
+      'Failed test files (12/20): src/__tests__/example.spec.ts; 11 more.'
+    )
+  })
+
+  it('escapes percent signs and line breaks in annotation messages', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [{ command: 'check 10%\r\nnext line', status: 'error' }],
+    })
+
+    expect(annotation).toContain('Failed command: check 10%25%0D%0Anext line.')
+    expect(annotation).not.toMatch(/[\r\n]/)
+  })
+
+  it('includes exact bundle budget values in the parent failure annotation', () => {
+    const annotation = buildValidationFailureAnnotation({
+      id: 'stage-1-local-static',
+      commands: [
+        {
+          command: 'bun run check:bundle-budget',
+          status: 'failed',
+          exitCode: 1,
+          bundleBudgetFailureSummary: {
+            violations: [
+              { metric: 'totalJsBytes', actual: 1955001, limit: 1955000, overBy: 1 },
+              { metric: 'homeInitialAssetCount', actual: 9, limit: 8, overBy: 1 },
+            ],
+          },
+        },
+      ],
+    })
+
+    expect(annotation).toContain('Failed command: bun run check:bundle-budget. Exit code: 1.')
+    expect(annotation).toContain(
+      'Bundle budget: totalJsBytes actual=1955001 B, limit=1955000 B, overBy=1 B; homeInitialAssetCount actual=9, limit=8, overBy=1.'
+    )
+    expect(annotation).not.toContain('MiB')
+  })
+
   it('runs maintainability, text style, and frontend pattern checks in release static gates', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const packageJson = JSON.parse(readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))
@@ -61,7 +242,7 @@ describe('validate release helpers', () => {
     const script = readFileSync(path.join(process.cwd(), 'scripts/validate-release.mjs'), 'utf8')
     const resolver = script.match(/function resolveChangedFiles[\s\S]*?^}/m)?.[0]
 
-    expect(resolver).toContain("readGitOutput(['diff', '--name-only', diffRange])")
+    expect(resolver).toContain("['diff', '--name-only', '--end-of-options', diffRange, '--']")
     expect(resolver).toContain("readGitOutput(['diff', '--name-only', '--staged'])")
     expect(resolver).toContain("readGitOutput(['diff', '--name-only'])")
     expect(resolver).toContain("readGitOutput(['ls-files', '--others', '--exclude-standard'])")

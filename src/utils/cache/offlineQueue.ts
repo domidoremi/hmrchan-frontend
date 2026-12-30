@@ -1,15 +1,13 @@
 import { publicIdKey } from '@/types/publicId'
 import { QUEUE_ORDER_INDEX } from './idbSchema'
-import { registerOfflineSync } from './swRegister'
+import { requestOfflineSync } from './swRegister'
 import {
   idbAddDurable,
   idbDelete,
   idbDeleteByField,
   idbFindLast,
-  idbGet,
   idbGetAll,
   idbMutate,
-  idbSet,
   idbUpdateFirst,
   STORES,
 } from './idb'
@@ -32,6 +30,19 @@ const QUEUE_STORE = STORES.OFFLINE_QUEUE
 const MAX_RETRY = 3
 export const OFFLINE_ACTION_LEASE_MS = 2 * 60 * 1000
 let fallbackIdSequence = 0
+
+type SyncFallback = (ownerId: string) => Promise<void>
+let syncFallback: SyncFallback | null = null
+
+export function setOfflineSyncFallback(handler: SyncFallback | null): void {
+  syncFallback = handler
+}
+
+async function scheduleReplay(ownerId: string): Promise<void> {
+  const fallback = syncFallback && navigator.onLine !== false ? syncFallback : null
+  const scheduled = await requestOfflineSync()
+  if (!scheduled && fallback && fallback === syncFallback) await fallback(ownerId)
+}
 
 function createOfflineActionId(type: OfflineAction['type'], resourceId: string): string {
   const timestamp = Date.now()
@@ -68,7 +79,9 @@ export async function addOfflineAction(
   }
 
   await idbAddDurable(QUEUE_STORE, action, QUEUE_ORDER_INDEX)
-  void registerOfflineSync()
+  void scheduleReplay(ownerId).catch((error: unknown) => {
+    console.error('[Sync] Post-enqueue sync failed:', error)
+  })
 
   return id
 }
@@ -128,22 +141,27 @@ export async function claimNextOfflineAction(
   if (!ownerId.trim()) return undefined
 
   const now = options.now ?? Date.now()
-  const blockedGroups = new Set<string>()
+  const excludedIds = options.excludeIds ?? new Set<string>()
+  const blockedResources = new Set<string>()
   const leaseId = createOfflineActionId('lease' as OfflineAction['type'], ownerId)
 
   return idbUpdateFirst<OfflineAction>(
     QUEUE_STORE,
     (action) => {
       if (action.ownerId !== ownerId || action.retryCount >= MAX_RETRY) return false
+      const resource = getMutationGroup(action)
+      if (resource && blockedResources.has(resource)) return false
 
-      // A live lease or a change deferred until the next sync must not be
-      // overtaken by a later change to the same post and setting.
-      const group = getMutationGroup(action)
-      if (!isReady(action, now) || options.excludeIds?.has(action.id)) {
-        if (group) blockedGroups.add(group)
+      const claimable =
+        action.status === 'pending' ||
+        action.status === 'failed' ||
+        (action.status === 'syncing' &&
+          (typeof action.leaseExpiresAt !== 'number' || action.leaseExpiresAt <= now))
+      if (excludedIds.has(action.id) || !claimable) {
+        if (resource) blockedResources.add(resource)
         return false
       }
-      return !group || !blockedGroups.has(group)
+      return true
     },
     (action) => ({
       ...action,
@@ -197,15 +215,10 @@ export async function updateActionStatus(
   status: OfflineAction['status'],
   incrementRetry = false
 ): Promise<void> {
-  const action = await idbGet<OfflineAction>(QUEUE_STORE, id)
-
-  if (action) {
-    action.status = status
-    if (incrementRetry) {
-      action.retryCount++
-    }
-    await idbSet(QUEUE_STORE, action)
-  }
+  await idbMutate<OfflineAction>(QUEUE_STORE, id, (action) => {
+    if (!action) return undefined
+    return { ...action, status, retryCount: action.retryCount + (incrementRetry ? 1 : 0) }
+  })
 }
 
 export async function removeAction(id: string): Promise<void> {
@@ -214,24 +227,28 @@ export async function removeAction(id: string): Promise<void> {
 
 export async function cleanupFailedActions(ownerId?: string): Promise<number> {
   const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
-  let cleaned = 0
-
-  const deletePromises = actions
-    .filter((action) => action.retryCount >= MAX_RETRY && (!ownerId || action.ownerId === ownerId))
-    .map((action) => idbDelete(QUEUE_STORE, action.id))
-
-  await Promise.all(deletePromises)
-  cleaned = deletePromises.length
-
-  return cleaned
+  const exhausted = (action: OfflineAction) =>
+    action.retryCount >= MAX_RETRY && (!ownerId || action.ownerId === ownerId)
+  const removed = await Promise.all(
+    actions
+      .filter(exhausted)
+      .map(({ id }) =>
+        idbMutate<OfflineAction>(QUEUE_STORE, id, (current) =>
+          current && exhausted(current) ? null : undefined
+        )
+      )
+  )
+  return removed.filter(Boolean).length
 }
 
-export async function getQueueStats(): Promise<{
+export async function getQueueStats(ownerId?: string): Promise<{
   total: number
   pending: number
   failed: number
 }> {
-  const actions = await idbGetAll<OfflineAction>(QUEUE_STORE)
+  const allActions = await idbGetAll<OfflineAction>(QUEUE_STORE, { throwOnError: true })
+  const actions =
+    ownerId === undefined ? allActions : allActions.filter((action) => action.ownerId === ownerId)
 
   return {
     total: actions.length,

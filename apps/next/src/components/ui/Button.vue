@@ -6,11 +6,22 @@
     :type="type"
     :aria-busy="loading ? 'true' : undefined"
     @click="handleClick"
-    @mousedown="handleMouseDown"
-    @mouseup="handleMouseUp"
-    @mouseleave="handleMouseLeave"
+    @pointerdown="pressSource = $event.button === 0 ? 'pointer' : null"
+    @keydown.space="pressSource = 'keyboard'"
   >
-    <span ref="rippleContainer" class="btn-ripple-container" />
+    <span
+      class="btn-ripple-container"
+      aria-hidden="true"
+      @animationend="activeRipple = null"
+      @animationcancel="activeRipple = null"
+    >
+      <span
+        v-if="activeRipple"
+        :key="activeRipple.id"
+        class="btn-ripple"
+        :style="activeRipple.style"
+      />
+    </span>
 
     <span v-if="loading" class="btn-loader" aria-hidden="true">
       <span class="btn-loader-dot" />
@@ -29,7 +40,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots, type Component, ref, useTemplateRef } from 'vue'
+import { computed, ref, shallowRef, useSlots, useTemplateRef } from 'vue'
+import type { Component, CSSProperties } from 'vue'
+import { prefersReducedMotion } from '@/utils/performance'
 
 interface Props {
   variant?:
@@ -77,8 +90,9 @@ const emit = defineEmits<{
 const slots = useSlots()
 
 const buttonRef = useTemplateRef<HTMLButtonElement>('buttonRef')
-const rippleContainer = useTemplateRef<HTMLSpanElement>('rippleContainer')
-const isPressed = ref(false)
+const activeRipple = shallowRef<{ id: number; style: CSSProperties } | null>(null)
+let rippleId = 0
+const pressSource = ref<'pointer' | 'keyboard' | null>('pointer')
 
 const VARIANT_MAP: Record<string, string> = {
   primary: 'default',
@@ -116,7 +130,8 @@ const buttonClass = computed(() => [
     'btn-loading': props.loading,
     'btn-full-width': props.fullWidth,
     'btn-icon-only': isIconOnly.value,
-    'btn-pressed': isPressed.value,
+    'btn-with-spring': props.springAnimation && pressSource.value !== null,
+    'btn-keyboard': pressSource.value === 'keyboard',
     'btn-with-ripple': shouldUseRipple.value,
   },
 ])
@@ -129,50 +144,34 @@ const iconSize = computed(() => {
 const showLeftIcon = computed(() => !!props.icon && props.iconPosition === 'left')
 const showRightIcon = computed(() => !!props.icon && props.iconPosition === 'right')
 
-// CSS-based ripple effect (no GSAP)
 function createRipple(event: MouseEvent) {
-  if (!shouldUseRipple.value || !rippleContainer.value || !buttonRef.value) return
+  if (!shouldUseRipple.value || !buttonRef.value) return
+  const mode = document.documentElement.getAttribute('data-motion')
+  const bodyMode = document.body.dataset['motion']
+  if (
+    mode === 'none' ||
+    mode === 'reduced' ||
+    bodyMode === 'none' ||
+    bodyMode === 'reduced' ||
+    prefersReducedMotion()
+  )
+    return
 
-  const button = buttonRef.value
-  const rect = button.getBoundingClientRect()
-  const x = event.clientX - rect.left
-  const y = event.clientY - rect.top
-
-  const ripple = document.createElement('span')
-  ripple.className = 'btn-ripple'
-  ripple.style.left = `${x}px`
-  ripple.style.top = `${y}px`
-
-  const size = Math.max(rect.width, rect.height) * 2.5
-  ripple.style.setProperty('--ripple-size', `${size}px`)
-
-  rippleContainer.value.appendChild(ripple)
-
-  ripple.addEventListener('animationend', () => ripple.remove(), { once: true })
+  const rect = buttonRef.value.getBoundingClientRect()
+  activeRipple.value = {
+    id: ++rippleId,
+    style: {
+      left: event.detail ? `${event.clientX - rect.left}px` : '50%',
+      top: event.detail ? `${event.clientY - rect.top}px` : '50%',
+      '--ripple-size': `${Math.max(rect.width, rect.height) * 2.5}px`,
+    },
+  }
 }
 
 function handleClick(event: MouseEvent) {
   if (!props.disabled && !props.loading) {
     createRipple(event)
     emit('click', event)
-  }
-}
-
-function handleMouseDown() {
-  if (!props.disabled && !props.loading) {
-    isPressed.value = true
-  }
-}
-
-function handleMouseUp() {
-  if (isPressed.value) {
-    isPressed.value = false
-  }
-}
-
-function handleMouseLeave() {
-  if (isPressed.value) {
-    isPressed.value = false
   }
 }
 </script>
@@ -225,19 +224,20 @@ function handleMouseLeave() {
 
 @keyframes btn-ripple-expand {
   0% {
-    width: 0;
-    height: 0;
+    transform: translate(-50%, -50%) scale(0);
     opacity: 0.35;
   }
   100% {
-    width: var(--ripple-size, 12.5rem);
-    height: var(--ripple-size, 12.5rem);
+    transform: translate(-50%, -50%) scale(1);
     opacity: 0;
   }
 }
 
-.btn-pressed {
-  transform: scale(0.96);
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='none'], [data-motion='reduced'])
+    .btn-with-spring:enabled:active:is(:hover, .btn-keyboard) {
+    transform: scale(0.96);
+  }
 }
 
 .btn:not(:disabled) {

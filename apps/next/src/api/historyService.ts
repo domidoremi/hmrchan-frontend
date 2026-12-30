@@ -1,5 +1,8 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import type { PublicResourceId } from '@/types/publicId'
+import { captureAuthSessionSnapshot, createAuthSessionOperation } from '@/services/authSessionScope'
+import { withHistoryMutation, type HistoryMutation } from '@/services/historyViewTracking'
+import { invalidateViewRecords } from '@/utils/cache/viewRecords'
 
 export type SearchHistoryType = 'posts' | 'authors' | 'post' | 'author' | 'tag' | 'keyword'
 
@@ -28,8 +31,19 @@ export interface BrowsingHistoryItem {
   source?: string
   duration_seconds?: number
   created_at: string
+  content_preview?: {
+    title?: string
+    media_id?: string | null
+    media_type?: string | null
+    stream_url?: string | null
+    thumbnail_url?: string | null
+    author_name?: string | null
+  } | null
 
   post_title?: string | null
+  post_media_id?: string | null
+  post_media_type?: string | null
+  post_stream_url?: string | null
   post_thumbnail_url?: string | null
   author_name?: string | null
 
@@ -120,22 +134,57 @@ function buildCursorQuery(
   return params
 }
 
+async function mutateHistory(
+  change: HistoryMutation,
+  config: RequestConfig | undefined,
+  send: (config?: RequestConfig) => Promise<void>
+): Promise<void> {
+  const { principalId } = captureAuthSessionSnapshot()
+  if (!principalId) return send(config)
+
+  const operation = createAuthSessionOperation(principalId)
+  try {
+    const signal = config?.signal
+      ? AbortSignal.any([operation.signal, config.signal])
+      : operation.signal
+    await withHistoryMutation(
+      principalId,
+      change,
+      async () => {
+        await send({ ...config, signal })
+        if (change.kind === 'clear' && change.scope !== 'search') {
+          await invalidateViewRecords(principalId)
+        }
+      },
+      signal
+    )
+  } finally {
+    operation.dispose()
+  }
+}
+
+function clearHistory(scope: HistoryMutation['scope'], config?: RequestConfig) {
+  return mutateHistory({ kind: 'clear', scope }, config, (requestConfig) =>
+    apiClient.delete(`/history/${scope}`, requestConfig)
+  )
+}
+
 export const historyService = {
   async recordSearch(
     query: string,
     searchType: string = 'posts',
     resultCount?: number,
-    filters?: Record<string, unknown>
+    filters?: Record<string, unknown>,
+    config?: RequestConfig
   ): Promise<void> {
-    return apiClient.post(
-      '/history/search',
-      {
-        query,
-        search_type: searchType,
-        ...(resultCount != null ? { result_count: resultCount } : {}),
-        ...(filters ? { filters } : {}),
-      },
-      { skipErrorToast: true }
+    const body = {
+      query,
+      search_type: searchType,
+      ...(resultCount != null ? { result_count: resultCount } : {}),
+      ...(filters ? { filters } : {}),
+    }
+    return mutateHistory({ kind: 'track', scope: 'search' }, config, (requestConfig) =>
+      apiClient.post('/history/search', body, { skipErrorToast: true, ...requestConfig })
     )
   },
 
@@ -149,10 +198,10 @@ export const historyService = {
     if (options.cursor) params.set('cursor', options.cursor)
     if (options.searchType) params.set('search_type', options.searchType)
 
-    const response = await apiClient.get<SearchHistoryListResponse>(
-      `/history/search?${params.toString()}`,
-      config
-    )
+    const path = `/history/search?${params.toString()}`
+    const response = config
+      ? await apiClient.get<SearchHistoryListResponse>(path, config)
+      : await apiClient.get<SearchHistoryListResponse>(path)
     return {
       ...response,
       items: response.items ?? [],
@@ -167,7 +216,7 @@ export const historyService = {
   },
 
   async clearSearchHistory(config?: RequestConfig): Promise<void> {
-    return apiClient.delete('/history/search', config)
+    return clearHistory('search', config)
   },
 
   async recordBrowsing(
@@ -189,7 +238,7 @@ export const historyService = {
           ? { duration_seconds: options.duration_seconds }
           : {}),
       },
-      { skipErrorToast: true, ...config }
+      { ...config, skipErrorToast: true }
     )
   },
 
@@ -215,16 +264,18 @@ export const historyService = {
     return apiClient.delete(`/history/browsing/${historyId}`)
   },
 
-  async clearBrowsingHistory(): Promise<void> {
-    return apiClient.delete('/history/browsing')
+  async clearBrowsingHistory(config?: RequestConfig): Promise<void> {
+    return clearHistory('browsing', config)
   },
 
   async clearAllHistory(): Promise<void> {
-    return apiClient.delete('/history/all')
+    await clearHistory('all')
   },
 
   async getStats(config?: RequestConfig): Promise<HistoryStats> {
-    return apiClient.get<HistoryStats>('/history/stats', config)
+    return config
+      ? apiClient.get<HistoryStats>('/history/stats', config)
+      : apiClient.get<HistoryStats>('/history/stats')
   },
 
   async getSummary(config?: RequestConfig): Promise<Record<string, unknown>> {

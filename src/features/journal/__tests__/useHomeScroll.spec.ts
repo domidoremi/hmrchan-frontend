@@ -2,8 +2,12 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import Dialog from '@/components/ui/Dialog.vue'
+import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 import { scrollHomeTo, useHomeScroll } from '../editions/useHomeScroll'
 import HomeAtmosphere from '../editions/HomeAtmosphere.vue'
+import { createJournalTestI18n } from './journalTestI18n'
 
 vi.mock('../editions/useAtmosphereScroll', () => ({ useAtmosphereScroll: vi.fn() }))
 
@@ -37,6 +41,9 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  unlockBodyScroll()
+  unlockBodyScroll()
+  document.documentElement.style.removeProperty('--scene-progress')
   document.body.innerHTML = ''
   delete document.body.dataset['motion']
   vi.restoreAllMocks()
@@ -86,6 +93,64 @@ describe('homepage document smoothing', () => {
     scrollHomeTo(900, true)
     expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
   })
+  it('preserves native dialog scrolling while pausing and resuming document smoothing', async () => {
+    await render()
+    smooth.start.mockClear()
+    const options = smooth.create.mock.calls[0]![0]
+    const dialog = mount(Dialog, {
+      attachTo: document.body,
+      props: { isOpen: true },
+      global: {
+        plugins: [createJournalTestI18n()],
+        stubs: {
+          transition: false,
+          AnimatedIcon: { template: '<span aria-hidden="true" />' },
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      expect(options.prevent(document.querySelector('.ui-dialog__content'))).toBe(true)
+      expect(options.prevent(document.querySelector('.ui-dialog-overlay'))).toBe(true)
+      expect(smooth.stop).toHaveBeenCalledOnce()
+      expect(smooth.start).not.toHaveBeenCalled()
+
+      await dialog.setProps({ isOpen: false })
+      await flushPromises()
+      expect(smooth.start).toHaveBeenCalledOnce()
+    } finally {
+      dialog.unmount()
+    }
+  })
+  it('preserves native confirmation scrolling while pausing and resuming document smoothing', async () => {
+    await render()
+    smooth.start.mockClear()
+    const options = smooth.create.mock.calls[0]![0]
+    const dialog = mount(ConfirmDialog, {
+      attachTo: document.body,
+      props: { isOpen: true, message: 'Confirm this action' },
+      global: {
+        plugins: [createJournalTestI18n()],
+        stubs: {
+          transition: false,
+          AnimatedIcon: { template: '<span aria-hidden="true" />' },
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      expect(options.prevent(document.querySelector('.confirm-dialog__content'))).toBe(true)
+      expect(smooth.stop).toHaveBeenCalledOnce()
+      expect(smooth.start).not.toHaveBeenCalled()
+
+      await dialog.setProps({ isOpen: false })
+      await flushPromises()
+      expect(smooth.start).toHaveBeenCalledOnce()
+    } finally {
+      dialog.unmount()
+    }
+  })
+
   it('stops momentum for dialogs, restores native reduced motion and cleans up', async () => {
     await render()
     const dialog = document.createElement('dialog')
@@ -107,6 +172,53 @@ describe('homepage document smoothing', () => {
     document.dispatchEvent(new Event('journalmotionchange'))
     await flushPromises()
     expect(smooth.create).toHaveBeenCalledOnce()
+  })
+  it.each([false, true])(
+    'ignores root animation style changes when body scroll is locked: %s',
+    async (locked) => {
+      if (locked) lockBodyScroll()
+      await render()
+      smooth.start.mockClear()
+      smooth.stop.mockClear()
+      document.documentElement.style.setProperty('--scene-progress', '0.5')
+      await flushPromises()
+      expect(smooth.stop).not.toHaveBeenCalled()
+      expect(smooth.start).not.toHaveBeenCalled()
+    }
+  )
+  it('stops for body scroll locks until the final nested lock is released', async () => {
+    await render()
+    smooth.start.mockClear()
+    lockBodyScroll()
+    lockBodyScroll()
+    await flushPromises()
+    expect(smooth.stop).toHaveBeenCalledOnce()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).not.toHaveBeenCalled()
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).toHaveBeenCalledOnce()
+  })
+  it('honors an existing body lock and keeps an open native dialog stopped after unlock', async () => {
+    lockBodyScroll()
+    await render()
+    expect(smooth.stop).toHaveBeenCalledOnce()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    const dialog = document.createElement('dialog')
+    document.body.append(dialog)
+    dialog.open = true
+    await flushPromises()
+    unlockBodyScroll()
+    await flushPromises()
+    expect(smooth.start).not.toHaveBeenCalled()
+
+    dialog.open = false
+    await flushPromises()
+    expect(smooth.start).toHaveBeenCalledOnce()
   })
   it('does not install smoothing in reduced motion or on short screens', async () => {
     document.body.dataset['motion'] = 'reduced'

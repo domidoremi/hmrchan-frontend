@@ -14,6 +14,7 @@ import { imagetools } from 'vite-imagetools'
 import {
   asyncCssPlugin,
   bootstrapRecoveryPlugin,
+  compactLocaleMessagesPlugin,
   criticalCSSPlugin,
   obfuscationPlugin,
   serviceWorkerBuildPlugin,
@@ -326,6 +327,7 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
     plugins: [
       ...perfFixturePlugins,
       bootstrapRecoveryPlugin(),
+      compactLocaleMessagesPlugin(),
       vue({
         script: {
           defineModel: true,
@@ -434,6 +436,9 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
       __VUE_OPTIONS_API__: false,
       __VUE_PROD_DEVTOOLS__: false,
       __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+      // Only Composition API and global helpers are used; retain the string message compiler.
+      __VUE_I18N_LEGACY_API__: false,
+      __VUE_I18N_FULL_INSTALL__: false,
     },
 
     optimizeDeps: {

@@ -1,5 +1,6 @@
-import { computed, nextTick, ref, watch, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 
+import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 
 import { shouldShowReadFullText as computeShouldShowReadFullText } from './postDetailModel'
@@ -14,10 +15,14 @@ export function usePostDetailTextModal({
   textModalPanelRef,
 }: UsePostDetailTextModalOptions) {
   const isTextModalOpen = ref(false)
-  const textModalReturnFocus = ref<HTMLElement | null>(null)
   const shouldShowReadFullText = computed(() =>
     computeShouldShowReadFullText(detailDescription.value)
   )
+  let ownsTextModalBindings = false
+  useFocusTrap(textModalPanelRef, isTextModalOpen, {
+    initialFocus: '.post-text-panel',
+    onEscape: closeTextModal,
+  })
 
   function closeTextModal() {
     isTextModalOpen.value = false
@@ -28,39 +33,26 @@ export function usePostDetailTextModal({
     isTextModalOpen.value = true
   }
 
-  function onTextModalKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') closeTextModal()
-  }
-
   function resumeTextModalBindings() {
-    if (!isTextModalOpen.value || typeof window === 'undefined') return
+    if (!isTextModalOpen.value || typeof window === 'undefined' || ownsTextModalBindings) return
     lockBodyScroll()
-    window.addEventListener('keydown', onTextModalKeydown)
+    ownsTextModalBindings = true
   }
 
   function releaseTextModalBindings() {
     isTextModalOpen.value = false
+    if (!ownsTextModalBindings) return
+    ownsTextModalBindings = false
     unlockBodyScroll()
-    if (typeof window !== 'undefined') window.removeEventListener('keydown', onTextModalKeydown)
   }
 
   watch(
     isTextModalOpen,
-    async (open) => {
-      if (typeof window === 'undefined') return
+    (open) => {
       if (open) {
-        textModalReturnFocus.value =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null
-        lockBodyScroll()
-        window.addEventListener('keydown', onTextModalKeydown)
-        await nextTick()
-        textModalPanelRef.value?.focus({ preventScroll: true })
+        resumeTextModalBindings()
       } else {
-        unlockBodyScroll()
-        window.removeEventListener('keydown', onTextModalKeydown)
-        await nextTick()
-        textModalReturnFocus.value?.focus({ preventScroll: true })
-        textModalReturnFocus.value = null
+        releaseTextModalBindings()
       }
     },
     { immediate: true }

@@ -151,7 +151,8 @@ describe('profileSettingsModel', () => {
 
   it('formats optional date-times with the provided fallback', () => {
     expect(formatOptionalDateTime(null, 'empty')).toBe('empty')
-    expect(formatOptionalDateTime('2026-04-01T00:00:00.000Z', 'empty')).not.toBe('empty')
+    const value = '2026-04-01T00:00:00.000Z'
+    expect(formatOptionalDateTime(value, 'empty')).toBe(new Date(value).toLocaleString())
     expect(
       formatOptionalIntlDateTime(null, {
         fallback: 'empty',
@@ -165,6 +166,17 @@ describe('profileSettingsModel', () => {
       })
     ).toBe('not-a-date')
   })
+
+  it.each(['en', 'zh-CN', 'zh-TW', 'ja'])(
+    'formats optional date-times with explicit locale %s',
+    (locale) => {
+      const value = '2026-04-10T13:05:00.000Z'
+      expect(formatOptionalDateTime(value, 'empty', locale)).toBe(
+        new Date(value).toLocaleString(locale)
+      )
+      expect(formatOptionalDateTime(null, 'empty', locale)).toBe('empty')
+    }
+  )
 
   it('builds password toggle labels from the provided copy', () => {
     expect(

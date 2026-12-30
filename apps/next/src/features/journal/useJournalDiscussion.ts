@@ -1,31 +1,47 @@
-import { onBeforeUnmount, onMounted, watch, type ShallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { discussionService, type DiscussionComment } from '@/api/discussionService'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
-import { useAuthStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { journalCategoryLabel } from './controlLabels'
-import { mergeById, readFeedCursor } from './feedPage'
+import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalResourceState } from './resourceState'
 import type { JournalRuntime } from './runtime'
-import { useJournalOperationScope } from './useJournalOperationScope'
+import { useJournalAccount } from './useJournalAccount'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
-  const auth = useAuthStore(),
-    router = useRouter(),
-    route = useRoute()
   const lifetime = new AbortController()
-  const operations = useJournalOperationScope(() => auth.user?.id)
+  const failedReplies = reactive(new Map<symbol, Set<string>>())
+  const protectedReplies = reactive(new Set<symbol>())
+  const hasProtectedReplies = () => protectedReplies.size > 0 || failedReplies.size > 0
+  useUpdateBlocker('journal-discussion', hasProtectedReplies)
+  const operations = useJournalAccount(runtime, 'dialog', () => {
+    failedReplies.clear()
+    document.querySelectorAll('#app-dialog [data-failed-reply]').forEach((row) => row.remove())
+  })
+  let changingView: (() => void) | undefined
+  let rendering = false
   let version = 0
   let refreshLoadControls: (() => void) | undefined
-  function open(item: JournalDiscussion) {
+  function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
     if (!ui) return
     const esc = ui.escape
+    const protection = Symbol()
+    let discarded = false
+    let reads = new AbortController()
+    let composing = false
+    let refreshPending = false
+    let failures: HTMLElement | undefined
+    function onDiscard() {
+      discarded = true
+      reads.abort()
+      failedReplies.delete(protection)
+      protectedReplies.delete(protection)
+    }
     let discussion = item,
       comments: DiscussionComment[] = [],
       cursor: string | null = null,
@@ -40,8 +56,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     let savedDraft: ReturnType<typeof readDraft>
     function edited() {
       draftRevision++
+      syncReplyState()
     }
-    const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted
+    const isCurrent = () => renderedVersion === version && !lifetime.signal.aborted && !discarded
     function updateLoadControls() {
       const root = document.querySelector('#app-dialog.discussion-dialog[open]')
       if (!root || !isCurrent()) return
@@ -57,9 +74,9 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       replyError.textContent = replyError.hidden ? '' : t('comment.error.fetchRepliesFailed')
       const more = root.querySelector<HTMLButtonElement>('[data-more-comments]')!
       more.hidden = !cursor && replies !== 'error' && replies !== 'loading'
-      more.disabled = replies === 'loading'
+      const replyLoading = replies === 'loading'
       more.textContent = t(
-        more.disabled
+        replyLoading
           ? cursor
             ? 'common.loadingMore'
             : 'common.loading'
@@ -67,15 +84,35 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
             ? 'common.retry'
             : 'comment.loadMoreReplies'
       )
-      root.querySelector('#journal-comments')!.setAttribute('aria-busy', String(more.disabled))
+      more.setAttribute('aria-disabled', String(replyLoading))
+      if (replyLoading) more.setAttribute('aria-busy', 'true')
+      else more.removeAttribute('aria-busy')
+      root.querySelector('#journal-comments')!.setAttribute('aria-busy', String(replyLoading))
+      const status = root.querySelector<HTMLElement>('[data-comment-status]')!
+      status.hidden = replies !== 'ready' || Boolean(cursor)
+      status.textContent = t('common.noMoreItems')
     }
-    const rows = () =>
-      comments
+    const rows = (items = comments) =>
+      items
         .map(
           (comment) =>
-            `<div class="comment-entry"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
+            `<div class="comment-entry" data-comment-id="${esc(comment.id)}"><b>${esc(comment.user.username)}</b><small>${esc(comment.created_at.slice(0, 10))}</small><p>${esc(comment.content).replace(/\n/g, '<br>')}</p></div>`
         )
         .join('')
+    function updateRows() {
+      const target = document.querySelector('#journal-comments')
+      if (!target || !isCurrent()) return
+      let firstNew: HTMLElement | undefined
+      for (const comment of comments) {
+        const existing = Array.from(target.children).find(
+          (row) => row.getAttribute('data-comment-id') === comment.id
+        )
+        if (existing) continue
+        target.insertAdjacentHTML('beforeend', rows([comment]))
+        firstNew ??= target.lastElementChild as HTMLElement
+      }
+      return firstNew
+    }
     const replyField = () =>
       document.querySelector<HTMLInputElement>(
         '#app-dialog.discussion-dialog[open] .comment-form input'
@@ -86,9 +123,57 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       const { value, selectionStart, selectionEnd, selectionDirection } = field
       return { value, selectionStart, selectionEnd, selectionDirection }
     }
+    function syncReplyState() {
+      const input = isCurrent() ? replyField() : undefined
+      if (
+        !discarded &&
+        (pending || composing || Boolean((input?.value ?? savedDraft?.value)?.trim()))
+      )
+        protectedReplies.add(protection)
+      else protectedReplies.delete(protection)
+      if (!isCurrent()) return
+      const submit = document.querySelector<HTMLButtonElement>('#comment-form button')
+      if (submit) {
+        submit.disabled = pending || composing
+        submit.toggleAttribute('aria-busy', pending)
+        if (pending) submit.setAttribute('aria-busy', 'true')
+        submit.textContent = t(pending ? 'common.loading' : 'comment.reply')
+      }
+      for (const edit of failures?.querySelectorAll<HTMLButtonElement>('[data-edit-reply]') ?? []) {
+        edit.disabled = !canRestore()
+      }
+    }
+    function canRestore() {
+      return !pending && !composing && replyField()?.value === ''
+    }
+    function removeFailure(content: string) {
+      const saved = failedReplies.get(protection)
+      if (!saved?.delete(content)) return
+      if (!saved.size) failedReplies.delete(protection)
+      for (const row of failures?.children ?? []) {
+        if (row.getAttribute('data-failed-reply') === content) {
+          row.remove()
+          break
+        }
+      }
+    }
+    let failureId = 0
+    function showFailure(content: string) {
+      const input = replyField()
+      if (!input?.form || !failures) return
+      // Use text rather than extra fields: the dialog snapshots controls by index on Back.
+      const id = `failed-reply-${++failureId}`
+      const row = document.createElement('div')
+      row.className = 'comment-entry'
+      row.dataset['failedReply'] = content
+      row.innerHTML = `<b>${esc(t('comment.error.addFailed'))}</b><p id="${id}" style="white-space:pre-wrap;user-select:text">${esc(content)}</p><div class="dialog-actions"><button type="button" class="text-button" data-edit-reply aria-describedby="${id}">${esc(t('common.edit'))}</button><button type="button" class="text-button" data-clear-reply aria-describedby="${id}">${esc(t('spatial.clearDraft'))}</button></div>`
+      failures.append(row)
+      if (!failures.isConnected) input.form.after(failures)
+    }
     function saveFields() {
       visit++
       savedDraft = readDraft()
+      syncReplyState()
     }
     function clearSubmittedDraft(submitted: string, revision: number, hadFocus: boolean) {
       if (draftRevision !== revision) return
@@ -117,17 +202,35 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       if (!closed)
         return `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`
       const draft = savedDraft?.value.trim()
-        ? `<label class="comment-form" data-closed-draft><span>${esc(t('journal.community.draft'))}</span><input name="comment" aria-describedby="discussion-closed" readonly></label>`
+        ? `<label class="comment-form" data-closed-draft><span>${esc(t('journal.community.draft'))}</span><input name="comment" aria-label="${esc(t('journal.community.replyLabel'))}" aria-describedby="discussion-closed" readonly></label>`
         : ''
       return `<p id="discussion-closed" class="dialog-copy discussion-closed" role="status" tabindex="-1">${esc(t('journal.community.closed'))}</p>${draft}`
     }
     const render = () => {
+      if (reads.signal.aborted) reads = new AbortController()
+      rendering = true
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><p class="dialog-copy" id="discussion-error" role="status" hidden></p><button type="button" class="text-button" data-retry-discussion aria-describedby="discussion-error" hidden></button><div id="journal-comments">${rows()}</div><p class="dialog-copy" id="replies-error" role="status" hidden></p><button type="button" class="text-button" data-more-comments aria-describedby="replies-error" hidden></button>${replyArea()}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><p class="dialog-copy" id="discussion-error" role="status" hidden></p><button type="button" class="text-button" data-retry-discussion aria-describedby="discussion-error" hidden></button><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status hidden></p><p class="dialog-copy" id="replies-error" role="status" hidden></p><button type="button" class="text-button" data-more-comments aria-describedby="replies-error" hidden></button>${replyArea()}`,
         'discussion-dialog',
-        { key: `discussion:${item.id}`, labelKey: 'journal.nav.discussions', saveFields, render }
+        {
+          key: `discussion:${item.id}`,
+          labelKey: 'journal.nav.discussions',
+          saveFields,
+          render,
+          onDiscard,
+          restoreFields: false,
+        }
       )
+      rendering = false
       renderedVersion = version
+      changingView = () => {
+        reads.abort()
+        if (details === 'loading') details = 'idle'
+        if (replies === 'loading') replies = 'idle'
+        composing = false
+        refreshPending = false
+        syncReplyState()
+      }
       const restored = replyField()
       if (savedDraft && restored) {
         const { value, selectionStart, selectionEnd, selectionDirection } = savedDraft
@@ -146,49 +249,98 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
       const form = document.querySelector<HTMLFormElement>('#comment-form')
       form?.addEventListener('input', edited)
-      form?.addEventListener('compositionstart', edited)
+      const input = replyField()
+      input?.addEventListener('compositionstart', () => {
+        composing = true
+        edited()
+      })
+      const finishComposition = () => {
+        if (!composing) return
+        composing = false
+        if (refreshPending) {
+          refreshPending = false
+          savedDraft = readDraft()
+          render()
+        } else syncReplyState()
+      }
+      input?.addEventListener('compositionend', finishComposition)
+      input?.addEventListener('blur', finishComposition)
+      failures = document.createElement('div')
+      for (const content of failedReplies.get(protection) ?? []) showFailure(content)
+      failures.addEventListener('click', (event) => {
+        if (!(event.target instanceof Element)) return
+        const button = event.target.closest('[data-edit-reply],[data-clear-reply]')
+        const content = button?.closest('[data-failed-reply]')?.getAttribute('data-failed-reply')
+        const field = replyField()
+        if (!field || !button || !content || !failedReplies.get(protection)?.has(content)) return
+        if (button.hasAttribute('data-edit-reply')) {
+          if (!canRestore()) return
+          field.value = content
+          edited()
+        }
+        removeFailure(content)
+        field.focus()
+        syncReplyState()
+      })
+      syncReplyState()
       form?.addEventListener('submit', (event) => {
         event.preventDefault()
         const input = form.elements.namedItem('comment') as HTMLInputElement
         const button = form.querySelector('button')!
         const submitted = input.value
         const content = submitted.trim()
-        if (!content || pending || closed || !isCurrent() || !isUuidV7String(item.id)) return
+        if (!content || pending || composing || closed || !isCurrent() || !isUuidV7String(item.id))
+          return
         const submittedRevision = draftRevision
         const submittedVisit = visit
         const hadReplyFocus = form.contains(document.activeElement)
         pending = true
         button.disabled = true
+        syncReplyState()
         void (async () => {
-          let validSession = auth.user?.id ? operations.capture() : undefined
+          let validSession: (() => boolean) | undefined
           try {
-            await ensureAuthStoreLoaded({ initialize: true })
-            if (!isCurrent() || closed || submittedVisit !== visit) return
-            if (validSession && !validSession()) return
-            if (!auth.isAuthenticated) {
-              ui.closeDialog(true)
-              await router.push({ path: '/login', query: { redirect: route.fullPath } })
+            validSession = await operations.requireAccount(
+              () => isCurrent() && !closed && submittedVisit === visit
+            )
+            if (
+              !validSession ||
+              !validSession() ||
+              !isCurrent() ||
+              closed ||
+              submittedVisit !== visit
+            )
               return
-            }
-            validSession ??= operations.capture()
             const response = await discussionService.addComment(item.id, { content })
             if (!validSession()) return
             const existing = comments.findIndex((comment) => comment.id === response.id)
-            if (existing < 0) comments.push(response)
-            else comments[existing] = response
+            if (existing < 0) {
+              comments.push(response)
+              discussion.replies++
+              if (!discarded) onReplies?.(discussion.replies)
+            } else comments[existing] = response
             clearSubmittedDraft(submitted, submittedRevision, hadReplyFocus)
+            removeFailure(content)
             if (!isCurrent()) return
-            const target = document.querySelector('#journal-comments')
-            if (target) target.innerHTML = rows()
+            updateRows()
             ui.toast(t('comment.submitSuccess'))
           } catch (error) {
-            if (!isCurrent() || (validSession && !validSession())) return
+            if (!validSession?.() || discarded) return
+            const latest = isCurrent() ? replyField()?.value : savedDraft?.value
+            if (latest?.trim() !== content) {
+              const saved = failedReplies.get(protection) ?? new Set<string>()
+              if (!saved.has(content)) {
+                saved.add(content)
+                failedReplies.set(protection, saved)
+                if (isCurrent()) showFailure(content)
+              }
+            }
+            if (!isCurrent()) return
             const message = error instanceof ApiError ? error.message : t('comment.error.addFailed')
             ui.toast(message, undefined, { type: 'error' })
           } finally {
             pending = false
-            if (isCurrent())
-              document.querySelector('#comment-form button')?.removeAttribute('disabled')
+            syncReplyState()
           }
         })()
       })
@@ -199,38 +351,47 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     async function loadDetails() {
       if (!isCurrent() || details === 'loading') return
       details = 'loading'
+      const controller = reads
       updateLoadControls()
       try {
         const full = await discussionService.get(item.id, {
-          signal: lifetime.signal,
+          signal: controller.signal,
           skipErrorToast: true,
         })
-        if (!isCurrent()) {
+        if (!isCurrent() || controller.signal.aborted) {
           details = 'idle'
           return
         }
         discussion = discussionModel(full)
         closed = Boolean(full.is_closed)
         details = 'ready'
+        onReplies?.(discussion.replies)
       } catch {
+        if (controller.signal.aborted || !isCurrent()) return
         details = 'error'
         updateLoadControls()
         return
       }
-      savedDraft = readDraft()
-      render()
+      if (composing) refreshPending = true
+      else {
+        savedDraft = readDraft()
+        render()
+      }
     }
     async function loadReplies() {
       if (!isCurrent() || replies === 'loading') return
       replies = 'loading'
+      const controller = reads
+      const more = document.querySelector<HTMLButtonElement>('[data-more-comments]')
+      const paginating = Boolean(cursor)
       updateLoadControls()
       try {
         const response = await discussionService.getComments(
           item.id,
           cursor ? { limit: 20, cursor } : { limit: 20 },
-          { signal: lifetime.signal, skipErrorToast: true }
+          { signal: controller.signal, skipErrorToast: true }
         )
-        if (!isCurrent()) {
+        if (!isCurrent() || controller.signal.aborted) {
           replies = 'idle'
           return
         }
@@ -247,13 +408,23 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         cursor = next
         replies = 'ready'
       } catch {
+        if (controller.signal.aborted || !isCurrent()) return
         replies = 'error'
+        if (paginating) ui!.toast(t('comment.error.fetchRepliesFailed'))
         updateLoadControls()
         return
       }
-      const target = document.querySelector('#journal-comments')
-      if (target) target.innerHTML = rows()
+      const firstNew = updateRows()
       updateLoadControls()
+      if (paginating && document.activeElement === more) {
+        const target =
+          firstNew ??
+          (!cursor ? document.querySelector<HTMLElement>('[data-comment-status]') : null)
+        if (target) {
+          target.tabIndex = -1
+          target.focus()
+        }
+      }
     }
     render()
   }
@@ -267,25 +438,49 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (closed) closed.textContent = t('journal.community.closed')
     const draft = root.querySelector('[data-closed-draft] span')
     if (draft) draft.textContent = t('journal.community.draft')
-    const input = root.querySelector<HTMLInputElement>('#comment-form input')
+    const input = root.querySelector<HTMLInputElement>('.comment-form input')
     if (input) {
       input.placeholder = t('comment.placeholder')
       input.setAttribute('aria-label', t('journal.community.replyLabel'))
     }
     const submit = root.querySelector('#comment-form button[type="submit"]')
-    if (submit) submit.textContent = t('comment.reply')
+    if (submit)
+      submit.textContent = t(submit.hasAttribute('aria-busy') ? 'common.loading' : 'comment.reply')
+    for (const label of root.querySelectorAll('[data-failed-reply] b'))
+      label.textContent = t('comment.error.addFailed')
+    for (const edit of root.querySelectorAll('[data-edit-reply]'))
+      edit.textContent = t('common.edit')
+    for (const clear of root.querySelectorAll('[data-clear-reply]'))
+      clear.textContent = t('spatial.clearDraft')
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
   onMounted(() => {
+    document.querySelector('#app-dialog')?.addEventListener(
+      'journalbeforeclose',
+      (event) => {
+        if (hasProtectedReplies() && !window.confirm(t('journal.community.discardReplies')))
+          event.preventDefault()
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'dialogwillchange',
       () => {
         version++
         refreshLoadControls = undefined
+        if (!rendering) {
+          changingView?.()
+          changingView = undefined
+        }
       },
       { signal: lifetime.signal }
     )
   })
-  onBeforeUnmount(() => lifetime.abort())
+  onBeforeUnmount(() => {
+    changingView?.()
+    lifetime.abort()
+    failedReplies.clear()
+    protectedReplies.clear()
+  })
   return { open }
 }

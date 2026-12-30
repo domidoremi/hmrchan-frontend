@@ -28,12 +28,12 @@
       <span class="post-back-fab__pulse" />
     </button>
 
-    <section ref="stageRef" class="post-stage">
+    <section ref="stageRef" class="post-stage" @wheel="handleWheel">
       <StateIndicator
         v-if="error && !isUsingFallback"
         variant="error"
-        :description="error"
-        @action="fetchPost"
+        :description="error.message ?? t('common.error')"
+        @action="retryPost"
       />
 
       <div v-else-if="isLoading" class="post-shell post-shell--skeleton">
@@ -76,16 +76,22 @@
                   @click="openLightbox()"
                 >
                   <img
-                    v-if="!isMediaLoaded && placeholderSrc"
+                    v-if="mediaLoadState === 'loading' && placeholderSrc"
                     class="media-placeholder"
                     :src="placeholderSrc"
                     :alt="post?.title || ''"
                     aria-hidden="true"
                   />
 
+                  <div v-if="mediaLoadState === 'error'" class="media-image-error" @click.stop>
+                    <p role="alert">{{ t('error.mediaLoadFailed') }}</p>
+                    <Button size="sm" @click="retryImage">{{ t('common.retry') }}</Button>
+                  </div>
                   <img
+                    v-else
+                    ref="activeImageRef"
                     class="media-viewer-item"
-                    :class="{ 'is-loaded': isMediaLoaded }"
+                    :class="{ 'is-loaded': mediaLoadState === 'loaded' }"
                     :src="activeImageSrc"
                     :srcset="activeImageSrcset || undefined"
                     :sizes="detailMediaImageSizes"
@@ -96,8 +102,17 @@
                     loading="eager"
                     :fetchpriority="activeMediaIndex === 0 ? 'high' : 'auto'"
                     @load="onMediaLoad"
+                    @error="onImageError"
                   />
+                  <span
+                    v-if="mediaLoadState === 'retrying'"
+                    class="media-image-retry"
+                    role="status"
+                  >
+                    {{ t('common.loading') }}
+                  </span>
                   <button
+                    ref="expandImageRef"
                     type="button"
                     class="media-viewer-expand"
                     :aria-label="t('common.clickToEnlarge')"
@@ -113,11 +128,12 @@
                 >
                   <VideoPlayer
                     class="media-viewer-item is-loaded"
-                    :src="getMediaStreamUrl(activeMedia.id)"
-                    :poster="getMediaThumbnailUrl(activeMedia.id, 'medium')"
+                    :src="activeVideoSrc"
+                    :poster="activeVideoPoster"
                     :style="activeMediaElementStyle"
                     playsinline
                     preload="none"
+                    :suspended="isLightboxOpen"
                     :subtitles="activeMedia.subtitles ?? null"
                     @ready="onMediaLoad"
                   />
@@ -155,27 +171,43 @@
               <div class="media-skeleton skeleton" />
             </div>
 
+            <div v-else-if="fallbackVideoSrc" class="media-viewer">
+              <VideoPlayer
+                :key="post.id"
+                class="media-viewer-item is-loaded"
+                :src="fallbackVideoSrc"
+                :poster="fallbackThumbnailUrl || undefined"
+                :subtitles="post.subtitles ?? null"
+                :suspended="isLightboxOpen"
+                playsinline
+                preload="none"
+              />
+            </div>
+
             <div v-else class="post-media-empty">
-              <img
-                v-if="post?.thumbnail_url"
+              <ThumbnailImage
+                :key="post.id"
                 class="post-image"
-                :src="fallbackMediaSrc"
-                :srcset="fallbackMediaSrcset || undefined"
+                :src="fallbackThumbnailUrl"
+                size="large"
+                responsive
                 :sizes="detailMediaImageSizes"
-                :alt="post?.title || ''"
+                :alt="post.title || ''"
                 width="1280"
                 height="720"
                 loading="eager"
-                decoding="async"
-                fetchpriority="high"
-              />
-              <div
-                v-else-if="isTextOnlyRenderablePost && textOnlyPostText"
-                class="post-media-text-only"
+                fetch-priority="high"
               >
-                <p class="post-media-text-only__content">{{ textOnlyPostText }}</p>
-              </div>
-              <div class="post-image skeleton" v-else />
+                <template #fallback>
+                  <div v-if="textOnlyPostText" class="post-media-text-only">
+                    <p class="post-media-text-only__content">{{ textOnlyPostText }}</p>
+                  </div>
+                  <div v-else-if="!detailFetched" class="post-image skeleton" />
+                  <p v-else class="post-media-text-only" role="status">
+                    {{ t(fallbackThumbnailUrl ? 'error.mediaLoadFailed' : 'post.noMedia') }}
+                  </p>
+                </template>
+              </ThumbnailImage>
             </div>
           </div>
 
@@ -231,19 +263,30 @@
                   type="button"
                   class="thumbnail-btn"
                   :class="{ active: idx === activeMediaIndex }"
-                  :aria-label="`${idx + 1}`"
+                  :aria-label="
+                    t(media.file_type === 'video' ? 'media.videoPosition' : 'media.imagePosition', {
+                      index: idx + 1,
+                      total: mediaCount,
+                    })
+                  "
                   :aria-pressed="idx === activeMediaIndex"
                   @click="selectMedia(idx)"
                 >
-                  <img
+                  <ThumbnailImage
                     class="thumbnail-img"
                     :src="getMediaThumbnailUrl(media.id, 'small')"
-                    :alt="post?.title || ''"
+                    size="small"
                     width="72"
                     height="72"
-                    loading="lazy"
-                    decoding="async"
-                  />
+                  >
+                    <template #fallback>
+                      <span class="thumbnail-fallback" aria-hidden="true">
+                        <Video v-if="media.file_type === 'video'" />
+                        <ImageIcon v-else />
+                        {{ idx + 1 }}
+                      </span>
+                    </template>
+                  </ThumbnailImage>
                 </button>
               </template>
               <template v-else>
@@ -293,7 +336,10 @@
           role="dialog"
           aria-modal="true"
           :aria-label="t('post.content')"
-          @click.self="closeTextModal"
+          @pointerdown.capture="beginTextModalBackdropGesture"
+          @pointerup.capture="validateTextModalBackdropRelease"
+          @pointercancel.capture="cancelTextModalBackdropGesture"
+          @click="closeTextModalOnBackdrop"
         >
           <div ref="textModalPanelRef" class="post-text-panel" tabindex="-1">
             <header class="post-text-header">
@@ -302,7 +348,7 @@
                 {{ t('common.close') }}
               </button>
             </header>
-            <div class="post-text-body">
+            <div class="post-text-body" tabindex="0" role="region" :aria-label="t('post.content')">
               <p class="post-text-content">{{ detailDescription }}</p>
             </div>
           </div>
@@ -337,41 +383,60 @@ defineOptions({ name: 'PostDetailPage' })
 
 import {
   ref,
+  shallowRef,
   computed,
   onMounted,
   watch,
   onUnmounted,
   onActivated,
   onDeactivated,
-  onWatcherCleanup,
   useTemplateRef,
   nextTick,
 } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import { useDocumentVisibility } from '@vueuse/core'
 import {
   createLazyObserver,
+  getPreferredScrollBehavior,
   preconnect,
   preloadResource,
   runWhenIdle,
   throttleRAF,
-  warmDecodedImage,
 } from '@/utils/performance'
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
-import { ArrowLeft, ChevronLeft, ChevronRight, Eye, Heart, Maximize2 } from '@lucide/vue'
+import { matchesPublicId } from '@/types/publicId'
+import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Heart,
+  Image as ImageIcon,
+  Maximize2,
+  Video,
+} from '@lucide/vue'
 import { useAuthStore, useSettingsStore } from '@/stores'
 import { backOrReplace } from '@/router/backEntry'
 import { useI18n } from 'vue-i18n'
+import { useFocusTrap } from '@/composables/useFocusTrap'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { postService, type PostDetailResponse, ApiError } from '@/api'
 import {
   getMediaStreamUrl,
   getMediaThumbnailSrcset,
   getMediaThumbnailUrl,
+  resolveMediaSources,
 } from '@/utils/mediaOptimizer'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
-import { postCache } from '@/utils/cache'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from '@/services/authSessionScope'
 import {
   getPostNavigationContext,
   getPostNavigationSummary,
@@ -385,6 +450,9 @@ import {
 } from '@/fallbacks/publicPageFallback'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 import { optionalSessionStorage } from '@/utils/optionalStorage'
+import { reportClientError } from '@/utils/clientReporter'
+import Button from '@/components/ui/Button.vue'
+import ThumbnailImage from '@/components/ui/ThumbnailImage.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
@@ -402,15 +470,15 @@ import {
   buildPublishedMeta,
   computePostDetailScrollProgress,
   getThumbnailPlaceholderCount,
-  hasDetailRenderableMedia,
   isMediaPending as computeIsMediaPending,
   isPostDetailAbortError,
+  normalizePostDetailGallery,
   resolveActiveImageSource,
   resolveActiveImageSrcset,
   resolveAdjacentImagePreloadTargets,
   resolveAutoAdvanceMediaTransition,
-  resolveFallbackMediaSource,
-  resolveFallbackMediaSrcset,
+  resolveFallbackThumbnailUrl,
+  resolveFallbackVideoSource,
   resolvePlaceholderSource,
   resolvePostDetailFallbackCandidate,
   resolvePostDetailFallbackRecoveryFromError,
@@ -422,12 +490,15 @@ import {
   resolvePostDetailTouchNavigationDirection,
   resolvePostDetailWheelIntent,
   resolvePostDetailMediaState,
+  type PostDetailMediaLike,
   resolveSelectedMediaTransition,
   resolveSteppedMediaTransition,
   shouldIgnorePostDetailInteractionTarget,
   shouldLoadCommentsForViewport,
   shouldShowThumbnailRail as computeShouldShowThumbnailRail,
+  type PostDetailAdjacentMediaPreloadTarget,
   type PostDetailMediaTransition,
+  type PostDetailNavigationTarget,
 } from './post-detail/postDetailModel'
 
 const PostActionStrip = defineAsyncComponent({
@@ -458,36 +529,33 @@ const { t } = useI18n()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 
-const { isAuthenticated } = storeToRefs(authStore)
+const { isAuthenticated, isInitialized } = storeToRefs(authStore)
 const { settings } = storeToRefs(settingsStore)
 
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
 const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
+const error = ref<{ message: string | null } | null>(null)
 const detailFetched = ref(false)
-let fetchPostToken = 0
+let postLifetime: AbortController | null = null
 const dataSource = ref<PublicPageDataSource>('live')
 const isUsingFallback = computed(() => dataSource.value === 'fallback')
 
-const { data: cachedPost, load: loadCachedPost } = useCachedPost<PostDetailResponse>(
-  postService.getPost,
-  {
-    onUpdate: () => {
-      if (cachedPost.value) {
-        post.value = cachedPost.value
-        syncPostMeta(cachedPost.value)
-      }
-    },
-    shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-  }
-)
+const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.getPost, {
+  shouldUseStaleOnError: shouldUseStalePostDetailOnError,
+})
 
 const activeMediaIndex = ref(0)
+type GalleryMediaIdentity = Pick<PostDetailMediaLike, 'id' | 'file_type'>
+let mediaToRestore: (GalleryMediaIdentity & { postId: string }) | null = null
 const mediaTransitionName = ref('media-fade')
-const isMediaLoaded = ref(false)
+const mediaLoadState = ref<'loading' | 'loaded' | 'error' | 'retrying'>('loading')
+const isRecoveringImage = computed(
+  () => mediaLoadState.value === 'error' || mediaLoadState.value === 'retrying'
+)
 const cachedThumbnailUrl = ref<string | null>(null)
-const preloadedImages = ref<Set<string>>(new Set())
+const preloadedImages = ref(new Map<string, string>())
+const pendingImages = new Map<string, HTMLImageElement>()
 const autoPlayTimer = ref<number | null>(null)
 const autoPlayResumeTimer = ref<number | null>(null)
 const isAutoPlayPaused = ref(false)
@@ -495,13 +563,15 @@ const shouldLoadComments = ref(false)
 const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
+const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
+const expandImageRef = useTemplateRef<HTMLButtonElement>('expandImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
 const navigationContext = ref<PostNavigationContext | null>(null)
 let commentsObserver: IntersectionObserver | null = null
 let detachCommentsFallbackListeners: (() => void) | null = null
 let stageListenersAttached = false
-let stageListenersWanted = false
+let isPageActive = false
 let clearPendingStageListenerArming: (() => void) | null = null
 let cancelIdleStageListenerArming: (() => void) | null = null
 let cancelIdlePostViewTracking: (() => void) | null = null
@@ -524,10 +594,9 @@ const handleScroll = throttleRAF(() => {
   })
 })
 
-const isSwitchingPost = ref(false)
+const pendingPostSwitch = shallowRef<PostDetailNavigationTarget | null>(null)
 const wheelAccumulator = ref(0)
-const touchStartX = ref<number | null>(null)
-const touchStartY = ref<number | null>(null)
+let touchStart: { identifier: number; x: number; y: number } | null = null
 const lastWheelTime = ref(0)
 
 const peekDirection = ref<'left' | 'right' | null>(null)
@@ -550,6 +619,10 @@ const {
   shouldShowReadFullText,
   openTextModal,
   closeTextModal,
+  beginTextModalBackdropGesture,
+  validateTextModalBackdropRelease,
+  cancelTextModalBackdropGesture,
+  closeTextModalOnBackdrop,
   releaseTextModalBindings,
   resumeTextModalBindings,
 } = usePostDetailTextModal({
@@ -557,13 +630,51 @@ const {
   textModalPanelRef,
 })
 
+useFocusTrap(textModalPanelRef, isTextModalOpen, {
+  autoFocus: false,
+  restoreFocus: false,
+  onEscape: closeTextModal,
+})
+
 const mediaState = computed(() => resolvePostDetailMediaState(post.value, activeMediaIndex.value))
 const activeMedia = computed(() => mediaState.value.activeMedia)
+const activeImageCandidateIndex = ref(0)
+const activeImageCandidates = computed(() => {
+  const media = activeMedia.value
+  if (!media || media.file_type !== 'image') return []
+  const preferred = resolveActiveImageSource(media, { getMediaThumbnailUrl })
+  if (!media.stream_url && !media.file_path) return preferred ? [preferred] : []
+  return Array.from(
+    new Set([
+      ...resolveMediaSources({ media_id: media.id, ...media }).imageCandidates,
+      ...(media.id ? [getMediaThumbnailUrl(media.id, 'large')] : []),
+    ])
+  )
+})
+const activeVideoSrc = computed(() => {
+  const media = activeMedia.value
+  if (!media?.id) return ''
+  return media.stream_url || media.file_path
+    ? resolveMediaSources({ media_id: media.id, ...media }).streamUrl || ''
+    : getMediaStreamUrl(media.id)
+})
+const activeVideoPoster = computed(() => {
+  const media = activeMedia.value
+  if (!media?.id) return undefined
+  return media.thumbnail_url || media.thumbnail_path
+    ? resolveMediaSources({ media_id: media.id, ...media }).posterUrl || undefined
+    : getMediaThumbnailUrl(media.id, 'medium')
+})
 
 const detailMediaImageSizes =
   '(min-width: 1100px) 60rem, (min-width: 900px) calc(100vw - 31rem), 100vw'
 
-const subtitlesAvailable = computed(() => mediaState.value.subtitlesAvailable)
+const fallbackVideoSrc = computed(() => resolveFallbackVideoSource(post.value))
+const subtitlesAvailable = computed(() =>
+  fallbackVideoSrc.value
+    ? Boolean(post.value?.subtitles?.length)
+    : mediaState.value.subtitlesAvailable
+)
 const hasMultipleMedia = computed(() => mediaState.value.hasMultipleMedia)
 const mediaCount = computed(() => mediaState.value.mediaCount)
 const canGoPrevMedia = computed(() => mediaState.value.canGoPrevMedia)
@@ -572,12 +683,30 @@ const showMediaNavButtons = computed(() => mediaState.value.showMediaNavButtons)
 
 const isMediaPending = computed(() => computeIsMediaPending(post.value, detailFetched.value))
 
-const isTextOnlyRenderablePost = computed(() => !hasDetailRenderableMedia(post.value))
 const textOnlyPostText = computed(() => resolvePostDetailText(post.value))
 
 const isImageSequence = computed(() => mediaState.value.isImageSequence)
+const documentVisibility = useDocumentVisibility()
+const motionAllowsAutoPlay = ref(false)
+const canAutoPlay = computed(
+  () =>
+    hasMultipleMedia.value &&
+    isImageSequence.value &&
+    motionAllowsAutoPlay.value &&
+    documentVisibility.value === 'visible' &&
+    !isLightboxOpen.value &&
+    !isTextModalOpen.value &&
+    !isRecoveringImage.value &&
+    !isAutoPlayPaused.value
+)
 
-const canSwipeNavigate = computed(() => settings.value.enableSwipeNavigation)
+const canSwipeNavigate = computed(
+  () =>
+    settings.value.enableSwipeNavigation &&
+    !pendingPostSwitch.value &&
+    !isLightboxOpen.value &&
+    !isTextModalOpen.value
+)
 
 const activeMediaViewerStyle = computed<Record<string, string>>(() =>
   buildActiveMediaViewerStyle(activeMedia.value)
@@ -587,21 +716,15 @@ const activeMediaElementStyle = computed<Record<string, string>>(() =>
   buildActiveMediaElementStyle(activeMedia.value)
 )
 
-const activeImageSrc = computed(() =>
-  resolveActiveImageSource(activeMedia.value, { getMediaThumbnailUrl })
+const activeImageSrc = computed(
+  () => activeImageCandidates.value[activeImageCandidateIndex.value] || ''
 )
 
 const activeImageSrcset = computed(() =>
   resolveActiveImageSrcset(activeMedia.value, { getMediaThumbnailSrcset })
 )
 
-const fallbackMediaSrc = computed(() => {
-  return resolveFallbackMediaSource(post.value, { resolveThumbnailSrc })
-})
-
-const fallbackMediaSrcset = computed(() =>
-  resolveFallbackMediaSrcset(post.value, { resolveThumbnailSrcset })
-)
+const fallbackThumbnailUrl = computed(() => resolveFallbackThumbnailUrl(post.value))
 
 const shouldShowThumbnailRail = computed(() =>
   computeShouldShowThumbnailRail(post.value, detailFetched.value)
@@ -611,21 +734,28 @@ const thumbnailPlaceholderCount = computed(() =>
   getThumbnailPlaceholderCount(post.value?.media_count)
 )
 
-function primeImageRequest(url: string | null | undefined) {
-  if (typeof window === 'undefined' || !url) return
+function primeImageRequest(url: string | null, srcset?: string | null) {
+  if (!url || !postLifetime || !shouldPrefetch()) return
 
+  let resolvedUrl: URL
   try {
-    const resolvedUrl = new URL(url, window.location.origin)
-    preconnect(resolvedUrl.origin)
-    preloadResource(resolvedUrl.toString(), 'image')
+    resolvedUrl = new URL(url, document.baseURI)
   } catch {
-    preloadResource(url, 'image')
+    return
   }
+  if (resolvedUrl.protocol !== 'https:' && resolvedUrl.protocol !== 'http:') return
+
+  const { signal } = postLifetime
+  if (resolvedUrl.origin !== window.location.origin) preconnect(resolvedUrl.origin, signal)
+  const responsive = srcset ? { srcset, sizes: detailMediaImageSizes } : undefined
+  preloadResource(resolvedUrl.href, 'image', signal, responsive)
 }
 
-function hintPostMedia(postDetail: PostDetailResponse | null | undefined) {
+function hintPostMedia() {
+  if (isMediaPending.value) return
   primeImageRequest(
-    resolvePostDetailMediaHintSource(postDetail, { getMediaThumbnailUrl, resolveThumbnailSrc })
+    resolvePostDetailMediaHintSource(post.value, { getMediaThumbnailUrl, resolveThumbnailSrc }),
+    activeMedia.value ? activeImageSrcset.value : resolveThumbnailSrcset(fallbackThumbnailUrl.value)
   )
 }
 
@@ -644,17 +774,20 @@ function commitMediaTransition(
   options: { userInitiated?: boolean } = {}
 ): boolean {
   if (!transition) return false
+  mediaToRestore = null
+  if (pendingPostNav.value) resetStageGestures()
   if (options.userInitiated) {
     pauseAutoPlay()
     allowAdjacentMediaPreload.value = true
   }
   mediaTransitionName.value = transition.mediaTransitionName
-  isMediaLoaded.value = false
+  mediaLoadState.value = 'loading'
   activeMediaIndex.value = transition.activeMediaIndex
   return true
 }
 
 function selectMedia(index: number) {
+  mediaToRestore = null
   commitMediaTransition(
     resolveSelectedMediaTransition(index, activeMediaIndex.value, mediaCount.value),
     { userInitiated: true }
@@ -675,20 +808,44 @@ function nextMedia(): boolean {
   )
 }
 
-function onMediaLoad() {
-  isMediaLoaded.value = true
+function onMediaLoad(event?: Event) {
+  if (event && event.currentTarget !== activeImageRef.value) return
+  mediaLoadState.value = 'loaded'
+  if (event && activeImageRef.value?.currentSrc && activeMedia.value?.id) {
+    const key = getMediaThumbnailUrl(activeMedia.value.id, 'medium')
+    preloadedImages.value.set(key, activeImageRef.value.currentSrc)
+  }
 
-  if (allowAdjacentMediaPreload.value) {
+  if (isPageActive && allowAdjacentMediaPreload.value) {
     preloadAdjacentMedia()
   }
 }
 
-function startAutoPlay() {
-  if (!hasMultipleMedia.value || !isImageSequence.value || isAutoPlayPaused.value) return
+function onImageError(event: Event) {
+  if (event.currentTarget !== activeImageRef.value) return
+  if (activeImageCandidateIndex.value + 1 < activeImageCandidates.value.length) {
+    activeImageCandidateIndex.value++
+    return
+  }
+  mediaLoadState.value = 'error'
+}
+
+function retryImage(event: MouseEvent) {
+  if (event.currentTarget === document.activeElement) {
+    expandImageRef.value?.focus({ preventScroll: true })
+  }
+  activeImageCandidateIndex.value = 0
+  mediaLoadState.value = 'retrying'
+}
+
+function syncAutoPlayMotion() {
+  motionAllowsAutoPlay.value = document.body.dataset['motion'] === 'full'
+}
+
+function syncAutoPlay() {
   stopAutoPlay()
-  autoPlayTimer.value = window.setInterval(() => {
-    advanceMedia()
-  }, 4500)
+  if (!isPageActive || !canAutoPlay.value) return
+  autoPlayTimer.value = window.setInterval(advanceMedia, 4500)
 }
 
 function stopAutoPlay() {
@@ -706,8 +863,8 @@ function scheduleAutoPlayResume() {
   if (!hasMultipleMedia.value || !isImageSequence.value) return
   if (autoPlayResumeTimer.value !== null) window.clearTimeout(autoPlayResumeTimer.value)
   autoPlayResumeTimer.value = window.setTimeout(() => {
+    autoPlayResumeTimer.value = null
     isAutoPlayPaused.value = false
-    startAutoPlay()
   }, 3000)
 }
 
@@ -722,7 +879,47 @@ function advanceMedia() {
   commitMediaTransition(resolveAutoAdvanceMediaTransition(activeMediaIndex.value, mediaCount.value))
 }
 
+function preloadAdjacentImage({
+  mediaId,
+  thumbnailUrl,
+  fullSizeUrl,
+  shouldPreloadThumbnail,
+}: PostDetailAdjacentMediaPreloadTarget) {
+  if (!shouldPreloadThumbnail || pendingImages.has(thumbnailUrl)) return
+  const image = new Image()
+  pendingImages.set(thumbnailUrl, image)
+  const finish = () => {
+    image.onload = null
+    image.onerror = null
+    pendingImages.delete(thumbnailUrl)
+  }
+  image.onload = () => {
+    finish()
+    preloadedImages.value.set(thumbnailUrl, image.currentSrc || image.src)
+  }
+  image.onerror = finish
+  image.fetchPriority = 'low'
+  image.decoding = 'async'
+  const srcset = getMediaThumbnailSrcset(mediaId)
+  if (srcset) {
+    image.sizes = detailMediaImageSizes
+    image.srcset = srcset
+  }
+  image.src = fullSizeUrl
+}
+
+function cancelAdjacentPreloads() {
+  for (const image of pendingImages.values()) {
+    image.onload = null
+    image.onerror = null
+    image.removeAttribute('src')
+    image.removeAttribute('srcset')
+  }
+  pendingImages.clear()
+}
+
 function preloadAdjacentMedia() {
+  if (!shouldPrefetch()) return
   const preloadTargets = resolveAdjacentImagePreloadTargets({
     mediaFiles: post.value?.media_files,
     activeMediaIndex: activeMediaIndex.value,
@@ -730,29 +927,19 @@ function preloadAdjacentMedia() {
     getMediaThumbnailUrl,
   })
 
-  preloadTargets.forEach(({ thumbnailUrl, fullSizeUrl, shouldPreloadThumbnail }) => {
-    if (shouldPreloadThumbnail) {
-      const thumbImg = new Image()
-      thumbImg.src = thumbnailUrl
-      thumbImg.onload = () => preloadedImages.value.add(thumbnailUrl)
-    }
-
-    void warmDecodedImage(fullSizeUrl)
-  })
+  preloadTargets.forEach(preloadAdjacentImage)
 }
 
 function syncNavigationContext() {
   const context = getPostNavigationContext()
-  if (!context) {
+  const currentIndex = context?.ids.indexOf(postId.value) ?? -1
+  if (!context || currentIndex < 0) {
     navigationContext.value = null
     return
   }
 
-  const currentIndex = context.ids.indexOf(postId.value)
-  if (currentIndex >= 0 && currentIndex !== context.index) {
-    updatePostNavigationIndex(currentIndex)
-  }
-  navigationContext.value = getPostNavigationContext()
+  if (currentIndex !== context.index) updatePostNavigationIndex(currentIndex)
+  navigationContext.value = { ...context, index: currentIndex }
 }
 
 function disconnectCommentsObserver() {
@@ -847,24 +1034,43 @@ function showPostNavHint(direction: 'left' | 'right') {
   }, 900)
 }
 
-function navigateToOffset(offset: 1 | -1) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
+function resetStageGestures() {
+  cancelTouch()
+  wheelAccumulator.value = 0
+  lastWheelTime.value = 0
+  pendingPostNav.value = null
+  peekDirection.value = null
+  postNavHint.value = null
+  if (peekTimer !== null) window.clearTimeout(peekTimer)
+  if (postNavHintTimer !== null) window.clearTimeout(postNavHintTimer)
+  peekTimer = null
+  postNavHintTimer = null
+}
+
+async function navigateToPost(target: PostDetailNavigationTarget) {
+  pendingPostSwitch.value = target
+  try {
+    await router.push(`/post/${target.postId}`)
+  } catch (err) {
+    reportClientError('post.navigation_failed', err)
+  } finally {
+    if (pendingPostSwitch.value === target) pendingPostSwitch.value = null
+  }
+}
+
+function applyPostNavigationDirection(direction: 1 | -1): boolean {
+  if (direction > 0 ? nextMedia() : prevMedia()) return true
+
   const target = resolvePostDetailNavigationTarget({
     context: navigationContext.value,
     currentPostId: postId.value,
-    offset,
+    offset: direction,
   })
-  if (!target) return
+  if (!target) {
+    if (pendingPostNav.value) resetStageGestures()
+    return false
+  }
 
-  isSwitchingPost.value = true
-
-  optionalSessionStorage.setItem('post-detail-transition', target.transition)
-
-  updatePostNavigationIndex(target.index)
-  router.push(`/post/${target.postId}`)
-}
-
-function requestPostNavigate(direction: 1 | -1) {
   const now = Date.now()
   const request = resolvePostDetailNavigationRequest({
     direction,
@@ -874,29 +1080,29 @@ function requestPostNavigate(direction: 1 | -1) {
 
   if (request.action === 'navigate') {
     pendingPostNav.value = null
-    navigateToOffset(direction)
-    return
+    void navigateToPost(target)
+  } else {
+    pendingPostNav.value = request.pending
+    showPeek(request.hint)
+    showPostNavHint(request.hint)
   }
-
-  pendingPostNav.value = request.pending
-  showPeek(request.hint)
-  showPostNavHint(request.hint)
-}
-
-function applyPostNavigationDirection(direction: 1 | -1) {
-  if (direction > 0 ? nextMedia() : prevMedia()) return
-  requestPostNavigate(direction)
+  return true
 }
 
 function handleWheel(event: WheelEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
+  if (!isPageActive || !canSwipeNavigate.value) return
   if (event.ctrlKey || event.metaKey) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
+  const deltaUnit =
+    event.deltaMode === WheelEvent.DOM_DELTA_LINE
+      ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+        ? window.innerWidth
+        : 1
   const wheelIntent = resolvePostDetailWheelIntent({
-    deltaX: event.deltaX,
-    deltaY: event.deltaY,
+    deltaX: event.deltaX * deltaUnit,
+    deltaY: event.deltaY * deltaUnit,
     shiftKey: event.shiftKey,
     now: performance.now(),
     state: { accumulator: wheelAccumulator.value, lastEventTime: lastWheelTime.value },
@@ -905,38 +1111,36 @@ function handleWheel(event: WheelEvent) {
   lastWheelTime.value = wheelIntent.state.lastEventTime
 
   if (!wheelIntent.direction) return
-  if (wheelIntent.shouldPreventDefault) event.preventDefault()
-  applyPostNavigationDirection(wheelIntent.direction)
+  const handled = applyPostNavigationDirection(wheelIntent.direction)
+  if (handled && wheelIntent.shouldPreventDefault) event.preventDefault()
+}
+
+function cancelTouch() {
+  touchStart = null
 }
 
 function handleTouchStart(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
-  if (event.touches.length !== 1) return
+  cancelTouch()
+  if (!canSwipeNavigate.value || event.touches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
-  touchStartX.value = event.touches[0]?.clientX ?? null
-  touchStartY.value = event.touches[0]?.clientY ?? null
+  const touch = event.touches[0]
+  if (touch) touchStart = { identifier: touch.identifier, x: touch.clientX, y: touch.clientY }
 }
 
 function handleTouchEnd(event: TouchEvent) {
-  if (!canSwipeNavigate.value || isSwitchingPost.value) return
-  if (isLightboxOpen.value) return
+  const start = touchStart
+  cancelTouch()
+  if (!start || !canSwipeNavigate.value) return
+  if (event.touches.length !== 0 || event.changedTouches.length !== 1) return
   if (shouldIgnorePostDetailInteractionTarget(event.target)) return
 
-  const startX = touchStartX.value
-  const startY = touchStartY.value
-  if (startX === null || startY === null) return
-
-  touchStartX.value = null
-  touchStartY.value = null
+  const touch = event.changedTouches[0]
+  if (!touch || touch.identifier !== start.identifier) return
 
   const direction = resolvePostDetailTouchNavigationDirection({
-    start: { x: startX, y: startY },
-    end: {
-      x: event.changedTouches[0]?.clientX ?? startX,
-      y: event.changedTouches[0]?.clientY ?? startY,
-    },
+    start,
+    end: { x: touch.clientX, y: touch.clientY },
   })
   if (!direction) return
 
@@ -947,8 +1151,13 @@ function goBack() {
   backOrReplace(router, '/')
 }
 
+const navigateToAuthor = useNavigationFeedback(
+  () => post.value?.author_name ?? '',
+  [postId, () => post.value?.author_id]
+)
+
 function goToAuthor(authorId: string) {
-  router.push(`/author/${authorId}`)
+  void navigateToAuthor(`/author/${authorId}`)
 }
 
 function openLightbox(index?: number) {
@@ -970,27 +1179,100 @@ function cancelPostDetailIdleWork() {
   cancelIdlePostViewTracking = null
 }
 
-function schedulePostViewTracking(currentPostId: string, requestToken: number) {
-  if (typeof window === 'undefined') return
+function schedulePostViewTracking(currentPostId: string, signal: AbortSignal) {
+  if (
+    typeof window === 'undefined' ||
+    !detailFetched.value ||
+    !matchesPublicId(post.value?.id, currentPostId) ||
+    isUsingFallback.value ||
+    error.value
+  )
+    return
   cancelIdlePostViewTracking?.()
-  cancelIdlePostViewTracking = runWhenIdle(() => {
+
+  function queueVisit() {
     cancelIdlePostViewTracking = null
-    if (requestToken !== fetchPostToken || postId.value !== currentPostId) return
-    void trackPostView(currentPostId, isAuthenticated.value)
-  }, 1500)
+    if (!isAuthenticated.value) return
+    const session = captureAuthSessionSnapshot()
+    function recordVisit() {
+      cancelIdlePostViewTracking = null
+      if (
+        signal.aborted ||
+        postId.value !== currentPostId ||
+        !isPageActive ||
+        !detailFetched.value ||
+        !matchesPublicId(post.value?.id, currentPostId) ||
+        isUsingFallback.value ||
+        error.value
+      )
+        return
+      if (!isAuthSessionSnapshotCurrent(session)) return
+      if (documentVisibility.value !== 'visible') {
+        cancelIdlePostViewTracking = watch(documentVisibility, scheduleVisit, {
+          once: true,
+          flush: 'sync',
+        })
+        return
+      }
+      void trackPostView(currentPostId, isAuthenticated.value)
+    }
+    function scheduleVisit() {
+      cancelIdlePostViewTracking = runWhenIdle(recordVisit, 1500)
+    }
+    scheduleVisit()
+  }
+
+  if (isInitialized.value) queueVisit()
+  else cancelIdlePostViewTracking = watch(isInitialized, queueVisit, { once: true, flush: 'sync' })
 }
 
 type PostDetailContentState = 'cached-summary' | 'cached' | 'live' | 'fallback'
 
-function applyPostDetailContent(postDetail: PostDetailResponse, state: PostDetailContentState) {
-  hintPostMedia(postDetail)
+function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaIdentity | null) {
+  if (!media?.id) return -1
+  return (
+    detail.media_files?.findIndex(
+      (file) => matchesPublicId(file.id, media.id) && file.file_type === media.file_type
+    ) ?? -1
+  )
+}
+
+function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {
+  if (mediaToRestore?.postId !== detail.id) return -1
+  const index = findGalleryMediaIndex(detail, mediaToRestore)
+  if (index >= 0 || isFinal) mediaToRestore = null
+  return index
+}
+
+function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailContentState) {
+  const postDetail = normalizePostDetailGallery(detail)
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
-  activeMediaIndex.value = 0
-  isMediaLoaded.value = state === 'fallback'
+  activeMediaIndex.value = Math.max(0, takeRestoredMediaIndex(postDetail, detailFetched.value))
+  hintPostMedia()
+  mediaLoadState.value = state === 'fallback' ? 'loaded' : 'loading'
   if (state !== 'cached-summary') dataSource.value = state
   if (state === 'fallback') error.value = null
   syncNavigationContext()
+  syncPostMeta(postDetail)
+}
+
+function refreshPostDetail(detail: PostDetailResponse) {
+  const postDetail = normalizePostDetailGallery(detail)
+  const restoredIndex = takeRestoredMediaIndex(postDetail, true)
+  const retainedIndex = findGalleryMediaIndex(postDetail, activeMedia.value)
+  const files = postDetail.media_files ?? []
+  if (restoredIndex >= 0) {
+    mediaLoadState.value = 'loading'
+    activeMediaIndex.value = restoredIndex
+  } else if (retainedIndex < 0) {
+    mediaLoadState.value = 'loading'
+    activeMediaIndex.value = Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
+  } else {
+    activeMediaIndex.value = retainedIndex
+  }
+  if (!files.length) isLightboxOpen.value = false
+  post.value = postDetail
   syncPostMeta(postDetail)
 }
 
@@ -1003,7 +1285,8 @@ function resolveFallbackPostDetail(currentPostId: string, err: unknown): PostDet
   const recovery = resolvePostDetailFallbackRecoveryFromError({
     err,
     hasNavigationSummary: Boolean(navigationSummary),
-    isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+    isNotFoundError: (error) =>
+      error instanceof ApiError && (error.status === 404 || error.status === 410),
     isServiceUnavailableError,
   })
 
@@ -1025,16 +1308,40 @@ async function redirectToPostNotFound(currentPostId: string) {
   })
 }
 
-async function fetchPost(signal?: AbortSignal) {
+function cancelPostRequest() {
+  cancelAdjacentPreloads()
+  postLifetime?.abort()
+  postLifetime = null
+  isLoading.value = false
+}
+
+async function retryPost() {
+  const hash = route.hash
+  const commentId = getLinkedCommentId(hash)
+  const request = fetchPost()
+  if (!commentId || !postLifetime) return request
+
+  const { signal } = postLifetime
+  await nextTick()
+  if (route.hash !== hash) return request
+  void scrollToLinkedComment(commentId, getPreferredScrollBehavior(), {
+    signal,
+    timeoutAfter: request,
+  })
+  return request
+}
+
+async function fetchPost() {
+  cancelPostRequest()
   if (!postId.value) return
   if (!getContractResourceId(postId.value)) {
     error.value = null
-    isLoading.value = false
     await redirectToPostNotFound(postId.value)
     return
   }
 
-  const requestToken = ++fetchPostToken
+  postLifetime = new AbortController()
+  const { signal } = postLifetime
   const currentPostId = postId.value
 
   isLoading.value = true
@@ -1048,45 +1355,41 @@ async function fetchPost(signal?: AbortSignal) {
   const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
   if (cachedThumb) {
     cachedThumbnailUrl.value = cachedThumb
-    primeImageRequest(resolveThumbnailSrc(cachedThumb, 'large') || cachedThumb)
+    primeImageRequest(cachedThumb)
   }
 
+  let showedCachedPost = false
   try {
-    const cached = await postCache.getPostEntity(currentPostId)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
-
-    if (cached) {
-      applyPostDetailContent(cached as PostDetailResponse, 'cached-summary')
-
+    let receivedCache = false
+    const result = await loadCachedPost(currentPostId, { signal }, (cached) => {
+      if (signal.aborted) return
+      receivedCache = true
+      showedCachedPost = true
+      applyPostDetailContent(cached, 'cached-summary')
       isLoading.value = false
+    })
+    if (signal.aborted) return
 
-      schedulePostViewTracking(currentPostId, requestToken)
-
-      void loadCachedPost(currentPostId, signal ? { signal } : undefined)
-        .then((result) => {
-          if (signal?.aborted || requestToken !== fetchPostToken) return
-          detailFetched.value = true
-          dataSource.value = result.fromCache ? 'cached' : 'live'
-        })
-        .catch((err) => {
-          if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken)
-            return
-          const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
-          if (fallbackPost) {
-            applyFallbackPost(fallbackPost)
-          }
-        })
+    const source = result.fromCache ? 'cached' : 'live'
+    if (receivedCache) {
+      refreshPostDetail(result.data)
+      detailFetched.value = true
+      dataSource.value = source
+    } else {
+      applyPostDetailContent(result.data, source)
+    }
+    schedulePostViewTracking(currentPostId, signal)
+  } catch (err) {
+    if (signal.aborted || isPostDetailAbortError(err)) return
+    cancelIdlePostViewTracking?.()
+    cancelIdlePostViewTracking = null
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      post.value = null
+      detailFetched.value = false
+      dataSource.value = 'live'
+      error.value = { message: err.message }
       return
     }
-
-    const res = await loadCachedPost(currentPostId, signal ? { signal } : undefined)
-    if (signal?.aborted || requestToken !== fetchPostToken) return
-
-    applyPostDetailContent(res.data, res.fromCache ? 'cached' : 'live')
-
-    schedulePostViewTracking(currentPostId, requestToken)
-  } catch (err) {
-    if (signal?.aborted || isPostDetailAbortError(err) || requestToken !== fetchPostToken) return
     const fallbackPost = resolveFallbackPostDetail(currentPostId, err)
     if (fallbackPost) {
       applyFallbackPost(fallbackPost)
@@ -1094,9 +1397,11 @@ async function fetchPost(signal?: AbortSignal) {
     }
     const fetchErrorOutcome = resolvePostDetailFetchErrorOutcome({
       err,
-      isNotFoundError: (error) => error instanceof ApiError && error.status === 404,
+      isNotFoundError: (error) =>
+        error instanceof ApiError && (error.status === 404 || error.status === 410),
       getApiErrorMessage: (error) => (error instanceof ApiError ? error.message : null),
     })
+    if (showedCachedPost && fetchErrorOutcome.action !== 'not-found-redirect') return
 
     switch (fetchErrorOutcome.action) {
       case 'not-found-redirect':
@@ -1107,63 +1412,65 @@ async function fetchPost(signal?: AbortSignal) {
         await redirectToPostNotFound(currentPostId)
         return
       case 'api-error':
-        error.value = fetchErrorOutcome.message
+        error.value = { message: fetchErrorOutcome.message }
         return
       case 'generic-error':
-        error.value = t('common.error')
+        error.value = { message: null }
     }
   } finally {
-    if (requestToken === fetchPostToken) {
-      isLoading.value = false
-    }
+    if (!signal.aborted) isLoading.value = false
   }
 }
 
 onMounted(() => {
-  stageListenersWanted = true
+  isPageActive = true
+  syncAutoPlayMotion()
+  document.addEventListener('journalmotionchange', syncAutoPlayMotion)
   syncNavigationContext()
   void fetchPost()
   scheduleStageListeners()
 })
 
-const accessStartTime = Date.now()
-
-onUnmounted(() => {
-  const timeSpent = Date.now() - accessStartTime
-  if (postId.value) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', postId.value, timeSpent).catch(() => {
-        // ignore non-critical cache telemetry failures
-      })
-    })
-  }
-})
-
 watch(postId, (nextId, prevId) => {
-  fetchPostToken += 1
-  const controller = new AbortController()
-  onWatcherCleanup(() => controller.abort())
-
+  if (nextId && nextId !== mediaToRestore?.postId) {
+    mediaToRestore = null
+  } else if (!nextId && prevId && !mediaToRestore) {
+    const media = post.value?.media_files?.[activeMediaIndex.value]
+    if (media?.id) mediaToRestore = { postId: prevId, id: media.id, file_type: media.file_type }
+  }
   cancelPostDetailIdleWork()
-  isSwitchingPost.value = false
+  resetStageGestures()
+  if (pendingPostSwitch.value?.postId === nextId) {
+    optionalSessionStorage.setItem('post-detail-transition', pendingPostSwitch.value.transition)
+  }
+  pendingPostSwitch.value = null
+  isLightboxOpen.value = false
+  releaseTextModalBindings()
+  resetAutoPlay()
+  post.value = null
+  dataSource.value = 'live'
 
   if (prevId && prevId !== nextId) {
     optionalSessionStorage.removeItem(`post-thumbnail-${prevId}`)
   }
   cachedThumbnailUrl.value = null
-  preloadedImages.value = new Set()
+  preloadedImages.value.clear()
   shouldLoadComments.value = false
   allowAdjacentMediaPreload.value = false
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
   syncNavigationContext()
-  void fetchPost(controller.signal)
+  void fetchPost()
 })
 
 watch(
-  [commentsSectionRef, () => post.value?.id ?? null, shouldLoadComments],
-  ([section, currentPostId, commentsLoaded]) => {
+  [commentsSectionRef, () => post.value?.id ?? null, shouldLoadComments, () => route.hash],
+  ([section, currentPostId, commentsLoaded, hash]) => {
     if (!section || !currentPostId || commentsLoaded) return
+    if (getLinkedCommentId(hash)) {
+      loadCommentsWhenVisible()
+      return
+    }
     void nextTick(() => {
       observeCommentsSection()
     })
@@ -1171,28 +1478,15 @@ watch(
   { flush: 'post' }
 )
 
-watch([hasMultipleMedia, isImageSequence, isLightboxOpen], () => {
-  if (isLightboxOpen.value) {
-    stopAutoPlay()
-    return
-  }
-  if (!hasMultipleMedia.value || !isImageSequence.value) {
-    stopAutoPlay()
-    return
-  }
-  if (!isAutoPlayPaused.value) {
-    startAutoPlay()
-  }
+watch(canAutoPlay, syncAutoPlay)
+
+watch(activeMedia, () => {
+  activeImageCandidateIndex.value = 0
 })
 
-watch(
-  [activeImageSrc, () => activeMedia.value?.file_type ?? null],
-  ([nextSrc, mediaType]) => {
-    if (mediaType !== 'image' || !nextSrc) return
-    void warmDecodedImage(nextSrc)
-  },
-  { flush: 'sync' }
-)
+watch(canSwipeNavigate, (enabled) => {
+  if (!enabled) resetStageGestures()
+})
 
 function attachStageListeners() {
   if (stageListenersAttached) return
@@ -1205,13 +1499,15 @@ function attachStageListeners() {
   window.addEventListener('scroll', handleScroll, { passive: true })
 
   if (stageRef.value) {
-    stageRef.value.addEventListener('wheel', handleWheel, { passive: false })
     stageRef.value.addEventListener('touchstart', handleTouchStart, { passive: true })
     stageRef.value.addEventListener('touchend', handleTouchEnd, { passive: true })
+    stageRef.value.addEventListener('touchcancel', cancelTouch, { passive: true })
   }
 }
 
 function detachStageListeners() {
+  pendingPostSwitch.value = null
+  resetStageGestures()
   cancelIdleStageListenerArming?.()
   cancelIdleStageListenerArming = null
   clearPendingStageListenerArming?.()
@@ -1222,16 +1518,16 @@ function detachStageListeners() {
   handleScroll.cancel?.()
 
   if (stageRef.value) {
-    stageRef.value.removeEventListener('wheel', handleWheel)
     stageRef.value.removeEventListener('touchstart', handleTouchStart)
     stageRef.value.removeEventListener('touchend', handleTouchEnd)
+    stageRef.value.removeEventListener('touchcancel', cancelTouch)
   }
 }
 
 function scheduleStageListeners() {
   if (
     typeof window === 'undefined' ||
-    !stageListenersWanted ||
+    !isPageActive ||
     stageListenersAttached ||
     clearPendingStageListenerArming
   ) {
@@ -1239,7 +1535,7 @@ function scheduleStageListeners() {
   }
 
   const activate = () => {
-    if (!stageListenersWanted || stageListenersAttached) return
+    if (!isPageActive || stageListenersAttached) return
     cancelIdleStageListenerArming?.()
     cancelIdleStageListenerArming = null
     clearPendingStageListenerArming?.()
@@ -1266,17 +1562,16 @@ function scheduleStageListeners() {
 }
 
 onActivated(() => {
-  stageListenersWanted = true
+  isPageActive = true
   scheduleStageListeners()
   resumeTextModalBindings()
-  if (!isLightboxOpen.value) startAutoPlay()
+  syncAutoPlay()
 })
 
 onDeactivated(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
-  isLoading.value = false
-  isTextModalOpen.value = false
+  isPageActive = false
+  cancelPostRequest()
+  isLightboxOpen.value = false
   cancelPostDetailIdleWork()
   resetAutoPlay()
   detachStageListeners()
@@ -1286,25 +1581,14 @@ onDeactivated(() => {
 })
 
 onUnmounted(() => {
-  stageListenersWanted = false
-  fetchPostToken += 1
-  isLoading.value = false
+  isPageActive = false
+  document.removeEventListener('journalmotionchange', syncAutoPlayMotion)
+  cancelPostRequest()
   cancelPostDetailIdleWork()
   detachStageListeners()
   resetAutoPlay()
   disconnectCommentsObserver()
   stopCommentsFallbackListeners()
-  releaseTextModalBindings()
-
-  if (peekTimer) {
-    window.clearTimeout(peekTimer)
-    peekTimer = null
-  }
-
-  if (postNavHintTimer) {
-    window.clearTimeout(postNavHintTimer)
-    postNavHintTimer = null
-  }
 
   optionalSessionStorage.removeItem(`post-thumbnail-${postId.value}`)
 })

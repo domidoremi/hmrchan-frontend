@@ -127,7 +127,8 @@ export function useDebouncedRef<T>(
     () => toValue(source),
     (value) => {
       controller.state.value = value
-    }
+    },
+    { flush: 'sync' }
   )
 
   if (getCurrentScope()) {
@@ -158,7 +159,7 @@ export function useWritableDebouncedRef<T>(
 
   return {
     state: controller.state,
-    flush: controller.flush,
+    flush: () => controller.flush(),
     cancel: controller.cancel,
   }
 }

@@ -65,6 +65,7 @@
           :aria-label="t('journal.selection.open')"
           :title="t('journal.selection.open')"
           aria-haspopup="dialog"
+          @click.stop="$emit('open', selected)"
         >
           <JournalIcon name="arrow-up-right" />
         </button>
@@ -127,6 +128,7 @@
             :aria-label="t('video.pause')"
             :title="t(paused ? 'video.play' : 'video.pause')"
             :aria-pressed="paused"
+            @keydown.enter="guardPauseRepeat"
             @click="paused = !paused"
           >
             <JournalIcon :name="paused ? 'play' : 'pause'" />
@@ -169,6 +171,7 @@
               type="button"
               :data-open="selected.id"
               aria-haspopup="dialog"
+              @click.stop="$emit('open', selected)"
             >
               <span class="idol-feature-title" :class="{ 'is-long': selected.title.length > 64 }">{{
                 selected.title
@@ -186,7 +189,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { useJournalPostTime } from '../useJournalPostTime'
@@ -194,10 +197,11 @@ import { platforms, type JournalPost } from '../models'
 import { journalSourceLabel } from '../controlLabels'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
-import { useCoverPlayback } from './useCoverPlayback'
+import { guardPauseRepeat, isPlainCoverKey, useCoverPlayback } from './useCoverPlayback'
 import '../styles/idol-stage.css'
 
 const props = defineProps<{ posts: JournalPost[] }>()
+defineEmits<{ open: [post: JournalPost] }>()
 const { locale, t } = useI18n({ useScope: 'global' })
 const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const playbackInterval = 8500
@@ -244,8 +248,8 @@ function move(delta: number) {
   step(delta)
   manualSelection = false
 }
-function browseByKey(event: KeyboardEvent) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+async function browseByKey(event: KeyboardEvent) {
+  if (!isPlainCoverKey(event)) return
   if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
   const edge = event.key === 'Home' || event.key === 'End'
@@ -254,10 +258,14 @@ function browseByKey(event: KeyboardEvent) {
     const item = items.value[target]
     if (item) choose(item.id, target)
   } else move(event.key === 'ArrowLeft' ? -1 : 1)
-  if (edge || (event.target instanceof Element && event.target.closest('.idol-feature-frame')))
+  if (!edge && !(event.target instanceof Element && event.target.closest('.idol-feature-frame')))
+    return
+  const previous = document.activeElement
+  await nextTick()
+  if (document.activeElement === previous)
     root.value
-      ?.querySelectorAll<HTMLButtonElement>('.idol-feature-frame')
-      [index.value]?.focus({ preventScroll: true })
+      ?.querySelector<HTMLButtonElement>('.idol-feature-frame[aria-pressed="true"]')
+      ?.focus({ preventScroll: true })
 }
 function choose(id: string, target: number) {
   if (id === selectedId.value) return

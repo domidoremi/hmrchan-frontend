@@ -5,7 +5,13 @@ import type { ScheduleResponse } from '@/api/scheduleService'
 import { formatRelativeTime as relativeTime } from '@/utils/date'
 import i18n from '@/i18n'
 const formatRelativeTime = (date: string) => relativeTime(date, i18n.global.t)
-import { normalizeToThumbnailUrl, resolveMediaSources } from '@/utils/mediaOptimizer'
+import {
+  isMediaThumbnailUrl,
+  normalizeMediaKind,
+  normalizeMediaUrl,
+  normalizeToThumbnailUrl,
+  resolveMediaSources,
+} from '@/utils/mediaOptimizer'
 
 export interface JournalPost {
   id: string
@@ -16,6 +22,7 @@ export interface JournalPost {
   textOrigin?: 'post' | 'favorite-note' | 'unknown'
   image: string | null
   originalImage?: string | null
+  videoSrc?: string | null
   author: string
   authorId: string | null
   avatar: string | null
@@ -68,22 +75,51 @@ export const platforms: Record<string, string> = {
   bilibili: 'Bilibili',
 }
 export const contentTypes = ['全部', '写真', '文字', '节目', '出演', '应援']
+
+function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse['post']) {
+  const files = post && 'media_files' in post ? post.media_files : undefined
+  const primaryKind = normalizeMediaKind(post?.media_type)
+  const file = files?.find((candidate) => {
+    const kind = normalizeMediaKind(candidate.file_type)
+    return (
+      kind !== 'unknown' &&
+      (!post?.media_id || candidate.id === post.media_id) &&
+      (primaryKind === 'unknown' || kind === primaryKind)
+    )
+  })
+  const mediaId = post?.media_id || file?.id
+  const media = resolveMediaSources({
+    ...file,
+    media_id: mediaId,
+    media_type: primaryKind === 'unknown' ? file?.file_type : primaryKind,
+    stream_url: post?.stream_url || file?.stream_url,
+    thumbnail_url: post?.thumbnail_url || file?.thumbnail_url,
+  })
+  const image = normalizeToThumbnailUrl(media.displayUrl, 'large')
+  // A standalone thumbnail can have its own ID unrelated to any video file.
+  const videoSrc =
+    media.kind === 'video' &&
+    (mediaId || normalizeMediaUrl(post?.stream_url)) &&
+    !isMediaThumbnailUrl(media.streamUrl)
+      ? media.streamUrl
+      : null
+  return {
+    image,
+    originalImage: media.kind === 'image' ? media.streamUrl : null,
+    videoSrc,
+    type: media.kind === 'video' ? '节目' : image ? '写真' : '文字',
+  }
+}
+
 export function postModel(post: PostListItem | PostDetailResponse): JournalPost {
   const content = 'content' in post ? post.content : post.description
-  const firstMedia = 'media_files' in post ? post.media_files?.[0] : undefined
-  const primary = resolveMediaSources(post)
-  const media = primary.displayUrl
-    ? primary
-    : resolveMediaSources(firstMedia ? { ...firstMedia, media_id: firstMedia.id } : null)
-  const image = normalizeToThumbnailUrl(media.displayUrl, 'large')
   return {
     id: post.id,
     title: post.title || content?.slice(0, 100) || '动态',
     titleOrigin: post.title ? 'unknown' : 'fallback',
     text: content || post.description || '',
     textOrigin: 'post',
-    image,
-    originalImage: media.kind === 'image' ? media.streamUrl : null,
+    ...journalMedia(post),
     author: post.author_name || post.author_username || '',
     authorId: post.author_id || null,
     avatar: post.author_avatar_url ?? null,
@@ -93,7 +129,6 @@ export function postModel(post: PostListItem | PostDetailResponse): JournalPost 
     communityLikes: post.community_like_count,
     liked: post.is_liked,
     platform: post.platform === 'twitter' ? 'x' : post.platform,
-    type: !image ? '文字' : media.kind === 'video' ? '节目' : '写真',
     tags: post.tags || [],
   }
 }
@@ -113,8 +148,6 @@ export function favoriteModel(
       publishedAt: favorite.created_at,
     }
   }
-  const media = resolveMediaSources(post)
-  const image = normalizeToThumbnailUrl(media.displayUrl, 'large')
   return {
     id: favorite.post_id,
     favoriteId: favorite.id,
@@ -122,8 +155,7 @@ export function favoriteModel(
     titleOrigin: post?.title ? 'unknown' : 'fallback',
     text: favorite.notes || '',
     textOrigin: favorite.notes ? 'favorite-note' : 'unknown',
-    image,
-    originalImage: media.kind === 'image' ? media.streamUrl : null,
+    ...journalMedia(post),
     author: post?.author_name || favorite.author?.username || '',
     authorId: favorite.author?.id || null,
     avatar: null,
@@ -131,19 +163,25 @@ export function favoriteModel(
     publishedAt: favorite.created_at,
     likes: null,
     platform: post?.platform === 'twitter' ? 'x' : post?.platform || 'official',
-    type: media.kind === 'video' ? '节目' : image ? '写真' : '文字',
     tags: favorite.tags || [],
   }
 }
+export const discussionCategories: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    general: '日常闲聊',
+    question: '提问',
+    sharing: '分享',
+    feedback: '反馈',
+  } satisfies Record<Discussion['category'], string>)
+)
+
 export function discussionModel(item: Discussion): JournalDiscussion {
   return {
     id: item.id,
     title: item.title,
     text: item.content,
     author: item.author.username,
-    category:
-      { general: '日常闲聊', question: '提问', sharing: '分享', feedback: '反馈' }[item.category] ||
-      '日常闲聊',
+    category: discussionCategories.get(item.category) ?? '日常闲聊',
     replies: item.comments_count,
     time: formatRelativeTime(item.created_at),
     pinned: Boolean(item.is_pinned),

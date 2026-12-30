@@ -4,10 +4,14 @@ const PROBE_TIMEOUT_MS = 5000
 
 export async function probeImageStream(
   url: string,
-  isImage: (contentType: string, bytes: Uint8Array) => boolean
+  isImage: (contentType: string, bytes: Uint8Array) => boolean,
+  signal?: AbortSignal
 ): Promise<string | null> {
+  if (signal?.aborted) return null
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(abort, PROBE_TIMEOUT_MS)
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   let response: Response | undefined
   try {
@@ -16,7 +20,7 @@ export async function probeImageStream(
       credentials: 'same-origin',
       signal: controller.signal,
     })
-    if (!response.ok) return null
+    if (!response.ok || controller.signal.aborted) return null
     const contentType =
       response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? ''
     if (contentType.startsWith('image/')) return url
@@ -27,6 +31,7 @@ export async function probeImageStream(
     let length = 0
     while (length < prefix.length) {
       const { done, value } = await reader.read()
+      if (controller.signal.aborted) return null
       if (done) break
       const bytes = value.subarray(0, prefix.length - length)
       prefix.set(bytes, length)
@@ -37,6 +42,7 @@ export async function probeImageStream(
     return null
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
     // Do not delay rendering while the network acknowledges cancellation.
     if (reader) {
       void reader.cancel().catch(() => {})

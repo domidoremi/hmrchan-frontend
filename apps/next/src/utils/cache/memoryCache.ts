@@ -1,4 +1,5 @@
 import { cacheStats } from './cacheStats'
+import { CACHE_LIMITS } from './config'
 
 interface CacheEntry<T> {
   data: T
@@ -6,9 +7,20 @@ interface CacheEntry<T> {
   ttl: number
 }
 
+export function isFreshRecord<T extends { cached_at: number }>(
+  record: T | undefined,
+  ttl: number
+): record is T {
+  if (record === undefined || !Number.isFinite(record.cached_at)) return false
+  const elapsed = Date.now() - record.cached_at
+  return elapsed >= 0 && elapsed < ttl
+}
+
 class MemoryCache {
   private cache = new Map<string, CacheEntry<unknown>>()
-  private maxSize = 150
+  private readonly pendingReads = new Map<string, Promise<unknown>>()
+  private invalidationVersion = 0
+  private maxSize: number = CACHE_LIMITS.MEMORY_MAX_SIZE
   private cleanupTimer: ReturnType<typeof setInterval> | null = null
   private readonly CLEANUP_INTERVAL = 60 * 1000
   private readonly MIN_SIZE = 100
@@ -67,6 +79,7 @@ class MemoryCache {
 
     if (hitRate < 0.5 && this.maxSize > this.MIN_SIZE) {
       this.maxSize = Math.max(this.maxSize - 50, this.MIN_SIZE)
+      this.trimToCapacity()
       if (import.meta.env.DEV) {
         console.log(
           `[MemoryCache] Decreased capacity to ${this.maxSize} (hit rate: ${(hitRate * 100).toFixed(1)}%)`
@@ -76,6 +89,14 @@ class MemoryCache {
 
     this.hitCount = 0
     this.missCount = 0
+  }
+
+  private trimToCapacity(): void {
+    while (this.cache.size > this.maxSize) {
+      const oldest = this.cache.keys().next()
+      if (oldest.done) break
+      this.cache.delete(oldest.value)
+    }
   }
 
   get<T>(key: string): T | undefined {
@@ -105,26 +126,67 @@ class MemoryCache {
     return entry.data
   }
 
-  set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
-    if (this.cache.size >= this.maxSize) {
-      const oldestKey = this.cache.keys().next().value
-      if (oldestKey) this.cache.delete(oldestKey)
+  getFresh<T extends { cached_at: number }>(key: string, ttl: number): T | undefined {
+    const record = this.get<T>(key)
+    return isFreshRecord(record, ttl) ? record : undefined
+  }
+
+  getInvalidationVersion(): number {
+    return this.invalidationVersion
+  }
+
+  async getOrLoad<T extends { cached_at: number }>(
+    key: string,
+    ttl: number,
+    memoryTtl: number,
+    load: () => Promise<T | undefined>
+  ): Promise<T | undefined> {
+    const cached = this.getFresh<T>(key, ttl)
+    if (cached) return cached
+
+    let pending = this.pendingReads.get(key) as Promise<T | undefined> | undefined
+    if (!pending) {
+      pending = load()
+        .then((record) => {
+          // A write or invalidation during the read takes precedence, even in the same millisecond.
+          if (this.pendingReads.get(key) !== pending) return this.get<T>(key)
+          if (isFreshRecord(record, ttl)) this.set(key, record, memoryTtl)
+          return record
+        })
+        .finally(() => {
+          if (this.pendingReads.get(key) === pending) this.pendingReads.delete(key)
+        })
+      this.pendingReads.set(key, pending)
     }
 
+    const record = await pending
+    return isFreshRecord(record, ttl) ? record : undefined
+  }
+
+  set<T>(key: string, data: T, ttl = 5 * 60 * 1000): void {
+    this.pendingReads.delete(key)
+    this.cache.delete(key)
     this.cache.set(key, {
       data,
       timestamp: Date.now(),
       ttl,
     })
+    this.trimToCapacity()
     cacheStats.recordSet('MEMORY')
   }
 
   delete(key: string): void {
+    this.invalidationVersion++
+    this.pendingReads.delete(key)
     this.cache.delete(key)
     cacheStats.recordDelete('MEMORY')
   }
 
   deleteByPrefix(prefix: string): void {
+    this.invalidationVersion++
+    for (const key of this.pendingReads.keys()) {
+      if (key.startsWith(prefix)) this.pendingReads.delete(key)
+    }
     for (const key of this.cache.keys()) {
       if (key.startsWith(prefix)) {
         this.cache.delete(key)
@@ -133,6 +195,8 @@ class MemoryCache {
   }
 
   clear(): void {
+    this.invalidationVersion++
+    this.pendingReads.clear()
     this.cache.clear()
   }
 

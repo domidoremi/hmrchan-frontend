@@ -7,7 +7,7 @@ import { ref } from 'vue'
 import type { Device } from '@/api'
 
 export function useDeviceNameEditor() {
-  const editingSessionId = ref<string | null>(null)
+  const editingSessionId = ref<Device['id'] | null>(null)
   const editingDeviceName = ref('')
 
   function startEditing(session: Device) {

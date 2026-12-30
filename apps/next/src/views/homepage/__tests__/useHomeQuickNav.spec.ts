@@ -1,20 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-import { scrollWithSmoothScroll } from '@/composables/useSmoothScroll'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 
 import { useHomeQuickNav } from '../useHomeQuickNav'
 
 const modernApiMocks = vi.hoisted(() => {
-  let callback: ((entries: IntersectionObserverEntry[]) => void) | null = null
+  const callbacks: Array<(entries: IntersectionObserverEntry[]) => void> = []
   const disconnect = vi.fn()
   const observe = vi.fn()
 
   return {
     createVisibilityObserver: vi.fn(
       (nextCallback: (entries: IntersectionObserverEntry[]) => void) => {
-        callback = nextCallback
+        callbacks.push(nextCallback)
         return {
           root: null,
           rootMargin: '0px',
@@ -28,12 +27,12 @@ const modernApiMocks = vi.hoisted(() => {
       }
     ),
     disconnect,
-    emit(entries: IntersectionObserverEntry[]) {
-      callback?.(entries)
+    emit(entries: IntersectionObserverEntry[], observerIndex = callbacks.length - 1) {
+      callbacks[observerIndex]?.(entries)
     },
     observe,
     reset() {
-      callback = null
+      callbacks.length = 0
       disconnect.mockClear()
       observe.mockClear()
       this.createVisibilityObserver.mockClear()
@@ -43,10 +42,6 @@ const modernApiMocks = vi.hoisted(() => {
 
 vi.mock('@/utils/modernAPIs', () => ({
   createVisibilityObserver: modernApiMocks.createVisibilityObserver,
-}))
-
-vi.mock('@/composables/useSmoothScroll', () => ({
-  scrollWithSmoothScroll: vi.fn(),
 }))
 
 function createSection(id: string, top: number) {
@@ -76,12 +71,22 @@ function createVisibilityEntry(
 describe('useHomeQuickNav', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
-    vi.mocked(scrollWithSmoothScroll).mockClear()
     modernApiMocks.reset()
-    Object.defineProperty(window, 'IntersectionObserver', {
-      configurable: true,
-      value: vi.fn(),
-    })
+    vi.stubGlobal('IntersectionObserver', vi.fn())
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: false }))
+    )
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    document.documentElement.style.scrollBehavior = 'smooth'
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    document.documentElement.style.removeProperty('scroll-behavior')
+    delete document.documentElement.dataset['motion']
+    delete document.body.dataset['motion']
   })
 
   it('updates the persisted quick-nav side through the provided setter', () => {
@@ -118,19 +123,72 @@ describe('useHomeQuickNav', () => {
     expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
   })
 
-  it('scrolls to a known section using the current animation preference', () => {
+  it.each([false, true])(
+    'scrolls to a known section with animations=%s despite the document smooth-scroll style',
+    (shouldAnimate) => {
+      const quickNav = useHomeQuickNav({
+        setHomeQuickNavSide: vi.fn(),
+        shouldAnimate: ref(shouldAnimate),
+      })
+      createSection('home-rail', 240)
+
+      quickNav.scrollToHomeSection('home-rail')
+
+      expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+      expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({
+        top: 240,
+        behavior: shouldAnimate ? 'smooth' : 'instant',
+      })
+    }
+  )
+
+  it.each(['none', 'reduced', 'journal', 'system'])(
+    'reads the current reduced-motion preference for each navigation: %s',
+    (preference) => {
+      const quickNav = useHomeQuickNav({
+        setHomeQuickNavSide: vi.fn(),
+        shouldAnimate: ref(true),
+      })
+      createSection('home-rail', 240)
+      if (preference === 'system') {
+        vi.stubGlobal(
+          'matchMedia',
+          vi.fn(() => ({ matches: true }))
+        )
+      } else if (preference === 'journal') {
+        document.body.dataset['motion'] = 'reduced'
+      } else {
+        document.documentElement.dataset['motion'] = preference
+      }
+
+      quickNav.scrollToHomeSection('home-rail')
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'instant' })
+
+      delete document.documentElement.dataset['motion']
+      delete document.body.dataset['motion']
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn(() => ({ matches: false }))
+      )
+      quickNav.scrollToHomeSection('home-rail')
+      expect(window.scrollTo).toHaveBeenLastCalledWith({ top: 240, behavior: 'smooth' })
+    }
+  )
+
+  it('preserves the explicit full-motion choice over the system preference', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true }))
+    )
+    document.body.dataset['motion'] = 'full'
     const quickNav = useHomeQuickNav({
       setHomeQuickNavSide: vi.fn(),
-      shouldAnimate: ref(false),
+      shouldAnimate: ref(true),
     })
     createSection('home-rail', 240)
 
     quickNav.scrollToHomeSection('home-rail')
-
-    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
-    expect(scrollWithSmoothScroll).toHaveBeenCalledWith(240, {
-      immediate: true,
-    })
+    expect(window.scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 240, behavior: 'smooth' })
   })
 
   it('disconnects the current observer before observing a fresh section set', () => {
@@ -144,5 +202,40 @@ describe('useHomeQuickNav', () => {
     quickNav.observeHomeSections()
 
     expect(modernApiMocks.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a queued section notification after disconnecting the observer', () => {
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    createSection('home-fold', 0)
+    const rail = createSection('home-rail', 200)
+
+    quickNav.observeHomeSections()
+    quickNav.disconnectHomeSectionObserver()
+    modernApiMocks.emit([createVisibilityEntry(rail, 0.8)])
+
+    expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
+  })
+
+  it('ignores an old observer after rebuilding and keeps the current observer active', () => {
+    const quickNav = useHomeQuickNav({
+      setHomeQuickNavSide: vi.fn(),
+      shouldAnimate: ref(true),
+    })
+    const fold = createSection('home-fold', 0)
+    const rail = createSection('home-rail', 200)
+
+    quickNav.observeHomeSections()
+    quickNav.observeHomeSections()
+    modernApiMocks.emit([createVisibilityEntry(rail, 0.8)])
+    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+
+    modernApiMocks.emit([createVisibilityEntry(fold, 0.9)], 0)
+    expect(quickNav.activeHomeSectionId.value).toBe('home-rail')
+
+    modernApiMocks.emit([createVisibilityEntry(fold, 0.95), createVisibilityEntry(rail, 0.1)])
+    expect(quickNav.activeHomeSectionId.value).toBe('home-fold')
   })
 })

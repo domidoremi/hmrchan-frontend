@@ -279,8 +279,8 @@ describe('auth security primitives', () => {
     const wrapper = mountMfa(['totp'])
     const input = wrapper.get('input')
     await input.setValue('123456')
-    await input.trigger('keyup.enter')
-    await input.trigger('keyup.enter')
+    await input.trigger('keydown.enter')
+    await input.trigger('keydown.enter')
     expect(state.authStore.completeMfaLogin).toHaveBeenCalledTimes(1)
     expect(wrapper.get('button').attributes('aria-busy')).toBe('true')
     verification.resolve({ status: 'error', error: 'auth.error.twoFactorInvalid' })
@@ -417,7 +417,7 @@ describe('auth security primitives', () => {
     state.authStore.completeMfaLogin.mockRejectedValueOnce(new Error('transport failed'))
     const wrapper = mountMfa(['totp'])
     await wrapper.get('input').setValue('123456')
-    await wrapper.get('input').trigger('keyup.enter')
+    await wrapper.get('input').trigger('keydown.enter')
     await flushPromises()
     expect(wrapper.emitted('resolved')?.[0]).toEqual([
       {
@@ -427,7 +427,7 @@ describe('auth security primitives', () => {
     ])
     expect(wrapper.get('input').attributes('disabled')).toBeUndefined()
     expect((wrapper.get('input').element as HTMLInputElement).value).toBe('123456')
-    await wrapper.get('input').trigger('keyup.enter')
+    await wrapper.get('input').trigger('keydown.enter')
     await flushPromises()
     expect(wrapper.emitted('resolved')?.[1]).toEqual([{ status: 'success' }])
   })

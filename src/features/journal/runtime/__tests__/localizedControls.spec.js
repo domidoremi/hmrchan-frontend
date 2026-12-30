@@ -9,9 +9,6 @@ import ja from '@/i18n/locales/ja.json'
 import zhCN from '@/i18n/locales/zh-CN.json'
 import zhTW from '@/i18n/locales/zh-TW.json'
 
-vi.mock('@/utils/modernAPIs', () => ({
-  createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
-}))
 vi.mock('../viewport-motion.js', () => ({
   installViewportMotion: () => ({ refresh: vi.fn(), dispose: vi.fn() }),
 }))
@@ -29,6 +26,8 @@ vi.mock('../motion.js', () => ({
 let runtime, i18n, dialog, content, pinia, store
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.stubGlobal('IntersectionObserver', undefined)
+  vi.stubGlobal('IntersectionObserverEntry', undefined)
   pinia = createPinia()
   setActivePinia(pinia)
   store = useToastStore()
@@ -57,6 +56,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   runtime.dispose()
+  vi.unstubAllGlobals()
   disposePinia(pinia)
   vi.clearAllTimers()
   vi.useRealTimers()
@@ -65,6 +65,23 @@ afterEach(() => {
 })
 
 describe('runtime language callbacks', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'leaves the search shortcut to the input method for %j',
+    (options) => {
+      const search = vi.fn()
+      document.addEventListener('journalsearch', search)
+      const event = new KeyboardEvent('keydown', {
+        key: 'k',
+        ctrlKey: true,
+        cancelable: true,
+        ...options,
+      })
+      document.dispatchEvent(event)
+      document.removeEventListener('journalsearch', search)
+      expect(event.defaultPrevented).toBe(false)
+      expect(search).not.toHaveBeenCalled()
+    }
+  )
   it('focuses the available Next search field when its keyboard shortcut is used', () => {
     document.querySelector('#main-content').innerHTML =
       '<form class="next-searchbar"><input type="search"></form>'

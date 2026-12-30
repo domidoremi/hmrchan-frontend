@@ -2,15 +2,21 @@
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive, ref } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CommentList from '../CommentList.vue'
+import { getCommentScrollPosition } from '@/router/commentAnchor'
 
-const { fetchCommentsMock, loadMoreCommentsMock } = vi.hoisted(() => ({
+const { fetchCommentsMock, loadMoreCommentsMock, getThread } = vi.hoisted(() => ({
   fetchCommentsMock: vi.fn(),
   loadMoreCommentsMock: vi.fn(),
+  getThread: vi.fn(),
 }))
 
+vi.mock('@/api/commentService', () => ({ commentService: { getCommentThread: getThread } }))
+
 const authState = ref(true)
+const scrollComment = vi.fn()
 const commentState = reactive({
   isLoading: false,
   readVersion: 0,
@@ -55,7 +61,18 @@ vi.mock('../CommentCard.vue', () => ({
   default: {
     name: 'CommentCard',
     props: ['comment'],
-    template: '<article class="comment-card-stub">{{ comment.id }}</article>',
+    setup: () => ({
+      replyDraft: ref(''),
+      bindAnchor(el: unknown) {
+        if (el instanceof HTMLElement) el.scrollIntoView = scrollComment
+      },
+    }),
+    template: `
+      <article :id="'comment-' + comment.id" :ref="bindAnchor" class="comment-card-stub">
+        {{ comment.id }}<article v-for="reply in comment.replies" :key="reply.id" :id="'comment-' + reply.id" :ref="bindAnchor" />
+        <textarea v-model="replyDraft" />
+      </article>
+    `,
   },
 }))
 
@@ -84,8 +101,18 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   },
 }))
 
-function mountList(postId = 'post-1') {
-  return mount(CommentList, { props: { postId }, attachTo: document.body })
+function mountList(
+  postId = 'post-1',
+  route = reactive({ name: 'post-detail', params: { id: postId }, hash: '' })
+) {
+  return mount(CommentList, {
+    props: { postId },
+    attachTo: document.body,
+    global: {
+      provide: { [routeLocationKey as symbol]: route },
+      stubs: { DraftLeaveGuard: true },
+    },
+  })
 }
 
 function loaded(comments: typeof commentState.comments = [], nextCursor: string | null = null) {
@@ -113,6 +140,221 @@ describe('CommentList', () => {
     commentState.comments = []
     fetchCommentsMock.mockReset()
     loadMoreCommentsMock.mockReset()
+    getThread.mockReset()
+    scrollComment.mockClear()
+  })
+
+  const postId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+  const linkedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+  const linked = {
+    id: linkedId,
+    content: 'Shared text',
+    user: { username: 'Alice' },
+    created_at: '2026-04-14T00:00:00Z',
+  }
+
+  function linkedRoute(hash = `#comment-${linkedId}`) {
+    return reactive({ name: 'post-detail', params: { id: postId }, hash })
+  }
+
+  it.each([
+    'resumed',
+    'early retry',
+    'reply',
+    'wheel',
+    'other hash',
+    'returned hash',
+    'other focus',
+  ] as const)(
+    'handles the linked first-page comment after an explicit retry: %s',
+    async (action) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const retry = Promise.withResolvers<ReturnType<typeof loaded>>()
+      fetchCommentsMock.mockResolvedValueOnce(failed).mockReturnValueOnce(retry.promise)
+      const route = linkedRoute()
+      const wrapper = mountList(postId, route)
+      try {
+        const initialScroll = getCommentScrollPosition(linkedId, 'instant')
+        await vi.advanceTimersByTimeAsync(action === 'early retry' ? 0 : 10_000)
+        const button = wrapper.get<HTMLButtonElement>('.comment-read-retry')
+        const other = wrapper.get<HTMLButtonElement>('.comment-form-submit-stub')
+        button.element.focus()
+        await button.trigger('click')
+        if (action === 'wheel') window.dispatchEvent(new WheelEvent('wheel'))
+        if (action === 'other hash' || action === 'returned hash') route.hash = ''
+        if (action === 'returned hash') route.hash = `#comment-${linkedId}`
+        if (action === 'other focus') other.element.focus()
+
+        retry.resolve(
+          loaded([
+            { id: 'first' },
+            action === 'reply' ? { id: 'parent', replies: [linked] } : linked,
+          ])
+        )
+        await flushPromises()
+        await expect(initialScroll).resolves.toBe(false)
+        const target = wrapper.get(`#comment-${linkedId}`).element
+        const resumed = action === 'resumed' || action === 'early retry' || action === 'reply'
+        expect(scrollComment.mock.contexts).toEqual(resumed ? [target] : [])
+        expect(document.activeElement).toBe(
+          resumed ? target : action === 'other focus' ? other.element : document.body
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('previews a shared comment outside the first page without counting it or changing page order', async () => {
+    const first = Promise.withResolvers<ReturnType<typeof loaded>>()
+    const thread = Promise.withResolvers<unknown>()
+    fetchCommentsMock.mockReturnValueOnce(first.promise)
+    getThread.mockReturnValueOnce(thread.promise)
+    loadMoreCommentsMock.mockImplementationOnce(async () => appended([{ id: 'middle' }, linked]))
+    const wrapper = mountList(postId, linkedRoute())
+    expect(getThread).not.toHaveBeenCalled()
+    first.resolve(loaded([{ id: 'first' }], 'next'))
+    await flushPromises()
+
+    expect(getThread).toHaveBeenCalledExactlyOnceWith(linkedId, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(wrapper.get('.comments-list').text()).toBe('first')
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    thread.resolve({ post_id: postId, thread: [{ id: 'parent' }, linked] })
+    await flushPromises()
+    expect(wrapper.get('.linked-comment-preview').text()).toBe(linkedId)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.findAll('.comment-card-stub').map((card) => card.text())).toEqual([
+      'first',
+      'middle',
+      linkedId,
+    ])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+    expect(getThread).toHaveBeenCalledOnce()
+  })
+
+  it('does not announce an empty list alongside a shared comment', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded())
+    const thread = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(thread.promise)
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.spinner').exists()).toBe(true)
+    thread.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+
+    expect(wrapper.get('.linked-comment-preview').text()).toBe(linkedId)
+    expect(wrapper.text()).not.toContain('comment.empty')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-sort').exists()).toBe(false)
+    expect(wrapper.find('.comments-list').exists()).toBe(false)
+  })
+
+  it('keeps the current shared lookup loading and announces unavailable without an empty state', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded())
+    const first = Promise.withResolvers<unknown>()
+    const second = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const route = linkedRoute()
+    const wrapper = mountList(postId, route)
+    await flushPromises()
+    route.hash = `#comment-${postId}`
+    await flushPromises()
+    first.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    expect(wrapper.find('.spinner').exists()).toBe(true)
+    second.reject(new Error('unavailable'))
+    await flushPromises()
+
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('comment.sharedUnavailable')
+    expect(wrapper.get('[role="status"]').attributes('id')).toBe(`comment-${postId}`)
+    route.hash = ''
+    await flushPromises()
+    expect(wrapper.get('.empty-state').text()).toContain('comment.empty')
+  })
+
+  it('skips invalid anchors, loaded replies and loaded root comments', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () =>
+      loaded([{ id: postId, replies: [linked] }])
+    )
+    const route = linkedRoute('#comment-not-an-id')
+    mountList(postId, route)
+    await flushPromises()
+    route.hash = `#comment-${linkedId}`
+    await flushPromises()
+    route.hash = `#comment-${postId}`
+    await flushPromises()
+    expect(getThread).not.toHaveBeenCalled()
+  })
+
+  it('cancels an in-flight preview when a page includes the reply and never resurrects a deletion', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }], 'next'))
+    const pending = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(pending.promise)
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+    const signal = getThread.mock.calls[0]![1].signal as AbortSignal
+    appended([{ id: 'parent', replies: [linked] }])
+    await nextTick()
+    expect(signal.aborted).toBe(true)
+    loaded([{ id: 'first' }])
+    pending.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+
+    expect(getThread).toHaveBeenCalledOnce()
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('comment.sharedUnavailable')
+  })
+
+  it.each([
+    { post_id: 'other', thread: [linked] },
+    { post_id: postId, thread: [{ ...linked, post_id: 'other' }] },
+    { post_id: postId, thread: [{ ...linked, id: 'unrelated' }] },
+    { post_id: postId, thread: [{ id: linkedId }] },
+  ])('keeps the normal list usable when a shared thread does not match %#', async (response) => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }], 'next'))
+    getThread.mockResolvedValueOnce(response)
+    const wrapper = mountList(postId, linkedRoute())
+    await flushPromises()
+
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    expect(wrapper.text()).toContain('comment.sharedUnavailable')
+    expect(wrapper.get('.comments-list').text()).toBe('first')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+  })
+
+  it('discards a late preview after following another link and cancels on unmount', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'first' }]))
+    const pending = Promise.withResolvers<unknown>()
+    getThread.mockReturnValueOnce(pending.promise).mockReturnValueOnce(new Promise(() => {}))
+    const route = linkedRoute()
+    const wrapper = mountList(postId, route)
+    await flushPromises()
+    const signal = getThread.mock.calls[0]![1].signal as AbortSignal
+    route.hash = `#comment-${postId}`
+    await nextTick()
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ post_id: postId, thread: [linked] })
+    await flushPromises()
+    expect(wrapper.find('.linked-comment-preview').exists()).toBe(false)
+    const nextSignal = getThread.mock.calls[1]![1].signal as AbortSignal
+    wrapper.unmount()
+    expect(nextSignal.aborted).toBe(true)
   })
 
   it('renders the empty state after the initial fetch resolves with no comments', async () => {
@@ -123,6 +365,56 @@ describe('CommentList', () => {
     expect(wrapper.get('.empty-state').text()).toContain('comment.empty')
     expect(wrapper.find('.comments-list').exists()).toBe(false)
     expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
+  })
+
+  it('keeps pagination available after deleting the last visible comment until the cursor ends', async () => {
+    fetchCommentsMock.mockImplementationOnce(async () => loaded([{ id: 'mine' }], 'page-2'))
+    loadMoreCommentsMock
+      .mockResolvedValueOnce(failed)
+      .mockImplementationOnce(async () => appended())
+    const wrapper = mountList()
+    await flushPromises()
+    commentState.comments = []
+    await nextTick()
+
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comments-list').exists()).toBe(false)
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+    expect(wrapper.find('.comment-sort').exists()).toBe(true)
+    const more = wrapper.get<HTMLButtonElement>('button.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(more.text()).toBe('common.retry')
+    expect(wrapper.text()).not.toContain('comment.empty')
+    expect(document.activeElement).toBe(more.element)
+
+    await more.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toContain('comment.empty')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
+    expect(document.activeElement).toBe(wrapper.get('.comment-read-status').element)
+  })
+
+  it('focuses the continuation after a retry returns an empty first page with a cursor', async () => {
+    fetchCommentsMock
+      .mockResolvedValueOnce(failed)
+      .mockImplementationOnce(async () => loaded([], 'page-2'))
+    loadMoreCommentsMock.mockImplementationOnce(async () => appended([{ id: 'next' }]))
+    const wrapper = mountList()
+    await flushPromises()
+    const retry = wrapper.get<HTMLButtonElement>('button.comment-read-retry')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+    const more = wrapper.get<HTMLButtonElement>('button.load-more-btn')
+    expect(document.activeElement).toBe(more.element)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    await more.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.comment-card-stub').text()).toBe('next')
+    expect(document.activeElement).toBe(wrapper.get('.comment-card-stub').element)
   })
 
   it('renders the threaded list and sort controls when comments are returned', async () => {
@@ -248,7 +540,7 @@ describe('CommentList', () => {
     newest.element.focus()
     await newest.trigger('click')
     expect(document.activeElement).toBe(newest.element)
-    expect(wrapper.find('.comment-card-stub').exists()).toBe(false)
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
     request.resolve(failed)
     await flushPromises()
     await wrapper.get('.comment-read-retry').trigger('click')
@@ -263,6 +555,49 @@ describe('CommentList', () => {
     }
     expect(wrapper.get('.comment-card-stub').text()).toBe('latest-comment')
   })
+
+  it('keeps a reply draft for a comment that remains after changing sort and retrying', async () => {
+    const request = Promise.withResolvers<typeof failed>()
+    fetchCommentsMock
+      .mockImplementationOnce(async () => loaded([{ id: 'first' }, { id: 'second' }]))
+      .mockReturnValueOnce(request.promise)
+      .mockImplementationOnce(async () => loaded([{ id: 'second' }, { id: 'first' }]))
+    const wrapper = mountList()
+    await flushPromises()
+    await wrapper.get('#comment-first textarea').setValue('Draft reply')
+
+    await wrapper.get('.sort-btn').trigger('click')
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
+    request.resolve(failed)
+    await flushPromises()
+    expect(wrapper.find('.comments-list:not([hidden])').exists()).toBe(false)
+    await wrapper.get('.comment-read-retry').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.comment-card-stub').map((card) => card.text())).toEqual([
+      'second',
+      'first',
+    ])
+    const draft = wrapper.get<HTMLTextAreaElement>('#comment-first textarea')
+    expect(draft.isVisible()).toBe(true)
+    expect(draft.element.value).toBe('Draft reply')
+  })
+
+  it.each(['post', 'session'] as const)(
+    'discards the previous reply draft on a %s change',
+    async (scope) => {
+      fetchCommentsMock.mockImplementation(async () => loaded([{ id: 'first' }]))
+      const wrapper = mountList()
+      await flushPromises()
+      await wrapper.get('#comment-first textarea').setValue('Previous draft')
+
+      if (scope === 'post') await wrapper.setProps({ postId: 'post-2' })
+      else commentState.readVersion += 1
+      await flushPromises()
+
+      expect(wrapper.get<HTMLTextAreaElement>('#comment-first textarea').element.value).toBe('')
+    }
+  )
 
   it.each(['post', 'session'] as const)(
     'ignores a retry invalidated by a %s change',
@@ -399,6 +734,11 @@ describe('CommentList', () => {
     expect(wrapper.find('.comment-page-anchor').exists()).toBe(false)
     expect(wrapper.findAll('.comment-card-stub')).toHaveLength(1)
     expect(document.activeElement).toBe(status.element)
+
+    commentState.comments = []
+    await nextTick()
+    expect(wrapper.get('.empty-state').text()).toContain('comment.empty')
+    expect(wrapper.find('.comment-page-footer').exists()).toBe(false)
   })
 
   it('keeps continuation available when a page advances without adding comments', async () => {

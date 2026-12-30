@@ -1,7 +1,4 @@
-import { ApiError } from '@/api/client'
-import { publicIdKey } from '@/types/publicId'
-
-const latestRequests = new Map<string, symbol>()
+import { shouldDiscardPostDetail, trackPostEntityRefresh } from './postEntityRefresh'
 
 export async function fetchPostDetailWithCache<T>(
   postId: string,
@@ -10,26 +7,31 @@ export async function fetchPostDetailWithCache<T>(
   invalidate: () => Promise<void>,
   canUpdate: () => boolean
 ): Promise<T> {
-  const key = publicIdKey(postId)
-  const request = Symbol()
-  latestRequests.set(key, request)
-  const isCurrent = () => latestRequests.get(key) === request && canUpdate()
-
+  const refresh = trackPostEntityRefresh(postId)
+  refresh.start()
+  const isCurrent = () => refresh.isCurrent() && canUpdate()
   try {
     let data: T
     try {
       data = await fetcher()
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404 && isCurrent()) {
+      if (shouldDiscardPostDetail(error) && isCurrent()) {
         await invalidate().catch((cacheError: unknown) => {
-          console.warn('[postCache] Failed to remove a missing post from cache:', cacheError)
+          console.warn('[postCache] Failed to remove an unavailable post from cache:', cacheError)
         })
       }
       throw error
     }
-    if (isCurrent()) await save(data)
+    if (isCurrent()) {
+      try {
+        await save(data)
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        // A fresh response remains usable when optional persistence fails.
+      }
+    }
     return data
   } finally {
-    if (latestRequests.get(key) === request) latestRequests.delete(key)
+    refresh.dispose()
   }
 }

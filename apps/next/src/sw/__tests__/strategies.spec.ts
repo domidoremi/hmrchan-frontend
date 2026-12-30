@@ -247,6 +247,202 @@ describe('service worker cache strategies', () => {
     expect(cache.delete).toHaveBeenCalledOnce()
   })
 
+  describe.each(contentStrategyNames)('%s network response order', (name) => {
+    it.each([
+      { change: 'refresh', status: 200, expected: 'newer' },
+      { change: 'deletion', status: 410, expected: undefined },
+      { change: 'no-store', status: 200, expected: undefined },
+      { change: 'server error', status: 503, expected: 'older' },
+      { change: 'different language', status: 200, expected: 'older' },
+      { change: 'different query', status: 200, expected: 'older' },
+    ])(
+      'keeps the right offline entry after a faster $change',
+      async ({ change, status, expected }) => {
+        const memory = createMemoryCache()
+        vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+        const url = contentRequest(name).url
+        const request = new Request(url, { headers: { 'Accept-Language': 'zh' } })
+        const next = new Request(change === 'different query' ? url + '?page=2' : url, {
+          headers: { 'Accept-Language': change === 'different language' ? 'en' : 'zh' },
+        })
+        const started = Promise.withResolvers<void>()
+        const delayed = Promise.withResolvers<Response>()
+        const earlier = new Response('older', { headers: { Vary: 'Accept-Language' } })
+        const later = new Response('newer', {
+          status,
+          headers: {
+            Vary: 'Accept-Encoding, Accept-Language',
+            'Cache-Control': change === 'no-store' ? 'no-store' : 'public',
+          },
+        })
+        vi.stubGlobal(
+          'fetch',
+          vi
+            .fn()
+            .mockImplementationOnce(() => {
+              started.resolve()
+              return delayed.promise
+            })
+            .mockResolvedValueOnce(later)
+            .mockRejectedValue(new Error('offline'))
+        )
+        const strategies = await loadStrategies()
+        const run =
+          name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+        const pending = run(request)
+        await started.promise
+        expect(await run(next)).toBe(later)
+        delayed.resolve(earlier)
+        expect(await pending).toBe(earlier)
+
+        const offline = await run(request)
+        expect(offline.status).toBe(expected ? 200 : 503)
+        expect(offline.ok ? await offline.text() : undefined).toBe(expected)
+        const independent = change === 'different language' || change === 'different query'
+        expect(await (await memory.cache.match(next))?.text()).toBe(
+          independent ? 'newer' : expected
+        )
+      }
+    )
+  })
+
+  describe.each(contentStrategyNames)('%s request cancellation', (name) => {
+    it('aborts the fetch and keeps a newer cache entry if the old response arrives late', async () => {
+      const memory = createMemoryCache()
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const controller = new AbortController()
+      const current = contentRequest(name)
+      const old = new Request(current, { signal: controller.signal })
+      const started = Promise.withResolvers<void>()
+      const delayed = Promise.withResolvers<Response>()
+      const fetchResource = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(() => {
+          started.resolve()
+          return delayed.promise
+        })
+        .mockResolvedValueOnce(new Response('newer'))
+      vi.stubGlobal('fetch', fetchResource)
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      const previous = run(old)
+      await started.promise
+      controller.abort()
+      await run(current)
+      delayed.resolve(new Response('older'))
+      await previous
+
+      expect.soft(fetchResource.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      expect(await (await memory.cache.match(current))?.text()).toBe('newer')
+      expect(memory.cache.put).toHaveBeenCalledOnce()
+    })
+
+    it('propagates a cancelled fetch instead of falling back to stale content', async () => {
+      const controller = new AbortController()
+      const request = new Request(contentRequest(name), { signal: controller.signal })
+      cache.match.mockResolvedValue(cachedContent())
+      const cancellation = new DOMException('Cancelled', 'AbortError')
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          controller.abort()
+          throw cancellation
+        })
+      )
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      await expect(run(request)).rejects.toBe(cancellation)
+      expect(cache.put).not.toHaveBeenCalled()
+    })
+
+    it('still invalidates a previously public entry on a late no-store response', async () => {
+      const controller = new AbortController()
+      const request = new Request(contentRequest(name), { signal: controller.signal })
+      cache.match.mockResolvedValue(cachedContent())
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          controller.abort()
+          return new Response('restricted', { headers: { 'Cache-Control': 'no-store' } })
+        })
+      )
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+
+      await run(request)
+      expect(cache.delete).toHaveBeenCalledOnce()
+      expect(cache.put).not.toHaveBeenCalled()
+    })
+
+    it('keeps the body deadline after receiving headers without native signal helpers', async () => {
+      const strategies = await loadStrategies()
+      const run = name === 'post' ? strategies.staleWhileRevalidatePost : strategies.networkFirstApi
+      const request = contentRequest(name)
+      const originalSignal = AbortSignal
+      const fetchResource = vi.fn<typeof fetch>().mockResolvedValue(new Response('body'))
+      vi.stubGlobal('fetch', fetchResource)
+      vi.useFakeTimers()
+      try {
+        vi.stubGlobal('AbortSignal', {})
+        await run(request)
+        const signal = fetchResource.mock.calls[0]?.[1]?.signal
+        await vi.advanceTimersByTimeAsync((name === 'post' ? 10000 : 5000) - 1)
+        expect(signal?.aborted).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(signal?.aborted).toBe(true)
+      } finally {
+        vi.stubGlobal('AbortSignal', originalSignal)
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('cancels an API write while it is queued behind another response', async () => {
+    const controller = new AbortController()
+    const request = new Request(apiPageRequest(2), { signal: controller.signal })
+    const blocked = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    cache.put.mockImplementationOnce(() => {
+      blocked.resolve()
+      return release.promise
+    })
+    const queued = Promise.withResolvers<void>()
+    const source = new Response('second')
+    const clone = source.clone.bind(source)
+    vi.spyOn(source, 'clone').mockImplementation(() => {
+      queued.resolve()
+      return clone()
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(source)
+    )
+    const { networkFirstApi } = await loadStrategies()
+
+    const blocker = networkFirstApi(apiPageRequest(1))
+    await blocked.promise
+    const pending = networkFirstApi(request)
+    await queued.promise
+    controller.abort()
+    release.resolve()
+    await Promise.all([pending, blocker])
+
+    expect(cache.put).toHaveBeenCalledOnce()
+  })
+
+  it('does not start a network request for a fresh post cache hit', async () => {
+    cache.match.mockResolvedValue(
+      new Response('fresh', { headers: { 'X-Cached-At': new Date().toISOString() } })
+    )
+    vi.stubGlobal('fetch', vi.fn())
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    expect(await (await staleWhileRevalidatePost(contentRequest('post'))).text()).toBe('fresh')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   describe('API cache capacity', () => {
     it.each(['serial', 'concurrent'] as const)(
       'retains the newest 100 query variants after 150 %s requests',
@@ -952,6 +1148,247 @@ describe('service worker cache strategies', () => {
     })
   })
 
+  it.each([
+    { change: 'deletion', status: 410, expected: 503 },
+    { change: 'no-store', status: 200, expected: 503 },
+    { change: 'refresh', status: 200, expected: 200 },
+  ])(
+    'rechecks the post fallback after concurrent $change',
+    async ({ change, status, expected }) => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      memory.seed(request)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const started = Promise.withResolvers<void>()
+      const first = Promise.withResolvers<Response>()
+      const replacement = new Response('updated', {
+        status,
+        headers: { 'Cache-Control': change === 'no-store' ? 'no-store' : 'public' },
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockImplementationOnce(() => {
+            started.resolve()
+            return first.promise
+          })
+          .mockResolvedValueOnce(replacement)
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const pending = staleWhileRevalidatePost(request)
+      await started.promise
+      expect(await staleWhileRevalidatePost(request)).toBe(replacement)
+      first.reject(new Error('offline'))
+      const response = await pending
+
+      expect(response.status).toBe(expected)
+      expect(response.headers.get('X-From-Cache')).toBe(expected === 200 ? 'true' : null)
+      expect(await response.text()).toBe(
+        expected === 200
+          ? 'updated'
+          : JSON.stringify({ error: 'Offline', message: '帖子数据不可用' })
+      )
+    }
+  )
+
+  describe('post cache mutation order', () => {
+    it.each([410, 200])('keeps a later %i response after an earlier put stalls', async (status) => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const put = memory.cache.put.getMockImplementation()!
+      memory.cache.put.mockImplementationOnce(async (key, response) => {
+        writing.resolve()
+        await release.promise
+        await put(key, response)
+      })
+      const previous = new Response('old post')
+      const replacement = new Response('latest post', { status })
+      const classified = Promise.withResolvers<void>()
+      const getHeader = replacement.headers.get.bind(replacement.headers)
+      vi.spyOn(replacement.headers, 'get').mockImplementation((name) => {
+        if (name.toLowerCase() === 'cache-control') classified.resolve()
+        return getHeader(name)
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(previous)
+          .mockResolvedValueOnce(replacement)
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const first = staleWhileRevalidatePost(request)
+      await writing.promise
+      const next = staleWhileRevalidatePost(request)
+      await classified.promise
+      release.resolve()
+      const responses = await Promise.all([first, next])
+      expect(responses[0]).toBe(previous)
+      expect(responses[1]).toBe(replacement)
+
+      const offline = await staleWhileRevalidatePost(request)
+      expect(offline.status).toBe(status === 410 ? 503 : 200)
+      expect(await offline.text()).not.toContain('old post')
+      expect(await (await memory.cache.match(request))?.text()).toBe(
+        status === 410 ? undefined : 'latest post'
+      )
+    })
+
+    it('skips a cancelled queued refresh even when the previous write fails', async () => {
+      const request = contentRequest('post')
+      const controller = new AbortController()
+      const interrupted = new Request(request, { signal: controller.signal })
+      const writing = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      cache.put.mockImplementationOnce(() => {
+        writing.resolve()
+        return release.promise
+      })
+      const queued = Promise.withResolvers<void>()
+      const source = new Response('cancelled')
+      const getHeader = source.headers.get.bind(source.headers)
+      vi.spyOn(source.headers, 'get').mockImplementation((name) => {
+        if (name.toLowerCase() === 'cache-control') queued.resolve()
+        return getHeader(name)
+      })
+      const final = new Response('latest')
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('initial'))
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce(final)
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+
+      const first = staleWhileRevalidatePost(request)
+      await writing.promise
+      const second = staleWhileRevalidatePost(interrupted)
+      await queued.promise
+      controller.abort()
+      release.reject(new Error('quota exceeded'))
+      await Promise.all([first, second])
+      expect(cache.put).toHaveBeenCalledOnce()
+      expect(await staleWhileRevalidatePost(request)).toBe(final)
+      expect(cache.put).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not let a held offline lookup return a removed post', async () => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      memory.seed(request)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const reading = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const match = memory.cache.match.getMockImplementation()!
+      memory.cache.match.mockImplementationOnce(match).mockImplementationOnce(async (key) => {
+        const snapshot = await match(key)
+        reading.resolve()
+        await release.promise
+        return snapshot
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValueOnce(new Response('gone', { status: 410 }))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+      const pending = staleWhileRevalidatePost(request)
+      await reading.promise
+      expect((await staleWhileRevalidatePost(request)).status).toBe(410)
+      release.resolve()
+      expect((await pending).status).toBe(503)
+    })
+
+    it('lets other post URLs proceed while a deletion is pending and waits before offline reuse', async () => {
+      const memory = createMemoryCache()
+      const request = contentRequest('post')
+      const other = contentRequest('post', true)
+      memory.seed(request)
+      memory.seed(other)
+      vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+      const deleting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const remove = memory.cache.delete.getMockImplementation()!
+      memory.cache.delete.mockImplementationOnce(async (key) => {
+        deleting.resolve()
+        await release.promise
+        return remove(key)
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('gone', { status: 410 }))
+          .mockRejectedValue(new Error('offline'))
+      )
+      const { staleWhileRevalidatePost } = await loadStrategies()
+      const pending = staleWhileRevalidatePost(request)
+      await deleting.promise
+      const offline = staleWhileRevalidatePost(request)
+      const sibling = await staleWhileRevalidatePost(other)
+      release.resolve()
+      expect((await pending).status).toBe(410)
+      expect((await offline).status).toBe(503)
+      expect(await sibling.text()).toBe('previously-public-content')
+    })
+  })
+
+  it('rejects a post that crosses the age limit while revalidating', async () => {
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    vi.useFakeTimers()
+    try {
+      const timestamp = new Date(Date.now() - 86400000 + 1000).toISOString()
+      cache.match.mockImplementation(
+        async () => new Response('almost expired', { headers: { 'X-Cached-At': timestamp } })
+      )
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          vi.advanceTimersByTime(1000)
+          throw new Error('offline')
+        })
+      )
+
+      const response = await staleWhileRevalidatePost(contentRequest('post'))
+      expect(response.status).toBe(503)
+      expect(cache.delete).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('can use a newly cached post if the concurrent lookup initially missed', async () => {
+    const memory = createMemoryCache()
+    const request = contentRequest('post')
+    vi.mocked(caches.open).mockResolvedValue(memory.cache as unknown as Cache)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        memory.seed(
+          request,
+          new Response('latest', { headers: { 'X-Cached-At': new Date().toISOString() } })
+        )
+        throw new Error('offline')
+      })
+    )
+    const { staleWhileRevalidatePost } = await loadStrategies()
+    const response = await staleWhileRevalidatePost(request)
+    expect(response.headers.get('X-From-Cache')).toBe('true')
+    expect(response.headers.has('X-Cache-Stale')).toBe(false)
+    expect(await response.text()).toBe('latest')
+  })
+
   it.each(['open', 'delete'] as const)(
     'rejects an already-read post fallback after another request cache %s fails',
     async (failure) => {
@@ -1073,6 +1510,50 @@ describe('service worker cache strategies', () => {
     expect(cache.put).toHaveBeenCalledOnce()
   })
 
+  function failCacheOperation(operation: 'open' | 'match' | 'put' | 'delete') {
+    const failure = new Error('storage unavailable')
+    if (operation === 'delete') cache.match.mockResolvedValueOnce(new Response('undated'))
+    if (operation === 'open') vi.mocked(caches.open).mockRejectedValueOnce(failure)
+    else cache[operation].mockRejectedValueOnce(failure)
+  }
+
+  it.each(['open', 'match', 'put'] as const)(
+    'returns the network script when cache storage fails during %s',
+    async (operation) => {
+      failCacheOperation(operation)
+      const request = new Request('https://momichan.com/assets/route.js')
+      const script = new Response('export const ready = true', {
+        headers: { 'Content-Type': 'text/javascript' },
+      })
+      const fetchAsset = vi.fn().mockResolvedValue(script)
+      vi.stubGlobal('fetch', fetchAsset)
+      const { cacheFirst } = await loadStrategies()
+
+      const response = await cacheFirst(request, 'static')
+
+      expect(fetchAsset).toHaveBeenCalledExactlyOnceWith(request)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Content-Type')).toBe('text/javascript')
+      expect(await response.text()).toBe('export const ready = true')
+    }
+  )
+
+  it.each(['open', 'match', 'delete'] as const)(
+    'returns fresh media when cache storage fails during %s',
+    async (operation) => {
+      failCacheOperation(operation)
+      const request = new Request('https://momichan.com/photo.webp')
+      const fetchMedia = vi.fn().mockResolvedValue(new Response('network-image'))
+      vi.stubGlobal('fetch', fetchMedia)
+      const { cacheFirstMedia } = await loadStrategies()
+
+      const response = await cacheFirstMedia(request)
+
+      expect(fetchMedia).toHaveBeenCalledExactlyOnceWith(request)
+      expect(await response.text()).toBe('network-image')
+    }
+  )
+
   it('returns cached media even when access metadata fails', async () => {
     const cached = new Response('cached-image', {
       headers: { 'X-Cached-At': new Date().toISOString() },
@@ -1105,6 +1586,73 @@ describe('service worker cache strategies', () => {
 
     expect(response.headers.get('Content-Type')).toBe('image/svg+xml')
     expect(await response.text()).toContain('Image unavailable')
+  })
+
+  const detailPath = '/api/v1/posts/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
+  const listPath = '/api/v1/posts?limit=1'
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'open'],
+    ['staleWhileRevalidatePost', detailPath, 'match'],
+    ['staleWhileRevalidatePost', detailPath, 'delete'],
+    ['networkFirstApi', listPath, 'open'],
+  ] as const)(
+    'returns the network response for %s (%s) when data cache %s fails',
+    async (strategy, path, operation) => {
+      failCacheOperation(operation)
+      cache.keys.mockResolvedValue([])
+      const request = new Request(path)
+      const fetchData = vi.fn().mockResolvedValue(Response.json({ source: 'network' }))
+      vi.stubGlobal('fetch', fetchData)
+      const strategies = await loadStrategies()
+
+      const response = await strategies[strategy](request)
+
+      expect(fetchData).toHaveBeenCalledExactlyOnceWith(request, {
+        signal: expect.any(AbortSignal),
+      })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ source: 'network' })
+    }
+  )
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'open'],
+    ['networkFirstApi', listPath, 'match'],
+    ['networkFirstApi', listPath, 'delete'],
+  ] as const)(
+    'keeps the offline JSON for %s (%s) when data cache %s fails',
+    async (strategy, path, operation) => {
+      failCacheOperation(operation)
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+      const strategies = await loadStrategies()
+
+      const response = await strategies[strategy](new Request(path))
+
+      expect(response.status).toBe(503)
+      expect(response.headers.get('Content-Type')).toBe('application/json')
+      expect(await response.json()).toMatchObject({ error: 'Offline' })
+    }
+  )
+
+  it.each([
+    ['staleWhileRevalidatePost', detailPath, 'true'],
+    ['networkFirstApi', listPath, null],
+  ] as const)('preserves cached data and offline headers for %s', async (strategy, path, stale) => {
+    cache.match.mockImplementation(
+      async () =>
+        new Response('cached', {
+          headers: { 'X-Cached-At': new Date(Date.now() - 360000).toISOString() },
+        })
+    )
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const strategies = await loadStrategies()
+
+    const response = await strategies[strategy](new Request(path))
+
+    expect(response.headers.get('X-From-Cache')).toBe('true')
+    expect(response.headers.get('X-Cache-Stale')).toBe(stale)
+    expect(await response.text()).toBe('cached')
   })
 
   it.each([401, 403, 404, 410])(

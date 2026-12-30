@@ -1,12 +1,12 @@
 import { computed, nextTick, ref } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type {
   HomeAggregateResponse,
   HomeAuthorBrief,
   HomeCommunityHighlight,
   HomeScheduleHighlight,
 } from '@/api/homeService'
-import { buildHomePostsFromAggregate } from '../homeModel'
+import { buildHomePostsFromAggregate, formatCommunityHighlightMeta } from '../homeModel'
 import { useHomeViewModel } from '../useHomeViewModel'
 
 function t(key: string, params?: Record<string, unknown>): string {
@@ -248,6 +248,58 @@ function buildHomepageViewModelFixture(): HomeAggregateResponse {
 }
 
 describe('useHomeViewModel', () => {
+  it('updates live editorial and story dates when the locale changes without reloading data', async () => {
+    const previousLanguage = document.documentElement.lang
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-20T12:00:00Z'))
+    try {
+      document.documentElement.lang = 'en'
+      const aggregate = buildHomepageViewModelFixture()
+      const publishedAt = '2026-03-20T07:00:00Z'
+      const editorial = aggregate.hero.editorial_card
+      if (!editorial) throw new Error('Missing fixture editorial card')
+      editorial.time_hint = null
+      editorial.published_at = publishedAt
+      for (const item of aggregate.story_deck.items) item.published_at = publishedAt
+      const allPosts = ref(buildHomePostsFromAggregate(aggregate, t))
+      const locale = ref('en')
+      const viewModel = useHomeViewModel({
+        homeAggregate: ref(aggregate),
+        allPosts,
+        homeDataSource: ref<'aggregate'>('aggregate'),
+        total: ref(allPosts.value.length),
+        homeScheduleHighlights: ref([]),
+        homeCommunityHighlights: ref([]),
+        shouldAnimate: computed(() => false),
+        bubbleLayoutTier: ref('desktop'),
+        translate: t,
+        locale,
+      })
+      const readDates = () => ({
+        editorial: viewModel.heroEditorialCard.value?.time,
+        story: viewModel.storyCards.value[0]?.time,
+      })
+
+      for (const language of ['en', 'zh-CN', 'en']) {
+        locale.value = language
+        document.documentElement.lang = language
+        await nextTick()
+        const expected = new Date(publishedAt).toLocaleDateString(language)
+        expect(readDates()).toEqual({ editorial: expected, story: expected })
+      }
+    } finally {
+      document.documentElement.lang = previousLanguage
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the comment count when a discussion has no usable timestamp', () => {
+    const discussion = TEST_COMMUNITY_HIGHLIGHTS[0]
+    if (!discussion) throw new Error('Missing discussion fixture')
+    const item = { ...discussion, updated_at: 'not-a-date', comment_count: 0 }
+    expect(formatCommunityHighlightMeta(item, t)).toBe('0')
+  })
+
   it('derives homepage content from the bootstrap aggregate', async () => {
     const aggregate = buildHomepageViewModelFixture()
     const allPosts = ref(buildHomePostsFromAggregate(aggregate, t))
@@ -300,6 +352,23 @@ describe('useHomeViewModel', () => {
 
     expect(viewModel.isUsingFallbackPosts.value).toBe(false)
     expect(viewModel.trendingAuthors.value.length).toBeGreaterThan(0)
+  })
+
+  it('merges the spotlight with the related post when a legacy key precedes a valid ID', () => {
+    const aggregate = buildHomepageViewModelFixture()
+    const card = aggregate.featured.items[0]
+    const spotlight = aggregate.hero.spotlight
+    if (!card || !spotlight) throw new Error('Missing homepage fixture cards')
+    const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a308'
+    card.primary_cta = null
+    card.related_posts = [{ post_id: 'legacy', id }]
+    spotlight.post_id = id
+    spotlight.deep_link = '/post/' + id
+
+    const ids = buildHomePostsFromAggregate(aggregate, t).map((post) => post.id)
+
+    expect(ids).toContain(id)
+    expect(ids).not.toContain('legacy')
   })
 
   it('resolves secondary homepage view-model groups immediately', async () => {

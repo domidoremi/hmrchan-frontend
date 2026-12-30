@@ -353,13 +353,37 @@ describe('schedulePageModel', () => {
     })
   })
 
-  it('parses schedule date jump input values', () => {
+  it.each([
+    ['week', -1, new Date(1970, 0, 4), '1970-01-01'],
+    ['week', 1, new Date(2100, 11, 26), '2100-12-31'],
+    ['day', -1, new Date(1970, 0, 1), '1970-01-01'],
+    ['day', 1, new Date(2100, 11, 31), '2100-12-31'],
+  ] as const)(
+    'keeps %s steps inside the supported dates in direction %s',
+    (view, direction, anchor, expected) => {
+      expect(resolveSchedulePlannerStepTarget(view, direction, anchor)).toEqual(
+        new Date(`${expected}T00:00:00`)
+      )
+    }
+  )
+
+  it('stops month navigation at either supported year boundary', () => {
+    expect(resolveScheduleMonthStep(1970, 0, -1)).toBeNull()
+    expect(resolveScheduleMonthStep(2100, 11, 1)).toBeNull()
+  })
+
+  it('parses schedule date jump input values at local midnight within the browse range', () => {
     expect(formatCalendarDateKey(parseScheduleDateJumpValue('2026-05-20') as Date)).toBe(
       '2026-05-20'
     )
     expect(parseScheduleDateJumpValue('')).toBeNull()
     expect(parseScheduleDateJumpValue(undefined)).toBeNull()
     expect(parseScheduleDateJumpValue('not-a-date')).toBeNull()
+    expect(parseScheduleDateJumpValue('2026-02-31')).toBeNull()
+    expect(parseScheduleDateJumpValue('1969-12-31')).toBeNull()
+    expect(parseScheduleDateJumpValue('2101-01-01')).toBeNull()
+    expect(parseScheduleDateJumpValue('1970-01-01')).toEqual(new Date(1970, 0, 1))
+    expect(parseScheduleDateJumpValue('2100-12-31')).toEqual(new Date(2100, 11, 31))
   })
 
   it('resolves agenda jump target dates with invalid-event protection', () => {
@@ -384,6 +408,12 @@ describe('schedulePageModel', () => {
       resolveScheduleAgendaJumpTargetDate({
         target: 'next',
         upcomingEvent: { start: 'not-a-date', allDay: false },
+      })
+    ).toBeNull()
+    expect(
+      resolveScheduleAgendaJumpTargetDate({
+        target: 'next',
+        upcomingEvent: { start: '2101-01-01', allDay: true },
       })
     ).toBeNull()
   })
@@ -425,6 +455,16 @@ describe('schedulePageModel', () => {
     expect(resolveScheduleTodayTransition(2026, 3, today)).toBe('month-slide-left')
   })
 
+  it.each([
+    [2025, 11, new Date(2026, 0, 3), 'month-slide-left'],
+    [2026, 0, new Date(2025, 11, 3), 'month-slide-right'],
+  ] as const)(
+    'resolves cross-year today transition from year %i, month %i',
+    (year, month, today, expected) => {
+      expect(resolveScheduleTodayTransition(year, month, today)).toBe(expected)
+    }
+  )
+
   it('formats all-day and timed event labels', () => {
     expect(
       formatEventDateTimeLabel({
@@ -442,6 +482,36 @@ describe('schedulePageModel', () => {
         allDayLabel: 'All day',
       })
     ).toContain('10:00')
+  })
+
+  it.each([
+    ['month', new Date(2026, 5, 30, 23, 30), new Date(2026, 6, 1, 0, 30)],
+    ['year', new Date(2026, 11, 31, 23, 30), new Date(2027, 0, 1, 0, 30)],
+  ] as const)('keeps the end date when local times cross a %s boundary', (_, start, end) => {
+    expect(isSameScheduleDate(start.toISOString(), end.toISOString())).toBe(false)
+  })
+
+  it('omits the repeated date when morning and evening belong to the same local day', () => {
+    const start = new Date(2026, 6, 1, 0, 30)
+    const end = new Date(2026, 6, 1, 23, 30)
+
+    expect(isSameScheduleDate(start.toISOString(), end.toISOString())).toBe(true)
+  })
+
+  it('compares the local day when explicit offsets have different source dates', () => {
+    const start = new Date(2026, 6, 1, 10)
+    const end = new Date(2026, 6, 1, 11)
+    const offsetStart = new Date(start.getTime() + 14 * 60 * 60 * 1000)
+      .toISOString()
+      .replace('Z', '+14:00')
+    const offsetEnd = new Date(end.getTime() - 12 * 60 * 60 * 1000)
+      .toISOString()
+      .replace('Z', '-12:00')
+
+    expect(new Date(offsetStart)).toEqual(start)
+    expect(new Date(offsetEnd)).toEqual(end)
+    expect(offsetStart.slice(0, 10)).not.toBe(offsetEnd.slice(0, 10))
+    expect(isSameScheduleDate(offsetStart, offsetEnd)).toBe(true)
   })
 
   it('resolves schedule detail content helpers', () => {
