@@ -79,7 +79,7 @@ export function useArchiveNavigation(
     }
     const fallback =
       root.value?.querySelector<HTMLElement>(
-        '.browse-state-action:not([disabled]):not([aria-disabled="true"])'
+        '.load-more button:not([disabled]):not([aria-disabled="true"]), .browse-state-action:not([disabled]):not([aria-disabled="true"])'
       ) || root.value
     fallback?.focus({ preventScroll: true })
   }

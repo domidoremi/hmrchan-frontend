@@ -141,13 +141,7 @@ async function submitDeviceAction(
   operation: Operation,
   name = 'First name'
 ) {
-  const card = wrapper
-    .findAll('.device-card')
-    .find(
-      (candidate) =>
-        candidate.find(`[data-session-id="${operation.device.id}"]`).exists() ||
-        (operation.kind === 'rename' && candidate.find('.device-name-input').exists())
-    )!
+  const card = wrapper.get(`[data-session-id="${operation.device.id}"]`)
   if (operation.kind === 'rename') {
     if (card.find('.btn-edit').exists()) await card.get('.btn-edit').trigger('click')
     await card.get('.device-name-input').setValue(name)

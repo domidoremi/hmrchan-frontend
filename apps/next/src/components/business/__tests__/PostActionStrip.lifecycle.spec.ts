@@ -87,7 +87,7 @@ describe('PostActionStrip favorite operation lifecycle', () => {
   it.each([
     { saved: false, removed: false, total: 4 },
     { saved: true, removed: true, total: 2 },
-    { saved: true, removed: false, total: null },
+    { saved: true, removed: false, total: 3 },
   ])(
     'updates the shared favorite after saved=$saved, removed=$removed',
     async ({ saved, removed, total }) => {

@@ -111,7 +111,7 @@ beforeEach(() => {
   vi.stubGlobal('innerWidth', 1280)
   mocks.service.calendar.mockResolvedValue([])
   mocks.service.getById.mockResolvedValue(recoveredEvent)
-  mocks.cacheRead.mockResolvedValue(null)
+  mocks.cacheRead.mockResolvedValue(undefined)
   mocks.cacheWrite.mockResolvedValue(undefined)
   mocks.cacheDelete.mockResolvedValue(undefined)
   mocks.router.push.mockResolvedValue(undefined)
@@ -357,7 +357,9 @@ describe('Schedule route detail persistent error language', () => {
 
   it('keeps the existing not-found state, description and retry after a real 404', async () => {
     mocks.service.getById.mockRejectedValueOnce(new ApiError('Synthetic missing schedule', 404))
-    mocks.cacheDelete.mockRejectedValueOnce(new Error('Cache unavailable'))
+    mocks.cacheWrite.mockImplementation(async (scope, _params, value) => {
+      if (scope === detailSnapshotScope && value === null) throw new Error('Cache unavailable')
+    })
     const { wrapper, i18n } = mountPage()
     await flushPromises()
 
@@ -372,9 +374,8 @@ describe('Schedule route detail persistent error language', () => {
       expect(wrapper.get('.schedule-detail-state.state-indicator--not-found').element).toBe(
         indicator.element
       )
-      expect(mocks.cacheDelete).toHaveBeenCalledExactlyOnceWith(detailSnapshotScope, {
-        id: eventId,
-      })
+      expect(mocks.cacheWrite).toHaveBeenCalledWith(detailSnapshotScope, { id: eventId }, null)
+      expect(mocks.cacheDelete).not.toHaveBeenCalled()
       expect(indicator.findAll('.state-indicator__title')).toHaveLength(1)
       expect(indicator.get('.state-indicator__title').text()).toBe(
         translations[locale].common.notFound
@@ -387,7 +388,7 @@ describe('Schedule route detail persistent error language', () => {
       expect(document.activeElement).toBe(retry.element)
       expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
       expect(wrapper.find('.detail-loading').exists()).toBe(false)
-      expectRequestCounts(1)
+      expectRequestCounts(1, eventId, 0, 1)
       expectNoSideEffects()
     }
   })

@@ -113,7 +113,7 @@ vi.mock('@/components/ui/StateIndicator.vue', () => ({
     props: ['description', 'variant'],
     emits: ['action'],
     template:
-      '<div class="state-indicator-stub">{{ description }}<button type="button" class="retry-discussion" @click="$emit(\'action\')">Retry</button></div>',
+      '<div class="state-indicator-stub"><h2 v-if="variant === \'not-found\'">{{ $t(\'common.notFound\') }}</h2>{{ description }}<button type="button" class="retry-discussion" @click="$emit(\'action\')">Retry</button></div>',
   },
 }))
 vi.mock('@/components/ui/Skeleton.vue', () => ({
@@ -456,8 +456,9 @@ describe('DiscussionDetailPage', () => {
 
       expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
         variant,
-        description: initialMessage,
+        description: variant === 'not-found' ? '' : initialMessage,
       })
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).text()).toContain(initialMessage)
       expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
       expect(state.authStore.ensureAuthInitialized).toHaveBeenCalledTimes(1)
 
@@ -466,8 +467,9 @@ describe('DiscussionDetailPage', () => {
 
       expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
         variant,
-        description: localizedMessage,
+        description: variant === 'not-found' ? '' : localizedMessage,
       })
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).text()).toContain(localizedMessage)
       expect(state.fetchDiscussion).toHaveBeenCalledTimes(1)
       expect(state.authStore.ensureAuthInitialized).toHaveBeenCalledTimes(1)
     }
@@ -510,9 +512,10 @@ describe('DiscussionDetailPage', () => {
 
     const indicator = wrapper.getComponent({ name: 'StateIndicator' })
     expect(indicator.props()).toMatchObject({
-      description: 'common.notFound',
+      description: '',
       variant: 'not-found',
     })
+    expect(indicator.text()).toContain('common.notFound')
   })
 
   async function renderFailedDiscussion(attach = false) {

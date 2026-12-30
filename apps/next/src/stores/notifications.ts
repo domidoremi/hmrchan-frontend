@@ -17,6 +17,12 @@ import {
   type InboxStreamEvent,
   type InboxSummary,
 } from '@/api/inboxService'
+import {
+  createDefaultPreferences,
+  createEmptySummary,
+  formatCappedCount,
+  normalizeSummary,
+} from './notificationsModel'
 
 type InboxCategoryFilter = InboxCategory | 'all'
 type NotificationStreamState = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'degraded'
@@ -34,29 +40,6 @@ const STREAM_RECONNECT_BASE_DELAY = 1_000
 const STREAM_RECONNECT_MAX_DELAY = 30_000
 const STREAM_INITIAL_HEAD_START = 150
 const STREAM_IDLE_TIMEOUT = 75_000 // The server sends a heartbeat every 25 seconds.
-
-function createSummaryCounter(count = 0, isCapped = false) {
-  return { count, is_capped: isCapped }
-}
-
-function createEmptySummary(): InboxSummary {
-  return {
-    total: createSummaryCounter(),
-    categories: {
-      interaction: createSummaryCounter(),
-      security: createSummaryCounter(),
-      system: createSummaryCounter(),
-    },
-  }
-}
-
-function createDefaultPreferences(): InboxPreference[] {
-  return [
-    { category: 'interaction', inbox_enabled: true, email_enabled: false },
-    { category: 'security', inbox_enabled: true, email_enabled: true },
-    { category: 'system', inbox_enabled: true, email_enabled: true },
-  ]
-}
 
 function isUncertainWrite(error: unknown) {
   return (
@@ -114,35 +97,6 @@ function preferInboxMessage(
   }
   if (current.is_read !== incoming.is_read) return current.is_read ? current : incoming
   return Date.parse(current.updated_at) > Date.parse(incoming.updated_at) ? current : incoming
-}
-
-function normalizeSummary(summary: InboxSummary | null | undefined): InboxSummary {
-  const safe = summary ?? createEmptySummary()
-  return {
-    total: {
-      count: safe.total?.count ?? 0,
-      is_capped: safe.total?.is_capped ?? false,
-    },
-    categories: {
-      interaction: {
-        count: safe.categories?.interaction?.count ?? 0,
-        is_capped: safe.categories?.interaction?.is_capped ?? false,
-      },
-      security: {
-        count: safe.categories?.security?.count ?? 0,
-        is_capped: safe.categories?.security?.is_capped ?? false,
-      },
-      system: {
-        count: safe.categories?.system?.count ?? 0,
-        is_capped: safe.categories?.system?.is_capped ?? false,
-      },
-    },
-  }
-}
-
-function formatCappedCount(count: number, isCapped: boolean): string | undefined {
-  if (count <= 0) return undefined
-  return isCapped ? `${count}+` : `${count}`
 }
 
 export const useNotificationsStore = defineStore('notifications', () => {

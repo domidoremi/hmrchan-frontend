@@ -322,11 +322,10 @@ it.each([false, true])('handles focus at the end of empty results (moved: %s)', 
     if (moved) tab.element.focus()
     lastPage.resolve(empty)
     await flushPromises()
-    expect(wrapper.find('.state-indicator--empty').exists()).toBe(true)
+    const emptyState = wrapper.get('.state-indicator--empty')
+    expect(emptyState.attributes('tabindex')).toBe('-1')
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
-    expect(document.activeElement).toBe(
-      moved ? tab.element : wrapper.get('.search-results').element
-    )
+    expect(document.activeElement).toBe(moved ? tab.element : emptyState.element)
   } finally {
     lastPage.resolve(empty)
     wrapper.unmount()

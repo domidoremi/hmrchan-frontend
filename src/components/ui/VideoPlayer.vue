@@ -685,10 +685,10 @@ import {
 import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
-import { findChangedTouch } from '@/utils/touch'
 import { useVideoPlayback } from './video-player/useVideoPlayback'
 import { useVideoPanels } from './video-player/useVideoPanels'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
+import { useVideoSeekDrag } from './video-player/useVideoSeekDrag'
 import {
   buildSubtitleOverlayStyle,
   buildSubtitlePreviewStyle,
@@ -790,8 +790,13 @@ const currentQuality = ref('auto')
 const isFullscreen = ref(false)
 const showControls = ref(true)
 const showControlHints = ref(true)
-const isSeeking = ref(false)
-let seekTouchId: number | null = null
+const { isSeeking, startSeekDrag, stopSeekDrag } = useVideoSeekDrag({
+  video: videoRef,
+  onStart: () => {
+    showControls.value = true
+  },
+  seekFromPoint,
+})
 const isSeekPending = ref(false)
 const seekPreviewPercent = ref<number | null>(null)
 const selectedSubtitleLanguage = ref<string | null>(null)
@@ -1085,49 +1090,6 @@ function seekByKey(event: KeyboardEvent) {
   if (Math.abs(seek.delta) > 0.2) {
     triggerSeekIndicator(seek.direction, seek.indicatorSeconds)
   }
-}
-
-function startSeekDrag(event: MouseEvent | TouchEvent) {
-  if (!videoRef.value || isSeeking.value) return
-  if ('changedTouches' in event) {
-    const touch = event.changedTouches[0]
-    if (!touch) return
-    seekTouchId = touch.identifier
-    document.addEventListener('touchmove', updateSeek, { passive: false })
-    document.addEventListener('touchend', stopSeekDrag)
-    document.addEventListener('touchcancel', stopSeekDrag)
-  } else {
-    document.addEventListener('mousemove', updateSeek)
-    document.addEventListener('mouseup', stopSeekDrag)
-  }
-  window.addEventListener('blur', stopSeekDrag)
-  isSeeking.value = true
-  showControls.value = true
-  updateSeek(event)
-}
-
-function updateSeek(event: MouseEvent | TouchEvent) {
-  if ('buttons' in event && event.type === 'mousemove' && (event.buttons & 1) === 0) {
-    stopSeekDrag()
-    return
-  }
-  const point = 'changedTouches' in event ? findChangedTouch(event, seekTouchId) : event
-  if (!point) return
-  event.preventDefault()
-  seekFromPoint(point.clientX)
-}
-
-function stopSeekDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
-  if (event && 'button' in event && event.button !== 0) return
-  if (event && 'changedTouches' in event && !findChangedTouch(event, seekTouchId)) return
-  seekTouchId = null
-  isSeeking.value = false
-  document.removeEventListener('mousemove', updateSeek)
-  document.removeEventListener('mouseup', stopSeekDrag)
-  document.removeEventListener('touchmove', updateSeek)
-  document.removeEventListener('touchend', stopSeekDrag)
-  document.removeEventListener('touchcancel', stopSeekDrag)
-  window.removeEventListener('blur', stopSeekDrag)
 }
 
 // --- Controls ---
