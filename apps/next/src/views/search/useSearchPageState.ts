@@ -111,8 +111,11 @@ export function useSearchPageState() {
     tab: activeTab.value,
     recordedKey: '',
   }
-  let settledPostsContext: ReturnType<typeof readSearchContext> | null = null
-  let settledAuthorContext: ReturnType<typeof readSearchContext> | null = null
+  type SettledSearch = ReturnType<typeof readSearchContext> & {
+    firstPage: 'ready' | 'failed' | 'missingCursor'
+  }
+  let settledPostsContext: SettledSearch | null = null
+  let settledAuthorContext: SettledSearch | null = null
   let lastSearchQuery = query.value
   let pendingPostsContext: ReturnType<typeof readSearchContext> | null = null
   let pendingAuthorContext: ReturnType<typeof readSearchContext> | null = null
@@ -206,15 +209,23 @@ export function useSearchPageState() {
   }
 
   function resumeQuerySearch() {
+    resumePosts()
+    resumeAuthors()
+  }
+
+  function resumePosts() {
+    if (isLoading.value && matchesSearchContext(pendingPostsContext, pageSize.value)) return
     if (matchesSearchContext(settledPostsContext, pageSize.value)) {
       if (isLoading.value) {
         postsRequestToken += 1
         abortPostsSearchRequest()
         isLoading.value = false
       }
-      postsFailed.value = false
-    } else if (!(isLoading.value && matchesSearchContext(pendingPostsContext, pageSize.value))) {
+      postsFailed.value = settledPostsContext?.firstPage === 'failed'
+      if (settledPostsContext?.firstPage === 'missingCursor') paginationFailed.value = true
+    } else {
       if (!matchesLoadedQuery(settledPostsContext)) {
+        settledPostsContext = null
         results.value = []
         total.value = 0
         nextCursor.value = null
@@ -223,17 +234,22 @@ export function useSearchPageState() {
       }
       void search()
     }
+  }
+
+  function resumeAuthors() {
+    if (isLoadingAuthors.value && matchesSearchContext(pendingAuthorContext, authorPageSize.value))
+      return
     if (matchesSearchContext(settledAuthorContext, authorPageSize.value)) {
       if (isLoadingAuthors.value) {
         authorRequestToken += 1
         abortAuthorsSearchRequest()
         isLoadingAuthors.value = false
       }
-      authorsFailed.value = false
-    } else if (!(
-      isLoadingAuthors.value && matchesSearchContext(pendingAuthorContext, authorPageSize.value)
-    )) {
+      authorsFailed.value = settledAuthorContext?.firstPage === 'failed'
+      if (settledAuthorContext?.firstPage === 'missingCursor') authorsPaginationFailed.value = true
+    } else {
       if (!matchesLoadedQuery(settledAuthorContext)) {
+        settledAuthorContext = null
         authors.value = []
         authorTotal.value = 0
         authorNextCursor.value = null
@@ -335,7 +351,10 @@ export function useSearchPageState() {
       total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
-      settledPostsContext = context
+      settledPostsContext = {
+        ...context,
+        firstPage: paginationFailed.value ? 'missingCursor' : 'ready',
+      }
       recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
@@ -349,7 +368,7 @@ export function useSearchPageState() {
       seenCursors.clear()
       results.value = []
       total.value = 0
-      settledPostsContext = context
+      settledPostsContext = { ...context, firstPage: 'failed' }
     } finally {
       if (requestToken === postsRequestToken) {
         isLoading.value = false
@@ -459,7 +478,10 @@ export function useSearchPageState() {
       authorTotal.value = authors.value.length
       authorNextCursor.value = next
       if (next) seenAuthorCursors.add(next)
-      settledAuthorContext = context
+      settledAuthorContext = {
+        ...context,
+        firstPage: authorsPaginationFailed.value ? 'missingCursor' : 'ready',
+      }
       recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
@@ -472,7 +494,7 @@ export function useSearchPageState() {
       seenAuthorCursors.clear()
       authors.value = []
       authorTotal.value = 0
-      settledAuthorContext = context
+      settledAuthorContext = { ...context, firstPage: 'failed' }
       authorNextCursor.value = null
     } finally {
       if (requestToken === authorRequestToken) {

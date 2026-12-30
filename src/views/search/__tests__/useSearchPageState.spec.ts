@@ -357,6 +357,31 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('keeps failed searches retryable after returning from another page', async () => {
+    mocks.searchPosts.mockRejectedValueOnce(new Error('posts failed'))
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('authors failed'))
+    const { state, wrapper, isVisible } = mountKeepAliveSearchState()
+    try {
+      await flushAsync()
+      routeState.name = 'other'
+      isVisible.value = false
+      await flushAsync()
+      routeState.name = 'search'
+      isVisible.value = true
+      await flushAsync()
+
+      expect(state.error.value).toBe('common.error')
+      expect(state.authorError.value).toBe('common.error')
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+      await Promise.all([state.search(), state.searchAuthors()])
+      expect(state.error.value).toBeNull()
+      expect(state.authorError.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a failed discovery retryable when returning to the same search', async () => {
     routeState.query = {}
     mocks.listPosts.mockRejectedValueOnce(new Error('discover failed'))
@@ -888,6 +913,33 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('keeps an author retry in flight when only the post limit changes', async () => {
+    pageSizeState.value = 30
+    const retry = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchAuthors
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { state, wrapper } = mountSearchState()
+    try {
+      state.activeTab.value = 'authors'
+      await flushAsync()
+      expect(state.authorError.value).toBe('common.error')
+      const pending = state.searchAuthors()
+      const signal = mocks.searchAuthors.mock.calls[1]?.[1].signal as AbortSignal
+      pageSizeState.value = 20
+      await flushAsync()
+      expect(signal.aborted).toBe(false)
+      expect(state.isLoadingAuthors.value).toBe(true)
+      retry.resolve({ items: [{ id: 'retried' }] })
+      await pending
+      expect(state.authorError.value).toBeNull()
+      expect(state.authors.value.map(({ id }) => id)).toEqual(['retried'])
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a pending author search when a new page size has the same capped limit', async () => {
     const request = deferred<{ items: Array<{ id: string }> }>()
     mocks.searchAuthors.mockReturnValueOnce(request.promise)
@@ -1043,6 +1095,37 @@ describe('useSearchPageState', () => {
     }
 
     const request = tab === 'posts' ? mocks.searchPosts : mocks.searchAuthors
+    it('restores a missing first cursor retry after leaving during recovery', async () => {
+      const pending = deferred<{ items: Array<{ id: string }> }>()
+      request
+        .mockResolvedValueOnce({ items: [{ id: 'old' }], next_cursor: null, has_more: true })
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ items: [{ id: 'new' }], next_cursor: null, has_more: false })
+      const { state, wrapper, isVisible } = mountKeepAliveSearchState()
+      const retry = tab === 'posts' ? state.loadMoreManually : state.loadMoreAuthorsManually
+      const items = tab === 'posts' ? state.results : state.authors
+      const failed = tab === 'posts' ? state.paginationFailed : state.authorsPaginationFailed
+      const more = tab === 'posts' ? state.hasMore : state.hasMoreAuthors
+      try {
+        await flushAsync()
+        const recovery = retry()
+        isVisible.value = false
+        await flushAsync()
+        isVisible.value = true
+        await flushAsync()
+        pending.resolve({ items: [{ id: 'stale' }] })
+        await recovery
+        expect(items.value.map(({ id }) => id)).toEqual(['old'])
+        expect(failed.value).toBe(true)
+        expect(more.value).toBe(true)
+        await retry()
+        expect(items.value.map(({ id }) => id)).toEqual(['new'])
+        expect(more.value).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
     it.each([null, '  '])(
       'retries an unusable first cursor %j without losing results',
       async (next) => {
