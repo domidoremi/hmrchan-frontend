@@ -248,7 +248,7 @@ describe('AppSideNav', () => {
 
     try {
       for (const title of ['Explore', 'Favorites', 'Community', 'Schedule']) {
-        const link = wrapper.get('.app-side-nav__link[title="' + title + '"]')
+        const link = wrapper.get(`.app-side-nav__link[title="${title}"]`)
         await link.trigger('mouseenter')
         await link.trigger('focus')
         await vi.dynamicImportSettled()

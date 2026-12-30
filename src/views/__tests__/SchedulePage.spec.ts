@@ -2747,6 +2747,55 @@ describe('SchedulePage', () => {
     }
   )
 
+  it('can use the matching fallback if the cached event belongs to a different route', async () => {
+    const fallback = raceDetail('event-1', 'Right event', 19)
+    vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+    vi.mocked(getPublicSnapshot).mockResolvedValueOnce(raceDetail('event-2', 'Wrong event', 20))
+    vi.mocked(getFallbackScheduleById).mockReturnValueOnce(fallback)
+    scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+    const { wrapper } = await mountSchedule()
+
+    try {
+      expect(wrapper.get('.schedule-detail-article__title').text()).toBe(fallback.title)
+      expect(
+        vi.mocked(setPublicSnapshot).mock.calls.filter(([scope]) => scope === 'schedule/detail')
+      ).toEqual([])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['live', 'cached'] as const)(
+    'rejects a %s detail for another event without changing the date or link',
+    async (source) => {
+      const other = raceDetail('event-2', 'Another event', 20)
+      if (source === 'live') scheduleApi.getById.mockResolvedValueOnce(other)
+      else {
+        scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+        vi.mocked(isServiceUnavailableError).mockReturnValueOnce(true)
+        vi.mocked(getPublicSnapshot).mockResolvedValueOnce(other)
+      }
+      const { wrapper, router } = await mountSchedule(
+        '/schedule/event-1?month=2026-07&date=2026-07-15'
+      )
+
+      try {
+        expect(wrapper.find('.schedule-detail-article').exists()).toBe(false)
+        expect(wrapper.find('.schedule-detail-action').exists()).toBe(false)
+        expect(router.currentRoute.value.query['date']).toBe('2026-07-15')
+        expect(
+          vi.mocked(setPublicSnapshot).mock.calls.filter(([scope]) => scope === 'schedule/detail')
+        ).toEqual([])
+        expect(wrapper.get('.schedule-detail-state').attributes('variant')).toBe('error')
+        await wrapper.get('.schedule-detail-state button').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('.schedule-detail-article__title').text()).toBe('Morning live')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('keeps a stable detail shell and avoids toast noise for missing detail routes', async () => {
     scheduleApi.getById.mockRejectedValueOnce(new ApiError('not found', 404, 'NOT_FOUND'))
     vi.mocked(getPublicSnapshot).mockResolvedValueOnce(

@@ -280,49 +280,6 @@ describe('modernAPIs', () => {
     await expect(cancellable.promise).resolves.toBe('ok')
   })
 
-  it('does not start a clipboard write when already cancelled', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    })
-    document.execCommand = vi.fn(() => true)
-    const controller = new AbortController()
-    controller.abort()
-    const { copyToClipboard } = await loadModernApis()
-
-    await expect(copyToClipboard('cancelled-copy', controller.signal)).resolves.toBe(false)
-
-    expect(writeText).not.toHaveBeenCalled()
-    expect(document.execCommand).not.toHaveBeenCalled()
-    expect(document.querySelector('textarea')).toBeNull()
-  })
-
-  it.each(['resolve', 'reject'])(
-    'does not report success or run a fallback after a cancelled clipboard write %ss',
-    async (outcome) => {
-      const writing = Promise.withResolvers<void>()
-      const writeText = vi.fn().mockReturnValue(writing.promise)
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText },
-      })
-      document.execCommand = vi.fn(() => true)
-      const controller = new AbortController()
-      const { copyToClipboard } = await loadModernApis()
-
-      const copying = copyToClipboard('cancelled-copy', controller.signal)
-      expect(writeText).toHaveBeenCalledExactlyOnceWith('cancelled-copy')
-      controller.abort()
-      if (outcome === 'resolve') writing.resolve()
-      else writing.reject(new Error('Clipboard unavailable'))
-
-      await expect(copying).resolves.toBe(false)
-      expect(document.execCommand).not.toHaveBeenCalled()
-      expect(document.querySelector('textarea')).toBeNull()
-    }
-  )
-
   it.each(['success', 'failure', 'exception'])(
     'removes the fallback copy field and restores focus on %s',
     async (outcome) => {
@@ -406,5 +363,82 @@ describe('scheduled task failures without scheduler.postTask', () => {
     expect(typeof idle).toBe(priority === 'background' ? 'function' : 'undefined')
     expect(() => idle?.()).not.toThrow()
     await expect(result).resolves.toEqual({ error: failure })
+  })
+
+  it.each([true, false])(
+    'does not write a pre-cancelled copy (native clipboard: %s)',
+    async (nativeClipboard) => {
+      const writeText = vi.fn<Clipboard['writeText']>().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: nativeClipboard ? { writeText } : undefined,
+      })
+      const execCommand = vi.fn<Document['execCommand']>(() => true)
+      document.execCommand = execCommand
+      const { copyToClipboard } = await loadModernApis()
+      const controller = new AbortController()
+      controller.abort()
+
+      await expect(copyToClipboard('cancelled-copy', controller.signal)).resolves.toBe(false)
+      expect(writeText).not.toHaveBeenCalled()
+      expect(execCommand).not.toHaveBeenCalled()
+      expect(document.querySelector('textarea')).toBeNull()
+    }
+  )
+
+  it.each(['success', 'failure'] as const)(
+    'ignores a cancelled native copy after its late %s without falling back',
+    async (outcome) => {
+      const nativeCopy = Promise.withResolvers<void>()
+      const writeText = vi.fn<Clipboard['writeText']>().mockReturnValue(nativeCopy.promise)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      const execCommand = vi.fn<Document['execCommand']>(() => true)
+      document.execCommand = execCommand
+      const { copyToClipboard } = await loadModernApis()
+      const controller = new AbortController()
+      const pending = copyToClipboard('pending-copy', controller.signal)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('pending-copy')
+
+      controller.abort()
+      if (outcome === 'success') nativeCopy.resolve()
+      else nativeCopy.reject(new Error('Native clipboard unavailable'))
+
+      await expect(pending).resolves.toBe(false)
+      expect(execCommand).not.toHaveBeenCalled()
+      expect(document.querySelector('textarea')).toBeNull()
+    }
+  )
+
+  it('keeps clipboard fallback available after an active native copy fails', async () => {
+    const writeText = vi
+      .fn<Clipboard['writeText']>()
+      .mockRejectedValue(new Error('Native clipboard unavailable'))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const execCommand = vi.fn<Document['execCommand']>(() => true)
+    document.execCommand = execCommand
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard('fallback-copy', new AbortController().signal)).resolves.toBe(true)
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith('copy')
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('falls back to document.execCommand when clipboard writes are unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    })
+    const execCommand = vi.fn<Document['execCommand']>(() => true)
+    document.execCommand = execCommand
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard('fallback-copy')).resolves.toBe(true)
+    expect(execCommand).toHaveBeenCalledWith('copy')
   })
 })

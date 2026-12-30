@@ -236,4 +236,44 @@ describe('archive keyboard navigation', () => {
     expect(wrapper.get('[data-select-post="four"]').attributes('tabindex')).toBe('0')
     wrapper.unmount()
   })
+
+  it.each(['row', 'preview', 'last row', 'last preview', 'outside'])(
+    'keeps focus usable after removing a selected favorite (%s)',
+    async (focused) => {
+      const posts = ref([post('one'), post('two')])
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            return { ...useArchiveNavigation(posts), posts }
+          },
+          template:
+            '<div :ref="setRoot" tabindex="-1"><button v-for="post in posts" :key="post.id" :data-select-post="post.id" :tabindex="selectedId === post.id ? 0 : -1" @click="select(post.id)">{{ post.title }}</button><aside v-if="posts.length" :ref="setPreview" class="preview-actions"><button aria-pressed="true">Favorite</button></aside><button v-else class="browse-state-action">Browse</button></div>',
+        }),
+        { attachTo: document.body }
+      )
+      Element.prototype.scrollIntoView = vi.fn()
+      const action = wrapper.get<HTMLButtonElement>(
+        focused.endsWith('row') ? '[data-select-post="one"]' : '.preview-actions [aria-pressed]'
+      ).element
+      action.focus()
+
+      posts.value = focused.startsWith('last') ? [] : [posts.value[1]!]
+      const outside = document.createElement('button')
+      if (focused === 'outside') {
+        document.body.append(outside)
+        outside.focus()
+      }
+      await nextTick()
+      await nextTick()
+
+      const expected =
+        focused === 'outside'
+          ? outside
+          : focused.startsWith('last')
+            ? wrapper.get('.browse-state-action').element
+            : wrapper.get('[data-select-post="two"]').element
+      expect(document.activeElement).toBe(expected)
+      wrapper.unmount()
+    }
+  )
 })

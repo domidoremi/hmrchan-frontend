@@ -235,4 +235,51 @@ describe('archive keyboard navigation', () => {
     expect(wrapper.get('[data-select-post="four"]').attributes('tabindex')).toBe('0')
     wrapper.unmount()
   })
+
+  it.each(['row', 'preview', 'last row', 'last preview', 'outside'])(
+    'keeps focus usable after removing a selected favorite (%s)',
+    async (focused) => {
+      const posts = [post('one'), post('two')]
+      const wrapper = mount(NextCollection, {
+        attachTo: document.body,
+        props: {
+          posts,
+          allPosts: posts,
+          savedPosts: new Set(posts.map((item) => item.id)),
+          platform: 'all',
+          sort: 'latest',
+          layout: 'list',
+          favorites: true,
+        },
+        global: {
+          plugins: [createJournalTestI18n('en')],
+          stubs: { JournalIcon: true, JournalImage: true },
+        },
+      })
+      Element.prototype.scrollIntoView = vi.fn()
+      const action = wrapper.get<HTMLButtonElement>(
+        focused.endsWith('row') ? '[data-select-post="one"]' : '.preview-actions [aria-pressed]'
+      ).element
+      action.focus()
+
+      const remaining = focused.startsWith('last') ? [] : [posts[1]!]
+      const updated = wrapper.setProps({ posts: remaining, allPosts: remaining })
+      const outside = document.createElement('button')
+      if (focused === 'outside') {
+        document.body.append(outside)
+        outside.focus()
+      }
+      await updated
+      await nextTick()
+
+      const expected =
+        focused === 'outside'
+          ? outside
+          : focused.startsWith('last')
+            ? wrapper.get('.browse-state-action').element
+            : wrapper.get('[data-select-post="two"]').element
+      expect(document.activeElement).toBe(expected)
+      wrapper.unmount()
+    }
+  )
 })

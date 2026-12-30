@@ -133,7 +133,6 @@ export function useVideoGestures(options: GestureOptions) {
     if (!container) return
     if (touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
-
     if ('button' in event && (event.button !== 0 || !(event.buttons & 1))) return
     if ('touches' in event && event.touches.length !== 1) return
 

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CACHE_TTL } from '../config'
 import { idbDelete, idbGet, idbSet } from '../idb'
 import { memoryCache } from '../memoryCache'
@@ -164,5 +164,168 @@ describe('public snapshots', () => {
 
     expect(await reading).toBeUndefined()
     expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+  })
+})
+
+const cachedAt = Date.UTC(2026, 11, 1)
+const shortTtl = 1000
+const scope = 'journal'
+const params = { limit: 20 }
+const snapshot = { items: [{ id: 'entry-1', title: 'Journal entry' }] }
+const sources = ['hot memory', 'IDB'] as const
+
+const idbRecords = new Map<IDBValidKey, unknown>()
+const idbRead = vi.mocked(idbGet)
+
+describe('publicSnapshotCache', () => {
+  beforeAll(() => {
+    memoryCache.stopCleanupTimer()
+  })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(cachedAt)
+    vi.clearAllMocks()
+    memoryCache.clear()
+    idbRecords.clear()
+    vi.mocked(idbSet)
+      .mockReset()
+      .mockImplementation(async (_store, record) => {
+        idbRecords.set((record as { key: string }).key, structuredClone(record))
+      })
+    vi.mocked(idbDelete)
+      .mockReset()
+      .mockImplementation(async (_store, key) => {
+        idbRecords.delete(key)
+      })
+    idbRead.mockReset().mockImplementation(async (_store, key) => {
+      const record = idbRecords.get(key)
+      return record === undefined ? undefined : structuredClone(record)
+    })
+  })
+
+  afterEach(async () => {
+    await vi.runOnlyPendingTimersAsync()
+    vi.useRealTimers()
+    memoryCache.clear()
+  })
+
+  describe.each(sources)('%s TTL boundary', (source) => {
+    it.each([shortTtl - 1, shortTtl, shortTtl + 1])(
+      'accepts only snapshot ages below the caller TTL (age: %i ms)',
+      async (age) => {
+        await setPublicSnapshot(scope, params, snapshot)
+        if (source === 'IDB') memoryCache.clear()
+
+        vi.setSystemTime(cachedAt + age)
+
+        const result = await getPublicSnapshot(scope, params, shortTtl)
+
+        expect(result).toEqual(age < shortTtl ? snapshot : undefined)
+      }
+    )
+  })
+
+  it.each([0, 1])(
+    'does not extend an IDB snapshot lifetime when hydrated just before default expiry (offset: %i ms)',
+    async (offset) => {
+      await setPublicSnapshot(scope, params, snapshot)
+      memoryCache.clear()
+      vi.setSystemTime(cachedAt + CACHE_TTL.PUBLIC_SNAPSHOT - 1)
+
+      expect(await getPublicSnapshot(scope, params)).toEqual(snapshot)
+
+      vi.setSystemTime(cachedAt + CACHE_TTL.PUBLIC_SNAPSHOT + offset)
+
+      expect(await getPublicSnapshot(scope, params)).toBeUndefined()
+    }
+  )
+
+  it('distinguishes confirmed absence from a cache miss until the snapshot expires', async () => {
+    const detail = { id: 'event-1' }
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+
+    await setPublicSnapshot('schedule/detail', detail, null)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    memoryCache.clear()
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+
+    vi.advanceTimersByTime(CACHE_TTL.PUBLIC_SNAPSHOT - 1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeNull()
+    vi.advanceTimersByTime(1)
+    expect(await getPublicSnapshot('schedule/detail', detail)).toBeUndefined()
+  })
+
+  it('preserves a concurrent write while an older IDB read is pending', async () => {
+    await setPublicSnapshot(scope, params, snapshot)
+    memoryCache.clear()
+    let completeRead!: () => void
+    const pendingIdbRead = new Promise<void>((resolve) => {
+      completeRead = resolve
+    })
+    idbRead.mockImplementationOnce(async (_store, key) => {
+      const record = structuredClone(idbRecords.get(key))
+      await pendingIdbRead
+      return record
+    })
+
+    const pendingRead = getPublicSnapshot(scope, params)
+    vi.setSystemTime(cachedAt + shortTtl)
+    const freshSnapshot = { items: [{ id: 'entry-1', title: 'Updated journal entry' }] }
+    await setPublicSnapshot(scope, params, freshSnapshot)
+    completeRead()
+
+    expect(await pendingRead).toEqual(freshSnapshot)
+    expect(await getPublicSnapshot(scope, params)).toEqual(freshSnapshot)
+  })
+
+  it('reloads an unexpired IDB snapshot after the five-minute memory residence ends', async () => {
+    await setPublicSnapshot(scope, params, snapshot)
+    vi.setSystemTime(cachedAt + CACHE_TTL.MEMORY_EXTENDED + 1)
+
+    expect(await getPublicSnapshot(scope, params)).toEqual(snapshot)
+    expect(idbRead).toHaveBeenCalledTimes(1)
+    expect(await getPublicSnapshot(scope, params)).toEqual(snapshot)
+    expect(idbRead).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(sources)(
+    'preserves a shared snapshot after a shorter caller TTL misses from %s',
+    async (source) => {
+      await setPublicSnapshot(scope, params, snapshot)
+      if (source === 'IDB') memoryCache.clear()
+      vi.setSystemTime(cachedAt + shortTtl)
+
+      const shortTtlResult = await getPublicSnapshot(scope, params, shortTtl)
+      const defaultTtlResult = await getPublicSnapshot(scope, params)
+
+      expect(shortTtlResult).toBeUndefined()
+      expect(defaultTtlResult).toEqual(snapshot)
+    }
+  )
+
+  it.each(sources)('isolates fresh snapshot input and returned data from %s', async (source) => {
+    const data = {
+      post: { title: 'Original title', tags: ['journal'] },
+      pagination: { cursor: 'next-page' },
+    }
+    const expected = structuredClone(data)
+    await setPublicSnapshot(scope, params, data)
+
+    data.post.title = 'Changed input'
+    data.post.tags.push('changed-input')
+    data.pagination.cursor = 'changed-input'
+    if (source === 'IDB') memoryCache.clear()
+
+    const firstRead = await getPublicSnapshot<typeof data>(scope, params)
+    expect(firstRead).toEqual(expected)
+
+    firstRead!.post.title = 'Changed return value'
+    firstRead!.post.tags.push('changed-return')
+    firstRead!.pagination.cursor = 'changed-return'
+
+    expect(await getPublicSnapshot(scope, params)).toEqual(expected)
+    memoryCache.clear()
+    expect(await getPublicSnapshot(scope, params)).toEqual(expected)
   })
 })

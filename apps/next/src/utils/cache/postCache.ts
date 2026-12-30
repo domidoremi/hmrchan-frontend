@@ -73,7 +73,7 @@ function postEntityKey(data: unknown): string | undefined {
   const id = 'id' in data ? data.id : undefined
   const key = 'uuid' in data && data.uuid ? data.uuid : id
   if (!isPostKey(key)) return
-  if (id !== undefined && !matchesPublicId(id, key)) return
+  if ('id' in data && !matchesPublicId(id, key)) return
   return publicIdKey(key)
 }
 

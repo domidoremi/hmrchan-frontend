@@ -29,13 +29,20 @@ describe('postService', () => {
     vi.clearAllMocks()
   })
 
-  it.each([null, {}, { id: 123 }, { id: 'POST-1' }, { id: 'post-2', media_files: [{}] }])(
-    'rejects details that do not identify the requested post: %j',
-    async (response) => {
-      clientMocks.get.mockResolvedValueOnce(response)
-      await expect(postService.getPost('post-1')).rejects.toThrow('Invalid post item')
-    }
-  )
+  it.each([
+    null,
+    {},
+    { id: 123 },
+    { id: '' },
+    { title: 'No identifier' },
+    { id: 'POST-1' },
+    { id: 'POST-1', files: [] },
+    { id: 'post-2', media_files: [{}] },
+    { id: 'other-post', media_files: [{ id: 'other-image' }] },
+  ])('rejects details that do not identify the requested post: %j', async (response) => {
+    clientMocks.get.mockResolvedValueOnce(response)
+    await expect(postService.getPost('post-1')).rejects.toThrow('Invalid post item')
+  })
 
   it('keeps the requested UUID spelling when the server returns a different case', async () => {
     const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a003'
@@ -44,6 +51,11 @@ describe('postService', () => {
       id: id.toUpperCase(),
       title: 'Matched post',
     })
+  })
+
+  it('preserves an exact opaque post ID', async () => {
+    clientMocks.get.mockResolvedValueOnce({ id: 'post-1' })
+    await expect(postService.getPost('post-1')).resolves.toMatchObject({ id: 'post-1' })
   })
 
   it('builds cursor-based post list queries for explore feed loading', async () => {

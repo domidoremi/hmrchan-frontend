@@ -24,12 +24,12 @@ const mocks = vi.hoisted(() => ({
   notificationsViewLoaded: vi.fn(),
   securityViewLoaded: vi.fn(),
   exploreViewLoaded: vi.fn(),
+  profileSectionLoaded: vi.fn(),
   searchViewLoaded: vi.fn(),
   postDetailViewLoaded: vi.fn(),
   authorsViewLoaded: vi.fn(),
   communityViewLoaded: vi.fn(),
   profileViewLoaded: vi.fn(),
-  profileSectionLoaded: vi.fn(),
   settingsViewLoaded: vi.fn(),
   aboutViewLoaded: vi.fn(),
 }))
@@ -208,6 +208,14 @@ describe('prefetch utilities', () => {
     mocks.notificationsViewLoaded.mockClear()
     mocks.securityViewLoaded.mockClear()
     mocks.exploreViewLoaded.mockClear()
+    mocks.journalViewLoaded.mockClear()
+    mocks.scheduleViewLoaded.mockClear()
+    mocks.profileSectionLoaded.mockClear()
+    mocks.communityLayoutLoaded.mockClear()
+    mocks.profileLayoutLoaded.mockClear()
+    mocks.discussionDetailViewLoaded.mockClear()
+    mocks.notificationsViewLoaded.mockClear()
+    mocks.securityViewLoaded.mockClear()
     mocks.searchViewLoaded.mockClear()
     mocks.postDetailViewLoaded.mockClear()
     mocks.authorsViewLoaded.mockClear()
@@ -465,6 +473,46 @@ describe('prefetch utilities', () => {
       posts: [],
       authors: [],
     })
+  })
+
+  it.each([
+    { path: '/explore', view: mocks.journalViewLoaded },
+    { path: '/schedule', view: mocks.journalViewLoaded },
+    { path: '/community', view: mocks.journalViewLoaded },
+    {
+      path: '/community/discussions/discussion-one',
+      view: mocks.discussionDetailViewLoaded,
+    },
+    { path: '/profile', view: mocks.profileViewLoaded },
+    {
+      path: '/profile/notifications',
+      view: mocks.notificationsViewLoaded,
+    },
+    { path: '/profile/security', view: mocks.securityViewLoaded },
+    { path: '/profile/favorites', view: mocks.journalViewLoaded },
+    { path: '/profile/settings', view: mocks.settingsViewLoaded },
+  ])('warms the active page and layout for $path', async ({ path, view }) => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const link = document.createElement('a')
+    link.href = path + '?from=menu#saved'
+    document.body.append(link)
+    setupHoverPrefetch()
+    try {
+      link.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(100)
+      await vi.dynamicImportSettled()
+      expect(view).toHaveBeenCalledOnce()
+      expect(mocks.communityLayoutLoaded).toHaveBeenCalledTimes(
+        Number(path.startsWith('/community'))
+      )
+      expect(mocks.profileLayoutLoaded).toHaveBeenCalledTimes(Number(path.startsWith('/profile')))
+      expect(mocks.exploreViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.scheduleViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.communityViewLoaded).not.toHaveBeenCalled()
+      expect(mocks.profileSectionLoaded).not.toHaveBeenCalled()
+    } finally {
+      disposeHoverPrefetch()
+    }
   })
 
   it('passes cancellation through both list caches when explicitly requested', async () => {

@@ -131,10 +131,19 @@
 <script setup lang="ts">
 defineOptions({ name: 'AuthorDetailPage' })
 
-import { ref, computed, watch, nextTick, useTemplateRef, onWatcherCleanup } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  nextTick,
+  useTemplateRef,
+  onWatcherCleanup,
+  onScopeDispose,
+} from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { authorService, type AuthorResponse, type PostListItem, ApiError } from '@/api'
+import { captureAuthSessionSnapshot, subscribeAuthSessionScope } from '@/services/authSessionScope'
 import {
   authorCache,
   deletePublicSnapshot,
@@ -517,24 +526,41 @@ function goToPost(postId: string, thumbnailSrc: string | null) {
   return navigate(`/post/${postId}`)
 }
 
+function clearAuthorPage() {
+  author.value = null
+  posts.value = []
+  postsCursor.value = null
+  seenPostCursors.clear()
+  postsFinished.value = false
+  authorOffline.value = false
+  postsOffline.value = false
+  authorFailure.value = null
+  postsFailure.value = null
+}
+
+const authSessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+onScopeDispose(
+  subscribeAuthSessionScope((session) => {
+    activeRequest?.controller.abort()
+    activeRequest = undefined
+    retainedRequest = undefined
+    clearAuthorPage()
+    isLoadingAuthor.value = false
+    isLoadingPosts.value = false
+    notFound.value = false
+    pageFailure.value = null
+    authSessionEpoch.value = session.epoch
+  })
+)
+
 watch(
-  authorId,
-  (id) => {
+  [authorId, authSessionEpoch],
+  ([id]) => {
     isLoadingAuthor.value = false
     isLoadingPosts.value = false
     if (!id) return
     const previous = retainedRequest?.id === id ? retainedRequest : undefined
-    if (!previous) {
-      author.value = null
-      posts.value = []
-      postsCursor.value = null
-      seenPostCursors.clear()
-      postsFinished.value = false
-      authorOffline.value = false
-      postsOffline.value = false
-      authorFailure.value = null
-      postsFailure.value = null
-    }
+    if (!previous) clearAuthorPage()
     notFound.value = false
     pageFailure.value = null
     if (previous) syncAuthorMeta(author.value)

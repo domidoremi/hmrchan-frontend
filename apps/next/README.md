@@ -26,5 +26,7 @@ the CI matrix. Both apps are validated independently without dependency hoisting
 The [import record](.migration/README.md) and
 [manifest](.migration/import-manifest.json) identify the original source and
 initial file hashes. Subsequent changes are recorded by main's Git history.
-The original Next worktree remains a read-only migration reference; this import
-does not switch any existing deployment's branch or project root.
+The `next` branch also remains maintained as a standalone application at the
+repository root. Both `main` and `next` are long-lived branches; the nested app
+does not replace the standalone branch or switch an existing deployment's
+branch or project root.

@@ -15,10 +15,7 @@ export function publicIdKey(id: string): string {
 export function matchesPublicId(expected: unknown, actual: unknown): boolean {
   if (typeof expected !== 'string' || !expected || typeof actual !== 'string' || !actual)
     return false
-  return (
-    expected === actual ||
-    (isUuidV7String(expected) && expected.toLowerCase() === actual.toLowerCase())
-  )
+  return publicIdKey(expected) === publicIdKey(actual)
 }
 
 export function assertUuidV7String(value: unknown, label = 'resource id'): UuidV7String {

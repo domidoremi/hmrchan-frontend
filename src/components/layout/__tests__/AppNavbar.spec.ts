@@ -535,8 +535,8 @@ describe('AppNavbar', () => {
 
     navbarMocks.idleTasks[1]?.task()
     await nextTick()
-
     await vi.dynamicImportSettled()
+
     expect(navbarMocks.journalViewLoaded).toHaveBeenCalledOnce()
     expect(navbarMocks.legacyExploreViewLoaded).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()

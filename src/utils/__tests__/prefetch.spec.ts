@@ -1193,4 +1193,23 @@ describe('prefetch utilities', () => {
     expect(mocks.runWhenIdle).toHaveBeenCalledTimes(3)
     expect(mocks.aboutViewLoaded).toHaveBeenCalledOnce()
   })
+
+  it('prefetches hovered internal routes and removes listeners on dispose', async () => {
+    const { setupHoverPrefetch, disposeHoverPrefetch } = await loadPrefetchModule()
+    const removeEventListenerSpy = vi.spyOn(document, 'removeEventListener')
+
+    document.body.innerHTML = `<a id="profile-settings" href="${window.location.origin}/profile/settings">settings</a>`
+
+    setupHoverPrefetch()
+    document
+      .getElementById('profile-settings')
+      ?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(100)
+    await flushMicrotasks()
+
+    expect(mocks.settingsViewLoaded).toHaveBeenCalledTimes(1)
+
+    disposeHoverPrefetch()
+    expect(removeEventListenerSpy).toHaveBeenCalledWith('mouseover', expect.any(Function))
+  })
 })

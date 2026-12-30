@@ -283,7 +283,7 @@ export async function getPublicPostDetail(
     try {
       let fresh: PostDetailResponse
       try {
-        fresh = await fetcher(postId, requestConfig)
+        fresh = await fetcher(postId, config ? requestConfig : undefined)
       } catch (error) {
         assertCurrent()
         if (shouldDiscardPostDetail(error) && canUpdate()) {

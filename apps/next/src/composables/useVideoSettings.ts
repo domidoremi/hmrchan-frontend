@@ -72,48 +72,71 @@ function normalizeSubtitleBackgroundColor(value: unknown, fallback: string): str
     : fallback
 }
 
+function isNumberWithinRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSubtitleShadowPreset(value: unknown): value is SubtitleShadowPreset {
+  return value === 'none' || value === 'outline' || value === 'drop-shadow' || value === 'raised'
+}
+
+function isSubtitleAlign(value: unknown): value is SubtitleAlign {
+  return value === 'left' || value === 'center' || value === 'right'
+}
+
 function loadSettings(): VideoSettings {
   try {
     const stored = optionalLocalStorage.getItem(STORAGE_KEY)
-    const parsed = stored ? safeJsonParse<Partial<VideoSettings>>(stored) : null
+    const parsedValue = stored ? safeJsonParse<unknown>(stored) : null
+    const parsed = isRecord(parsedValue) ? parsedValue : null
     const sessionBrightness = optionalSessionStorage.getItem(BRIGHTNESS_SESSION_KEY)
     const brightness = sessionBrightness !== null ? Number(sessionBrightness) : Number.NaN
-    const language = parsed?.subtitleLanguage
+    const volume = parsed?.['volume']
+    const muted = parsed?.['muted']
+    const playbackRate = parsed?.['playbackRate']
+    const loop = parsed?.['loop']
+    const subtitleLanguage = parsed?.['subtitleLanguage']
+    const subtitleOffset = parsed?.['subtitleOffset']
+    const subtitleFontSize = parsed?.['subtitleFontSize']
+    const subtitleColor = parsed?.['subtitleColor']
+    const subtitleBgColor = parsed?.['subtitleBgColor']
+    const subtitleBgOpacity = parsed?.['subtitleBgOpacity']
+    const subtitleShadow = parsed?.['subtitleShadow']
+    const subtitleAlign = parsed?.['subtitleAlign']
 
     return {
-      ...defaultSettings,
-      ...parsed,
-      volume: normalizeNumberSetting(parsed?.volume, defaultSettings.volume),
-      muted: typeof parsed?.muted === 'boolean' ? parsed.muted : defaultSettings.muted,
-      loop: typeof parsed?.loop === 'boolean' ? parsed.loop : defaultSettings.loop,
-      playbackRate: normalizePlaybackRate(parsed?.playbackRate, defaultSettings.playbackRate),
+      volume: isNumberWithinRange(volume, 0, 1) ? volume : defaultSettings.volume,
+      muted: typeof muted === 'boolean' ? muted : defaultSettings.muted,
+      playbackRate: isNumberWithinRange(playbackRate, 0.25, 2)
+        ? playbackRate
+        : defaultSettings.playbackRate,
+      loop: typeof loop === 'boolean' ? loop : defaultSettings.loop,
       brightness: normalizeNumberSetting(brightness, defaultSettings.brightness),
-      subtitleLanguage: typeof language === 'string' ? language.trim() || null : null,
-      subtitleOffset: Math.round(
-        normalizeNumberSetting(parsed?.subtitleOffset, defaultSettings.subtitleOffset, 0, 5)
-      ),
-      subtitleFontSize: normalizeNumberSetting(
-        parsed?.subtitleFontSize,
-        defaultSettings.subtitleFontSize,
-        0.75,
-        2
-      ),
-      subtitleColor: normalizeSubtitleColor(parsed?.subtitleColor, defaultSettings.subtitleColor),
-      subtitleBgOpacity: normalizeNumberSetting(
-        parsed?.subtitleBgOpacity,
-        defaultSettings.subtitleBgOpacity
-      ),
+      subtitleLanguage:
+        typeof subtitleLanguage === 'string' ? subtitleLanguage.trim() || null : null,
+      subtitleOffset:
+        Number.isInteger(subtitleOffset) && isNumberWithinRange(subtitleOffset, 0, 5)
+          ? subtitleOffset
+          : defaultSettings.subtitleOffset,
+      subtitleFontSize: isNumberWithinRange(subtitleFontSize, 0.75, 2)
+        ? subtitleFontSize
+        : defaultSettings.subtitleFontSize,
+      subtitleColor: normalizeSubtitleColor(subtitleColor, defaultSettings.subtitleColor),
       subtitleBgColor: normalizeSubtitleBackgroundColor(
-        parsed?.subtitleBgColor,
+        subtitleBgColor,
         defaultSettings.subtitleBgColor
       ),
-      subtitleShadow:
-        (['none', 'outline', 'drop-shadow', 'raised'] as const).find(
-          (preset) => preset === parsed?.subtitleShadow
-        ) ?? defaultSettings.subtitleShadow,
-      subtitleAlign:
-        (['left', 'center', 'right'] as const).find((align) => align === parsed?.subtitleAlign) ??
-        defaultSettings.subtitleAlign,
+      subtitleBgOpacity: isNumberWithinRange(subtitleBgOpacity, 0, 1)
+        ? subtitleBgOpacity
+        : defaultSettings.subtitleBgOpacity,
+      subtitleShadow: isSubtitleShadowPreset(subtitleShadow)
+        ? subtitleShadow
+        : defaultSettings.subtitleShadow,
+      subtitleAlign: isSubtitleAlign(subtitleAlign) ? subtitleAlign : defaultSettings.subtitleAlign,
     }
   } catch (error) {
     console.error('Failed to load video settings:', error)

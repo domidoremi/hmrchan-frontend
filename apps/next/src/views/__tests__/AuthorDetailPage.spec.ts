@@ -4,7 +4,14 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
-import { authorCache, getPublicSnapshot, setPublicSnapshot, type CachedAuthor } from '@/utils/cache'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import {
+  authorCache,
+  deletePublicSnapshot,
+  getPublicSnapshot,
+  setPublicSnapshot,
+  type CachedAuthor,
+} from '@/utils/cache'
 import { applyPageMeta } from '@/utils/pageMeta'
 import AuthorDetailPage from '../AuthorDetailPage.vue'
 
@@ -102,6 +109,7 @@ const firstPage = {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  transitionAuthSessionScope(null)
   vi.mocked(authorCache.getAuthor).mockReset().mockResolvedValue(undefined)
   vi.mocked(authorCache.setAuthor).mockReset().mockResolvedValue(undefined)
   vi.mocked(getPublicSnapshot).mockReset().mockResolvedValue(undefined)
@@ -340,6 +348,55 @@ it('still uses early author metadata while waiting for live posts', async () => 
     wrapper.unmount()
   }
 })
+
+it.each(['author', 'session'] as const)(
+  'ignores a pending cached profile after changing the %s',
+  async (change) => {
+    const cached = Promise.withResolvers<Awaited<ReturnType<typeof authorCache.getAuthor>>>()
+    const earlier = Promise.withResolvers<{ id: string; username: string }>()
+    const current = Promise.withResolvers<{ id: string; username: string }>()
+    vi.mocked(authorCache.getAuthor).mockReturnValueOnce(cached.promise)
+    mocks.author.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(current.promise)
+    mocks.posts.mockReset().mockResolvedValue({ items: [], has_more: false })
+    const wrapper = setup()
+    const id = change === 'author' ? 'author-two' : 'author-one'
+    try {
+      await flushPromises()
+      const signal = mocks.author.mock.lastCall?.[1]?.signal
+      if (change === 'author') {
+        route.params.id = id
+        route.path = '/author/author-two'
+      } else transitionAuthSessionScope('another-user')
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(mocks.author).toHaveBeenCalledTimes(2)
+      vi.mocked(applyPageMeta).mockClear()
+
+      cached.resolve({
+        id: 'author-one',
+        data: { id: 'author-one', username: 'Earlier cached author' },
+        cached_at: Date.now(),
+      })
+      await flushPromises()
+      expect(applyPageMeta).not.toHaveBeenCalled()
+      expect(wrapper.text()).not.toContain('Earlier cached author')
+
+      current.resolve({ id, username: 'Current author' })
+      await flushPromises()
+      earlier.resolve({ id: 'author-one', username: 'Earlier live author' })
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toBe('Current author')
+      expect(applyPageMeta).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: 'Current author' })
+      )
+    } finally {
+      cached.resolve(undefined)
+      earlier.resolve({ id: 'author-one', username: 'Earlier live author' })
+      current.resolve({ id, username: 'Current author' })
+      wrapper.unmount()
+    }
+  }
+)
 
 it('keeps the current author when an earlier public snapshot finishes reading', async () => {
   const older = {
@@ -806,6 +863,90 @@ describe('author detail pagination', () => {
         'Third item',
       ])
     } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['author', 'session'] as const)(
+    'drops the retry page when the %s changes',
+    async (change) => {
+      const old = Promise.withResolvers<never>()
+      const next = Promise.withResolvers<{ items: never[]; has_more: boolean }>()
+      mocks.posts
+        .mockReset()
+        .mockResolvedValueOnce({ items: [{ id: 'post-one', title: 'First item' }], has_more: true })
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(next.promise)
+      const wrapper = setup()
+      try {
+        await flushPromises()
+        await wrapper.get('.author-load-more button').trigger('click')
+        const signal = mocks.posts.mock.lastCall?.[2]?.signal
+        const id = change === 'author' ? 'author-two' : 'author-one'
+        mocks.author.mockResolvedValueOnce({ id, username: 'Current author' })
+        if (change === 'author') {
+          route.params.id = id
+          route.path = '/author/author-two'
+        } else transitionAuthSessionScope('another-user')
+        await flushPromises()
+        expect(signal?.aborted).toBe(true)
+        expect(wrapper.find('.test-post').exists()).toBe(false)
+        expect(wrapper.get('h1').text()).toBe('Current author')
+
+        next.resolve({ items: [], has_more: false })
+        await flushPromises()
+        old.reject(new ApiError('Late retry failure', 403))
+        await flushPromises()
+        expect(authorCache.deleteAuthor).not.toHaveBeenCalled()
+        expect(deletePublicSnapshot).not.toHaveBeenCalled()
+        expect(wrapper.get('h1').text()).toBe('Current author')
+        expect(wrapper.find('.test-post').exists()).toBe(false)
+        expect(wrapper.find('.author-load-more').exists()).toBe(false)
+      } finally {
+        next.resolve({ items: [], has_more: false })
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('cancels cached pagination when the session changes off the author route', async () => {
+    transitionAuthSessionScope('first-user')
+    const earlierPage = { items: [{ id: 'old-post', title: 'Earlier session' }], has_more: false }
+    const pendingPage = Promise.withResolvers<typeof earlierPage>()
+    mocks.posts.mockReturnValueOnce(pendingPage.promise)
+    const wrapper = setup()
+    try {
+      await flushPromises()
+      await wrapper.get('.author-load-more button').trigger('click')
+      const signal = mocks.posts.mock.lastCall?.[2]?.signal
+      expect(signal?.aborted).toBe(false)
+
+      route.name = 'post-detail'
+      route.params.id = 'post-one'
+      route.path = '/post/post-one'
+      await flushPromises()
+      transitionAuthSessionScope('second-user')
+      expect(signal?.aborted).toBe(true)
+      pendingPage.resolve(earlierPage)
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenCalledTimes(2)
+
+      mocks.posts.mockResolvedValueOnce({
+        items: [{ id: 'new-post', title: 'Current session' }],
+        has_more: false,
+      })
+      route.name = 'author-detail'
+      route.params.id = 'author-one'
+      route.path = '/author/author-one'
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenLastCalledWith(
+        'author-one',
+        { cursor: null, limit: 24 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Current session'])
+    } finally {
+      pendingPage.resolve(earlierPage)
       wrapper.unmount()
     }
   })

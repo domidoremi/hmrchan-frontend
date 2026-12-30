@@ -323,50 +323,66 @@ describe('useCachedPosts', () => {
       expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
     })
 
-    it.each(['superseded', 'cancelled', 'disposed'])(
-      'does not invalidate a cached post for a %s request that later returns 404',
+    it.each([undefined, {}])('rejects cached 404s with default options (%j)', async (options) => {
+      const missing = new ApiError('Missing', 404, 'NOT_FOUND')
+      vi.mocked(postCache.getPostEntity).mockResolvedValue({ id: '1' })
+      const model = useCachedPost(vi.fn().mockRejectedValue(missing), options)
+
+      await expect(model.load('1')).rejects.toBe(missing)
+      expect(model.state.value.error).toBe(missing)
+      expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
+    })
+
+    it.each(['superseded', 'cancelled', 'disposed'] as const)(
+      'does not invalidate a post after a %s request returns a late 404',
       async (lifetime) => {
         const response = Promise.withResolvers<{ id: string }>()
-        const fetchPost = vi.fn().mockReturnValueOnce(response.promise)
-        const scope = effectScope()
-        const { load } = scope.run(() =>
-          useCachedPost(fetchPost, {
-            shouldUseStaleOnError: shouldUseStalePostDetailOnError,
-          })
-        )!
         vi.mocked(postCache.getPostEntity).mockResolvedValue(undefined)
+        const fetcher = vi.fn().mockReturnValueOnce(response.promise)
         const controller = new AbortController()
-        const pending = load('1', { signal: controller.signal })
-        const rejected = vi.fn()
-        const observed = pending.catch(rejected)
-        await vi.waitFor(() => expect(fetchPost).toHaveBeenCalledOnce())
+        const onUpdate = vi.fn()
+        const onStale = vi.fn()
+        const scope = effectScope()
+        const model = scope.run(() => useCachedPost(fetcher, { onUpdate, onStale }))
+        if (!model) throw new Error('Expected a cached post instance')
 
-        if (lifetime === 'cancelled') controller.abort()
-        else if (lifetime === 'disposed') scope.stop()
-        else {
-          fetchPost.mockResolvedValueOnce({ id: '1' })
-          await load('1')
+        try {
+          const cancelled = expectAbortError(model.load('1', { signal: controller.signal }))
+          await flushPromises()
+          expect(fetcher).toHaveBeenCalledOnce()
+          if (lifetime === 'cancelled') controller.abort()
+          else if (lifetime === 'disposed') scope.stop()
+          else {
+            fetcher.mockResolvedValueOnce({ id: '1', title: 'Fresh' })
+            await model.load('1')
+          }
+          const currentData = model.data.value
+          response.reject(new ApiError('Missing', 404, 'NOT_FOUND'))
+          await cancelled
+
+          expect(model.data.value).toEqual(currentData)
+          expect(postCache.deletePostEntity).not.toHaveBeenCalled()
+          expect(onStale).not.toHaveBeenCalled()
+          expect(onUpdate).toHaveBeenCalledTimes(lifetime === 'superseded' ? 1 : 0)
+        } finally {
+          scope.stop()
         }
-        response.reject(new ApiError('Post not found', 404, 'NOT_FOUND'))
-        await observed
-
-        expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ name: 'AbortError' }))
-        expect(postCache.deletePostEntity).not.toHaveBeenCalled()
-        scope.stop()
       }
     )
 
-    it.each([undefined, {}])(
-      'does not restore a missing post with default options (%j)',
-      async (options) => {
-        const missing = new ApiError('Post not found', 404, 'NOT_FOUND')
-        vi.mocked(postCache.getPostEntity).mockResolvedValue({ id: '1' })
-        const { load } = useCachedPost(vi.fn().mockRejectedValue(missing), options)
+    it('retains cached details on a temporary 503 without invalidating them', async () => {
+      const cached = { id: '1', title: 'Saved' }
+      vi.mocked(postCache.getPostEntity).mockResolvedValue(cached)
+      const onStale = vi.fn()
+      const model = useCachedPost(
+        vi.fn().mockRejectedValue(new ApiError('Unavailable', 503, 'UNAVAILABLE')),
+        { onStale }
+      )
 
-        await expect(load('1')).rejects.toBe(missing)
-        expect(postCache.deletePostEntity).toHaveBeenCalledExactlyOnceWith('1')
-      }
-    )
+      await expect(model.load('1')).resolves.toMatchObject({ data: cached, fromCache: true })
+      expect(postCache.deletePostEntity).not.toHaveBeenCalled()
+      expect(onStale).toHaveBeenCalledOnce()
+    })
 
     it('keeps the original 404 if cache invalidation fails', async () => {
       const missing = new ApiError('Post not found', 404, 'NOT_FOUND')

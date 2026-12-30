@@ -181,9 +181,29 @@ describe('video settings optional persistence', () => {
   )
 
   it.each([
-    { volume: 0, playbackRate: 0.25 },
-    { volume: 1, playbackRate: 2 },
-  ])('preserves valid media setting boundaries %j', async (preferences) => {
+    {
+      volume: 0,
+      playbackRate: 0.25,
+      subtitleOffset: 0,
+      subtitleFontSize: 0.75,
+      subtitleBgOpacity: 0,
+      subtitleColor: '#AbC',
+      subtitleShadow: 'drop-shadow',
+    },
+    {
+      volume: 1,
+      muted: false,
+      playbackRate: 2,
+      loop: false,
+      subtitleLanguage: null,
+      subtitleOffset: 5,
+      subtitleFontSize: 2,
+      subtitleBgColor: '#AbCdEf',
+      subtitleBgOpacity: 1,
+      subtitleShadow: 'raised',
+      subtitleAlign: 'right',
+    },
+  ])('preserves valid persisted media and subtitle settings %j', async (preferences) => {
     local.values.set(SETTINGS_KEY, JSON.stringify({ ...localPreferences, ...preferences }))
 
     const state = await loadVideoSettings()

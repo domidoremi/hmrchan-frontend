@@ -86,17 +86,21 @@ describe('searchPageModel', () => {
       } as never)
     ).toEqual([expect.objectContaining({ id: 'post-1', thumbnail_url: 'thumb.webp' }), false])
 
-    expect(
-      getAuthorMemo({
-        id: 'author-1',
-        name: 'Momi',
-        username: 'momi',
-        display_name: 'Momi Chan',
-        avatar_url: 'avatar.webp',
-        post_count: 8,
-        follower_count: 99,
-        created_at: '2026-03-01T00:00:00Z',
-      } as AuthorListItem)
-    ).toEqual([expect.objectContaining({ id: 'author-1', avatar_url: 'avatar.webp' })])
+    const author = {
+      id: 'author-1',
+      platform: 'youtube',
+      is_verified: true,
+      name: 'Momi',
+      username: 'momi',
+      display_name: 'Momi Chan',
+      avatar_url: 'avatar.webp',
+      post_count: 8,
+      follower_count: 99,
+      created_at: '2026-03-01T00:00:00Z',
+    } as AuthorListItem
+    const memo = getAuthorMemo(author)
+
+    expect(memo).toEqual([author])
+    expect(memo[0]).toBe(author)
   })
 })

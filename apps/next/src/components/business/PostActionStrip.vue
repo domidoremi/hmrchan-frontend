@@ -67,7 +67,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount, onDeactivated } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { defaultDocument, useEventListener } from '@vueuse/core'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -269,14 +269,9 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 
-watch(
-  [() => props.postId, () => authStore.user?.id, sessionVersion],
-  () => {
-    shareController?.abort()
-    shareController = null
-  },
-  { flush: 'sync' }
-)
+watch([() => props.postId, () => authStore.user?.id, sessionVersion], cancelShare, {
+  flush: 'sync',
+})
 
 async function queueFavoriteChange(
   action: 'favorite' | 'unfavorite',
@@ -353,10 +348,18 @@ async function toggleFavorite() {
   }
 }
 
+function cancelShare() {
+  shareController?.abort()
+  shareController = null
+}
+
+onDeactivated(cancelShare)
+onBeforeUnmount(cancelShare)
+
 async function sharePost() {
   if (typeof window === 'undefined' || !props.postId) return
 
-  shareController?.abort()
+  cancelShare()
   const controller = new AbortController()
   shareController = controller
   const href = router.resolve({ path: `/post/${props.postId}` }).href
@@ -371,16 +374,6 @@ async function sharePost() {
   }
   toastStore.error(t('common.error'))
 }
-
-onDeactivated(() => {
-  shareController?.abort()
-  shareController = null
-})
-
-onBeforeUnmount(() => {
-  shareController?.abort()
-  shareController = null
-})
 </script>
 
 <style scoped>

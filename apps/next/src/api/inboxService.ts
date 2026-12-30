@@ -212,7 +212,7 @@ export function splitInboxSseFrames(buffer: string): {
   let remainder = segments.pop() ?? ''
   // Preserve a possible split CRLF only while its frame is incomplete.
   if (buffer.endsWith('\r') && remainder.endsWith('\n')) {
-    remainder = remainder.slice(0, -1) + '\r'
+    remainder = `${remainder.slice(0, -1)}\r`
   }
   const frames: RawSseFrame[] = []
 
