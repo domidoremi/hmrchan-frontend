@@ -1231,7 +1231,8 @@ describe('SchedulePage', () => {
     }
   )
 
-  it('returns to /schedule when the detail rail is closed', async () => {
+  it('returns to /schedule without reloading the same calendar month', async () => {
+    scheduleApi.getById.mockResolvedValueOnce(raceDetail('event-1', 'Mid-month live', 15))
     const { wrapper, router } = await mountSchedule()
 
     expect(scheduleApi.calendar).toHaveBeenCalledOnce()
@@ -1239,8 +1240,36 @@ describe('SchedulePage', () => {
     await flushPromises()
 
     expect(router.currentRoute.value.name).toBe('schedule')
+    expect(router.currentRoute.value.query['month']).toBe('2026-07')
     expect(scheduleApi.calendar).toHaveBeenCalledOnce()
     wrapper.unmount()
+  })
+
+  it('returns a timed detail to the Taipei day and only fetches distinct calendar windows', async () => {
+    // Already January in Tokyo, still December in Taipei.
+    const start = '2026-12-31T15:48:00Z'
+    scheduleApi.getById.mockResolvedValueOnce({
+      ...raceDetail('event-1', 'Midnight live', 1),
+      start_date: start,
+    })
+    const { wrapper, router } = await mountSchedule()
+    const january = {
+      start: new Date(2026, 11, 1).toISOString(),
+      end: new Date(2027, 2, 0).toISOString(),
+    }
+    const december = {
+      start: new Date(2026, 10, 1).toISOString(),
+      end: new Date(2027, 1, 0).toISOString(),
+    }
+    const expected = new Date(start).getFullYear() === 2027 ? [january, december] : [december]
+
+    expect(scheduleApi.calendar).toHaveBeenCalledOnce()
+    await wrapper.get('.schedule-detail-shell__close').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.name).toBe('schedule')
+    expect(router.currentRoute.value.query).toMatchObject({ month: '2026-12', day: '31' })
+    expect(scheduleApi.calendar.mock.calls.map(([range]) => range)).toEqual(expected)
   })
 
   it('ignores a pending detail while breadcrumb return is waiting for navigation', async () => {
