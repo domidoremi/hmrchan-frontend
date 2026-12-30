@@ -61,6 +61,7 @@ describe('journal favorite presentation', () => {
     const model = favoriteModel({ ...favorite, notes: 'My note', tags: ['Saved tag'] }, detail)
     expect(model.image).toContain(`/media/${mediaId}/thumbnail?size=large`)
     expect(model.originalImage).toBe(`/api/v1/media/${mediaId}/stream`)
+    expect(model.mediaId).toBe(mediaId)
     expect(model).toMatchObject({
       favoriteId: favorite.id,
       type: '写真',
@@ -132,7 +133,11 @@ describe('journal video sources', () => {
       media_count: 2,
       media_files: [photo, { ...video, file_type: 'video' }],
     }
-    expect(postModel({ ...album, media_id: video.id })).toMatchObject({ videoSrc, type: '节目' })
+    expect(postModel({ ...album, media_id: video.id.toUpperCase() })).toMatchObject({
+      videoSrc,
+      type: '节目',
+      mediaId: video.id,
+    })
     expect(postModel(album)).toMatchObject({
       videoSrc: null,
       originalImage: `/api/v1/media/${photo.id}/stream`,
@@ -166,6 +171,7 @@ describe('journal video sources', () => {
     }
     expect(postModel({ ...detail, ...post, media_files: [] }).videoSrc).toBeNull()
     expect(favoriteModel({ ...favorite, post }).videoSrc).toBeNull()
+    expect(favoriteModel({ ...favorite, post }).mediaId).toBeNull()
   })
 })
 

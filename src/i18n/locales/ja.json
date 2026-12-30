@@ -656,6 +656,8 @@
     "views": "閲覧",
     "likes": "いいね",
     "share": "共有",
+    "shareImage": "この画像を共有",
+    "shareVideo": "この動画を共有",
     "favorite": "お気に入りに追加",
     "unfavorite": "お気に入りから削除",
     "checkingFavorite": "お気に入りを確認中…",
@@ -1814,6 +1816,8 @@
       "next": "次の画像",
       "noImages": "画像はありません",
       "open": "画像を大きく表示",
+      "openInPost": "投稿でこの画像を開く",
+      "previewPost": "投稿をプレビュー",
       "previous": "前の画像",
       "thumbnails": "画像のサムネイル",
       "viewIndex": "{index}枚目の画像を見る"

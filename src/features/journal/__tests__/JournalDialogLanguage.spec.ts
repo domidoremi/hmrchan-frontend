@@ -825,6 +825,10 @@ describe('imperative dialog language changes', () => {
     expect(document.querySelector('.gallery-image')).toBe(image)
     expect(image.getAttribute('src')).toBe('/media/two/stream')
     expect(next.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.next'))
+    const link = document.querySelector<HTMLAnchorElement>('.gallery-toolbar a')!
+    expect(link.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.openInPost'))
+    expect(link.title).toBe(i18n.global.t('journal.gallery.openInPost'))
+    expect(link.search).toBe('?mediaId=two')
     expect(zoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomOut'))
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
     expect(document.querySelector('[data-dialog-back]')!.textContent).toBe(

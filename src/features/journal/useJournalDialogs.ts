@@ -15,6 +15,7 @@ import { searchService } from '@/api/searchService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
+import { postMediaPath } from '@/utils/postMediaLink'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -75,7 +76,7 @@ export function useJournalDialogs(
   let dialogRead: AbortController | undefined,
     galleryPost: JournalPost | undefined,
     galleryIndex = 0
-  let galleryImages: { src: string; thumb: string }[] = []
+  let galleryImages: { src: string; thumb: string; mediaId: string | null }[] = []
   let pendingDetail: { id: string; showGallery: boolean } | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
@@ -386,7 +387,7 @@ export function useJournalDialogs(
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="${esc(postMediaPath(post.id, post.mediaId))}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
       video || media ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
@@ -441,6 +442,11 @@ export function useJournalDialogs(
       if (loading.showGallery) showGallery(post)
     }
   }
+  function galleryLinkLabel(post: JournalPost, mediaId: string | null) {
+    return mediaId
+      ? t('journal.gallery.openInPost')
+      : t('journal.actions.openPostNamed', { title: post.title })
+  }
   function renderGallery(index: number, focus?: string) {
     if (!galleryPost || !galleryImages.length) return
     galleryIndex = (index + galleryImages.length) % galleryImages.length
@@ -448,8 +454,9 @@ export function useJournalDialogs(
       item = galleryImages[galleryIndex]!,
       current = galleryIndex,
       images = galleryImages
+    const linkLabel = galleryLinkLabel(post, item.mediaId)
     ui().openDialog(
-      `<div class="gallery-toolbar"><div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div><div><button class="icon-button" data-gallery-zoom aria-label="${esc(t('common.zoomIn'))}" aria-pressed="false">${icon('expand')}</button>${saveButton(post, false)}</div></div><div class="gallery-stage"><button class="gallery-arrow gallery-arrow-prev icon-button" data-real-gallery-step="-1" aria-label="${esc(t('journal.gallery.previous'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow-left')}</button><div class="gallery-image-area"><img class="gallery-image" src="${esc(item.src)}" alt="${esc(post.title)}" width="900" height="1200"></div><button class="gallery-arrow gallery-arrow-next icon-button" data-real-gallery-step="1" aria-label="${esc(t('journal.gallery.next'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow')}</button></div><div class="gallery-footer"><div class="gallery-counter" aria-live="polite">${String(current + 1).padStart(2, '0')}<span> / ${String(images.length).padStart(2, '0')}</span></div><div class="gallery-filmstrip" aria-label="${esc(t('journal.gallery.thumbnails'))}">${images.map((image, i) => `<button data-real-gallery-index="${i}" class="${i === current ? 'active' : ''}" aria-pressed="${i === current}" aria-label="${esc(t('journal.gallery.viewIndex', { index: i + 1 }))}"><img src="${esc(image.thumb)}" alt="" width="35" height="44"></button>`).join('')}</div><button class="text-button" data-dialog-post="${esc(post.id)}"><span class="gallery-details-label">${esc(t('post.viewDetail'))}</span> ${icon('arrow')}</button></div>`,
+      `<div class="gallery-toolbar"><div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div><div><button class="icon-button" data-gallery-zoom aria-label="${esc(t('common.zoomIn'))}" aria-pressed="false">${icon('expand')}</button>${saveButton(post, false)}<a class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${esc(linkLabel)}" aria-label="${esc(linkLabel)}">${icon('arrow-up-right')}</a></div></div><div class="gallery-stage"><button class="gallery-arrow gallery-arrow-prev icon-button" data-real-gallery-step="-1" aria-label="${esc(t('journal.gallery.previous'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow-left')}</button><div class="gallery-image-area"><img class="gallery-image" src="${esc(item.src)}" alt="${esc(post.title)}" width="900" height="1200"></div><button class="gallery-arrow gallery-arrow-next icon-button" data-real-gallery-step="1" aria-label="${esc(t('journal.gallery.next'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow')}</button></div><div class="gallery-footer"><div class="gallery-counter" aria-live="polite">${String(current + 1).padStart(2, '0')}<span> / ${String(images.length).padStart(2, '0')}</span></div><div class="gallery-filmstrip" aria-label="${esc(t('journal.gallery.thumbnails'))}">${images.map((image, i) => `<button data-real-gallery-index="${i}" class="${i === current ? 'active' : ''}" aria-pressed="${i === current}" aria-label="${esc(t('journal.gallery.viewIndex', { index: i + 1 }))}"><img src="${esc(image.thumb)}" alt="" width="35" height="44"></button>`).join('')}</div><button class="text-button" data-dialog-post="${esc(post.id)}"><span class="gallery-details-label">${esc(t('journal.gallery.previewPost'))}</span> ${icon('arrow')}</button></div>`,
       'gallery-dialog journal-real-gallery',
       {
         key: 'real-gallery',
@@ -503,14 +510,19 @@ export function useJournalDialogs(
   }
   function showGallery(current: JournalPost, media: PostDetailResponse['media_files'] = []) {
     if (current.videoSrc) return renderPost(current)
-    const images = media
+    const images: typeof galleryImages = media
       .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
       .map((file) => ({
+        mediaId: file.id,
         src: getMediaStreamUrl(file.id),
         thumb: getMediaThumbnailUrl(file.id, 'large'),
       }))
     if (!images.length && current.image) {
-      images.push({ src: current.originalImage || current.image, thumb: current.image })
+      images.push({
+        src: current.originalImage || current.image,
+        thumb: current.image,
+        mediaId: current.mediaId ?? null,
+      })
     }
     if (!images.length) {
       ui().toast(t('journal.gallery.noImages'))
@@ -520,7 +532,12 @@ export function useJournalDialogs(
     remember([current])
     galleryPost = current
     galleryImages = images
-    renderGallery(0)
+    renderGallery(
+      Math.max(
+        0,
+        images.findIndex(({ mediaId }) => matchesPublicId(mediaId, current.mediaId))
+      )
+    )
   }
   // The full detail can replace the clicked button while the same post stays open.
   const account = (id: string) =>
@@ -798,7 +815,12 @@ export function useJournalDialogs(
             index: Number(button.dataset['realGalleryIndex']) + 1,
           })
         )
-      text('.gallery-details-label', t('post.viewDetail'))
+      text('.gallery-details-label', t('journal.gallery.previewPost'))
+      const link = root.querySelector<HTMLAnchorElement>('.gallery-toolbar a')
+      if (link && galleryPost) {
+        link.title = galleryLinkLabel(galleryPost, galleryImages[galleryIndex]?.mediaId ?? null)
+        link.setAttribute('aria-label', link.title)
+      }
     }
     if (active('author-dialog')) {
       text('.author-profile-label', t('nav.authorDetail'))

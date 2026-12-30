@@ -14,12 +14,14 @@ import {
 } from '@/utils/mediaOptimizer'
 import { normalizeHttpUrl } from '@/utils/security'
 import { normalizeToProxyPath } from '@/utils/url'
+import { matchesPublicId } from '@/types/publicId'
 
 export interface JournalPost {
   id: string
   title: string
   text: string
   image: string | null
+  mediaId?: string | null
   originalImage?: string | null
   videoSrc?: string | null
   author: string
@@ -86,12 +88,12 @@ function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse
     const kind = mediaKind(candidate.file_type)
     return (
       kind &&
-      (!post?.media_id || candidate.id === post.media_id) &&
+      (!post?.media_id || matchesPublicId(candidate.id, post.media_id)) &&
       (!primaryKind || kind === primaryKind)
     )
   })
   const kind = primaryKind || mediaKind(file?.file_type)
-  const mediaId = post?.media_id || file?.id
+  const mediaId = file?.id || post?.media_id
   const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
   // A standalone thumbnail can have its own ID unrelated to any video file.
   const sourceId = mediaId || (kind === 'image' ? extractMediaIdFromUrl(post?.thumbnail_url) : null)
@@ -102,6 +104,7 @@ function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse
     (mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null)
   return {
     image,
+    mediaId: kind && mediaId ? mediaId : null,
     originalImage: kind === 'image' ? source : null,
     videoSrc: kind === 'video' ? source : null,
     type: kind === 'video' ? '节目' : image ? '写真' : '文字',

@@ -100,7 +100,7 @@
                     :height="activeMedia.height || undefined"
                     decoding="async"
                     loading="eager"
-                    :fetchpriority="activeMediaIndex === 0 ? 'high' : 'auto'"
+                    :fetchpriority="activeMediaIndex === 0 || linkedMediaId ? 'high' : 'auto'"
                     @load="onMediaLoad"
                     @error="onImageError"
                   />
@@ -304,6 +304,7 @@
                 <template #default>
                   <PostActionStrip
                     :post-id="postId"
+                    :share-media="hasMultipleMedia ? activeMedia : null"
                     :subtitles-available="subtitlesAvailable"
                     :external-links="post?.external_links"
                   />
@@ -545,8 +546,16 @@ const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.g
 })
 
 const activeMediaIndex = ref(0)
+const mediaQuery = computed(() => {
+  const id = route.query['mediaId']
+  return typeof id === 'string' ? id.trim() : ''
+})
+// Keep a linked item still until the reader makes a choice, even while a summary is refreshing.
+const linkedMediaId = ref(mediaQuery.value)
 type GalleryMediaIdentity = Pick<PostDetailMediaLike, 'id' | 'file_type'>
-let mediaToRestore: (GalleryMediaIdentity & { postId: string }) | null = null
+const mediaToRestore = shallowRef<
+  (GalleryMediaIdentity & { postId: string; query: string }) | null
+>(null)
 const mediaTransitionName = ref('media-fade')
 const mediaLoadState = ref<'loading' | 'loaded' | 'error' | 'retrying'>('loading')
 const isRecoveringImage = computed(
@@ -607,6 +616,7 @@ let postNavHintTimer: number | null = null
 
 const isLightboxOpen = ref(false)
 const lightboxInitialIndex = ref(0)
+let lightboxOpeningMedia: GalleryMediaIdentity | null = null
 
 const detailTitle = computed(() => buildDetailTitle(post.value))
 const detailDescription = computed(() => buildDetailDescription(post.value))
@@ -691,6 +701,8 @@ const canAutoPlay = computed(
   () =>
     hasMultipleMedia.value &&
     isImageSequence.value &&
+    !linkedMediaId.value &&
+    !mediaToRestore.value &&
     motionAllowsAutoPlay.value &&
     documentVisibility.value === 'visible' &&
     !isLightboxOpen.value &&
@@ -752,8 +764,13 @@ function primeImageRequest(url: string | null, srcset?: string | null) {
 
 function hintPostMedia() {
   if (isMediaPending.value) return
+  if (linkedMediaId.value && !matchesPublicId(linkedMediaId.value, activeMedia.value?.id)) return
   primeImageRequest(
-    resolvePostDetailMediaHintSource(post.value, { getMediaThumbnailUrl, resolveThumbnailSrc }),
+    resolvePostDetailMediaHintSource(
+      post.value,
+      { getMediaThumbnailUrl, resolveThumbnailSrc },
+      activeMediaIndex.value
+    ),
     activeMedia.value ? activeImageSrcset.value : resolveThumbnailSrcset(fallbackThumbnailUrl.value)
   )
 }
@@ -773,7 +790,8 @@ function commitMediaTransition(
   options: { userInitiated?: boolean } = {}
 ): boolean {
   if (!transition) return false
-  mediaToRestore = null
+  mediaToRestore.value = null
+  linkedMediaId.value = ''
   if (pendingPostNav.value) resetStageGestures()
   if (options.userInitiated) {
     pauseAutoPlay()
@@ -786,7 +804,8 @@ function commitMediaTransition(
 }
 
 function selectMedia(index: number) {
-  mediaToRestore = null
+  mediaToRestore.value = null
+  if (!matchesPublicId(linkedMediaId.value, activeMedia.value?.id)) linkedMediaId.value = ''
   commitMediaTransition(
     resolveSelectedMediaTransition(index, activeMediaIndex.value, mediaCount.value),
     { userInitiated: true }
@@ -1163,6 +1182,7 @@ function openLightbox(index?: number) {
   pauseAutoPlay()
   allowAdjacentMediaPreload.value = true
   lightboxInitialIndex.value = index ?? activeMediaIndex.value
+  lightboxOpeningMedia = post.value?.media_files?.[lightboxInitialIndex.value] ?? null
   isLightboxOpen.value = true
 }
 
@@ -1236,12 +1256,17 @@ function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaId
   )
 }
 
-async function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
+function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
   if (!post.value) return
   const index = findGalleryMediaIndex(post.value, media)
   if (index < 0 || index === activeMediaIndex.value) return
+  // A previously missing target can load behind an open lightbox. Only a new choice overrides it.
+  if (index === findGalleryMediaIndex(post.value, lightboxOpeningMedia)) return
   selectMedia(index)
-  await nextTick()
+}
+
+function revealSelectedThumbnail() {
+  if (!hasMultipleMedia.value) return
   // Reveal only the thumbnail, without moving the page away from the viewer.
   const rail = stageRef.value?.querySelector<HTMLElement>('.media-thumbnails')
   const selected = rail?.querySelector('.thumbnail-btn.active')?.getBoundingClientRect()
@@ -1252,9 +1277,15 @@ async function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
 }
 
 function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {
-  if (mediaToRestore?.postId !== detail.id) return -1
-  const index = findGalleryMediaIndex(detail, mediaToRestore)
-  if (index >= 0 || isFinal) mediaToRestore = null
+  if (linkedMediaId.value) {
+    const index =
+      detail.media_files?.findIndex(({ id }) => matchesPublicId(id, linkedMediaId.value)) ?? -1
+    if (index < 0 && isFinal) linkedMediaId.value = ''
+    return index
+  }
+  if (!matchesPublicId(mediaToRestore.value?.postId, detail.id)) return -1
+  const index = findGalleryMediaIndex(detail, mediaToRestore.value)
+  if (index >= 0 || isFinal) mediaToRestore.value = null
   return index
 }
 
@@ -1273,20 +1304,26 @@ function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailCon
 
 function refreshPostDetail(detail: PostDetailResponse) {
   const postDetail = normalizePostDetailGallery(detail)
+  const hadLink = Boolean(linkedMediaId.value)
   const restoredIndex = takeRestoredMediaIndex(postDetail, true)
   const retainedIndex = findGalleryMediaIndex(postDetail, activeMedia.value)
   const files = postDetail.media_files ?? []
-  if (restoredIndex >= 0) {
+  const changedSelection = restoredIndex >= 0 && restoredIndex !== retainedIndex
+  if (changedSelection) {
     mediaLoadState.value = 'loading'
     activeMediaIndex.value = restoredIndex
   } else if (retainedIndex < 0) {
     mediaLoadState.value = 'loading'
-    activeMediaIndex.value = Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
+    activeMediaIndex.value = hadLink
+      ? 0
+      : Math.max(0, Math.min(activeMediaIndex.value, files.length - 1))
   } else {
     activeMediaIndex.value = retainedIndex
   }
   if (!files.length) isLightboxOpen.value = false
   post.value = postDetail
+  detailFetched.value = true
+  if (changedSelection) hintPostMedia()
   syncPostMeta(postDetail)
 }
 
@@ -1369,7 +1406,7 @@ async function fetchPost() {
   const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
   if (cachedThumb) {
     cachedThumbnailUrl.value = cachedThumb
-    primeImageRequest(cachedThumb)
+    if (!linkedMediaId.value) primeImageRequest(cachedThumb)
   }
 
   let showedCachedPost = false
@@ -1387,7 +1424,6 @@ async function fetchPost() {
     const source = result.fromCache ? 'cached' : 'live'
     if (receivedCache) {
       refreshPostDetail(result.data)
-      detailFetched.value = true
       dataSource.value = source
     } else {
       applyPostDetailContent(result.data, source)
@@ -1445,13 +1481,43 @@ onMounted(() => {
   scheduleStageListeners()
 })
 
-watch(postId, (nextId, prevId) => {
-  if (nextId && nextId !== mediaToRestore?.postId) {
-    mediaToRestore = null
-  } else if (!nextId && prevId && !mediaToRestore) {
-    const media = post.value?.media_files?.[activeMediaIndex.value]
-    if (media?.id) mediaToRestore = { postId: prevId, id: media.id, file_type: media.file_type }
+watch([activeMediaIndex, () => post.value?.media_files], revealSelectedThumbnail, { flush: 'post' })
+
+function updateLinkedMedia(target: string) {
+  mediaToRestore.value = null
+  linkedMediaId.value = target
+  if (!post.value) return
+  isLightboxOpen.value = false
+  const index = target ? takeRestoredMediaIndex(post.value, detailFetched.value) : 0
+  if (index < 0 || index === activeMediaIndex.value) return
+  mediaLoadState.value = 'loading'
+  activeMediaIndex.value = index
+  hintPostMedia()
+}
+
+watch([postId, mediaQuery], ([nextId, target], [prevId, previousTarget]) => {
+  if (nextId === prevId) {
+    if (nextId) updateLinkedMedia(target)
+    return
   }
+  // A reader can leave the linked slide before visiting the author. Preserve that choice on Back.
+  if (
+    nextId &&
+    (!matchesPublicId(nextId, mediaToRestore.value?.postId) ||
+      mediaToRestore.value?.query !== target)
+  ) {
+    mediaToRestore.value = null
+  } else if (!nextId && prevId && !mediaToRestore.value && !linkedMediaId.value) {
+    const media = post.value?.media_files?.[activeMediaIndex.value]
+    if (media?.id)
+      mediaToRestore.value = {
+        postId: prevId,
+        query: previousTarget,
+        id: media.id,
+        file_type: media.file_type,
+      }
+  }
+  linkedMediaId.value = nextId && !mediaToRestore.value ? target : ''
   cancelPostDetailIdleWork()
   resetStageGestures()
   if (pendingPostSwitch.value?.postId === nextId) {

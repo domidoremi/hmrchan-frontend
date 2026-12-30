@@ -53,6 +53,8 @@ async function mountStrip(
           favorite: '收藏',
           unfavorite: '取消收藏',
           share: '分享',
+          shareImage: '分享这张图片',
+          shareVideo: '分享这个视频',
           subtitlesAvailable: '字幕可用',
           viewOnTikTok: '在 TikTok 查看',
           viewOnYouTube: '在 YouTube 查看',
@@ -97,6 +99,51 @@ async function mountStrip(
 describe('PostActionStrip', () => {
   beforeEach(() => {
     copyToClipboardMock.mockReset().mockResolvedValue(true)
+  })
+
+  it('shares the selected file through the post and cancels obsolete copy feedback on selection change', async () => {
+    const firstCopy = Promise.withResolvers<boolean>()
+    copyToClipboardMock.mockReturnValueOnce(firstCopy.promise)
+    const { wrapper, router, toastStore } = await mountStrip([], 'default')
+    await router.push({
+      path: '/post/' + CURRENT_POST_ID,
+      query: { from: 'profile', mediaId: 'old' },
+      hash: '#comments',
+    })
+    const id = 'local + image & detail#1'
+    await wrapper.setProps({ shareMedia: { id, file_type: 'image', stream_url: '/local/large' } })
+    const share = wrapper.get('button[aria-label="分享这张图片"]')
+    expect(share.text()).toContain('分享这张图片')
+    await share.trigger('click')
+    const url = new URL(copyToClipboardMock.mock.calls[0]![0])
+    expect(url.origin).toBe(window.location.origin)
+    expect(url.pathname).toBe('/post/' + CURRENT_POST_ID)
+    expect([...url.searchParams]).toEqual([['mediaId', id]])
+    expect(url.hash).toBe('')
+
+    await wrapper.setProps({ shareMedia: { id: 'movie', media_type: 'video/mp4' } })
+    expect(shareSignal().aborted).toBe(true)
+    firstCopy.resolve(false)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+    await wrapper.get('button[aria-label="分享这个视频"]').trigger('click')
+    await flushPromises()
+    expect(copyToClipboardMock.mock.calls[1]?.[0]).toBe(
+      window.location.origin + '/post/' + CURRENT_POST_ID + '?mediaId=movie'
+    )
+    expect(toastStore.toasts.map(({ message }) => message)).toEqual(['已分享'])
+  })
+
+  it.each([
+    { id: '  ', file_type: 'image' },
+    { id: 'subs', file_type: 'subtitle' },
+  ])('does not share a non-viewable file ($file_type)', async (media) => {
+    const { wrapper } = await mountStrip([])
+    await wrapper.setProps({ shareMedia: media })
+    await wrapper.get('button[aria-label="分享"]').trigger('click')
+    expect(copyToClipboardMock.mock.calls[0]?.[0]).toBe(
+      window.location.origin + '/post/' + CURRENT_POST_ID
+    )
   })
 
   it.each([true, false])('reports the current share result (copied: %s)', async (copied) => {

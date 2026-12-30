@@ -2,6 +2,7 @@ import type { FavoriteResponse } from '@/api/favoriteService'
 import type { BrowsingHistoryItem } from '@/api/historyService'
 import { matchesPublicId } from '@/types/publicId'
 import { resolveMediaSources, type MediaSourceLike } from '@/utils/mediaOptimizer'
+import { postMediaPath } from '@/utils/postMediaLink'
 
 export interface ProfilePreviewModel {
   id: string
@@ -34,7 +35,7 @@ function buildPostTarget(
 ): Pick<PostPreviewModel, 'target' | 'mediaId' | 'mediaType' | 'streamUrl' | 'thumbnailUrl'> {
   const resolved = resolveMediaSources(media)
   return {
-    target: resolved.mediaId ? `/post/${postId}?mediaId=${resolved.mediaId}` : `/post/${postId}`,
+    target: postMediaPath(postId, resolved.mediaId),
     mediaId: resolved.mediaId,
     mediaType: media.media_type ?? null,
     streamUrl: resolved.streamUrl,

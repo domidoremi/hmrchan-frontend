@@ -718,12 +718,13 @@ export function resolveFallbackMediaSrcset(
 
 export function resolvePostDetailMediaHintSource(
   post: PostDetailLike | null | undefined,
-  resolver: PostDetailMediaHintSourceResolver
+  resolver: PostDetailMediaHintSourceResolver,
+  activeMediaIndex = 0
 ): string | null {
-  const first = post?.media_files?.[0]
-  if (first?.id && first.file_type === 'video')
-    return resolver.getMediaThumbnailUrl(first.id, 'medium')
-  if (first?.file_type === 'image') return resolveActiveImageSource(first, resolver) || null
+  const active = post?.media_files?.[activeMediaIndex]
+  if (active?.id && active.file_type === 'video')
+    return resolver.getMediaThumbnailUrl(active.id, 'medium')
+  if (active?.file_type === 'image') return resolveActiveImageSource(active, resolver) || null
 
   return resolveFallbackMediaSource(post, resolver) || null
 }

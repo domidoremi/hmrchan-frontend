@@ -656,6 +656,8 @@
     "views": "views",
     "likes": "likes",
     "share": "Share",
+    "shareImage": "Share this photo",
+    "shareVideo": "Share this video",
     "favorite": "Add to Favorites",
     "unfavorite": "Remove from Favorites",
     "checkingFavorite": "Checking favorites…",
@@ -1814,6 +1816,8 @@
       "next": "Next image",
       "noImages": "No images",
       "open": "View large image",
+      "openInPost": "Open this photo in the post",
+      "previewPost": "Preview post",
       "previous": "Previous image",
       "thumbnails": "Image thumbnails",
       "viewIndex": "View image {index}"

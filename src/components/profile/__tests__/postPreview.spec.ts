@@ -197,6 +197,21 @@ describe('profile post preview adapters', () => {
     })
   })
 
+  it('keeps reserved characters in legacy media IDs in one history target parameter', () => {
+    const id = 'local + image & detail#1'
+    const record = buildHistoryPostPreview({
+      id: '9',
+      content_type: 'post',
+      content_uuid: 'post-image',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_id: id,
+      post_media_type: 'image',
+    })
+    const target = new URL(record.preview.target, 'https://example.test')
+    expect([...target.searchParams]).toEqual([['mediaId', id]])
+    expect(target.hash).toBe('')
+  })
+
   it('restores an image stream preview and target from legacy history media fields', () => {
     const record = buildHistoryPostPreview({
       id: '9',
