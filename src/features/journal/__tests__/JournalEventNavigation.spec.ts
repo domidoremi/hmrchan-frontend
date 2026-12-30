@@ -169,6 +169,9 @@ describe('Journal calendar event navigation', () => {
   })
 
   it('reflects a local reminder removal in the saved filter without rereading stale data', async () => {
+    vi.mocked(localStorage.getItem).mockImplementation((key) =>
+      key === 'momichan-journal:reminders:guest' ? JSON.stringify([eventId.toUpperCase()]) : null
+    )
     const { page, i18n } = await openCalendar()
     const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
     await page.get(`button[data-remind="${eventId}"]`).trigger('click')

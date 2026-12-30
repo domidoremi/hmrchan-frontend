@@ -389,7 +389,14 @@ const operations = useJournalAccount(runtime, 'page', () => {
   confirmedSaves.value.clear()
   saveSession.value++
 })
-const { reminders } = eventDialogs
+const reminders = computed(() => {
+  const ids = new Map([...eventDialogs.reminders.value].map((id) => [publicIdKey(id), id]))
+  for (const { id } of events.value) {
+    const key = publicIdKey(id)
+    if (ids.has(key)) ids.set(key, id)
+  }
+  return new Set(ids.values())
+})
 watch(reminders, async (saved) => {
   const list = root.value
   if (!list || page.value !== 'schedule' || param('saved') !== '1') return

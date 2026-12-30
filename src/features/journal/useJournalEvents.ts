@@ -60,7 +60,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           : t('journal.states.noEvents')
   }
   let storageFailed = false
-  function readReminders(): Set<string> | null {
+  function readReminders() {
     const current = readScheduleReminders(key.value)
     storageFailed = current.failed
     return current.failed && !current.ids.size ? null : current.ids
@@ -100,9 +100,10 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   )
   function cacheEvents(items: JournalEvent[]) {
     for (const item of items) {
-      unavailableEvents.delete(item.id)
-      const cache = reminders.value.has(item.id) ? savedEvents : recentEvents
-      cache.set(item.id, item)
+      const eventKey = publicIdKey(item.id)
+      unavailableEvents.delete(eventKey)
+      const cache = reminders.value.has(eventKey) ? savedEvents : recentEvents
+      cache.set(eventKey, item)
     }
     trimRecentEvents()
   }
@@ -111,25 +112,25 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       (notificationState.failed ||
         notificationState.loading ||
         notificationState.unavailableCount > 0) &&
-      items.some((item) => reminders.value.has(item.id) && !findEvent(item.id))
-    const snapshot = new Map(items.map((item) => [item.id, item]))
+      items.some((item) => reminders.value.has(publicIdKey(item.id)) && !findEvent(item.id))
+    const snapshot = new Map(items.map((item) => [publicIdKey(item.id), item]))
     const dialog = items.length ? document.querySelector('#app-dialog[open]') : null
     const openId = dialog?.querySelector<HTMLElement>('.event-dialog-remind')?.dataset['remind']
-    const detail = openId ? snapshot.get(openId) : undefined
+    const detail = openId ? snapshot.get(publicIdKey(openId)) : undefined
     const previous = detail && findEvent(detail.id)
     pageEvents = snapshot
     cacheEvents(items)
     onCleanup?.(() => {
       if (pageEvents === snapshot) pageEvents = undefined
     })
-    if (detail && detailFields.some((field) => detail[field] !== previous?.[field])) {
-      renderEvent(detail)
+    if (detail && openId && detailFields.some((field) => detail[field] !== previous?.[field])) {
+      renderEvent(detail, openId)
     }
     if (!dialog?.classList.contains('notifications-dialog')) return
     // Replacing the dialog cancels its request, so keep any other pending details alive.
     if (
       fillsGap &&
-      (!notificationState.loading || [...reminders.value].every((id) => findEvent(id)))
+      (!notificationState.loading || [...reminders.value.keys()].every((id) => findEvent(id)))
     ) {
       renderNotifications()
       return
@@ -137,7 +138,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     updateNotificationRows(dialog, snapshot)
   }
   function findEvent(id: string) {
-    return pageEvents?.get(id) ?? savedEvents.get(id) ?? recentEvents.get(id)
+    const eventKey = publicIdKey(id)
+    return pageEvents?.get(eventKey) ?? savedEvents.get(eventKey) ?? recentEvents.get(eventKey)
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
     return item.allDay
@@ -151,12 +153,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const item = findEvent(id)
     if (!item) return
     reminders.value = readReminders() ?? reminders.value
-    renderEvent(item)
+    renderEvent(item, id)
   }
-  function renderEvent(item: JournalEvent) {
-    const { id } = item
+  function renderEvent(item: JournalEvent, id: string) {
     const esc = ui().escape,
-      saved = reminders.value.has(id)
+      saved = reminders.value.has(publicIdKey(id))
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     const detailHref = router.resolve(detailLocation(id)).href
     ui().openDialog(
@@ -176,14 +177,15 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       return false
     }
     const previousSize = selected.size
-    save ??= !selected.has(ids[0]!)
+    save ??= !selected.has(publicIdKey(ids[0]!))
     for (const id of ids) {
-      if (save) selected.add(id)
-      else selected.delete(id)
+      const eventKey = publicIdKey(id)
+      if (!save) selected.delete(eventKey)
+      else if (!selected.has(eventKey)) selected.set(eventKey, id)
     }
     if (selected.size !== previousSize) {
       try {
-        localStorage.setItem(key.value, JSON.stringify([...selected]))
+        localStorage.setItem(key.value, JSON.stringify([...selected.values()]))
       } catch {
         ui().toast(t('journal.toast.saveFailed'))
         return false
@@ -200,7 +202,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     return `${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small>`
   }
   function notificationRow(item: JournalEvent) {
-    return `<button class="search-result" data-event="${ui().escape(item.id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`
+    const id = reminders.value.get(publicIdKey(item.id)) ?? item.id
+    return `<button class="search-result" data-event="${ui().escape(id)}">${ui().icon('calendar')}<span>${notificationLabel(item)}</span>${ui().icon('chevron')}</button>`
   }
   function updateNotificationRows(dialog: Element, snapshot: Map<string, JournalEvent>) {
     let anchor = dialog.querySelector('.dialog-actions')
@@ -208,11 +211,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const rows = new Map(
       Array.from(
         dialog.querySelectorAll<HTMLButtonElement>('.search-result[data-event]'),
-        (row) => [row.dataset['event'], row]
+        (row) => [publicIdKey(row.dataset['event']!), row]
       )
     )
     // Insert in saved order without detaching focused buttons or restarting detail requests.
-    for (const id of [...reminders.value].reverse()) {
+    for (const id of [...reminders.value.keys()].reverse()) {
       const row = rows.get(id)
       const item = snapshot.get(id)
       if (row) {
@@ -226,7 +229,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
   }
   function renderNotifications(loading = false) {
-    const list = Array.from(reminders.value, findEvent).filter((item) => item !== undefined)
+    const list = Array.from(reminders.value.keys(), findEvent).filter((item) => item !== undefined)
     const unavailableCount = loading
       ? 0
       : [...unavailableEvents].filter((id) => reminders.value.has(id)).length
@@ -253,7 +256,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     reminders.value = readReminders() ?? reminders.value
     unavailableEvents.clear()
     const owner = key.value
-    const missing = [...reminders.value].filter((id) => !findEvent(id))
+    const missing = [...reminders.value.values()].filter((id) => !findEvent(id))
     renderNotifications(missing.length > 0)
     if (!missing.length) return
     const request = version
@@ -289,8 +292,11 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
           const id = batch[offset]!
           if (findEvent(id)) continue
           if (value.status === 'fulfilled') cacheEvents([value.value])
-          else if (value.reason instanceof ApiError && value.reason.status === 404) {
-            unavailableEvents.add(id)
+          else if (
+            value.reason instanceof ApiError &&
+            (value.reason.status === 404 || value.reason.status === 410)
+          ) {
+            unavailableEvents.add(publicIdKey(id))
           }
         }
       }
@@ -302,7 +308,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function refreshReminder(button: HTMLElement) {
     const id = button.dataset['remind']!
-    const saved = reminders.value.has(id)
+    const saved = reminders.value.has(publicIdKey(id))
     if (button.getAttribute('aria-pressed') !== String(saved)) {
       button.setAttribute('aria-pressed', String(saved))
       const icon = button.querySelector('svg')
@@ -371,7 +377,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     key,
     () => {
       unavailableEvents.clear()
-      reminders.value = readReminders() ?? new Set<string>()
+      reminders.value = readReminders() ?? new Map<string, string>()
       if (document.querySelector('#app-dialog[open]:is(.event-dialog, .notifications-dialog)')) {
         runtime.value?.UI.closeDialog(true)
       } else refreshLocalizedControls()
@@ -438,7 +444,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     notificationController?.abort()
     lifetime.abort()
   })
-  const controller = { remember, reminders }
+  const controller = { remember, reminders: computed(() => new Set(reminders.value.values())) }
   provide(journalEventsKey, controller)
   return controller
 }
