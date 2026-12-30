@@ -31,7 +31,7 @@
         :empty="!allPosts.length"
         empty-message="暂无动态"
         empty-message-key="journal.states.noPosts"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
       />
       <a
         class="cover-next-chapter cover-next-chapter-end"
@@ -64,6 +64,7 @@
               data-indicator
             >
               <button
+                ref="allSourcesButton"
                 class="chip"
                 type="button"
                 :class="{ active: platform === 'all' }"
@@ -107,7 +108,7 @@
           </div>
           <div v-if="!posts.length && allPosts.length" class="reading-filter-empty">
             <p>{{ t('common.noResults') }}</p>
-            <button class="button" @click="$emit('platform', 'all')">
+            <button class="button" @click="resetFilters">
               {{ t('common.clear') }}
             </button>
           </div>
@@ -117,7 +118,7 @@
           :events="events.slice(0, 1)"
           :states="states"
           :month-name="monthName"
-          @retry="$emit('retry')"
+          @retry="$emit('retry', 'events')"
         />
       </div>
     </ImmersiveChapter>
@@ -163,7 +164,7 @@
               :empty="!events.length"
               empty-message="本月暂无日程"
               empty-message-key="journal.calendar.noneThisMonth"
-              @retry="$emit('retry')"
+              @retry="$emit('retry', 'events')"
             />
           </div>
         </div>
@@ -212,7 +213,7 @@
             :empty="!discussions.length"
             empty-message="暂无讨论"
             empty-message-key="journal.states.noDiscussions"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'discussions')"
           />
         </div>
       </section>
@@ -224,6 +225,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel, journalSourceLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
+import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import { RouterLink } from 'vue-router'
 import SpatialCover from './SpatialCover.vue'
 import HomeAtmosphere from './HomeAtmosphere.vue'
@@ -234,7 +236,7 @@ import { useHomeChapterWheel } from './useHomeChapterWheel'
 import { useReadingMasonry } from './useReadingMasonry'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import '../styles/home-loading.css'
 import '../styles/home-reading-masonry.css'
 import EditorialFilm from './EditorialFilm.vue'
@@ -244,6 +246,7 @@ import JournalEventCard from '../JournalEventCard.vue'
 import { sourceGroups } from '../presentation'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import { journalKey } from '../context'
+import { useTaipeiToday } from './useTaipeiToday'
 const { locale, t } = useI18n({ useScope: 'global' })
 const jumpToSection = useHomeSectionJump()
 const home = ref<HTMLElement>()
@@ -261,11 +264,18 @@ const props = defineProps<{
   month: string
 }>()
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
   sort: [value: string]
+  reset: []
 }>()
+const allSourcesButton = ref<HTMLButtonElement>()
+const rememberFilterFocus = useBrowseFilterFocus(() => props.posts, allSourcesButton)
+function resetFilters(event: MouseEvent) {
+  rememberFilterFocus(event)
+  emit('reset')
+}
 function changeSort(event: Event) {
   const control = event.currentTarget
   if (control instanceof HTMLSelectElement) emit('sort', control.value)
@@ -319,7 +329,7 @@ const contents = computed(() => [
     label: t('journal.nav.discussions'),
   },
 ])
-const today = new Date()
+const today = useTaipeiToday()
 const date = computed(() =>
   new Intl.DateTimeFormat(locale.value, {
     timeZone: 'Asia/Taipei',
@@ -327,7 +337,7 @@ const date = computed(() =>
     month: 'short',
     year: 'numeric',
   })
-    .format(today)
+    .format(new Date(`${today.value}T04:00:00Z`))
     .toUpperCase()
 )
 const monthName = computed(() =>

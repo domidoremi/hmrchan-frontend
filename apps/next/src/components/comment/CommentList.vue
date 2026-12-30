@@ -4,7 +4,7 @@
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="isReady ? commentsCount : null">
+    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount">
       <template #actions>
         <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
@@ -13,6 +13,7 @@
             class="sort-btn"
             size="compact"
             :pressed="currentSort === option.value"
+            :aria-disabled="isSendingReply || undefined"
             @click="changeSort(option.value)"
           >
             {{ option.label }}
@@ -30,13 +31,13 @@
     <div
       class="comment-read-feedback"
       :class="{
-        'empty-state': isEmpty,
-        'sr-only': isReady && !isEmpty,
+        'empty-state': showEmptyState,
+        'sr-only': isReady && !isLoading && !showEmptyState && !unavailableId,
       }"
     >
       <div v-if="isLoading" class="spinner" aria-hidden="true" />
       <AnimatedIcon
-        v-else-if="isEmpty"
+        v-else-if="showEmptyState"
         name="explore"
         :fallback-icon="MessageSquare"
         size="xl"
@@ -44,12 +45,12 @@
         aria-hidden="true"
       />
       <p
-        :id="readStatusId"
+        :id="isReady && unavailableId ? `comment-${unavailableId}` : readStatusId"
         ref="readStatus"
         class="comment-read-status"
         role="status"
         aria-atomic="true"
-        :tabindex="isEmpty ? -1 : undefined"
+        :tabindex="showEmptyState ? -1 : undefined"
       >
         {{ t(readStatusKey) }}
       </p>
@@ -66,7 +67,22 @@
       </ControlButton>
     </div>
 
-    <TransitionGroup v-if="isReady && !isEmpty" name="list" tag="div" class="comments-list">
+    <CommentCard
+      v-if="isReady && preview"
+      :key="preview.id"
+      class="linked-comment-preview"
+      :comment="preview"
+      :post-id="postId"
+      shared-preview
+    />
+    <TransitionGroup
+      v-if="(isReady || keepSortControls) && comments.length"
+      :key="commentScope"
+      :hidden="!isReady"
+      name="list"
+      tag="div"
+      class="comments-list"
+    >
       <CommentCard
         v-for="(comment, index) in comments"
         :key="comment.id"
@@ -80,7 +96,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || pageState" class="comment-page-footer">
+    <div v-if="hasMore || isLoadingMore || (pageState && hasComments)" class="comment-page-footer">
       <ControlButton
         v-if="hasMore || isLoadingMore"
         ref="loadMoreControl"
@@ -107,16 +123,39 @@
         {{ pageStatusKey ? t(pageStatusKey) : '' }}
       </p>
     </div>
+    <ConfirmDialog
+      :is-open="!!pendingSort"
+      variant="warning"
+      :title="t('comment.changeSortTitle')"
+      :message="t('comment.changeSortMessage')"
+      :confirm-text="t('comment.changeSort')"
+      @cancel="pendingSort = undefined"
+      @confirm="confirmSort"
+    />
+    <DraftLeaveGuard
+      route-name="post-detail"
+      :dirty="hasCommentDrafts"
+      :title="t('comment.discardTitle')"
+      :message="t('comment.discardPostMessage')"
+      :confirm-text="t('comment.discardAndLeave')"
+      @prompt="pendingSort = undefined"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
+import { ref, shallowRef, computed, provide, watch, nextTick, useId, useTemplateRef } from 'vue'
 import { ChevronDown, MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useCommentsStore } from '@/stores'
-import type { Comment } from '@/types'
+import { commentService } from '@/api/commentService'
+import { cancelPendingCommentScroll } from '@/router/commentAnchor'
+import { listenForScrollIntent } from '@/router/scrollIntent'
+import { getPreferredScrollBehavior } from '@/utils/performance'
+import { useLinkedCommentPreview } from './shared/useLinkedCommentPreview'
+import { provideCommentDrafts } from './shared/useCommentDrafts'
+import type { Comment, CommentSortOption } from '@/types'
 import CommentCard from './CommentCard.vue'
 import CommentForm from './CommentForm.vue'
 import { commentTreeContextKey } from './commentTreeContext'
@@ -124,6 +163,8 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ControlGroup from '@/components/appearance/ControlGroup.vue'
 import CommentThreadHeader from '@/components/comment/shared/CommentThreadHeader.vue'
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
 
 interface Props {
   postId: string
@@ -135,8 +176,11 @@ const commentsStore = useCommentsStore()
 const authStore = useAuthStore()
 const { t } = useI18n()
 const { isAuthenticated } = storeToRefs(authStore)
+const { hasCommentDrafts, hasReplyDrafts, isSendingReply } = provideCommentDrafts()
 
-const currentSort = ref<'newest' | 'oldest' | 'popular'>('popular')
+type CommentSort = CommentSortOption['value']
+const currentSort = ref<CommentSort>('popular')
+const pendingSort = ref<CommentSort>()
 const readState = ref<'loading' | 'retrying' | 'failed' | 'ready'>('loading')
 const pageState = ref<'loading' | 'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
@@ -149,7 +193,7 @@ const readStatus = useTemplateRef<HTMLParagraphElement>('readStatus')
 const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
 const pageStatus = useTemplateRef<HTMLParagraphElement>('pageStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
-let readSignal: AbortSignal | undefined
+const readSignal = shallowRef<AbortSignal>()
 
 const sortOptions = computed(() => [
   { value: 'newest' as const, label: t('comment.sort.newest') },
@@ -160,19 +204,41 @@ const sortOptions = computed(() => [
 const comments = computed<Comment[]>(() => {
   return commentsStore.getCommentsByPostId(props.postId)
 })
+const commentScope = computed(() =>
+  JSON.stringify([props.postId, commentsStore.commentReadVersion])
+)
 
-const commentsCount = computed(() => {
-  return commentsStore.getCommentsCount(props.postId)
-})
-
-const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
-const isEmpty = computed(() => isReady.value && comments.value.length === 0)
-const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
+const hasComments = computed(() => isReady.value && comments.value.length > 0)
 const hasMore = computed(
   () =>
     isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
 )
+const isEmpty = computed(() => isReady.value && !hasComments.value && !hasMore.value)
+const commentsCount = computed(() =>
+  hasComments.value || isEmpty.value ? commentsStore.getCommentsCount(props.postId) : null
+)
+const { linkedId, inList, preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
+  routeName: 'post-detail',
+  resourceId: () => props.postId,
+  viewerId: () => authStore.user?.id,
+  ready: () => isReady.value,
+  comments: () => comments.value,
+  async load(postId, id, signal) {
+    const response = await commentService.getCommentThread(id, { signal, skipErrorToast: true })
+    return response.post_id === postId ? response : null
+  },
+})
+const isLoading = computed(
+  () =>
+    readState.value === 'loading' ||
+    readState.value === 'retrying' ||
+    (isEmpty.value && loadingPreview.value)
+)
+const showEmptyState = computed(
+  () => isEmpty.value && !loadingPreview.value && !preview.value && !unavailableId.value
+)
+const showSort = computed(() => keepSortControls.value || hasComments.value || hasMore.value)
 const isLoadingMore = computed(() => pageState.value === 'loading')
 const showPageStatus = computed(
   () =>
@@ -203,7 +269,8 @@ const pageStatusKey = computed(() => {
 const readStatusKey = computed(() => {
   if (isLoading.value) return 'common.loading'
   if (readState.value === 'failed') return 'comment.error.fetchFailed'
-  return isEmpty.value ? 'comment.empty' : 'comment.loaded'
+  if (unavailableId.value) return 'comment.sharedUnavailable'
+  return showEmptyState.value ? 'comment.empty' : 'comment.loaded'
 })
 
 function retryComments() {
@@ -212,9 +279,21 @@ function retryComments() {
   retryVersion.value += 1
 }
 
-function changeSort(sort: 'newest' | 'oldest' | 'popular') {
-  currentSort.value = sort
+function changeSort(sort: CommentSort) {
+  if (sort === currentSort.value || isSendingReply.value || pendingSort.value) return
+  // A new first page may omit the parent or a nested reply, unmounting its editor.
+  if (hasReplyDrafts.value) pendingSort.value = sort
+  else currentSort.value = sort
 }
+
+function confirmSort() {
+  if (pendingSort.value && !isSendingReply.value) currentSort.value = pendingSort.value
+  pendingSort.value = undefined
+}
+
+watch([commentScope, () => authStore.user?.id, hasReplyDrafts, isSendingReply], () => {
+  pendingSort.value = undefined
+})
 
 function handleCommentAdded() {}
 
@@ -223,12 +302,15 @@ function handleReplySubmitted() {}
 function handleDeleted() {}
 
 provide(commentTreeContextKey, {
+  get readSignal() {
+    return readSignal.value
+  },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
 })
 
 async function loadMore() {
-  const signal = readSignal
+  const signal = readSignal.value
   if (!signal || signal.aborted || !hasMore.value || isLoadingMore.value) return
 
   pageState.value = 'loading'
@@ -250,7 +332,7 @@ async function loadMore() {
   // The final page removes the button; earlier pages leave it in place.
   if (signal.aborted || doc.activeElement !== (hasNextPage ? button : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-page-anchor')
-  const target = anchor ?? (hasNextPage ? null : pageStatus.value)
+  const target = anchor ?? (isEmpty.value ? readStatus.value : pageStatus.value)
   target?.focus()
 }
 
@@ -266,9 +348,22 @@ watch(
 
     const controller = new AbortController()
     const { signal } = controller
-    readSignal = signal
-    onCleanup(() => controller.abort())
+    readSignal.value = signal
+    const retryId = isRetry ? linkedId.value : null
+    let scrollIntent = false
+    let changedLink = false
+    const stopListening = retryId ? listenForScrollIntent(() => (scrollIntent = true)) : undefined
+    const stopWatchingLink = retryId
+      ? watch(linkedId, () => (changedLink = true), { flush: 'sync' })
+      : undefined
+    onCleanup(() => {
+      controller.abort()
+      stopListening?.()
+      stopWatchingLink?.()
+    })
     const result = await commentsStore.fetchComments(postId, sort, { signal })
+    stopListening?.()
+    stopWatchingLink?.()
     if (signal.aborted) return
 
     if (!result.success) {
@@ -279,14 +374,30 @@ watch(
     const button = isRetry ? (retryControl.value?.$el as HTMLButtonElement | undefined) : undefined
     const doc = button?.ownerDocument
     const hadRetryFocus = doc && doc.activeElement === button
+    const restoreLink = retryId !== null && !changedLink && inList.value
+    if (restoreLink) cancelPendingCommentScroll()
     readState.value = 'ready'
-    if (!hadRetryFocus) return
+    if (!doc || (!hadRetryFocus && !restoreLink)) return
 
     // The retry button disappears on success; only replace focus lost to that removal.
     await nextTick()
     if (signal.aborted || doc.activeElement !== doc.body) return
+    if (retryId && (scrollIntent || changedLink || linkedId.value !== retryId)) return
+    if (restoreLink) {
+      const linked = doc.getElementById(`comment-${retryId}`)
+      if (linked && commentSection.value?.contains(linked)) {
+        if (hadRetryFocus) {
+          if (!linked.hasAttribute('tabindex')) linked.tabIndex = -1
+          linked.focus({ preventScroll: true })
+        }
+        linked.scrollIntoView({ behavior: getPreferredScrollBehavior() })
+        return
+      }
+    }
+    if (!hadRetryFocus) return
     const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-read-anchor')
-    const target = anchor ?? readStatus.value
+    const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+    const target = anchor ?? more ?? readStatus.value
     target?.focus()
   },
   { immediate: true }
@@ -410,6 +521,7 @@ watch(
 .load-more-btn:focus-visible,
 .comment-read-status:focus,
 .comment-read-anchor:focus,
+:deep(.comment-card:focus),
 .comment-page-status:focus,
 .comment-page-anchor:focus {
   outline: 2px solid var(--color-text-primary);
@@ -425,6 +537,10 @@ watch(
   display: flex;
   flex-direction: column;
   gap: var(--spacing-4);
+}
+
+.comments-list[hidden] {
+  display: none;
 }
 
 .comment-page-footer {

@@ -193,17 +193,27 @@ describe('favorites deferred settlement across native private session resets', (
     }
   )
 
-  it.each(['stale response', 'failed response'] as const)(
-    'keeps the latest confirmed write for all old waiters after cache eviction and a %s',
-    async (outcome) => {
+  it.each([
+    ['stale response', 'independent'],
+    ['failed response', 'independent'],
+    ['stale response', 'shared'],
+    ['failed response', 'shared'],
+  ] as const)(
+    'keeps the latest confirmed write after cache eviction and a %s for %s reads',
+    async (outcome, mode) => {
       const store = useFavoritesStore()
       const checked = deferred<{ is_favorited: boolean }>()
-      serviceMocks.check.mockReturnValueOnce(checked.promise)
+      serviceMocks.check.mockReturnValue(checked.promise)
       serviceMocks.removeByPostId.mockResolvedValue(undefined)
       serviceMocks.create.mockResolvedValueOnce(original)
-      const first = store.checkFavorited(id(1), { preserveUnknown: true })
-      const second = store.checkFavorited(id(1))
-      expect(serviceMocks.check).toHaveBeenCalledOnce()
+      const first =
+        mode === 'shared'
+          ? store.getFavoriteStatus(id(1))
+          : store.checkFavorited(id(1), { preserveUnknown: true })
+      const second =
+        mode === 'shared' ? store.getFavoriteStatus(id(1)) : store.checkFavorited(id(1))
+      const initialCalls = mode === 'shared' ? 1 : 2
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls)
       expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
       expect((await store.addFavorite(id(1))).success).toBe(true)
       expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
@@ -217,9 +227,9 @@ describe('favorites deferred settlement across native private session resets', (
       else checked.reject(new Error('Check timed out'))
 
       expect(await Promise.all([first, second])).toEqual([false, false])
-      expect(serviceMocks.check).toHaveBeenCalledTimes(301)
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls + 300)
       expect(await store.checkFavorited(id(1))).toBe(false)
-      expect(serviceMocks.check).toHaveBeenCalledTimes(302)
+      expect(serviceMocks.check).toHaveBeenCalledTimes(initialCalls + 301)
     }
   )
 
@@ -373,7 +383,7 @@ describe('favorites deferred settlement across native private session resets', (
     if (outcome === 'resolution') serviceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
     else serviceMocks.getSummary.mockRejectedValueOnce(new Error('Current summary failed'))
     expect(await store.fetchFavorites(true)).toBe(true)
-    expect(store.total).toBe(outcome === 'resolution' ? 8 : expectedItems.length)
+    expect(store.total).toBe(outcome === 'resolution' ? 8 : 7)
   })
 
   it.each([

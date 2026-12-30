@@ -3,14 +3,15 @@
     class="ui-tooltip-trigger"
     @mouseenter="showTooltip"
     @mouseleave="hideTooltip"
-    @focus="showTooltip"
-    @blur="hideTooltip"
+    @focusin="showTooltip"
+    @focusout="hideTooltip"
   >
     <slot />
     <Teleport to="body">
       <Transition name="tooltip">
         <div
           v-if="isVisible"
+          :id="tooltipId"
           class="ui-tooltip"
           :class="`ui-tooltip--${side}`"
           :style="tooltipStyle"
@@ -25,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onDeactivated, onUnmounted, useId, watchPostEffect } from 'vue'
 
 defineOptions({ name: 'UiTooltip' })
 
@@ -44,9 +45,30 @@ defineSlots<{
   content?: () => unknown
 }>()
 
+const tooltipId = `${useId()}-tooltip`
 const isVisible = ref(false)
+const isHovered = ref(false)
+const focusedElement = ref<Element | null>(null)
 const triggerRect = ref<DOMRect | null>(null)
 let showTimeout: ReturnType<typeof setTimeout> | null = null
+let isDismissed = false
+
+watchPostEffect((onCleanup) => {
+  const element = focusedElement.value
+  if (!element || !isVisible.value) return
+
+  const descriptions = () =>
+    (element.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
+  const ids = descriptions()
+  if (ids.includes(tooltipId)) return
+  element.setAttribute('aria-describedby', [...ids, tooltipId].join(' '))
+
+  onCleanup(() => {
+    const remaining = descriptions().filter((id) => id !== tooltipId)
+    if (remaining.length) element.setAttribute('aria-describedby', remaining.join(' '))
+    else element.removeAttribute('aria-describedby')
+  })
+})
 
 const tooltipStyle = computed(() => {
   if (!triggerRect.value) return {}
@@ -86,25 +108,80 @@ const tooltipStyle = computed(() => {
 
 function showTooltip(event: Event) {
   const target = event.currentTarget as HTMLElement
+  if (event.type === 'mouseenter') isHovered.value = true
+  else if (event.target instanceof Element) focusedElement.value = event.target
+  if (isDismissed) return
   triggerRect.value = target.getBoundingClientRect()
 
-  if (showTimeout) clearTimeout(showTimeout)
+  clearShowTimeout()
+  document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('scroll', hideTooltipOnMovement, true)
+  window.addEventListener('resize', hideTooltipOnMovement)
   showTimeout = setTimeout(() => {
-    isVisible.value = true
+    showTimeout = null
+    isVisible.value = isHovered.value || focusedElement.value !== null
   }, props.delay)
 }
 
-function hideTooltip() {
+function hideTooltip(event: Event) {
+  if (event.type === 'mouseleave') {
+    isHovered.value = false
+  } else {
+    const target = event.currentTarget
+    const nextTarget = (event as FocusEvent).relatedTarget
+    if (
+      target instanceof HTMLElement &&
+      nextTarget instanceof Node &&
+      target.contains(nextTarget)
+    ) {
+      return
+    }
+    focusedElement.value = null
+  }
+
+  if (isHovered.value || focusedElement.value) return
+  isDismissed = false
+  clearShowTimeout()
+  removeInteractionListeners()
+  isVisible.value = false
+}
+
+function removeInteractionListeners() {
+  document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('scroll', hideTooltipOnMovement, true)
+  window.removeEventListener('resize', hideTooltipOnMovement)
+}
+
+function clearShowTimeout() {
   if (showTimeout) {
     clearTimeout(showTimeout)
     showTimeout = null
   }
-  isVisible.value = false
 }
 
-onUnmounted(() => {
-  if (showTimeout) clearTimeout(showTimeout)
-})
+function handleKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+  isDismissed = true
+  clearShowTimeout()
+  isVisible.value = false
+  removeInteractionListeners()
+}
+
+function hideTooltipOnMovement() {
+  clearShowTimeout()
+  removeInteractionListeners()
+  isVisible.value = false
+  isHovered.value = false
+  isDismissed = false
+}
+
+function resetTooltip() {
+  hideTooltipOnMovement()
+  focusedElement.value = null
+}
+
+onDeactivated(resetTooltip)
+onUnmounted(resetTooltip)
 </script>
 
 <style scoped>

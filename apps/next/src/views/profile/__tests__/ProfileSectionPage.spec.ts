@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProfileLayout from '@/layouts/ProfileLayout.vue'
@@ -26,6 +26,15 @@ const routedSections = profileSections.filter(
 
 enableAutoUnmount(afterEach)
 
+const authStore = reactive<{ user: { id: string } | null }>({ user: null })
+vi.mock('@/stores', () => ({
+  useAuthStore: () => authStore,
+  useToastStore: () => ({ success: vi.fn(), error: vi.fn() }),
+}))
+function setSession(owner: string | null) {
+  authStore.user = owner ? { id: owner } : null
+  transitionAuthSessionScope(owner)
+}
 const reports = vi.hoisted(() => ({ getMyReports: vi.fn(), getSummary: vi.fn() }))
 vi.mock('@/api', () => ({ reportService: reports, ApiError: class extends Error {} }))
 vi.mock('@/composables/usePreferredPageSize', () => ({ usePreferredPageSize: () => ref(20) }))
@@ -114,23 +123,25 @@ function reportPage(id: string) {
 vi.mock('@/components/profile/ProfileRelationsTab.vue', () => ({
   default: {
     props: ['mode', 'showHeader'],
-    template: '<div class="profile-relations-tab-stub">relations:{{ mode }}:{{ showHeader }}</div>',
+    setup: () => ({ loadedFor: authStore.user?.id }),
+    template:
+      '<div class="profile-relations-tab-stub" :data-owner="loadedFor">relations:{{ mode }}:{{ showHeader }}</div>',
   },
 }))
 
 describe('ProfileSectionPage', () => {
   beforeEach(() => {
-    transitionAuthSessionScope('user-a')
+    setSession('user-a')
     reports.getMyReports.mockReset().mockResolvedValue(reportPage('first report'))
     reports.getSummary.mockReset().mockResolvedValue({ reports: 1 })
   })
 
   afterEach(() => {
-    transitionAuthSessionScope(null)
+    setSession(null)
   })
 
   it('does not request a private list when mounted without a session', async () => {
-    transitionAuthSessionScope(null)
+    setSession(null)
     const wrapper = await mountSection('reports')
     await flushPromises()
     expect(wrapper.find('[data-testid="profile-section-content"]').exists()).toBe(false)
@@ -143,13 +154,13 @@ describe('ProfileSectionPage', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('first report')
 
-    transitionAuthSessionScope(null)
+    setSession(null)
     await nextTick()
     expect(wrapper.find('[data-testid="profile-reports-tab"]').exists()).toBe(false)
     expect(reports.getMyReports).toHaveBeenCalledTimes(1)
 
     reports.getMyReports.mockResolvedValueOnce(reportPage('next report'))
-    transitionAuthSessionScope('user-b')
+    setSession('user-b')
     await flushPromises()
     expect(wrapper.text()).toContain('next report')
     expect(wrapper.text()).not.toContain('first report')
@@ -163,8 +174,8 @@ describe('ProfileSectionPage', () => {
       .mockResolvedValueOnce(reportPage('current report'))
     const wrapper = await mountSection('reports')
     const signal: AbortSignal = reports.getMyReports.mock.calls[0]![1].signal
-    if (owner === 'user-a') transitionAuthSessionScope(null)
-    transitionAuthSessionScope(owner)
+    if (owner === 'user-a') setSession(null)
+    setSession(owner)
     await flushPromises()
     expect(signal.aborted).toBe(true)
     expect(wrapper.text()).toContain('current report')
@@ -172,6 +183,33 @@ describe('ProfileSectionPage', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('stale report')
     expect(reports.getSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the same list during profile refresh and reloads it for a new account', async () => {
+    const wrapper = mount(ProfileSectionPage, { props: { sectionId: 'following' } })
+    const list = wrapper.get('.profile-relations-tab-stub')
+    expect(list.attributes('data-owner')).toBe('user-a')
+
+    authStore.user = { id: 'user-a' }
+    await nextTick()
+    expect(wrapper.get('.profile-relations-tab-stub').element).toBe(list.element)
+
+    authStore.user = { id: 'viewer-2' }
+    await nextTick()
+    expect(wrapper.get('.profile-relations-tab-stub').attributes('data-owner')).toBe('viewer-2')
+  })
+
+  it('unmounts private content on logout and waits for the next account', async () => {
+    const wrapper = mount(ProfileSectionPage, { props: { sectionId: 'history' } })
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(true)
+
+    authStore.user = null
+    await nextTick()
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(false)
+
+    authStore.user = { id: 'viewer-2' }
+    await nextTick()
+    expect(wrapper.find('.profile-history-tab-stub').exists()).toBe(true)
   })
 
   it.each(

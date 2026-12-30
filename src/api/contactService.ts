@@ -1,4 +1,4 @@
-import { apiClient } from './client'
+import { apiClient, type RequestConfig } from './client'
 
 export interface ContactMessageRequest {
   name: string
@@ -17,8 +17,12 @@ export interface ContactMessageResponse {
 }
 
 export const contactService = {
-  async sendMessage(data: ContactMessageRequest): Promise<ContactMessageResponse> {
+  async sendMessage(
+    data: ContactMessageRequest,
+    config?: RequestConfig
+  ): Promise<ContactMessageResponse> {
     return apiClient.post<ContactMessageResponse>('/contact/send', data, {
+      ...config,
       skipAuth: true,
       skipErrorToast: true,
     })

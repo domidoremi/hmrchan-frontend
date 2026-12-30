@@ -237,6 +237,17 @@ export const useSettingsStore = defineStore(
       settings.value.homeQuickNavSide = side
     }
 
+    function applySettings(overrides: Partial<Settings>) {
+      const nextSettings = {
+        ...settings.value,
+        ...overrides,
+      }
+
+      normalizePrivacySettings(nextSettings)
+      normalizeAppearanceSettings(nextSettings)
+      settings.value = nextSettings
+    }
+
     function resolvePreferences(preferences: UserPreferences, baseline: Settings): Settings {
       const nextSettings = {
         ...baseline,
@@ -331,6 +342,7 @@ export const useSettingsStore = defineStore(
       setPerformanceCookiesEnabled,
       setAppUpdateStrategy,
       setHomeQuickNavSide,
+      applySettings,
       applyPreferences,
       exportPreferences,
       previewPreferences,

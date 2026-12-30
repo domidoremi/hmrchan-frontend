@@ -254,4 +254,34 @@ describe('Journal browse request feedback', () => {
     await wrapper.setProps({ hasPosts: true, hasAnyPosts: true })
     expect(wrapper.find('.journal-browse-state').exists()).toBe(false)
   })
+
+  it('waits for the last page before announcing an empty collection after removals', async () => {
+    const { wrapper, i18n } = render({
+      state: 'ready',
+      hasPosts: true,
+      hasAnyPosts: true,
+      favorites: true,
+      continuation: true,
+    })
+    await wrapper.setProps({ state: 'loading', hasPosts: false, hasAnyPosts: false })
+    expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('loading')
+    await wrapper.setProps({ state: 'ready' })
+    expect(wrapper.find('.journal-browse-state').exists()).toBe(false)
+    await wrapper.setProps({ continuation: false })
+    expect(wrapper.get('h2').text()).toBe(i18n.global.t('journal.states.noFavorites'))
+  })
+
+  it('forgets previous rows when a fresh favorites request starts', async () => {
+    const { wrapper, i18n } = render({
+      state: 'ready',
+      favorites: true,
+      hasPosts: true,
+      hasAnyPosts: true,
+      continuation: true,
+    })
+    await wrapper.setProps({ state: 'loading', hasPosts: false, hasAnyPosts: false })
+    await wrapper.setProps({ continuation: false })
+    await wrapper.setProps({ state: 'ready', continuation: true })
+    expect(wrapper.get('h2').text()).toBe(i18n.global.t('journal.states.noFavorites'))
+  })
 })

@@ -66,7 +66,13 @@
           </div>
         </PageToolbar>
 
-        <div class="search-results">
+        <section
+          ref="resultsSection"
+          class="search-results"
+          tabindex="-1"
+          :aria-label="activeTab === 'posts' ? t('search.tab.posts') : t('search.tab.authors')"
+          :aria-busy="activeTab === 'posts' ? isLoading : isLoadingAuthors"
+        >
           <div
             v-if="activeTab === 'posts' && isLoading && results.length === 0"
             class="results-loading"
@@ -75,10 +81,8 @@
           </div>
 
           <template v-else-if="activeTab === 'posts'">
-            <StateIndicator v-if="error" variant="error" :description="error" @action="search" />
-
             <StateIndicator
-              v-else-if="results.length === 0 && !hasMore"
+              v-if="!error && results.length === 0 && !hasMore"
               variant="empty"
               :description="$t('search.noResults', { query })"
             />
@@ -88,7 +92,7 @@
                 <div
                   v-for="(post, index) in results"
                   :key="post.id"
-                  v-memo="getPostMemo(post)"
+                  v-memo="getPostMemo(post, index === 0)"
                   class="posts-masonry__item"
                 >
                   <PostCard :post="post" :priority="index === 0" @click="goToPost" />
@@ -96,13 +100,20 @@
               </div>
             </template>
 
+            <StateIndicator
+              v-if="error"
+              variant="error"
+              :description="error"
+              @action="retryInSection(resultsSection, search)"
+            />
+
             <LoadMoreSection
-              v-if="results.length > 0 || hasMore"
+              v-else-if="(results.length > 0 || hasMore) && !isLoading"
               :count="results.length"
               :has-more="hasMore"
               :loading="isLoadingMore"
               :error-message="paginationFailed ? t('journal.browse.moreRetryHint') : null"
-              @load-more="loadMore"
+              @load-more="loadMoreManually"
             />
 
             <div v-if="mayHaveMoreResults && results.length > 0" class="login-hint empty-surface">
@@ -128,14 +139,7 @@
             </div>
 
             <StateIndicator
-              v-else-if="authorError"
-              variant="error"
-              :description="authorError"
-              @action="searchAuthors"
-            />
-
-            <StateIndicator
-              v-else-if="authors.length === 0 && !hasMoreAuthors"
+              v-else-if="!authorError && authors.length === 0 && !hasMoreAuthors"
               variant="empty"
               :description="$t('search.noAuthors', { query })"
             />
@@ -151,35 +155,33 @@
               />
             </div>
 
-            <div v-if="hasMoreAuthors" class="author-pagination">
-              <p role="status" :class="{ 'sr-only': !authorLoadMoreError }">
-                {{ authorLoadMoreError }}
-              </p>
-              <ControlButton
-                class="load-more-btn"
-                :disabled="isLoadingMoreAuthors"
-                :aria-busy="isLoadingMoreAuthors"
-                @click="loadMoreAuthors"
-              >
-                {{
-                  $t(
-                    isLoadingMoreAuthors
-                      ? 'common.loadingMore'
-                      : authorLoadMoreError
-                        ? 'common.retry'
-                        : 'common.loadMore'
-                  )
-                }}
-              </ControlButton>
-            </div>
+            <StateIndicator
+              v-if="authorError"
+              variant="error"
+              :description="authorError"
+              @action="retryInSection(resultsSection, searchAuthors)"
+            />
+
+            <LoadMoreSection
+              v-else-if="(authors.length > 0 || hasMoreAuthors) && !isLoadingAuthors"
+              :count="authors.length"
+              :has-more="hasMoreAuthors"
+              :loading="isLoadingMoreAuthors"
+              :error-message="authorLoadMoreError ? t('journal.browse.moreRetryHint') : null"
+              @load-more="loadMoreAuthorsManually"
+            />
           </template>
-        </div>
+        </section>
       </div>
 
       <div v-else class="search-empty">
         <section
           v-if="isAuthenticated"
+          ref="historySection"
           class="search-history-section empty-surface content-auto-xl"
+          tabindex="-1"
+          :aria-label="t('search.history')"
+          :aria-busy="isHistoryLoading || isHistoryMutating"
         >
           <div class="search-history-header">
             <div>
@@ -228,7 +230,7 @@
                 :action-label="
                   $t('journal.states.retryNamed', { label: $t('search.recentSearches') })
                 "
-                @action="fetchSearchHistory"
+                @action="retryInSection(historySection, fetchSearchHistory)"
               />
 
               <div
@@ -288,7 +290,7 @@
                 variant="error"
                 :description="statsError"
                 :action-label="$t('journal.states.retryNamed', { label: $t('search.searchStats') })"
-                @action="fetchSearchStats"
+                @action="retryInSection(historySection, fetchSearchStats)"
               />
               <Skeleton v-if="isStatsLoading && !searchStats" width="100%" height="80px" />
               <div v-if="searchStats" class="search-history-stats">
@@ -336,7 +338,13 @@
           </div>
         </section>
 
-        <section class="discover-section content-auto-lg">
+        <section
+          ref="discoverSection"
+          class="discover-section content-auto-lg"
+          tabindex="-1"
+          :aria-label="t('search.discoverTitle')"
+          :aria-busy="isDiscoverLoading"
+        >
           <div class="discover-header">
             <div>
               <h2 class="discover-title">{{ $t('search.discoverTitle') }}</h2>
@@ -361,7 +369,7 @@
             v-else-if="discoverError"
             variant="error"
             :description="discoverError"
-            @action="fetchDiscoverPosts"
+            @action="retryInSection(discoverSection, fetchDiscoverPosts)"
           />
 
           <StateIndicator v-else-if="discoverPosts.length === 0" variant="empty" />
@@ -370,7 +378,7 @@
             <PostCard
               v-for="(post, index) in discoverPosts"
               :key="post.id"
-              v-memo="getPostMemo(post)"
+              v-memo="getPostMemo(post, index === 0)"
               :post="post"
               :priority="index === 0"
               @click="goToPost"
@@ -385,7 +393,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'SearchPage' })
 
-import { computed, markRaw } from 'vue'
+import { computed, markRaw, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   FileText,
@@ -444,8 +452,8 @@ const {
   fetchDiscoverPosts,
   search,
   searchAuthors,
-  loadMore,
-  loadMoreAuthors,
+  loadMoreManually,
+  loadMoreAuthorsManually,
   goToPost,
   goToAuthor,
   goToLogin,
@@ -459,6 +467,45 @@ const {
   getPostMemo,
   getAuthorMemo,
 } = useSearchPageState()
+
+const resultsSection = useTemplateRef<HTMLElement>('resultsSection')
+const historySection = useTemplateRef<HTMLElement>('historySection')
+const discoverSection = useTemplateRef<HTMLElement>('discoverSection')
+
+watch(
+  () => (activeTab.value === 'posts' ? hasMore.value : hasMoreAuthors.value),
+  async (more) => {
+    const section = resultsSection.value
+    if (more || !section?.querySelector('.load-more-btn:focus')) return
+
+    // Capture the previous page boundary before Vue removes the focused button.
+    const cards = '.posts-masonry__item > button, .authors-grid > button'
+    const previousCount = section.querySelectorAll(cards).length
+    await nextTick()
+    if (!section.isConnected || document.activeElement !== document.body) return
+
+    const firstAdded = section.querySelectorAll<HTMLButtonElement>(cards)[previousCount]
+    if (firstAdded) firstAdded.focus()
+    else section.focus({ preventScroll: true })
+  }
+)
+
+watch(isHistoryMutating, (busy) => {
+  const section = historySection.value
+  if (
+    busy &&
+    section?.querySelector('.search-history-item__delete:focus, .search-history-action:focus')
+  ) {
+    section.focus({ preventScroll: true })
+  }
+})
+
+function retryInSection(section: HTMLElement | null, retry: () => Promise<void>) {
+  if (section?.querySelector('.state-indicator--error button:focus')) {
+    section.focus({ preventScroll: true })
+  }
+  return retry()
+}
 
 const tabIcons = {
   posts: markRaw(FileText),

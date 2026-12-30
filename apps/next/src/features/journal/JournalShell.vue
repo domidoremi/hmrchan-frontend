@@ -2,7 +2,11 @@
   <div class="journal-shell" :class="isNext ? 'edition-archive' : 'edition-editorial'">
     <div class="edition-workspace">
       <NextAtmosphere v-if="isNext" />
-      <header class="edition-header" :class="isNext ? 'idol-header' : 'liquid-surface'">
+      <header
+        ref="desktopHeader"
+        class="edition-header"
+        :class="isNext ? 'idol-header' : 'liquid-surface'"
+      >
         <RouterLink v-if="!isNext" class="edition-logo" to="/" tabindex="0" aria-label="MomiChan">
           <img :src="'/journal/mascot.webp'" alt="" width="40" height="40" />
           <span class="edition-brand-name">MomiChan</span>
@@ -203,7 +207,8 @@ import { useSettingsStore } from '@/stores/settings'
 import { designEdition } from '@/config/designEdition'
 import { createJournalRuntime, type JournalRuntime } from './runtime'
 import { createJournalFeedbackAdapter, useJournalFeedbackScope } from './feedback'
-import { journalKey } from './context'
+import { journalKey, journalSavesKey, useJournalSaveScope } from './context'
+import { resolveJournalPage } from './journalRoute'
 import { useJournalDialogs } from './useJournalDialogs'
 import { useJournalEvents } from './useJournalEvents'
 import { useJournalDirectory } from './useJournalDirectory'
@@ -228,10 +233,9 @@ const settingsStore = useSettingsStore()
 useJournalFeedbackScope(() => auth.user?.id, feedback)
 const isNext = designEdition === 'archive'
 const { locale, t } = useI18n({ useScope: 'global' })
-const isAccountPage = computed(
-  () =>
-    route.matched.some((record) => record.path === '/profile') && route.name !== 'profile-favorites'
-)
+const pageName = computed(() => resolveJournalPage(route) ?? 'other')
+const matchesRoute = (path: string) => route.matched.some((record) => record.path === path)
+const isAccountPage = computed(() => matchesRoute('/profile') && pageName.value !== 'favorites')
 const authRoutes = new Set([
   'login',
   'register',
@@ -250,6 +254,10 @@ const { menuOpen, menuButton, directory } = useJournalDirectory(
   isNext ? '(width > 59rem)' : undefined
 )
 provide(journalKey, runtime)
+provide(
+  journalSavesKey,
+  useJournalSaveScope(() => auth.user?.id)
+)
 useJournalDialogs(runtime)
 useJournalEvents(runtime)
 const navigation = [
@@ -300,16 +308,7 @@ const mobileNavigation = isNext ? navigation.filter((item) => item.key !== 'favo
 const desktopNavigation = isNext ? mobileNavigation.toSpliced(2, 0, authors) : navigation
 const mobileExtras = [authors, navigation[4]!]
 const isCurrent = (item: { path: string; key: string }) =>
-  pageName.value === item.key ||
-  (item.key === 'authors' &&
-    (route.name === 'authors' || route.path === item.path || route.path.startsWith('/authors/')))
-const pageName = computed(() =>
-  import.meta.env.DEV && route.path.startsWith('/__journal/')
-    ? String(route.params['page'])
-    : navigation.find((item) =>
-        item.key === 'favorites' ? route.name === 'profile-favorites' : route.name === item.key
-      )?.key || 'other'
-)
+  pageName.value === item.key || (item.key === 'authors' && matchesRoute(item.path))
 const isJournalPage = computed(() => pageName.value !== 'other')
 function openAppearance() {
   menuOpen.value = false

@@ -1,19 +1,18 @@
 <template>
   <select
+    v-model="model"
     :id="selectId"
     :class="selectClass"
-    :value="model"
     :disabled="disabled"
-    :aria-invalid="error || ariaInvalid ? 'true' : undefined"
     v-bind="attrs"
-    @change="handleChange"
+    :aria-invalid="error ? 'true' : ariaInvalid"
   >
     <slot />
   </select>
 </template>
 
 <script setup lang="ts">
-import { computed, useAttrs, useId } from 'vue'
+import { computed, useAttrs, useId, type AriaAttributes } from 'vue'
 
 defineOptions({ inheritAttrs: false, name: 'UiSelect' })
 
@@ -38,32 +37,28 @@ const attrs = useAttrs()
 const generatedId = useId()
 const selectId = computed(() => (attrs['id'] as string | undefined) ?? generatedId)
 
-const ariaInvalid = computed(() => attrs['aria-invalid'] === 'true')
+const ariaInvalid = computed(() => attrs['aria-invalid'] as AriaAttributes['aria-invalid'])
 
 const selectClass = computed(() => [
   'ui-select',
   `ui-select--${props.size}`,
   {
-    'ui-select--error': props.error || ariaInvalid.value,
+    'ui-select--error': props.error || ariaInvalid.value === true || ariaInvalid.value === 'true',
     'ui-select--disabled': props.disabled,
   },
 ])
-
-function handleChange(event: Event) {
-  model.value = (event.target as HTMLSelectElement).value
-}
 </script>
 
 <style scoped>
 .ui-select {
+  --ui-select-highlight: none;
+
   width: 100%;
   box-sizing: border-box;
   min-block-size: var(--ui-control-height-md);
   border-radius: var(--ui-radius-input, var(--radius));
   border: 1px solid var(--glass-border);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.72)),
-    var(--glass-bg-light);
+  background-color: var(--glass-bg-light);
   color: var(--color-foreground);
   font-size: var(--text-sm);
   line-height: var(--appearance-ui-line-height);
@@ -74,11 +69,16 @@ function handleChange(event: Event) {
   transition-timing-function: var(--ease-out);
   background-image:
     linear-gradient(45deg, transparent 50%, var(--color-muted-foreground) 50%),
-    linear-gradient(135deg, var(--color-muted-foreground) 50%, transparent 50%);
+    linear-gradient(135deg, var(--color-muted-foreground) 50%, transparent 50%),
+    var(--ui-select-highlight);
   background-position:
     calc(100% - 1.125rem) 50%,
-    calc(100% - 0.8125rem) 50%;
-  background-size: 0.375rem 0.375rem;
+    calc(100% - 0.8125rem) 50%,
+    0 0;
+  background-size:
+    0.375rem 0.375rem,
+    0.375rem 0.375rem,
+    100% 100%;
   background-repeat: no-repeat;
 }
 
@@ -94,11 +94,16 @@ function handleChange(event: Event) {
 }
 
 .ui-select:focus {
+  --ui-select-highlight: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.98),
+    rgba(255, 255, 255, 0.78)
+  );
+
   outline: none;
   border-color: var(--color-ring);
   box-shadow: 0 0 0 3px rgba(var(--color-primary-rgb), 0.12);
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0.78)), var(--glass-bg);
+  background-color: var(--glass-bg);
 }
 
 .ui-select--sm {
@@ -133,9 +138,11 @@ function handleChange(event: Event) {
 
 .ui-select--disabled,
 .ui-select:disabled {
+  --ui-select-highlight: none;
+
   opacity: 0.5;
   cursor: not-allowed;
-  background: var(--glass-bg-subtle);
+  background-color: var(--glass-bg-subtle);
 }
 
 @media (max-width: 768px) {
@@ -146,9 +153,14 @@ function handleChange(event: Event) {
 
 @media (hover: hover) and (pointer: fine) {
   .ui-select:hover:not(:disabled) {
+    --ui-select-highlight: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.96),
+      rgba(255, 255, 255, 0.74)
+    );
+
     border-color: var(--glass-border-strong);
-    background:
-      linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(255, 255, 255, 0.74)), var(--glass-bg);
+    background-color: var(--glass-bg);
   }
 }
 </style>

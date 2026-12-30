@@ -1,4 +1,12 @@
-import { hasRenderableMedia, normalizeMediaKind, resolveMediaSources } from '@/utils/mediaOptimizer'
+import { matchesPublicId } from '@/types/publicId'
+import {
+  getMediaStreamUrl,
+  hasRenderableMedia,
+  isMediaThumbnailUrl,
+  normalizeMediaKind,
+  normalizeMediaUrl,
+  resolveMediaSources,
+} from '@/utils/mediaOptimizer'
 
 import type { SubtitleTrack } from '@/types'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
@@ -334,13 +342,13 @@ export function resolvePostDetailNavigationTarget({
   currentPostId: string
   offset: PostDetailNavigationDirection
 }): PostDetailNavigationTarget | null {
-  if (!context) return null
+  if (!context || !matchesPublicId(context.ids[context.index], currentPostId)) return null
 
   const nextIndex = context.index + offset
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null
 
   const nextId = context.ids[nextIndex]
-  if (!nextId || nextId === currentPostId) return null
+  if (!nextId || matchesPublicId(nextId, currentPostId)) return null
 
   return {
     index: nextIndex,
@@ -458,7 +466,8 @@ export function buildPublishedMeta(
 ): string {
   const publishedAt = post?.published_at
   if (!publishedAt) return ''
-  return options.translate('post.publishedAt', { date: options.formatDate(publishedAt) })
+  const date = options.formatDate(publishedAt)
+  return date ? options.translate('post.publishedAt', { date }) : ''
 }
 
 export function resolvePostDetailMediaState(
@@ -625,6 +634,23 @@ export function shouldShowThumbnailRail(
   return Boolean(
     post && !detailFetched && (post.media_count ?? 0) > 1 && hasDetailRenderableMedia(post)
   )
+}
+
+function resolveTopLevelStream(post: PostDetailLike): string | null {
+  const stream = normalizeMediaUrl(post.stream_url)
+  if (stream && !isMediaThumbnailUrl(stream)) return stream
+  const mediaId = typeof post.media_id === 'string' && post.media_id.trim()
+  return mediaId ? getMediaStreamUrl(mediaId) : null
+}
+
+export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
+  if (
+    !post?.media_count ||
+    post.media_files?.length ||
+    normalizeMediaKind(post.media_type) !== 'video'
+  )
+    return null
+  return resolveTopLevelStream(post)
 }
 
 export function getThumbnailPlaceholderCount(mediaCount?: number | null): number {

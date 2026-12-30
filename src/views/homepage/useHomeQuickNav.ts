@@ -42,8 +42,9 @@ export function useHomeQuickNav({ setHomeQuickNavSide, shouldAnimate }: UseHomeQ
     disconnectHomeSectionObserver()
     if (typeof window.IntersectionObserver !== 'function') return
     const visibility = new Map<HomeSectionAnchor['id'], number>()
-    homeSectionObserver = createVisibilityObserver(
+    const observer = createVisibilityObserver(
       (entries) => {
+        if (homeSectionObserver !== observer) return
         for (const entry of entries) {
           const id = entry.target.getAttribute('id') as HomeSectionAnchor['id'] | null
           if (!id) continue
@@ -60,10 +61,11 @@ export function useHomeQuickNav({ setHomeQuickNavSide, shouldAnimate }: UseHomeQ
         rootMargin: '-18% 0% -18% 0%',
       }
     )
+    homeSectionObserver = observer
     for (const anchor of homeQuickNavAnchors) {
       const element = getHomeSectionElement(anchor.id)
       if (element) {
-        homeSectionObserver.observe(element)
+        observer.observe(element)
       }
     }
   }

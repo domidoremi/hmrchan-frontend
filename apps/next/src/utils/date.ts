@@ -7,24 +7,27 @@ const localeBcp47Map: Record<string, string> = {
   ja: 'ja-JP',
 }
 
-function currentBcp47(): string {
-  const lang = document.documentElement.lang || 'en'
+function currentBcp47(lang = document.documentElement.lang || 'en'): string {
   return localeBcp47Map[lang] ?? lang
 }
 
-function parseServerDate(dateStr: string): Date {
-  if (!dateStr) return new Date(NaN)
-  const trimmed = dateStr.trim()
+export function parseServerDate(dateStr: unknown): Date {
+  if (typeof dateStr !== 'string') return new Date(NaN)
+  const normalized = dateStr.trim().replace(/([+-]\d{2})(\d{2})$/, '$1:$2')
+  if (!normalized) return new Date(NaN)
 
-  if (/[Zz]$/.test(trimmed) || /[+-]\d{2}:\d{2}$/.test(trimmed)) {
-    return new Date(trimmed)
-  }
-
-  return new Date(trimmed + 'Z')
+  const hasTimeZone = /[Zz]$/.test(normalized) || /[+-]\d{2}:\d{2}$/.test(normalized)
+  const date = new Date(hasTimeZone ? normalized : normalized + 'Z')
+  return date
 }
 
-export function formatRelativeTime(dateStr: string, t: TranslateFunction): string {
+export function formatRelativeTime(
+  dateStr: unknown,
+  t: TranslateFunction,
+  locale?: string
+): string {
   const date = parseServerDate(dateStr)
+  if (!Number.isFinite(date.getTime())) return ''
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const diffMins = Math.floor(diffMs / 60000)
@@ -36,13 +39,15 @@ export function formatRelativeTime(dateStr: string, t: TranslateFunction): strin
   if (diffHours < 24) return t('common.hoursAgo', { n: diffHours })
   if (diffDays < 7) return t('common.daysAgo', { n: diffDays })
 
-  return date.toLocaleDateString(currentBcp47())
+  return date.toLocaleDateString(currentBcp47(locale))
 }
 
-export function formatDate(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleDateString(currentBcp47())
+export function formatDate(dateStr: unknown): string {
+  const date = parseServerDate(dateStr)
+  return Number.isFinite(date.getTime()) ? date.toLocaleDateString(currentBcp47()) : ''
 }
 
-export function formatDateTime(dateStr: string): string {
-  return parseServerDate(dateStr).toLocaleString(currentBcp47())
+export function formatDateTime(dateStr: unknown): string {
+  const date = parseServerDate(dateStr)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(currentBcp47()) : ''
 }

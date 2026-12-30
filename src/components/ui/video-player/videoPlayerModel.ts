@@ -20,7 +20,7 @@ export interface NormalizedSubtitleTrack {
   format?: string | null | undefined
 }
 
-export const PLAYBACK_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const
+export { PLAYBACK_SPEEDS } from '@/config/video'
 export const CONTROLS_HIDE_DELAY = 3000
 export const SEEK_STEP = 5
 export const VOLUME_STEP = 0.1
@@ -116,7 +116,8 @@ export function normalizeSubtitleTracks(options: {
 
 export function isSrtTrack(track: NormalizedSubtitleTrack): boolean {
   if (track.format?.toLowerCase() === 'srt') return true
-  return track.src.toLowerCase().endsWith('.srt')
+  const [path] = track.src.split(/[?#]/, 1)
+  return path?.toLowerCase().endsWith('.srt') ?? false
 }
 
 export function toLocaleMatches(trackLang: string, target: string): boolean {
@@ -135,12 +136,20 @@ export function pickDefaultSubtitle(options: {
   const { tracks, preferredLanguage, locale } = options
   if (!tracks.length) return null
 
+  function findLanguage(target: string) {
+    const normalized = target.toLowerCase()
+    return (
+      tracks.find((track) => track.language.toLowerCase() === normalized) ??
+      tracks.find((track) => toLocaleMatches(track.language, target))
+    )
+  }
+
   if (preferredLanguage) {
-    const match = tracks.find((track) => toLocaleMatches(track.language, preferredLanguage))
+    const match = findLanguage(preferredLanguage)
     if (match) return match.language
   }
 
-  const localeMatch = tracks.find((track) => toLocaleMatches(track.language, locale))
+  const localeMatch = findLanguage(locale)
   if (localeMatch) return localeMatch.language
   return tracks[0]?.language ?? null
 }
@@ -303,6 +312,17 @@ export function resolveSeekFromPoint(options: {
     duration: options.duration,
     currentTime: options.currentTime,
   })
+}
+
+export function shouldIgnoreVideoShortcut(event: KeyboardEvent): boolean {
+  return (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey
+  )
 }
 
 export function resolveKeyboardSeekTime(options: {

@@ -89,6 +89,8 @@ describe('searchPageModel', () => {
     expect(
       getAuthorMemo({
         id: 'author-1',
+        platform: 'youtube',
+        is_verified: true,
         name: 'Momi',
         username: 'momi',
         display_name: 'Momi Chan',
@@ -97,6 +99,15 @@ describe('searchPageModel', () => {
         follower_count: 99,
         created_at: '2026-03-01T00:00:00Z',
       } as AuthorListItem)
-    ).toEqual(['author-1', '2026-03-01T00:00:00Z', 8, 99, 'avatar.webp', 'Momi Chan'])
+    ).toEqual([
+      'author-1',
+      'youtube',
+      true,
+      '2026-03-01T00:00:00Z',
+      8,
+      99,
+      'avatar.webp',
+      'Momi Chan',
+    ])
   })
 })

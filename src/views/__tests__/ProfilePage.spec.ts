@@ -1,7 +1,6 @@
 import { reactive, toRefs } from 'vue'
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
@@ -103,6 +102,7 @@ vi.mock('@/components/appearance', () => ({
 
 import ProfilePage from '../ProfilePage.vue'
 import { profileSections } from '@/config/profileSections'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const groupedProfileSectionRoutes = ['content', 'activity', 'network', 'account'].flatMap((group) =>
   profileSections
@@ -276,6 +276,39 @@ describe('ProfilePage', () => {
       query: { returnTo: '/profile' },
     })
     expect(wrapper.text()).toContain('profile.securityHubTitle')
+
+    wrapper.unmount()
+  })
+
+  it('renders account statistics without waiting for the notification summary', async () => {
+    const pendingNotificationSummary = Promise.withResolvers<boolean>()
+    state.notificationsStore.fetchSummary.mockReturnValueOnce(pendingNotificationSummary.promise)
+
+    const wrapper = mount(ProfilePage, {
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub,
+        },
+        mocks: {
+          $t: (key: string) => key,
+        },
+      },
+    })
+
+    try {
+      await flushPromises()
+
+      const summaryValues = () =>
+        wrapper.findAll('.summary-card__value').map((value) => value.text())
+      expect(summaryValues()).toEqual(['5', '3', '11', '7'])
+
+      pendingNotificationSummary.resolve(false)
+      await flushPromises()
+      expect(summaryValues()).toEqual(['5', '3', '11', '7'])
+    } finally {
+      pendingNotificationSummary.resolve(false)
+      wrapper.unmount()
+    }
   })
 
   it('redirects to login when protected bootstrap fails and routes edit button to profile settings', async () => {
@@ -302,5 +335,68 @@ describe('ProfilePage', () => {
       hash: '#basic-info',
       query: { returnTo: '/profile' },
     })
+
+    wrapper.unmount()
+  })
+
+  it('reloads the overview when the auth session changes and ignores the old response', async () => {
+    let resolveOldSummary!: (value: { data_counts: Record<string, number> }) => void
+    let resolveNewSummary!: (value: { data_counts: Record<string, number> }) => void
+    state.getDataSummary
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOldSummary = resolve
+        })
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveNewSummary = resolve
+        })
+      )
+
+    const wrapper = mount(ProfilePage, {
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub,
+        },
+        mocks: {
+          $t: (key: string) => key,
+        },
+      },
+    })
+
+    await flushPromises()
+    transitionAuthSessionScope('user-2')
+    await flushPromises()
+    expect(state.getDataSummary).toHaveBeenCalledTimes(2)
+    const firstSummaryCard = () => wrapper.findAll('.summary-card')[0]!
+    expect(firstSummaryCard().text()).toContain('—')
+
+    resolveOldSummary({
+      data_counts: {
+        favorites: 99,
+        comments: 98,
+        followers: 97,
+        following: 96,
+      },
+    })
+    await flushPromises()
+
+    expect(firstSummaryCard().text()).toContain('—')
+    expect(wrapper.text()).not.toContain('99')
+
+    resolveNewSummary({
+      data_counts: {
+        favorites: 42,
+        comments: 41,
+        followers: 40,
+        following: 39,
+      },
+    })
+    await flushPromises()
+
+    expect(firstSummaryCard().text()).toContain('42')
+
+    wrapper.unmount()
   })
 })

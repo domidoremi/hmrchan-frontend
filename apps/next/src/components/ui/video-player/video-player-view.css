@@ -43,7 +43,6 @@
 }
 
 .vp.is-buffering .vp__video {
-  filter: brightness(0.7);
   transition: filter 0.4s ease;
 }
 
@@ -106,7 +105,6 @@
   pointer-events: auto;
 }
 
-.vp:hover .vp__controls,
 .vp:focus-visible .vp__controls,
 .vp__controls:focus-within {
   opacity: 1;
@@ -316,6 +314,7 @@
 
 .vp__volume-track {
   width: 0;
+  height: 1.25rem;
   opacity: 0;
   overflow: hidden;
   display: flex;
@@ -325,9 +324,15 @@
     opacity 0.15s ease;
 }
 
-.vp__volume:hover .vp__volume-track {
+.vp__volume:hover .vp__volume-track,
+.vp__volume-track:has(:focus-visible) {
   width: 4.5rem;
   opacity: 1;
+}
+
+.vp__volume-track:has(:focus-visible) {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 
 /* --- Shared slider --- */
@@ -366,6 +371,11 @@
   flex: 1;
   min-width: 0;
   height: 0.25rem;
+}
+
+.vp__slider--panel:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 0.375rem;
 }
 
 .vp__slider--panel::-webkit-slider-thumb {
@@ -892,6 +902,7 @@
   /* Volume: always show slider on mobile (no hover) */
   .vp__volume-track {
     width: 3rem;
+    max-width: 3rem;
     opacity: 1;
   }
 

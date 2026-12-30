@@ -796,7 +796,8 @@
     "sort": {
       "newest": "新着",
       "oldest": "古い順",
-      "popular": "人気"
+      "popular": "人気",
+      "finishReply": "並び順を変更するには、先に返信を送信するかキャンセルしてください。"
     },
     "validation": {
       "required": "コメントを入力してください",
@@ -823,6 +824,7 @@
       "invalidFormat": "画像形式が無効です。使用可能: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "画像ファイルが大きすぎます（最大10MB）",
       "tooManyImages": "1コメントにつき最大9枚の画像",
+      "retryOrRemove": "アップロードに失敗した画像を再試行するか、削除してください。",
       "totalSizeTooLarge": "画像の合計サイズが大きすぎます（最大50MB）"
     },
     "toolbar": {
@@ -854,6 +856,9 @@
     "newDiscussion": "新規ディスカッション",
     "discussionTitle": "ディスカッションタイトル",
     "discussionPlaceholder": "あなたの考えを共有...",
+    "contentTooLong": "本文は {max} 文字までです。挿入する前に文章を短くしてください。",
+    "titleLengthExceeded": "タイトルは {max} 文字までです。短くしてから投稿してください。",
+    "contentLengthExceeded": "本文は {max} 文字までです。短くしてから投稿してください。",
     "addTags": "タグを追加（Enterで確定）",
     "mentionHint": "{'@'} で投稿を参照",
     "tagHint": "本文の # かタグ入力で追加（最大5件）",
@@ -885,6 +890,10 @@
     "viewDetail": "詳細を見る",
     "prevMonth": "前月",
     "nextMonth": "翌月",
+    "prevDay": "前日",
+    "nextDay": "翌日",
+    "prevWeek": "前週",
+    "nextWeek": "翌週",
     "goToday": "今日に戻る",
     "today": "今日",
     "filterLabel": "カテゴリフィルター",
@@ -1066,10 +1075,15 @@
     "newPassword": "新しいパスワード",
     "confirmPassword": "新しいパスワード（確認）",
     "updateSuccess": "プロフィールが更新されました",
+    "unsavedChanges": "プロフィールに未保存の変更があります。",
     "passwordChanged": "パスワードが変更されました",
     "passwordMismatch": "パスワードが一致しません",
     "passwordTooShort": "パスワードは8文字以上で入力できます",
     "cropAvatar": "アバターをトリミング",
+    "cropHorizontalPosition": "水平位置",
+    "cropVerticalPosition": "垂直位置",
+    "cropSize": "切り抜き範囲の大きさ",
+    "cropFailed": "画像をトリミングできませんでした。再試行するか、別の画像を選んでください。",
     "summary": "アカウント概要",
     "activity": "最近のアクティビティ",
     "activityHint": "保存済みコンテンツと操作履歴を管理",
@@ -1697,7 +1711,8 @@
       "reminded": "保存済み",
       "removeFavorite": "お気に入りから削除：{title}",
       "removeReminderNamed": "保存した予定を削除：{title}",
-      "saved": "保存済み"
+      "saved": "保存済み",
+      "likePost": "この投稿にいいねする"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1747,7 +1762,9 @@
       "eventCount": "予定{count}件",
       "noneThisMonth": "今月の予定はありません",
       "partialLoad": "一部の予定を読み込めませんでした",
-      "taipeiTime": "台北時間"
+      "removeMissing": "見つからない予定を削除（{count}件）",
+      "taipeiTime": "台北時間",
+      "removeUnavailable": "利用できなくなった予定を削除（{count}件）"
     },
     "community": {
       "closed": "このスレッドは終了しています",
@@ -1765,7 +1782,8 @@
       "readNamed": "読む：{title}",
       "more": "スレッドをもっと見る",
       "preview": "スレッドのプレビュー",
-      "readAndReply": "読んで返信する"
+      "readAndReply": "読んで返信する",
+      "discardReplies": "閉じると返信の下書きが失われます。閉じますか？"
     },
     "content": {
       "photo": "写真",
@@ -1864,7 +1882,8 @@
       "postFailed": "投稿の全文を読み込めませんでした。",
       "reminderRemoved": "保存した予定を削除しました",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
-      "storageFailed": "この設定を保存できませんでした。"
+      "storageFailed": "この設定を保存できませんでした。",
+      "likeFailed": "いいねの状態を更新できませんでした。もう一度お試しください。"
     },
     "views": {
       "gallery": "ギャラリー",

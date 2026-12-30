@@ -46,10 +46,11 @@
 
       <img
         v-if="activeImageSrc && shouldRenderImage"
+        ref="imageElement"
         class="post-image"
         :class="{ 'is-loaded': isImageLoaded }"
         :src="activeImageSrc"
-        :alt="displayTitle"
+        alt=""
         :width="imageWidth"
         :height="imageHeight"
         :loading="imageLoadingStrategy"
@@ -66,9 +67,9 @@
       </div>
 
       <!-- Published Time Badge -->
-      <div v-if="post.published_at" class="time-badge">
+      <div v-if="publishedTime" class="time-badge">
         <AnimatedIcon name="explore" :fallback-icon="Calendar" size="sm" />
-        {{ formatPublishedTime(post.published_at, t) }}
+        {{ publishedTime }}
       </div>
 
       <!-- Image Overlay Gradient -->
@@ -93,7 +94,7 @@
             :size="24"
             :src="post.author_avatar_url"
             :author-id="post.author_id"
-            :alt="displayAuthorName"
+            alt=""
             loading="lazy"
           />
           <span class="post-author">{{ displayAuthorName }}</span>
@@ -101,13 +102,15 @@
 
         <div class="post-stats">
           <Tooltip v-if="post.view_count" :content="t('post.views')">
-            <span class="post-stat">
+            <span class="sr-only">{{ post.view_count }} {{ t('post.views') }}</span>
+            <span class="post-stat" aria-hidden="true">
               <AnimatedIcon name="explore" :fallback-icon="Eye" size="sm" />
               {{ formatCount(post.view_count) }}
             </span>
           </Tooltip>
           <Tooltip v-if="post.like_count" :content="t('post.likes')">
-            <span class="post-stat">
+            <span class="sr-only">{{ post.like_count }} {{ t('post.likes') }}</span>
+            <span class="post-stat" aria-hidden="true">
               <AnimatedIcon name="heart" :fallback-icon="Heart" size="sm" />
               {{ formatCount(post.like_count) }}
             </span>
@@ -121,12 +124,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onRenderTracked, onRenderTriggered } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  onActivated,
+  onDeactivated,
+  onUnmounted,
+  onRenderTracked,
+  onRenderTriggered,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
 import PublicAuthorAvatar from './PublicAuthorAvatar.vue'
-import { prefetchPostDetail } from '@/utils/prefetch'
+import { prefetchPostDetail, prefetchRoute } from '@/utils/prefetch'
+import { shouldPrefetch } from '@/utils/modernAPIs'
 import { reportClientEvent } from '@/utils/clientReporter'
 import { warmDecodedImage } from '@/utils/performance'
 import {
@@ -146,10 +159,8 @@ import {
   normalizeText,
 } from './post-card/postCardModel'
 import { usePostCardPresentation } from './post-card/usePostCardPresentation'
-import {
-  resolveOriginalImageStream,
-  shouldUpgradeThumbnailToOriginal,
-} from './post-card/postCardMediaQuality'
+import { isVideoPost, shouldUpgradeThumbnailToOriginal } from './post-card/postCardMediaQuality'
+import { usePostCardImageProbe } from './post-card/usePostCardImageProbe'
 
 const postAspectRatioCache = new Map<string, string>()
 const MAX_ASPECT_RATIO_CACHE_SIZE = 500
@@ -210,7 +221,9 @@ const thumbnailFailed = ref(false)
 const preferredOriginalSrc = ref<string | null>(null)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
-const qualityUpgradePending = ref(false)
+const isActive = ref(true)
+const retryVersion = ref(0)
+const imageProbe = usePostCardImageProbe(() => props.preferOriginalImage || shouldPrefetch())
 
 const emit = defineEmits<{
   click: [postId: string, thumbnailSrc: string | null]
@@ -218,6 +231,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const publishedTime = computed(() => formatPublishedTime(props.post.published_at, t))
 const renderDebugEnabled =
   import.meta.env.DEV &&
   typeof window !== 'undefined' &&
@@ -244,13 +258,15 @@ const {
   platformLabel,
 } = usePostCardPresentation(props, t)
 
+const imageElement = ref<HTMLImageElement | null>(null)
 const isImageLoaded = ref(false)
 const shouldRenderImage = ref(true)
 const imageWidth = ref(640)
 const imageHeight = ref(360)
 
-let hasPrefetchedPostDetailPage = false
-let hasPreloadedLargeImage = false
+let detailPrefetch: { postId: string } | null = null
+let isUnmounted = false
+let preloadedLargeImageUrl: string | null = null
 
 const effectiveThumbnailSize = computed(() => {
   if (props.thumbnailSize === 'responsive') {
@@ -260,6 +276,7 @@ const effectiveThumbnailSize = computed(() => {
 })
 
 const thumbnailSrc = computed(() => {
+  void retryVersion.value
   if (!props.post.thumbnail_url || thumbnailFailed.value) return null
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
@@ -269,6 +286,7 @@ const thumbnailSrc = computed(() => {
   const size = rawSize
 
   if (mediaId) {
+    if (thumbnailCache.isFailed(mediaId, size)) return null
     const cached = thumbnailCache.get(mediaId, size)
     if (cached) return cached
   }
@@ -288,12 +306,14 @@ const activeImageSrc = computed(() => highQualitySrc.value || thumbnailSrc.value
 // A card may only use the media placeholder when the post is genuinely typed
 // image/video. Text-only posts can still carry an inflated media_count from
 // list payloads, which must never be treated as "media present".
-const hasMediaTypedCard = computed(() => {
-  const type = (props.post.media_type ?? '').trim().toLowerCase()
-  return (
-    type === 'image' || type === 'video' || type.startsWith('image/') || type.startsWith('video/')
-  )
-})
+const mediaType = computed(() => (props.post.media_type ?? '').trim().toLowerCase())
+const hasVideoMedia = computed(
+  () => mediaType.value === 'video' || mediaType.value.startsWith('video/')
+)
+const hasImageMedia = computed(
+  () => mediaType.value === 'image' || mediaType.value.startsWith('image/')
+)
+const hasMediaTypedCard = computed(() => hasVideoMedia.value || hasImageMedia.value)
 
 const isTextOnlyPost = computed(() => {
   if (thumbnailSrc.value) return false
@@ -308,12 +328,8 @@ const hasMediaNoThumbnail = computed(() => {
   return (props.post.media_count ?? 0) > 0 && hasMediaTypedCard.value
 })
 
-const mediaTypeIcon = computed(() => {
-  const postType = props.post.post_type?.toLowerCase()
-  if (postType === 'video' || postType === 'short' || postType === 'live_replay') return Play
-  if (props.post.duration && props.post.duration > 0) return Play
-  return Film
-})
+const videoPost = computed(() => isVideoPost(props.post.post_type, props.post.duration))
+const mediaTypeIcon = computed(() => (videoPost.value ? Play : Film))
 
 const preloadedAspectRatio = ref<string | null>(null)
 
@@ -388,21 +404,26 @@ function preloadImageDimensions() {
 }
 
 watch(
-  () =>
-    `${props.post.id}:${props.post.thumbnail_url ?? ''}:${props.post.media_type ?? ''}:${effectiveThumbnailSize.value ?? ''}:${props.preferOriginalImage}`,
-  () => {
+  [
+    () => props.post.id,
+    () => props.post.thumbnail_url,
+    mediaType,
+    videoPost,
+    effectiveThumbnailSize,
+    () => props.preferOriginalImage,
+  ],
+  (_value, _previous, onCleanup) => {
+    onCleanup(imageProbe.cancel)
     thumbnailFailed.value = false
     preferredOriginalSrc.value = null
     highQualitySrc.value = null
     qualityUpgradeAttempted.value = false
-    qualityUpgradePending.value = false
-    isImageLoaded.value = false
     shouldRenderImage.value = true
     preloadedAspectRatio.value = null
     preloadImageDimensions()
 
     if (props.preferOriginalImage) {
-      void resolvePreferredOriginalSource()
+      resolvePreferredOriginalSource()
     }
 
     if (props.priority && thumbnailSrc.value) {
@@ -412,60 +433,98 @@ watch(
   { immediate: true }
 )
 
-async function resolvePreferredOriginalSource(): Promise<void> {
+watch(thumbnailSrc, () => {
+  isImageLoaded.value = false
+})
+
+function retryImage() {
+  if (!props.post.thumbnail_url) return
+  const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
+  const size = props.preferOriginalImage ? 'large' : effectiveThumbnailSize.value
+  if (!thumbnailFailed.value && !(mediaId && thumbnailCache.isFailed(mediaId, size))) return
+  if (mediaId) {
+    thumbnailCache.delete(mediaId, size)
+  }
+  imageProbe.cancel()
+  thumbnailFailed.value = false
+  preferredOriginalSrc.value = null
+  highQualitySrc.value = null
+  qualityUpgradeAttempted.value = false
+  shouldRenderImage.value = true
+  isImageLoaded.value = false
+  retryVersion.value++
+  if (props.preferOriginalImage) resolvePreferredOriginalSource()
+}
+
+watch(
+  [thumbnailSrc, thumbnailFailed, isActive],
+  ([source, failed, active], _, onCleanup) => {
+    if (!active || !props.post.thumbnail_url || (!failed && (source || props.preferOriginalImage)))
+      return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+onActivated(() => {
+  if (isActive.value) return
+  isActive.value = true
+  retryImage()
+})
+onDeactivated(() => {
+  isActive.value = false
+})
+
+function resolvePreferredOriginalSource() {
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
 
-  const expectedPostId = props.post.id
-  const expectedThumbnailUrl = thumbnailUrl
   const mediaId = extractMediaIdFromUrl(thumbnailUrl)
   if (!mediaId) {
     preferredOriginalSrc.value = thumbnailUrl
     return
   }
 
-  const mediaType = props.post.media_type?.toLowerCase()
-  const resolvedSource =
-    mediaType === 'image'
-      ? getMediaStreamUrl(mediaId)
-      : mediaType === 'video'
-        ? getMediaThumbnailUrl(mediaId, 'large')
-        : ((await resolveOriginalImageStream(thumbnailUrl)) ??
-          getMediaThumbnailUrl(mediaId, 'large'))
-
-  if (
-    props.post.id !== expectedPostId ||
-    props.post.thumbnail_url !== expectedThumbnailUrl ||
-    !props.preferOriginalImage
-  ) {
-    return
+  if (hasImageMedia.value) {
+    preferredOriginalSrc.value = getMediaStreamUrl(mediaId)
+  } else if (hasVideoMedia.value || videoPost.value) {
+    preferredOriginalSrc.value = getMediaThumbnailUrl(mediaId, 'large')
+  } else {
+    void imageProbe.probe(thumbnailUrl, (stream) => {
+      preferredOriginalSrc.value = stream ?? getMediaThumbnailUrl(mediaId, 'large')
+    })
   }
-
-  preferredOriginalSrc.value = resolvedSource
 }
 
 function preloadLargeImage() {
-  if (!shouldPreloadLargeImageOnHover.value) return
-  if (hasPreloadedLargeImage || !props.post.thumbnail_url) return
-  hasPreloadedLargeImage = true
+  if (!isActive.value || !shouldPreloadLargeImageOnHover.value || !shouldPrefetch()) return
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
   if (!mediaId) return
 
   const largeUrl = getMediaThumbnailUrl(mediaId, 'large')
-
-  void warmDecodedImage(largeUrl)
+  if (preloadedLargeImageUrl === largeUrl) return
+  preloadedLargeImageUrl = largeUrl
+  void warmDecodedImage(largeUrl).then((success) => {
+    if (!success && preloadedLargeImageUrl === largeUrl) {
+      preloadedLargeImageUrl = null
+    }
+  })
 }
 
 function onImageLoad(event: Event) {
-  const img = event.target as HTMLImageElement | null
+  const img = imageElement.value
+  if (!isActive.value || !img || event.currentTarget !== img) return
 
   if (
-    img &&
+    props.post.thumbnail_url &&
     !props.preferOriginalImage &&
+    !hasVideoMedia.value &&
+    shouldPrefetch() &&
     shouldUpgradeThumbnailToOriginal({
       attempted: qualityUpgradeAttempted.value,
-      pending: qualityUpgradePending.value,
+      pending: imageProbe.isPending(),
       highQualitySrc: highQualitySrc.value,
       thumbnailSize: effectiveThumbnailSize.value,
       duration: props.post.duration,
@@ -478,11 +537,13 @@ function onImageLoad(event: Event) {
       fit: props.imageFit,
     })
   ) {
-    void upgradeToOriginalImage()
-    return
+    qualityUpgradeAttempted.value = true
+    void imageProbe.probe(props.post.thumbnail_url, (stream) => {
+      if (stream && shouldPrefetch()) highQualitySrc.value = stream
+    })
   }
 
-  if (img?.naturalWidth && img?.naturalHeight) {
+  if (img.naturalWidth && img.naturalHeight) {
     const ratio = (img.naturalWidth / img.naturalHeight).toFixed(4)
 
     setAspectRatioCache(props.post.id, ratio)
@@ -492,31 +553,8 @@ function onImageLoad(event: Event) {
   emit('height-change')
 }
 
-async function upgradeToOriginalImage(): Promise<void> {
-  const thumbnailUrl = props.post.thumbnail_url
-  if (!thumbnailUrl) {
-    isImageLoaded.value = true
-    emit('height-change')
-    return
-  }
-
-  qualityUpgradeAttempted.value = true
-  qualityUpgradePending.value = true
-
-  const streamUrl = await resolveOriginalImageStream(thumbnailUrl)
-  if (thumbnailUrl !== props.post.thumbnail_url) return
-  qualityUpgradePending.value = false
-  if (streamUrl) {
-    isImageLoaded.value = false
-    highQualitySrc.value = streamUrl
-    return
-  }
-
-  isImageLoaded.value = true
-  emit('height-change')
-}
-
-function onImageError() {
+function onImageError(event: Event) {
+  if (!isActive.value || event.currentTarget !== imageElement.value) return
   if (props.preferOriginalImage && preferredOriginalSrc.value?.includes('/stream')) {
     const mediaId = props.post.thumbnail_url
       ? extractMediaIdFromUrl(props.post.thumbnail_url)
@@ -535,7 +573,7 @@ function onImageError() {
   }
 
   const mediaId = props.post.thumbnail_url ? extractMediaIdFromUrl(props.post.thumbnail_url) : null
-  const size = effectiveThumbnailSize.value || 'medium'
+  const size = props.preferOriginalImage ? 'large' : effectiveThumbnailSize.value || 'medium'
 
   if (mediaId) {
     thumbnailCache.markFailure(mediaId, size)
@@ -556,16 +594,25 @@ function onImageError() {
   shouldRenderImage.value = false
 }
 
-function prefetchPostDetailPage() {
-  if (!shouldPrefetchDetailOnHover.value) return
-  if (hasPrefetchedPostDetailPage) return
-  hasPrefetchedPostDetailPage = true
-  import('@/views/PostDetailPage.vue').catch(() => {})
-  prefetchPostDetail(props.post.id)
+onUnmounted(() => {
+  isUnmounted = true
+})
+
+async function prefetchPostDetailPage() {
+  const postId = props.post.id
+  if (!shouldPrefetchDetailOnHover.value || detailPrefetch?.postId === postId) return
+
+  const attempt = { postId }
+  detailPrefetch = attempt
+  const canStart = () =>
+    !isUnmounted && isActive.value && props.post.id === postId && shouldPrefetchDetailOnHover.value
+  void prefetchRoute('post-detail', () => import('@/views/PostDetailPage.vue'), { canStart })
+  const ready = await prefetchPostDetail(postId, { canStart })
+  if (!ready && detailPrefetch === attempt) detailPrefetch = null
 }
 
 function handleMouseEnter() {
-  prefetchPostDetailPage()
+  void prefetchPostDetailPage()
   preloadLargeImage()
 }
 
@@ -919,7 +966,7 @@ function handleClick() {
   color: var(--color-gray-200);
 }
 
-post-meta {
+.post-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;

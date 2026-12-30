@@ -201,8 +201,8 @@ describe('favorites deferred settlement across native private session resets', (
       serviceMocks.check.mockReturnValueOnce(checked.promise)
       serviceMocks.removeByPostId.mockResolvedValue(undefined)
       serviceMocks.create.mockResolvedValueOnce(original)
-      const first = store.checkFavorited(id(1), { preserveUnknown: true })
-      const second = store.checkFavorited(id(1))
+      const first = store.getFavoriteStatus(id(1))
+      const second = store.getFavoriteStatus(id(1))
       expect(serviceMocks.check).toHaveBeenCalledOnce()
       expect((await store.removeFavoriteByPostId(id(1))).success).toBe(true)
       expect((await store.addFavorite(id(1))).success).toBe(true)
@@ -373,7 +373,7 @@ describe('favorites deferred settlement across native private session resets', (
     if (outcome === 'resolution') serviceMocks.getSummary.mockResolvedValueOnce({ total: 8 })
     else serviceMocks.getSummary.mockRejectedValueOnce(new Error('Current summary failed'))
     expect(await store.fetchFavorites(true)).toBe(true)
-    expect(store.total).toBe(outcome === 'resolution' ? 8 : expectedItems.length)
+    expect(store.total).toBe(outcome === 'resolution' ? 8 : 7)
   })
 
   it.each([

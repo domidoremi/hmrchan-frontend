@@ -130,6 +130,7 @@ import { getTurnstileErrorMessageKey, isTurnstileRequiredError } from '@/utils/t
 import { isTurnstileBusy, type TurnstileWidgetStatus } from '@/utils/turnstileWidgetStatus'
 import { useAuthEntryAttempt } from '@/composables/useAuthEntryAttempt'
 import { useResendCooldown } from '@/composables/useResendCooldown'
+import { backOrReplace } from '@/router/backEntry'
 
 const { t } = useI18n()
 const toastStore = useToastStore()
@@ -190,12 +191,7 @@ watch(
 
 function handleBack() {
   requests.cancel()
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/login')
+  backOrReplace(router, '/login')
 }
 
 async function handleSubmit() {

@@ -3,7 +3,7 @@ import { shallowRef } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { scheduleService, type ScheduleListResponse } from '@/api/scheduleService'
-import { journalKey } from '../context'
+import { journalKey, journalSavesKey } from '../context'
 import JournalPage from '../JournalPage.vue'
 import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
@@ -55,9 +55,13 @@ describe.each(['editorial', 'archive'] as const)('%s schedule', (edition) => {
       global: {
         plugins: [router, i18n],
         provide: {
+          [journalSavesKey as symbol]: { pending: new Set<string>(), capture: () => () => true },
           [journalKey as symbol]: shallowRef(null),
           [journalDialogsKey as symbol]: { remember: vi.fn() },
-          [journalEventsKey as symbol]: { remember: vi.fn() },
+          [journalEventsKey as symbol]: {
+            remember: vi.fn(),
+            reminders: shallowRef(new Set<string>()),
+          },
         },
       },
     })

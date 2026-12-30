@@ -31,14 +31,23 @@
 
         <EmailCodeInput
           ref="codeInputRef"
-          :disabled="isVerifying"
+          v-model="currentCode"
+          :disabled="isVerifying || isSending"
           :error="codeError"
-          @complete="handleCodeComplete"
+          :described-by="errorMessage ? errorId : undefined"
+          @complete="verifyCode()"
         />
 
-        <p v-if="errorMessage" class="verify-error">{{ errorMessage }}</p>
+        <p v-if="errorMessage" :id="errorId" class="verify-error" role="alert">
+          {{ errorMessage }}
+        </p>
 
-        <Button full-width :loading="isVerifying" :disabled="!codeReady" @click="verifyCode">
+        <Button
+          full-width
+          :loading="isVerifying"
+          :disabled="!codeReady || isSending"
+          @click="verifyCode"
+        >
           {{ $t('emailCode.verifyButton') }}
         </Button>
 
@@ -46,7 +55,7 @@
           <button
             type="button"
             class="resend-btn"
-            :disabled="resendCooldown > 0 || isSending"
+            :disabled="resendCooldown > 0 || isSending || isVerifying"
             @click="sendCode"
           >
             <span v-if="isSending" class="spinner spinner-xs" />
@@ -63,11 +72,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onUnmounted, useTemplateRef } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Mail } from '@lucide/vue'
 import { authService, ApiError, type SendEmailCodeRequest } from '@/api'
 import { useToastStore } from '@/stores'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import { useResendCooldown } from '@/composables/useResendCooldown'
 import Dialog from '@/components/ui/Dialog.vue'
 import Button from '@/components/ui/Button.vue'
 import EmailCodeInput from '@/components/ui/EmailCodeInput.vue'
@@ -105,20 +116,34 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const toastStore = useToastStore()
+const errorId = useId()
 
 type Step = 'send' | 'code'
+type VerificationErrorKey =
+  | 'emailCode.invalidCode'
+  | 'emailCode.codeExpired'
+  | 'emailCode.tooManyAttempts'
+  | 'emailCode.verifyFailed'
 const step = ref<Step>('send')
 const isSending = ref(false)
 const isVerifying = ref(false)
 const codeError = ref(false)
-const errorMessage = ref('')
+const verificationError = ref<{ key: VerificationErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = verificationError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 const currentCode = ref('')
-const resendCooldown = ref(0)
-let cooldownTimer: ReturnType<typeof setInterval> | null = null
+const {
+  remainingSeconds: resendCooldown,
+  start: startCooldown,
+  stop: stopCooldown,
+} = useResendCooldown()
 let sendCodeController: AbortController | null = null
 let verifyCodeController: AbortController | null = null
 let sendCodeRequestToken = 0
 let verifyCodeRequestToken = 0
+let contextVersion = 0
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
 
@@ -134,18 +159,6 @@ const maskedEmail = computed(() => {
 })
 
 const codeReady = computed(() => currentCode.value.length === 6)
-
-function startCooldown() {
-  resendCooldown.value = 60
-  if (cooldownTimer) clearInterval(cooldownTimer)
-  cooldownTimer = setInterval(() => {
-    resendCooldown.value--
-    if (resendCooldown.value <= 0 && cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }, 1000)
-}
 
 function abortSendCodeRequest() {
   sendCodeController?.abort()
@@ -163,28 +176,27 @@ function abortAllRequests() {
 }
 
 function resetState() {
+  contextVersion++
   abortAllRequests()
   step.value = 'send'
   isSending.value = false
   isVerifying.value = false
   codeError.value = false
-  errorMessage.value = ''
+  verificationError.value = null
   currentCode.value = ''
-  resendCooldown.value = 0
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
+  stopCooldown()
 }
 
 async function sendCode() {
+  if (!props.isOpen || isSending.value || isVerifying.value || resendCooldown.value > 0) return
+
   abortSendCodeRequest()
   const controller = new AbortController()
   sendCodeController = controller
   const requestToken = ++sendCodeRequestToken
 
   isSending.value = true
-  errorMessage.value = ''
+  verificationError.value = null
 
   try {
     const payload: SendEmailCodeRequest = { action: props.action }
@@ -199,10 +211,15 @@ async function sendCode() {
     }
     await authService.sendEmailCode(payload, { signal: controller.signal })
     if (controller.signal.aborted || requestToken !== sendCodeRequestToken) return
+    currentCode.value = ''
+    codeError.value = false
     step.value = 'code'
     startCooldown()
     toastStore.success(t('emailCode.codeSent'))
-    nextTick(() => codeInputRef.value?.focus())
+    nextTick(() => {
+      if (!controller.signal.aborted && requestToken === sendCodeRequestToken)
+        codeInputRef.value?.focus()
+    })
   } catch (err) {
     if (controller.signal.aborted || requestToken !== sendCodeRequestToken) return
     if (err instanceof ApiError) {
@@ -224,13 +241,8 @@ async function sendCode() {
   }
 }
 
-function handleCodeComplete(code: string) {
-  currentCode.value = code
-  verifyCode()
-}
-
 async function verifyCode() {
-  if (!codeReady.value || isVerifying.value) return
+  if (!props.isOpen || !codeReady.value || isVerifying.value || isSending.value) return
 
   abortVerifyCodeRequest()
   const controller = new AbortController()
@@ -238,7 +250,7 @@ async function verifyCode() {
   const requestToken = ++verifyCodeRequestToken
 
   isVerifying.value = true
-  errorMessage.value = ''
+  verificationError.value = null
   codeError.value = false
 
   try {
@@ -260,16 +272,16 @@ async function verifyCode() {
     codeError.value = true
     if (err instanceof ApiError) {
       if (err.status === 400 || err.code === 'INVALID_CODE') {
-        errorMessage.value = t('emailCode.invalidCode')
+        verificationError.value = { key: 'emailCode.invalidCode' }
       } else if (err.status === 410 || err.code === 'CODE_EXPIRED') {
-        errorMessage.value = t('emailCode.codeExpired')
+        verificationError.value = { key: 'emailCode.codeExpired' }
       } else if (err.status === 429) {
-        errorMessage.value = t('emailCode.tooManyAttempts')
+        verificationError.value = { key: 'emailCode.tooManyAttempts' }
       } else {
-        errorMessage.value = err.message
+        verificationError.value = { message: err.message }
       }
     } else {
-      errorMessage.value = t('emailCode.verifyFailed')
+      verificationError.value = { key: 'emailCode.verifyFailed' }
     }
   } finally {
     if (requestToken === verifyCodeRequestToken) {
@@ -288,34 +300,32 @@ function handleClose() {
   }
 }
 
-// Reset state when dialog opens/closes
+// Reset when the dialog or the verification context changes.
 watch(
-  () => props.isOpen,
-  (open) => {
-    if (open) {
-      resetState()
-      if (props.autoSend) {
-        void sendCode()
-      }
-      return
-    }
-    abortAllRequests()
-    isSending.value = false
-    isVerifying.value = false
-
-    if (cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }
+  [
+    () => props.isOpen,
+    () => props.action,
+    () => props.email,
+    () => props.targetEmail,
+    () => props.password,
+    () => props.verificationToken,
+    () => props.newPassword,
+  ],
+  () => {
+    resetState()
+    if (!props.isOpen || !props.autoSend) return
+    const version = contextVersion
+    nextTick(() => {
+      if (contextVersion === version) void sendCode()
+    })
+  },
+  { immediate: true, flush: 'sync' }
 )
 
+const stopSessionSubscription = subscribeAuthSessionScope(resetState)
 onUnmounted(() => {
-  abortAllRequests()
-  if (cooldownTimer) {
-    clearInterval(cooldownTimer)
-    cooldownTimer = null
-  }
+  stopSessionSubscription()
+  resetState()
 })
 </script>
 

@@ -1,6 +1,8 @@
 <template>
   <img
     v-if="shouldRenderImage"
+    :key="`${resolvedSrc}:${loadState}`"
+    ref="imageElement"
     v-bind="attrs"
     :src="resolvedSrc"
     :srcset="resolvedSrcset"
@@ -20,7 +22,7 @@ defineOptions({
   inheritAttrs: false,
 })
 
-import { computed, ref, useAttrs, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, useAttrs, watch } from 'vue'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 import { resolveThumbnailSrc, resolveThumbnailSrcset } from '@/utils/thumbnailPresentation'
 
@@ -46,24 +48,50 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const attrs = useAttrs()
-const failedSrc = ref<string | null>(null)
+const loadState = ref<'initial' | 'retry' | 'failed'>('initial')
+const isActive = ref(true)
+const imageElement = ref<HTMLImageElement | null>(null)
 
 const resolvedSrc = computed(() => resolveThumbnailSrc(props.src, props.size))
 const resolvedSrcset = computed(() =>
-  props.responsive && !failedSrc.value ? resolveThumbnailSrcset(props.src) : undefined
+  props.responsive && loadState.value === 'initial' ? resolveThumbnailSrcset(props.src) : undefined
 )
-const resolvedSizes = computed(() => (props.responsive ? props.sizes || undefined : undefined))
-const shouldRenderImage = computed(() =>
-  Boolean(resolvedSrc.value && resolvedSrc.value !== failedSrc.value)
-)
+const resolvedSizes = computed(() => (resolvedSrcset.value ? props.sizes || undefined : undefined))
+const shouldRenderImage = computed(() => Boolean(resolvedSrc.value && loadState.value !== 'failed'))
 
-watch(resolvedSrc, (nextSrc) => {
-  if (nextSrc !== failedSrc.value) {
-    failedSrc.value = null
-  }
+watch(resolvedSrc, () => {
+  loadState.value = 'initial'
 })
 
-function handleImageError() {
-  failedSrc.value = resolvedSrc.value ?? null
+function retryImage() {
+  if (loadState.value === 'failed') loadState.value = 'initial'
+}
+
+watch(
+  [loadState, isActive],
+  ([state, active], _, onCleanup) => {
+    if (state !== 'failed' || !active) return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { flush: 'sync' }
+)
+
+onActivated(() => {
+  retryImage()
+  isActive.value = true
+})
+onDeactivated(() => {
+  isActive.value = false
+})
+
+function handleImageError(event: Event) {
+  const image = imageElement.value
+  if (!image || event.currentTarget !== image) {
+    return
+  }
+
+  loadState.value =
+    resolvedSrcset.value && image.currentSrc && image.currentSrc !== image.src ? 'retry' : 'failed'
 }
 </script>

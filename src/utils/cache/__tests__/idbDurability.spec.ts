@@ -99,7 +99,7 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
     }
   })
 
-  it('does not resume a timed-out logout deletion after a blocked open succeeds', async () => {
+  it('does not resume a rejected logout deletion after a blocked open succeeds', async () => {
     const { requests } = installIndexedDB()
     const { clearOfflineActions } = await import('../offlineQueue')
     const { db } = makeDatabase()
@@ -111,13 +111,14 @@ describe('durable IndexedDB enqueue and non-destructive recovery', () => {
       const opening = requests[0]!
       opening.onblocked?.()
       await vi.advanceTimersByTimeAsync(5000)
-      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'TimeoutError' }))
+      expect(onFailure).toHaveBeenCalledWith(expect.objectContaining({ name: 'InvalidStateError' }))
       await cleanup
 
       opening.result = db
       opening.onsuccess?.()
       await vi.advanceTimersByTimeAsync(0)
-      expect(db.transaction).toHaveBeenCalledWith(STORES.OFFLINE_QUEUE)
+      expect(db.close).toHaveBeenCalledOnce()
+      expect(db.transaction).not.toHaveBeenCalled()
       expect(db.transaction.mock.calls.some((args: unknown[]) => args[1] === 'readwrite')).toBe(
         false
       )

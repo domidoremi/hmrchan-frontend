@@ -13,3 +13,9 @@ export const plannerViews = [
   { value: 'day' as const, label: 'schedule.view.day' },
   { value: 'month' as const, label: 'schedule.view.month' },
 ]
+
+export const plannerNavLabels = {
+  week: { previous: 'schedule.prevWeek', next: 'schedule.nextWeek' },
+  day: { previous: 'schedule.prevDay', next: 'schedule.nextDay' },
+  month: { previous: 'schedule.prevMonth', next: 'schedule.nextMonth' },
+} as const

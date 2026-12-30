@@ -95,12 +95,15 @@ describe('favorites feedback request boundary', () => {
         baseURL: 'https://ignored.invalid',
         baseUrl: 'https://ignored.invalid',
         headers: { 'X-Feedback-Fixture': 'ignored' },
-        idempotencyKey: 'ignored',
+        idempotencyKey: 'feedback-request-key',
       })
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
       const signal = expect.any(AbortSignal)
-      const config = action === 'remove' ? { skipErrorToast, signal } : { skipErrorToast }
+      const config =
+        action === 'remove'
+          ? { skipErrorToast, signal, idempotencyKey: 'feedback-request-key' }
+          : { skipErrorToast, idempotencyKey: 'feedback-request-key' }
       expect(run.service.mock.calls).toEqual([[...run.legacyArgs, config]])
       const forwarded = run.service.mock.calls[0]?.at(-1)
       expect(Object.is(forwarded, feedback)).toBe(false)
@@ -188,9 +191,11 @@ describe('favorites feedback request boundary', () => {
     expect(store.total).toBe(1)
   })
 
-  it('clears stale local state without inventing a removal receipt or changing the total', async () => {
+  it('clears stale local state without inventing a removal receipt and rechecks the total', async () => {
     const store = useFavoritesStore()
     serviceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+    const summary = Promise.withResolvers<{ total: number }>()
+    serviceMocks.getSummary.mockReturnValueOnce(summary.promise)
     store.items = [original]
     store.total = 2
     serviceMocks.check.mockResolvedValue({ is_favorited: true })
@@ -200,6 +205,9 @@ describe('favorites feedback request boundary', () => {
     expect(store.items).toEqual([])
     expect(store.total).toBe(2)
     expect(await store.checkFavorited(id(1))).toBe(false)
+    summary.resolve({ total: 1 })
+    await Promise.resolve()
+    expect(store.total).toBe(1)
   })
 
   it.each(['add', 'restore', 'remove'] as const)(
@@ -219,12 +227,14 @@ describe('favorites feedback request boundary', () => {
       else if (action === 'restore')
         result = await store.restoreFavorite(original, 0, { skipErrorToast: true })
       else result = await store.removeFavoriteByPostId(id(1), { skipErrorToast: true })
+      const errorCause = expect.any(Error)
       expect(result).toEqual(
         action === 'restore'
           ? { success: false }
           : {
               success: false,
               error: action === 'add' ? 'favorite.error.addFailed' : 'favorite.error.removeFailed',
+              cause: errorCause,
             }
       )
       expect(store.items.map((item) => item.id)).toEqual([existing.id])

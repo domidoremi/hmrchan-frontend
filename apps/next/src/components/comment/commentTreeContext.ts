@@ -1,6 +1,7 @@
 import type { InjectionKey } from 'vue'
 
 export interface CommentTreeContext {
+  readonly readSignal?: AbortSignal | undefined
   onDeleted: (commentId: string) => void
   onReplySubmitted: (parentId: string) => void
 }

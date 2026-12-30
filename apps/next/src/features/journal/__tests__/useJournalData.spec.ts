@@ -1,13 +1,23 @@
 import { effectScope, nextTick, reactive, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 import { useJournalData } from '../useJournalData'
 
 const mocks = vi.hoisted(() => ({
   route: { query: {} as Record<string, string> },
   auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  favorites: { items: [], hasMore: false, fetchFavorites: vi.fn() },
+  favorites: {
+    items: [] as FavoriteResponse[],
+    hasMore: false,
+    hasPaginationError: false,
+    isLoading: false,
+    error: null as string | null,
+    fetchFavorites: vi.fn(),
+  },
   posts: vi.fn(),
+  getPost: vi.fn(),
   search: vi.fn(),
   schedules: vi.fn(),
   discussions: vi.fn(),
@@ -17,7 +27,9 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
 }))
-vi.mock('@/api/postService', () => ({ postService: { listPosts: mocks.posts } }))
+vi.mock('@/api/postService', () => ({
+  postService: { listPosts: mocks.posts, getPost: mocks.getPost },
+}))
 vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.search } }))
 vi.mock('@/api/scheduleService', () => ({ scheduleService: { list: mocks.schedules } }))
 vi.mock('@/api/discussionService', () => ({ discussionService: { list: mocks.discussions } }))
@@ -25,10 +37,18 @@ vi.mock('../models', () => ({
   postModel: (v: unknown) => v,
   eventModel: (v: unknown) => v,
   discussionModel: (v: unknown) => v,
-  favoriteModel: (v: unknown) => v,
+  favoriteModel: (v: FavoriteResponse, detail?: { title: string }) => ({
+    id: v.post_id,
+    title: detail?.title ?? 'summary',
+  }),
 }))
 let scope: EffectScope
 const response = (id: string) => ({ items: [{ id }], has_more: false, next_cursor: null })
+const favorite = (index: number): FavoriteResponse => ({
+  id: assertUuidV7String(`019ab001-0000-7000-8000-00000000000${index}`),
+  post_id: assertUuidV7String(`019ab002-0000-7000-8000-00000000000${index}`),
+  created_at: '2026-11-07',
+})
 function start(name: string) {
   scope = effectScope()
   return scope.run(() => useJournalData(ref(name)))!
@@ -40,6 +60,9 @@ beforeEach(() => {
   mocks.favorites = reactive({
     items: [],
     hasMore: false,
+    hasPaginationError: false,
+    isLoading: false,
+    error: null,
     fetchFavorites: vi.fn().mockResolvedValue(true),
   })
   mocks.posts.mockResolvedValue(response('post'))
@@ -50,6 +73,399 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('retries one failed home section without restarting the others or losing their errors', async () => {
+    const calendar = Promise.withResolvers<ReturnType<typeof response>>()
+    const retry = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.posts.mockRejectedValueOnce(new Error('Posts offline'))
+    mocks.discussions
+      .mockRejectedValueOnce(new Error('Discussions offline'))
+      .mockReturnValueOnce(retry.promise)
+    mocks.schedules.mockReturnValueOnce(calendar.promise)
+    const data = start('home')
+    await flushPromises()
+    const pending = data.retryHome('discussions')
+    await data.retryHome('discussions')
+    expect(data.resourceStates.value).toEqual({
+      posts: 'error',
+      events: 'loading',
+      discussions: 'loading',
+    })
+    expect(mocks.schedules.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    expect(mocks.discussions).toHaveBeenCalledTimes(2)
+    retry.resolve(response('recovered'))
+    await pending
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['recovered'])
+    expect(data.loading.value).toBe(true)
+    expect(data.error.value).toBeTruthy()
+
+    await data.retryHome('posts')
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['post'])
+    expect(data.error.value).toBe('')
+    calendar.resolve(response('probe'))
+    await flushPromises()
+    expect(data.events.value.map(({ id }) => id)).toEqual(['event'])
+    expect(data.loading.value).toBe(false)
+    expect(data.error.value).toBe('')
+  })
+
+  it('keeps a pending home continuation busy when discussions finish first', async () => {
+    const discussions = Promise.withResolvers<ReturnType<typeof response>>()
+    const continuation = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.discussions.mockReturnValueOnce(discussions.promise)
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(continuation.promise)
+    const data = start('home')
+    await flushPromises()
+
+    const pending = data.load(true)
+    discussions.resolve(response('discussion'))
+    await flushPromises()
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['discussion'])
+    expect(data.loading.value).toBe(true)
+    expect(data.resourceStates.value.posts).toBe('loading')
+    await data.load(true)
+    expect(mocks.posts).toHaveBeenCalledTimes(2)
+
+    continuation.resolve(response('second'))
+    await pending
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.loading.value).toBe(false)
+  })
+
+  it.each(['home', 'explore'])(
+    'trims URL searches without restarting the same feed on %s',
+    async (view) => {
+      mocks.route.query['q'] = '  \u3000'
+      const data = start(view)
+      await flushPromises()
+      expect(mocks.posts).toHaveBeenCalledOnce()
+      expect(mocks.search).not.toHaveBeenCalled()
+
+      mocks.route.query['q'] = '  live  show\u3000'
+      await flushPromises()
+      expect(mocks.search.mock.calls[0]?.[0].q).toBe('live  show')
+      expect(data.posts.value[0]?.id).toBe('search')
+
+      mocks.route.query['q'] = 'live  show'
+      await flushPromises()
+      expect(mocks.search).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('keeps ready home panels across searches and refreshes them on a month change or reload', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.schedules.mockImplementation(async ({ month }: { month: string }) =>
+      projectedPage(month, 'concert', month + '-10')
+    )
+    mocks.posts.mockResolvedValueOnce({
+      ...response('original'),
+      has_more: true,
+      next_cursor: 'old',
+    })
+    const data = start('home')
+    await flushPromises()
+    const events = data.events.value
+    const discussions = data.discussions.value
+
+    for (const q of ['first', 'second', '']) {
+      mocks.route.query['q'] = q
+      await flushPromises()
+      expect(data.events.value).toBe(events)
+      expect(data.discussions.value).toBe(discussions)
+      expect(data.posts.value[0]?.id).toBe(q ? 'search' : 'post')
+      expect(data.hasMore.value).toBe(false)
+    }
+    expect(mocks.search.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+
+    mocks.route.query = { month: '2026-12', q: 'winter' }
+    await flushPromises()
+    expect(mocks.schedules.mock.calls.map(([params]) => params.month)).toEqual([
+      '2026-11',
+      '2026-12',
+    ])
+    expect(mocks.discussions).toHaveBeenCalledTimes(2)
+    await data.load()
+    expect(mocks.schedules).toHaveBeenCalledTimes(3)
+    expect(mocks.discussions).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps ready home discussions and retries an unavailable calendar on search', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.schedules
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockResolvedValueOnce(projectedPage('2026-11', 'show', '2026-11-10'))
+    const data = start('home')
+    await flushPromises()
+    expect(data.resourceStates.value.events).toBe('error')
+    const discussions = data.discussions.value
+
+    mocks.route.query['q'] = 'concert'
+    await flushPromises()
+    expect(data.events.value[0]?.id).toBe('show')
+    expect(data.discussions.value).toBe(discussions)
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(data.error.value).toBe('')
+    expect(data.loading.value).toBe(false)
+  })
+
+  it('discards both pending home requests when the search changes', async () => {
+    const discussions = Promise.withResolvers<ReturnType<typeof response>>()
+    const continuation = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.route.query['q'] = 'first query'
+    mocks.discussions.mockReturnValueOnce(discussions.promise)
+    mocks.search
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'cursor-2' })
+      .mockReturnValueOnce(continuation.promise)
+    const data = start('home')
+    await flushPromises()
+    const pending = data.load(true)
+    expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(false)
+    expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(false)
+    const events = data.events.value
+
+    mocks.route.query['q'] = 'new query'
+    await flushPromises()
+    expect(data.events.value).toBe(events)
+    expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    continuation.resolve(response('stale post'))
+    discussions.reject(new Error('stale error'))
+    await pending
+    await flushPromises()
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['search'])
+    expect(data.resourceStates.value.discussions).toBe('ready')
+    expect(data.error.value).toBe('')
+  })
+
+  it('preserves home sections when a post continuation fails and is retried', async () => {
+    mocks.route.query['month'] = '2026-11'
+    mocks.posts
+      .mockResolvedValueOnce({ items: [{ id: 'first' }], has_more: true, next_cursor: 'cursor-2' })
+      .mockRejectedValueOnce(new Error('post continuation unavailable'))
+      .mockResolvedValueOnce({ items: [{ id: 'second' }], has_more: false, next_cursor: null })
+    mocks.schedules.mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+
+    const data = start('home')
+    await flushPromises()
+    const events = data.events.value
+    const discussions = data.discussions.value
+    expect(mocks.posts).toHaveBeenCalledOnce()
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+
+    await data.load(true)
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.hasMore.value).toBe(true)
+    expect(data.events.value).toBe(events)
+    expect(data.discussions.value).toBe(discussions)
+    expect(data.resourceStates.value.events).toBe('ready')
+    expect(data.resourceStates.value.discussions).toBe('ready')
+    expect(mocks.posts.mock.calls[1]![0].cursor).toBe('cursor-2')
+
+    await data.load(true)
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(mocks.posts).toHaveBeenCalledTimes(3)
+    expect(mocks.posts.mock.calls[2]![0].cursor).toBe('cursor-2')
+    expect(mocks.schedules).toHaveBeenCalledOnce()
+    expect(mocks.discussions).toHaveBeenCalledOnce()
+    expect(data.events.value).toBe(events)
+    expect(data.discussions.value).toBe(discussions)
+    expect(data.resourceStates.value.events).toBe('ready')
+    expect(data.resourceStates.value.discussions).toBe('ready')
+  })
+
+  it('shows late favorite details without overwriting another card’s updated like', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [favorite(1), favorite(2)]
+    const pending = Promise.withResolvers<{ title: string }>()
+    mocks.getPost.mockResolvedValueOnce({ title: 'First' }).mockReturnValueOnce(pending.promise)
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.posts.value.map((post) => post.title)).toEqual(['First', 'summary'])
+    data.posts.value[0]!.liked = true
+    pending.resolve({ title: 'Second' })
+    await flushPromises()
+    expect(data.posts.value.map((post) => post.title)).toEqual(['First', 'Second'])
+    expect(data.posts.value[0]?.liked).toBe(true)
+  })
+
+  it('keeps pagination available when removing a favorite cancels a pending page', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    const remaining = favorite(2)
+    mocks.favorites.items = [favorite(1), remaining]
+    mocks.favorites.hasMore = true
+    const data = start('favorites')
+    await flushPromises()
+
+    const page = Promise.withResolvers<boolean>()
+    mocks.favorites.fetchFavorites.mockReturnValueOnce(page.promise)
+    const pending = data.load(true)
+    mocks.favorites.items = mocks.favorites.items.slice(1)
+    page.resolve(false)
+    await pending
+
+    expect(data.posts.value.map(({ id }) => id)).toEqual([remaining.post_id])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.error.value).toBe('')
+    expect(data.hasMore.value).toBe(true)
+    const next = favorite(3)
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.items = [remaining, next]
+      mocks.favorites.hasMore = false
+      return true
+    })
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false], [false]])
+    expect(data.posts.value.map(({ id }) => id)).toEqual([remaining.post_id, next.post_id])
+  })
+
+  it.each(['before', 'after'] as const)(
+    'follows the replacement favorites request when cancellation settles %s its failure',
+    async (timing) => {
+      mocks.auth.user = { id: 'account' }
+      mocks.auth.isAuthenticated = true
+      const initial = Promise.withResolvers<boolean>()
+      mocks.favorites.fetchFavorites.mockReturnValueOnce(initial.promise)
+      const data = start('favorites')
+
+      // A page-size change cancels the initial request and starts a store refresh.
+      mocks.favorites.isLoading = true
+      if (timing === 'before') initial.resolve(false)
+      await flushPromises()
+      expect(data.loading.value).toBe(true)
+      expect(data.resourceStates.value.posts).toBe('loading')
+      expect(data.error.value).toBe('')
+
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      mocks.favorites.isLoading = false
+      await nextTick()
+      expect(data.loading.value).toBe(false)
+      expect(data.error.value).toBeTruthy()
+
+      if (timing === 'after') initial.resolve(false)
+      await flushPromises()
+      expect(data.resourceStates.value.posts).toBe('error')
+      mocks.favorites.error = null
+      mocks.favorites.items = [favorite(1)]
+      await nextTick()
+      expect(data.resourceStates.value.posts).toBe('ready')
+      expect(data.error.value).toBe('')
+      expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    }
+  )
+
+  it('keeps cached favorites but blocks the old cursor after a failed refresh', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [favorite(1)]
+    mocks.favorites.hasMore = true
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      return false
+    })
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    expect(data.hasMore.value).toBe(false)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledOnce()
+
+    mocks.favorites.error = null
+    const retry = data.load()
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(1).post_id])
+    await retry
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [true]])
+    expect(data.hasMore.value).toBe(true)
+    expect(data.error.value).toBe('')
+  })
+
+  it('reports a failed favorites page and clears the failure on retry', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.hasMore = true
+    const data = start('favorites')
+    await flushPromises()
+
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = 'favorite.error.fetchFailed'
+      mocks.favorites.hasPaginationError = true
+      return false
+    })
+    await data.load(true)
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.error.value).toBeTruthy()
+    expect(data.hasMore.value).toBe(true)
+
+    mocks.favorites.fetchFavorites.mockImplementationOnce(async () => {
+      mocks.favorites.error = null
+      mocks.favorites.hasPaginationError = false
+      return true
+    })
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false], [false]])
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.error.value).toBe('')
+  })
+
+  it('follows the latest favorites cursor when the store refreshes the page size', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    const data = start('favorites')
+    await flushPromises()
+    expect(data.hasMore.value).toBe(false)
+
+    mocks.favorites.hasMore = true
+    await nextTick()
+    expect(data.hasMore.value).toBe(true)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites.mock.calls).toEqual([[true], [false]])
+
+    mocks.favorites.hasMore = false
+    await nextTick()
+    expect(data.hasMore.value).toBe(false)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks pagination only on the active favorites feed during a store refresh', async () => {
+    mocks.auth.user = { id: 'account' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.hasMore = true
+    const page = ref('favorites')
+    scope = effectScope()
+    const data = scope.run(() => useJournalData(page))!
+    await flushPromises()
+    mocks.favorites.isLoading = true
+    expect(data.loading.value).toBe(true)
+    await data.load(true)
+    expect(mocks.favorites.fetchFavorites).toHaveBeenCalledOnce()
+    expect(data.error.value).toBe('')
+
+    page.value = 'explore'
+    await flushPromises()
+    mocks.favorites.error = 'favorite.error.fetchFailed'
+    mocks.favorites.isLoading = false
+    expect(data.error.value).toBe('')
+    expect(data.resourceStates.value.posts).toBe('ready')
+    expect(data.loading.value).toBe(false)
+    expect(data.hasMore.value).toBe(false)
+  })
+
   it('never replaces backend data with a legacy static collection', async () => {
     mocks.route.query['collection'] = 'letters'
     const data = start('explore')
@@ -127,6 +543,24 @@ describe('journal live data', () => {
       expect(data.resourceStates.value.events).toBe('ready')
     }
   )
+
+  it('deduplicates schedule records that overlap cursor pages', async () => {
+    mocks.route.query['month'] = '2026-07'
+    mocks.schedules
+      .mockResolvedValueOnce(projectedPage('2026-07', 'shared', '2026-07-10', 'second'))
+      .mockResolvedValueOnce({
+        ...projectedPage('2026-07', 'next', '2026-07-11'),
+        items: [
+          { id: 'shared', display_day: '2026-07-10' },
+          { id: 'next', display_day: '2026-07-11' },
+        ],
+      })
+
+    const data = start('schedule')
+    await flushPromises()
+
+    expect(data.events.value.map(({ id }) => id)).toEqual(['shared', 'next'])
+  })
 
   it('accepts a projected empty month without a legacy request', async () => {
     mocks.route.query['month'] = '2026-07'

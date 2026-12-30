@@ -2,20 +2,35 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter } from 'vue-router'
-import type { InboxListResponse, InboxMessage } from '@/api/inboxService'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import type {
+  InboxListResponse,
+  InboxMessage,
+  InboxMessageActionResponse,
+  InboxSummary,
+} from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
-import { useNotificationsStore } from '@/stores/notifications'
-import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { useNotificationsStore } from '@/stores/notifications'
+import { useToastStore } from '@/stores/toast'
+import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
 
 vi.mock('@/api/inboxService', () => ({
-  inboxService: { getInbox: vi.fn(), getInboxSummary: vi.fn(), openInboxStreamResponse: vi.fn() },
+  inboxService: {
+    getInbox: vi.fn(),
+    getInboxSummary: vi.fn(),
+    openInboxStreamResponse: vi.fn(),
+    markInboxRead: vi.fn(),
+    archiveInboxMessage: vi.fn(),
+  },
   consumeInboxStream: vi.fn(),
 }))
 
 const getInbox = vi.mocked(inboxService.getInbox)
+const getInboxSummary = vi.mocked(inboxService.getInboxSummary)
+const markInboxRead = vi.mocked(inboxService.markInboxRead)
+const archiveInboxMessage = vi.mocked(inboxService.archiveInboxMessage)
 const cursor = 'next?offset=+1&key=two'
 const apiUnavailable = { status: 503 }
 
@@ -43,7 +58,8 @@ async function renderTab(
     has_more: true,
     next_cursor: cursor,
   },
-  withStream = false
+  withStream = false,
+  errorHandler?: (error: unknown) => void
 ) {
   const pinia = createPinia()
   const store = useNotificationsStore(pinia)
@@ -53,20 +69,24 @@ async function renderTab(
   else await store.fetchNotifications(true)
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    routes: [
+      { path: '/', component: ProfileNotificationsTab },
+      { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+    ],
   })
   await router.push('/')
-  const wrapper = mount(ProfileNotificationsTab, {
+  const wrapper = mount(RouterView, {
     attachTo: document.body,
     global: {
+      ...(errorHandler ? { config: { errorHandler } } : {}),
       plugins: [pinia, router, createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: { AnimatedIcon: true },
     },
   })
-  return { wrapper, store, router }
+  return { wrapper, store, router, toastStore: useToastStore(pinia) }
 }
 
-async function renderStreamingTab() {
+async function renderStreamingTab(firstPage?: InboxListResponse | null) {
   const count = { count: 0, is_capped: false }
   vi.mocked(inboxService.getInboxSummary).mockResolvedValueOnce({
     total: count,
@@ -80,7 +100,7 @@ async function renderStreamingTab() {
         signal?.addEventListener('abort', () => resolve(), { once: true })
       )
   )
-  const rendered = await renderTab(undefined, true)
+  const rendered = await renderTab(firstPage, true)
   const stream = consume.mock.lastCall?.[1]
   if (!stream) throw new Error('Expected the inbox stream to start')
   return { ...rendered, emitStreamEvent: stream.onEvent }
@@ -89,10 +109,278 @@ async function renderStreamingTab() {
 enableAutoUnmount(afterEach)
 beforeEach(() => {
   getInbox.mockReset()
+  getInboxSummary.mockReset()
+  markInboxRead.mockReset()
+  archiveInboxMessage.mockReset()
   vi.mocked(consumeInboxStream).mockReset()
 })
 
-describe('ProfileNotificationsTab pagination', () => {
+describe('ProfileNotificationsTab', () => {
+  it('keeps a notification unread and available for retry when navigation throws', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const onComponentError = vi.fn()
+    const { wrapper, router, toastStore } = await renderTab(
+      { items: [unread], has_more: false },
+      false,
+      onComponentError
+    )
+    const onRouterError = vi.fn()
+    router.onError(onRouterError)
+    const removeGuard = router.beforeEach(() => {
+      throw new Error('Navigation failed')
+    })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(onRouterError).toHaveBeenCalledOnce()
+    expect(onComponentError).not.toHaveBeenCalled()
+    expect(markInboxRead).not.toHaveBeenCalled()
+    expect(toastStore.toasts).toMatchObject([
+      { type: 'error', title: en.profile.tabs.notifications, message: en.toast.actionFailed },
+    ])
+
+    removeGuard()
+    await wrapper.get('article').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).toHaveBeenCalledOnce()
+  })
+
+  it('shares a pending open and leaves the notification unread when a guard cancels it', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+    const pending = Promise.withResolvers<boolean>()
+    const guard = vi.fn(() => pending.promise)
+    router.beforeEach(guard)
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    await wrapper.get('article').trigger('click')
+    await flushPromises()
+    expect(guard).toHaveBeenCalledOnce()
+    pending.resolve(false)
+    await flushPromises()
+    expect(markInboxRead).not.toHaveBeenCalled()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
+  it.each(['session', 'aggregate'] as const)(
+    'does not acknowledge an old notification after the %s changes during navigation',
+    async (change) => {
+      const unread = { ...message('unread', '/target'), is_read: false }
+      const { wrapper, router, store } = await renderTab({ items: [unread], has_more: false })
+      const pending = Promise.withResolvers<boolean>()
+      router.beforeEach(() => pending.promise)
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      if (change === 'session') transitionAuthSessionScope(null)
+      else store.items = [{ ...unread, aggregate_count: 2 }]
+      pending.resolve(true)
+      await flushPromises()
+
+      expect(router.currentRoute.value.fullPath).toBe('/target')
+      expect(markInboxRead).not.toHaveBeenCalled()
+    }
+  )
+
+  it('ignores a rejected navigation after leaving the inbox', async () => {
+    const { wrapper, router, toastStore } = await renderTab()
+    const pending = Promise.withResolvers<boolean>()
+    const onRouterError = vi.fn()
+    router.onError(onRouterError)
+    router.beforeEach(() => pending.promise)
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    wrapper.unmount()
+    pending.reject(new Error('Navigation failed'))
+    await flushPromises()
+    expect(onRouterError).toHaveBeenCalledOnce()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
+  it('opens a notification without repeating its pending manual read', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const pending = Promise.withResolvers<InboxMessageActionResponse>()
+    markInboxRead.mockReturnValueOnce(pending.promise)
+    const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+
+    await wrapper.get('.notification-item__actions button').trigger('click')
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).toHaveBeenCalledOnce()
+
+    pending.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+  })
+
+  it.each(['read', 'archive'] as const)(
+    'shows the pending %s after returning to the inbox and allows retry after failure',
+    async (action) => {
+      const unread = { ...message('unread'), is_read: false }
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(apiUnavailable)
+      const { wrapper, router, toastStore } = await renderTab({ items: [unread], has_more: false })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      const button = () => wrapper.get<HTMLButtonElement>('.notification-item__actions ' + selector)
+
+      await button().trigger('click')
+      await router.push('/away')
+      await router.push('/')
+      await flushPromises()
+      expect(button().element.disabled).toBe(true)
+      expect(operation).toHaveBeenCalledOnce()
+
+      pending.reject(apiUnavailable)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(button().element.disabled).toBe(false)
+      await button().trigger('click')
+      await flushPromises()
+      expect(operation).toHaveBeenCalledTimes(2)
+      expect(toastStore.toasts).toHaveLength(1)
+    }
+  )
+
+  it('lets a new aggregate be read without inheriting the old request or its error', async () => {
+    const unread = { ...message('unread'), is_read: false }
+    const previous = Promise.withResolvers<InboxMessageActionResponse>()
+    const current = Promise.withResolvers<InboxMessageActionResponse>()
+    markInboxRead.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const { wrapper, store, toastStore } = await renderTab({ items: [unread], has_more: false })
+    const button = () => wrapper.get<HTMLButtonElement>('.notification-item__actions button')
+    await button().trigger('click')
+    store.items = [{ ...unread, aggregate_count: 2 }]
+    await flushPromises()
+    expect(button().element.disabled).toBe(false)
+    await button().trigger('click')
+    expect(markInboxRead).toHaveBeenCalledTimes(2)
+
+    previous.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(0)
+    expect(button().element.disabled).toBe(true)
+    current.reject(apiUnavailable)
+    await flushPromises()
+    expect(toastStore.toasts).toHaveLength(1)
+    expect(button().element.disabled).toBe(false)
+  })
+
+  it('navigates without waiting for a mark-as-read summary refresh', async () => {
+    const unread = { ...message('unread', '/target'), is_read: false }
+    const summary: InboxSummary = {
+      total: { count: 0, is_capped: false },
+      categories: {
+        interaction: { count: 0, is_capped: false },
+        security: { count: 0, is_capped: false },
+        system: { count: 0, is_capped: false },
+      },
+    }
+    const pendingSummary = Promise.withResolvers<InboxSummary>()
+    getInboxSummary.mockReturnValueOnce(pendingSummary.promise)
+    markInboxRead.mockResolvedValueOnce({
+      message: { ...unread, is_read: true, read_at: unread.updated_at },
+      summary,
+    })
+
+    const { wrapper, store, router } = await renderTab({ items: [unread], has_more: false })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+
+    expect(markInboxRead).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(wrapper.find('.notifications-tab').exists()).toBe(false)
+
+    pendingSummary.resolve(summary)
+    await flushPromises()
+    store.$dispose()
+  })
+
+  it.each(['read', 'archive'] as const)(
+    'keeps each %s action loading until its own request settles',
+    async (action) => {
+      const firstRequest = Promise.withResolvers<InboxMessageActionResponse>()
+      const secondRequest = Promise.withResolvers<InboxMessageActionResponse>()
+      const firstMessage = { ...message('first'), is_read: false }
+      const secondMessage = { ...message('second'), is_read: false }
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(firstRequest.promise).mockReturnValueOnce(secondRequest.promise)
+
+      const { wrapper, toastStore } = await renderTab({
+        items: [firstMessage, secondMessage],
+        has_more: false,
+      })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      const actionButton = (id: string) =>
+        wrapper.get<HTMLButtonElement>(
+          `[data-notification-id="${id}"] .notification-item__actions ${selector}`
+        )
+      const firstButton = actionButton('first')
+      const secondButton = actionButton('second')
+
+      await firstButton.trigger('click')
+      await secondButton.trigger('click')
+      expect(firstButton.element.disabled).toBe(true)
+      expect(secondButton.element.disabled).toBe(true)
+
+      firstRequest.reject(new Error('First action failed'))
+      await flushPromises()
+      expect(firstButton.element.disabled).toBe(false)
+      expect(secondButton.element.disabled).toBe(true)
+      expect(toastStore.toasts).toMatchObject([
+        {
+          type: 'error',
+          title: action === 'read' ? en.profile.markAsRead : en.profile.archiveAction,
+          message: en.toast.actionFailed,
+        },
+      ])
+
+      secondRequest.reject(new Error('Second action failed'))
+      await flushPromises()
+      expect(firstButton.element.disabled).toBe(false)
+      expect(secondButton.element.disabled).toBe(false)
+      expect(operation).toHaveBeenCalledTimes(2)
+      expect(toastStore.toasts).toHaveLength(2)
+
+      const retry = Promise.withResolvers<InboxMessageActionResponse>()
+      operation.mockReturnValueOnce(retry.promise)
+      await firstButton.trigger('click')
+      expect(operation).toHaveBeenCalledTimes(3)
+      wrapper.unmount()
+      retry.reject(apiUnavailable)
+      await flushPromises()
+      expect(toastStore.toasts).toHaveLength(2)
+    }
+  )
+
+  it.each(['read', 'archive'] as const)(
+    'does not report a late %s action after the auth session changes',
+    async (action) => {
+      const pending = Promise.withResolvers<InboxMessageActionResponse>()
+      const operation = action === 'read' ? markInboxRead : archiveInboxMessage
+      operation.mockReturnValueOnce(pending.promise)
+      const { wrapper, store, toastStore } = await renderTab({
+        items: [{ ...message('previous-session'), is_read: false }],
+        has_more: false,
+      })
+      const selector = action === 'read' ? 'button:first-child' : 'button:last-child'
+      await wrapper.get(`.notification-item__actions ${selector}`).trigger('click')
+      expect(operation).toHaveBeenCalledOnce()
+      const requestSignal = operation.mock.calls[0]?.[1]?.signal
+      expect(requestSignal).toBeInstanceOf(AbortSignal)
+      expect(requestSignal?.aborted).toBe(false)
+
+      transitionAuthSessionScope('next-user')
+      store.$reset()
+      expect(requestSignal?.aborted).toBe(true)
+      pending.reject(apiUnavailable)
+      await flushPromises()
+
+      expect(toastStore.toasts).toHaveLength(0)
+      expect(store.items).toHaveLength(0)
+    }
+  )
+
   it('keeps the focused button usable for retry and sends the same cursor after two failures', async () => {
     const { wrapper } = await renderTab()
     const original = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
@@ -168,6 +456,29 @@ describe('ProfileNotificationsTab pagination', () => {
     }
   })
 
+  it('waits for the last page before showing an empty inbox', async () => {
+    const { wrapper } = await renderTab({ items: [], has_more: true, next_cursor: cursor })
+    expect(wrapper.text()).not.toContain(en.profile.noNotifications)
+    getInbox
+      .mockResolvedValueOnce({ items: [message('invalid')], has_more: true, next_cursor: cursor })
+      .mockResolvedValueOnce({ items: [], has_more: false })
+    const button = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('article').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(en.profile.noNotifications)
+    expect(button.text()).toBe(en.common.retry)
+    expect(document.activeElement).toBe(button.element)
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, cursor, cursor])
+    expect(wrapper.text()).toContain(en.profile.noNotifications)
+    expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[role="status"]').element)
+  })
+
   it('keeps continuation retry when a stream update removes the last visible row', async () => {
     const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
     try {
@@ -186,10 +497,12 @@ describe('ProfileNotificationsTab pagination', () => {
         },
       })
       expect(wrapper.find('article').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain(en.profile.noNotifications)
       expect(wrapper.get('.notifications-load-more button').element).toBe(button.element)
 
       pending.reject(apiUnavailable)
       await flushPromises()
+      expect(wrapper.text()).not.toContain(en.profile.noNotifications)
       expect(button.text()).toBe(en.common.retry)
       expect(document.activeElement).toBe(button.element)
 
@@ -248,6 +561,7 @@ describe('ProfileNotificationsTab pagination', () => {
   it('does not leave old pagination or move focus after switching filters mid-request', async () => {
     const { wrapper, store } = await renderTab()
     const previousPage = Promise.withResolvers<InboxListResponse>()
+    const filteredPage = Promise.withResolvers<InboxListResponse>()
     getInbox.mockReturnValueOnce(previousPage.promise)
     const button = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
     button.element.focus()
@@ -256,14 +570,16 @@ describe('ProfileNotificationsTab pagination', () => {
     document.body.append(filter)
     try {
       filter.focus()
-      getInbox.mockResolvedValueOnce({ items: [message('filtered')], has_more: false })
+      getInbox.mockReturnValueOnce(filteredPage.promise)
       store.setCategory('system')
-      await flushPromises()
+      await wrapper.vm.$nextTick()
       expect(getInbox.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
       expect(getInbox.mock.calls[2]?.[0]).toMatchObject({ category: 'system', cursor: null })
+      expect(wrapper.findAll('article')).toHaveLength(0)
       expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
 
       previousPage.resolve({ items: [message('stale')], has_more: false })
+      filteredPage.resolve({ items: [message('filtered')], has_more: false })
       await flushPromises()
       expect(wrapper.findAll('article')).toHaveLength(1)
       expect(wrapper.get('article').text()).toContain('Notification filtered')
@@ -271,6 +587,109 @@ describe('ProfileNotificationsTab pagination', () => {
       expect(document.activeElement).toBe(filter)
     } finally {
       filter.remove()
+    }
+  })
+
+  it.each(['category', 'status'] as const)(
+    'lets the new %s recover while the previous first-page retry is still pending',
+    async (filter) => {
+      const { wrapper, store } = await renderTab()
+      getInbox.mockRejectedValueOnce(apiUnavailable)
+      store.setCategory('system')
+      await flushPromises()
+
+      const previousRetry = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(previousRetry.promise)
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+      const previousButton = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
+      expect(previousButton.text()).toBe(en.common.retry)
+      await previousButton.trigger('click')
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+
+      const filteredPage = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(filteredPage.promise)
+      const category = filter === 'category' ? 'security' : 'system'
+      if (filter === 'category') store.setCategory(category)
+      else store.setStatus('unread')
+      await wrapper.vm.$nextTick()
+
+      expect(getInbox.mock.calls[2]?.[1]?.signal?.aborted).toBe(true)
+      expect(wrapper.find('.notifications-skeleton').exists()).toBe(true)
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+
+      filteredPage.reject(apiUnavailable)
+      await flushPromises()
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+      const retry = wrapper.get<HTMLButtonElement>('.state-indicator--error button')
+      expect(retry.text()).toBe(en.common.retry)
+      expect(retry.element.disabled).toBe(false)
+
+      const recovered: InboxMessage = { ...message('recovered'), category, is_read: false }
+      getInbox.mockResolvedValueOnce({ items: [recovered], has_more: false })
+      const filterControl = document.createElement('button')
+      document.body.append(filterControl)
+      try {
+        await retry.trigger('click')
+        filterControl.focus()
+        await flushPromises()
+        expect(getInbox.mock.lastCall?.[0]).toMatchObject({
+          category,
+          status: filter === 'status' ? 'unread' : 'all',
+          cursor: null,
+        })
+        expect(wrapper.find('.state-indicator--error').exists()).toBe(false)
+        expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+        expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
+        expect(document.activeElement).toBe(filterControl)
+
+        previousRetry.resolve({ items: [message('stale')], has_more: false })
+        await flushPromises()
+        expect(wrapper.findAll('article')).toHaveLength(1)
+        expect(wrapper.get('.notification-item__title').text()).toBe(recovered.title)
+        expect(document.activeElement).toBe(filterControl)
+      } finally {
+        filterControl.remove()
+      }
+    }
+  )
+
+  it('keeps first-page retry available when a live notification arrives after a failure', async () => {
+    const { wrapper, store, emitStreamEvent } = await renderStreamingTab()
+    try {
+      getInbox.mockRejectedValueOnce(apiUnavailable)
+      store.setCategory('system')
+      await flushPromises()
+      expect(wrapper.text()).toContain(en.notification.error.fetchFailed)
+
+      const live = message('live', '/live')
+      await emitStreamEvent({ event: 'message.created', data: live })
+      expect(wrapper.get('article').text()).toContain(live.title)
+      expect(wrapper.get('[role="status"]').text()).toBe(en.notification.error.fetchFailed)
+      const retry = wrapper.get<HTMLButtonElement>('.notifications-load-more button')
+      expect(retry.text()).toBe(en.common.retry)
+
+      const page = Promise.withResolvers<InboxListResponse>()
+      getInbox.mockReturnValueOnce(page.promise)
+      retry.element.focus()
+      await retry.trigger('click')
+      expect(retry.attributes('aria-disabled')).toBe('true')
+      await retry.trigger('click')
+      expect(getInbox).toHaveBeenCalledTimes(3)
+      expect(getInbox.mock.lastCall?.[0]).toMatchObject({ category: 'system', cursor: null })
+      page.reject(apiUnavailable)
+      await flushPromises()
+      expect(wrapper.get('article').text()).toContain(live.title)
+      expect(document.activeElement).toBe(retry.element)
+      expect(retry.text()).toBe(en.common.retry)
+
+      getInbox.mockResolvedValueOnce({ items: [live, message('older')], has_more: false })
+      await retry.trigger('click')
+      await flushPromises()
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain(en.notification.error.fetchFailed)
+      expect(wrapper.find('.notifications-load-more button').exists()).toBe(false)
+    } finally {
+      store.stopStream()
     }
   })
 
@@ -284,6 +703,26 @@ describe('ProfileNotificationsTab pagination', () => {
     expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
     expect(wrapper.get('article').text()).toContain('Notification recovered')
   })
+
+  it('offers first-page retry if a live row arrives before the initial list recovers', async () => {
+    const { wrapper, store, emitStreamEvent } = await renderStreamingTab(null)
+    try {
+      const live = message('live')
+      await emitStreamEvent({ event: 'message.created', data: live })
+      await flushPromises()
+      expect(wrapper.get('article').text()).toContain(live.title)
+      expect(wrapper.get('[role="status"]').text()).toBe(en.notification.error.fetchFailed)
+
+      getInbox.mockResolvedValueOnce({ items: [live, message('older')], has_more: false })
+      await wrapper.get('.notifications-load-more button').trigger('click')
+      await flushPromises()
+      expect(getInbox.mock.calls.map(([query]) => query?.cursor)).toEqual([null, null])
+      expect(wrapper.findAll('article')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain(en.notification.error.fetchFailed)
+    } finally {
+      store.stopStream()
+    }
+  })
 })
 
 describe('ProfileNotificationsTab navigation receipts', () => {
@@ -295,14 +734,15 @@ describe('ProfileNotificationsTab navigation receipts', () => {
   })
 
   it.each([true, false])(
-    'opens the selected notification after a current read receipt: %s',
+    'opens the selected notification without waiting for its read receipt: %s',
     async (result) => {
       const item = { ...message('selected', '/selected'), is_read: false }
       const { wrapper, store, router } = await renderTab({ items: [item], has_more: false })
       const receipt = Promise.withResolvers<boolean>()
       vi.spyOn(store, 'markAsRead').mockReturnValue(receipt.promise)
       await wrapper.get('.notification-item__open').trigger('click')
-      expect(router.currentRoute.value.fullPath).toBe('/')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/selected')
       receipt.resolve(result)
       await flushPromises()
       expect(router.currentRoute.value.fullPath).toBe('/selected')
@@ -317,23 +757,24 @@ describe('ProfileNotificationsTab navigation receipts', () => {
         { ...message('newer', '/newer'), is_read: false },
       ]
       const { wrapper, store, router } = await renderTab({ items, has_more: false })
-      const first = Promise.withResolvers<boolean>()
-      const second = Promise.withResolvers<boolean>()
-      vi.spyOn(store, 'markAsRead')
-        .mockReturnValueOnce(first.promise)
-        .mockReturnValueOnce(second.promise)
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
+      router.beforeEach((to) => (to.path === '/older' ? first.promise : second.promise))
+      const markAsRead = vi.spyOn(store, 'markAsRead').mockResolvedValue(true)
       const choices = wrapper.findAll('.notification-item__open')
       await choices[0]!.trigger('click')
+      await flushPromises()
       await choices[1]!.trigger('click')
-      if (order === 'older first') first.resolve(true)
       await flushPromises()
-      expect(router.currentRoute.value.fullPath).toBe('/')
-      second.resolve(true)
+      if (order === 'older first') first.resolve()
+      else second.resolve()
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(order === 'older first' ? '/' : '/newer')
+      if (order === 'older first') second.resolve()
+      else first.resolve()
       await flushPromises()
       expect(router.currentRoute.value.fullPath).toBe('/newer')
-      if (order === 'newer first') first.resolve(true)
-      await flushPromises()
-      expect(router.currentRoute.value.fullPath).toBe('/newer')
+      expect(markAsRead).toHaveBeenCalledExactlyOnceWith('newer')
     }
   )
 
@@ -345,10 +786,14 @@ describe('ProfileNotificationsTab navigation receipts', () => {
       const receipt = Promise.withResolvers<boolean>()
       vi.spyOn(store, 'markAsRead').mockReturnValueOnce(receipt.promise)
       await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe('/older')
 
-      let expectedRoute = '/'
-      if (change === 'unmount') wrapper.unmount()
-      else if (change === 'route departure') {
+      let expectedRoute = '/older'
+      if (change === 'unmount') {
+        wrapper.unmount()
+        expectedRoute = router.currentRoute.value.fullPath
+      } else if (change === 'route departure') {
         expectedRoute = '/elsewhere'
         await router.push(expectedRoute)
       } else transitionAuthSessionScope('another-reader')

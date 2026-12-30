@@ -8,7 +8,7 @@ export function readScheduleReminders(key: string) {
     // Keep recognizable reminders visible, but never rewrite a partially readable list.
     let failed = false
     for (const id of values) {
-      if (typeof id === 'string' && id) ids.add(id)
+      if (typeof id === 'string' && id.trim()) ids.add(id)
       else failed = true
     }
     return { ids, failed }

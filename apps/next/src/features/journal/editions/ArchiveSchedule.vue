@@ -13,6 +13,7 @@
         <button
           class="icon-button journal-month-prev"
           :aria-label="t('schedule.prevMonth')"
+          :disabled="!canStepPrevious"
           @click="stepMonth(-1)"
         >
           <JournalIcon name="arrow-left" />
@@ -23,6 +24,7 @@
         <button
           class="icon-button journal-month-next"
           :aria-label="t('schedule.nextMonth')"
+          :disabled="!canStepNext"
           @click="stepMonth(1)"
         >
           <JournalIcon name="arrow" />
@@ -36,7 +38,11 @@
         <JournalIcon name="bookmark" />{{
           t(savedOnly ? 'journal.nav.savedSchedule' : 'journal.calendar.allEvents')
         }}</button
-      ><button class="text-button" @click="$emit('change', 'day', 'all')">
+      ><button
+        class="text-button"
+        :aria-pressed="activeDay === null"
+        @click="$emit('change', 'day', 'all')"
+      >
         {{ t('journal.calendar.allDates') }}
       </button>
     </div>
@@ -51,12 +57,16 @@
               v-for="day in days"
               :key="day"
               class="archive-month-day"
-              :class="{ selected: selectedDay === String(day), today: isToday(day) }"
+              :class="{ selected: activeDay === day, today: isToday(day) }"
               :data-day="day"
-              :aria-pressed="selectedDay === String(day)"
+              :tabindex="tabDay === day ? 0 : -1"
+              aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"
+              :aria-pressed="activeDay === day"
               :aria-current="isToday(day) ? 'date' : undefined"
               :aria-labelledby="`calendar-${month}-${day}-number calendar-${month}-${day}-events calendar-${month}-${day}-context`"
               @click="$emit('change', 'day', String(day))"
+              @focus="focusDay(day)"
+              @keydown="navigateDay($event, day)"
             >
               <span :id="`calendar-${month}-${day}-number`"
                 >{{ String(day).padStart(2, '0')
@@ -81,12 +91,12 @@
         <div class="panel-heading">
           <h2 id="calendar-events-heading" aria-live="polite">
             {{
-              selectedDay === 'all'
+              activeDay === null
                 ? t('journal.home.monthEvents', { month: monthName })
-                : number + ' / ' + selectedDay
+                : number + ' / ' + activeDay
             }}
           </h2>
-          <span v-if="ready" class="meta-count">{{ visible.length }}</span>
+          <span v-if="countsKnown" class="meta-count">{{ visible.length }}</span>
         </div>
         <article v-for="event in visible" :key="event.id" class="calendar-inspector-event">
           <div>
@@ -114,11 +124,11 @@
           <p>{{ event.venue }}</p>
           <span class="badge">{{ event.type }}</span>
         </article>
-        <div v-if="ready && !visible.length" class="empty-state">
+        <div v-if="!error && !visible.length" class="empty-state">
           <JournalIcon name="calendar" />
-          <h3>{{ t('journal.states.noEvents') }}</h3>
+          <h3 tabindex="-1">{{ loading ? t('common.loading') : t('journal.states.noEvents') }}</h3>
         </div>
-        <slot v-if="!ready" name="state" />
+        <slot name="state" />
       </section>
     </div>
   </div>
@@ -135,13 +145,20 @@ const {
   year,
   number,
   days,
+  activeDay,
+  tabDay,
+  focusDay,
+  navigateDay,
   offset,
+  countsKnown,
   visible,
   monthName,
   isToday,
   dayEvents,
   weekdays,
   dayLabel,
+  canStepPrevious,
+  canStepNext,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
 </script>

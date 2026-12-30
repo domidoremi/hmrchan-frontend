@@ -10,6 +10,9 @@
       :is-reply="isReply"
     >
       <template #badges>
+        <Badge v-if="sharedPreview" variant="secondary" size="sm">{{
+          $t('comment.sharedPreview')
+        }}</Badge>
         <Badge v-if="isThreadOwner" variant="success" size="sm">
           {{ $t('comment.threadOwner') }}
         </Badge>
@@ -21,7 +24,7 @@
         </Badge>
       </template>
 
-      <template #menu>
+      <template v-if="!sharedPreview" #menu>
         <div v-click-outside="showMenu ? closeMenu : undefined" class="comment-menu">
           <button
             type="button"
@@ -37,7 +40,7 @@
                 v-if="canDelete"
                 type="button"
                 class="menu-item danger"
-                :disabled="isDeleting"
+                :disabled="pendingActions.has('delete')"
                 @click="handleDelete"
               >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
@@ -63,13 +66,14 @@
         </div>
       </div>
 
-      <template #actions>
+      <template v-if="!sharedPreview" #actions>
         <button
           type="button"
           class="action-btn"
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? $t('profile.unlike') : $t('post.likes')"
           :aria-pressed="comment.is_liked"
+          :aria-disabled="pendingActions.has('like') || undefined"
           :disabled="!isAuthenticated"
           @click="handleLike"
         >
@@ -84,9 +88,12 @@
         </button>
 
         <button
+          v-if="!discussionCommentTreeContext?.closed"
+          ref="replyButton"
           type="button"
           class="action-btn"
           :disabled="!isAuthenticated || !canReply"
+          :aria-expanded="showReplyForm"
           @click="handleReply"
         >
           <AnimatedIcon name="sparkle" :fallback-icon="MessageCircle" size="sm" />
@@ -94,15 +101,15 @@
         </button>
       </template>
 
-      <template #reply>
+      <template v-if="!sharedPreview" #reply>
         <Transition name="slide-down">
-          <div v-if="showReplyForm" class="reply-form-wrapper">
+          <div v-if="showReplyForm" ref="replyWrapper" class="reply-form-wrapper">
             <DiscussionCommentForm
               ref="replyFormRef"
               :discussion-id="discussionId"
               :parent-id="replyParentId"
               :reply-to-username="comment.user.username"
-              @cancel="showReplyForm = false"
+              @cancel="closeReplyForm"
               @submitted="handleReplySubmitted"
             />
           </div>
@@ -112,31 +119,47 @@
       <template
         v-if="
           canShowNestedReplies &&
-          (replyCount > 0 || loadedRepliesCount > 0 || canReadReplies || isLoadingReplies)
+          (replyCount > 0 ||
+            loadedRepliesCount > 0 ||
+            canReadReplies ||
+            isLoadingReplies ||
+            replyFeedback)
         "
         #replies
       >
         <div class="replies-section">
           <Transition name="slide-down">
-            <div v-if="showReplies && loadedRepliesCount > 0" class="replies-list">
-              <DiscussionCommentCard
-                v-for="reply in comment.replies"
-                :key="reply.id"
-                :comment="reply"
-                :discussion-id="discussionId"
-                v-bind="discussionAuthorId ? { discussionAuthorId } : {}"
-                :is-reply="true"
-                :depth="currentDepth + 1"
-                :root-id="rootId || String(comment.id)"
-              />
+            <div
+              v-show="showReplies && loadedRepliesCount > 0"
+              :id="replyListId"
+              ref="replyList"
+              class="replies-list"
+            >
+              <template v-if="showReplies">
+                <DiscussionCommentCard
+                  v-for="reply in comment.replies"
+                  :key="reply.id"
+                  :comment="reply"
+                  :discussion-id="discussionId"
+                  v-bind="discussionAuthorId ? { discussionAuthorId } : {}"
+                  :is-reply="true"
+                  :depth="currentDepth + 1"
+                  :root-id="rootId || String(comment.id)"
+                  :class="{ 'reply-focus-anchor': reply.id === replyFocusId }"
+                  :tabindex="reply.id === replyFocusId ? -1 : undefined"
+                />
+              </template>
             </div>
           </Transition>
           <button
             v-if="!showReplies || canReadReplies || isLoadingReplies"
+            ref="repliesAction"
             type="button"
             :class="showReplies ? 'load-more-replies' : 'show-replies-btn'"
+            :aria-controls="replyListId"
+            :aria-expanded="!showReplies ? false : undefined"
             :aria-disabled="isLoadingReplies || undefined"
-            :aria-describedby="repliesFailed ? repliesStatusId : undefined"
+            :aria-describedby="replyFeedback === 'failed' ? repliesStatusId : undefined"
             @click="handleRepliesAction"
           >
             <AnimatedIcon
@@ -147,9 +170,17 @@
             />
             <span>{{ repliesActionLabel }}</span>
           </button>
-          <div :id="repliesStatusId" :class="{ 'sr-only': !repliesFailed }" role="status">
-            {{ repliesFailed ? $t('comment.error.fetchRepliesFailed') : '' }}
-          </div>
+          <p
+            :id="repliesStatusId"
+            ref="replyStatus"
+            class="reply-status"
+            :class="{ 'sr-only': !showReplyStatus }"
+            role="status"
+            aria-atomic="true"
+            :tabindex="replyFeedback === 'finished' ? -1 : undefined"
+          >
+            {{ replyStatusMessage }}
+          </p>
         </div>
       </template>
     </CommentItemShell>
@@ -165,16 +196,31 @@
 
     <Dialog v-model:isOpen="showReportDialog" :title="$t('comment.reportTitle')" size="sm">
       <div class="report-form">
-        <label class="report-label">{{ $t('comment.reportReasonLabel') }}</label>
-        <Select v-model="reportReason" size="sm" :aria-label="$t('comment.reportReasonLabel')">
+        <label :for="`${reportFormId}-reason`" class="report-label">{{
+          $t('comment.reportReasonLabel')
+        }}</label>
+        <Select
+          :id="`${reportFormId}-reason`"
+          v-model="reportReason"
+          size="sm"
+          :disabled="isSubmittingReport"
+        >
           <option value="spam">{{ $t('comment.reportReason.spam') }}</option>
           <option value="harassment">{{ $t('comment.reportReason.harassment') }}</option>
           <option value="inappropriate">{{ $t('comment.reportReason.inappropriate') }}</option>
           <option value="other">{{ $t('comment.reportReason.other') }}</option>
         </Select>
 
-        <label class="report-label">{{ $t('comment.reportDescriptionLabel') }}</label>
-        <Textarea v-model="reportDescription" size="sm" :maxlength="200" />
+        <label :for="`${reportFormId}-description`" class="report-label">{{
+          $t('comment.reportDescriptionLabel')
+        }}</label>
+        <Textarea
+          :id="`${reportFormId}-description`"
+          v-model="reportDescription"
+          size="sm"
+          :disabled="isSubmittingReport"
+          :maxlength="200"
+        />
       </div>
 
       <template #footer>
@@ -190,7 +236,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  onDeactivated,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -208,6 +263,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -218,11 +274,15 @@ import Select from '@/components/ui/Select.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import { CommentItemShell } from '@/components/comment/shared'
+import { useReplyExpansion } from '@/components/comment/shared/useReplyExpansion'
+import { useReplyForm } from '@/components/comment/shared/useReplyForm'
+import { useReplyPaginationFeedback } from '@/components/comment/shared/useReplyPaginationFeedback'
 
 interface Props {
   comment: DiscussionComment
   discussionId: string
   discussionAuthorId?: string | undefined
+  sharedPreview?: boolean
   isReply?: boolean
   depth?: number
   rootId?: string
@@ -243,41 +303,93 @@ const { user, isAuthenticated } = storeToRefs(authStore)
 const discussionCommentTreeContext = inject(discussionCommentTreeContextKey, null)
 
 const showMenu = ref(false)
-const showReplyForm = ref(false)
-const showReplies = ref(false)
-const isLoadingReplies = ref(false)
+const pendingActions = shallowReactive(new Map<'like' | 'delete', AbortController>())
+const { showReplyForm, openReplyForm, closeReplyForm } = useReplyForm()
+const currentDepth = computed(() => props.depth || 0)
+const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
+const canShowNestedReplies = computed(
+  () => !props.sharedPreview && currentDepth.value < MAX_NESTING_DEPTH
+)
+const showReplies = useReplyExpansion(
+  'discussion-detail',
+  () => props.discussionId,
+  () => (canShowNestedReplies.value ? props.comment.replies : undefined)
+)
+const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
+const {
+  isLoadingReplies,
+  replyFeedback,
+  replyFocusId,
+  showReplyStatus,
+  replyStatusMessage,
+  moveReplyFocus,
+} = useReplyPaginationFeedback(loadedRepliesCount)
 const repliesNextCursor = ref<string | null>(null)
 const repliesCursorReady = ref(false)
-const repliesFailed = ref(false)
-const repliesStatusId = `discussion-reply-status-${useId()}`
+const replyListId = `discussion-replies-${useId()}`
+const repliesStatusId = `${replyListId}-status`
 const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
-const isDeleting = ref(false)
+const isDeleting = computed(() => pendingActions.has('delete'))
 const showReportDialog = ref(false)
+const reportFormId = `discussion-comment-report-${useId()}`
 const isSubmittingReport = ref(false)
 const reportReason = ref('spam')
 const reportDescription = ref('')
-const replyFormRef = useTemplateRef<InstanceType<typeof DiscussionCommentForm>>('replyFormRef')
 const repliesPageSize = 20
 let fetchRepliesController: AbortController | null = null
 let fetchRepliesToken = 0
+let reportController: AbortController | null = null
 
-const currentDepth = computed(() => props.depth || 0)
-const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
-const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+function cancelPendingActions() {
+  for (const controller of pendingActions.values()) controller.abort()
+  pendingActions.clear()
+}
+
+function cancelReportSubmission() {
+  reportController?.abort()
+  reportController = null
+  isSubmittingReport.value = false
+}
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) cancelReportSubmission()
+  },
+  { flush: 'sync' }
+)
+
+function resetPendingActions() {
+  cancelPendingActions()
+  abortFetchReplies()
+  isLoadingReplies.value = false
+  showDeleteDialog.value = false
+  resetReportDialog()
+}
+
+watch(
+  [() => props.comment.id, () => props.discussionId, () => user.value?.id, isAuthenticated],
+  resetPendingActions,
+  { flush: 'sync' }
+)
+const stopSessionObservation = subscribeAuthSessionScope(resetPendingActions)
+onDeactivated(resetPendingActions)
 
 const likeCount = computed(() => props.comment.like_count ?? props.comment.likes_count ?? 0)
 const replyCount = computed(() => props.comment.reply_count ?? props.comment.replies_count ?? 0)
-const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const needsFirstReplyPage = computed(
   () => !repliesCursorReady.value && loadedRepliesCount.value < replyCount.value
 )
 const canReadReplies = computed(
-  () => repliesFailed.value || needsFirstReplyPage.value || repliesNextCursor.value !== null
+  () =>
+    replyFeedback.value === 'failed' ||
+    needsFirstReplyPage.value ||
+    repliesNextCursor.value !== null
 )
 const repliesActionLabel = computed(() => {
   if (isLoadingReplies.value) return t('common.loading')
-  if (repliesFailed.value) return t('common.retry')
+  if (replyFeedback.value === 'failed') return t('common.retry')
   return showReplies.value
     ? t('comment.loadMoreReplies')
     : t('comment.showReplies', { count: replyCount.value })
@@ -299,7 +411,7 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
+  if (!isAuthenticated.value || !user.value) return false
   return isAdmin.value || String(user.value.id) === String(props.comment.user.id)
 })
 
@@ -332,28 +444,30 @@ async function handleLike() {
     return
   }
 
+  if (pendingActions.has('like')) return
+  const commentId = props.comment.id
+  const isLiked = !props.comment.is_liked
+  const action = isLiked ? 'likeComment' : 'unlikeComment'
+  const controller = new AbortController()
+  pendingActions.set('like', controller)
   try {
-    if (props.comment.is_liked) {
-      await discussionService.unlikeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: false,
-        likeCount: Math.max(0, likeCount.value - 1),
-      })
-    } else {
-      await discussionService.likeComment(String(props.comment.id))
-      discussionCommentTreeContext?.onLikeUpdated({
-        commentId: String(props.comment.id),
-        isLiked: true,
-        likeCount: likeCount.value + 1,
-      })
-    }
+    await discussionService[action](commentId, { skipErrorToast: true })
+    if (controller.signal.aborted) return
+    discussionCommentTreeContext?.onLikeUpdated({
+      commentId,
+      isLiked,
+      likeCount:
+        props.comment.is_liked === isLiked
+          ? likeCount.value
+          : isLiked
+            ? likeCount.value + 1
+            : Math.max(0, likeCount.value - 1),
+    })
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('comment.error.likeFailed'))
-    }
+    if (controller.signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('comment.error.likeFailed'))
+  } finally {
+    if (pendingActions.get('like') === controller) pendingActions.delete('like')
   }
 }
 
@@ -363,17 +477,11 @@ function handleReply() {
     return
   }
 
-  showReplyForm.value = true
-  nextTick(() => {
-    if (props.depth > 0 && replyFormRef.value) {
-      replyFormRef.value.setContent(`@${props.comment.user.username} `)
-    }
-    replyFormRef.value?.focus()
-  })
+  openReplyForm(props.depth > 0 ? props.comment.user.username : undefined)
 }
 
 function handleReplySubmitted(newComment: DiscussionComment) {
-  showReplyForm.value = false
+  closeReplyForm()
   showReplies.value = true
   discussionCommentTreeContext?.onReplySubmitted({
     parentId: replyParentId.value,
@@ -387,6 +495,7 @@ async function handleRepliesAction() {
     await loadReplies()
   } else {
     showReplies.value = true
+    await moveReplyFocus(props.comment.replies?.[0]?.id ?? null)
   }
 }
 
@@ -395,8 +504,9 @@ async function loadReplies() {
   const controller = new AbortController()
   fetchRepliesController = controller
   const requestToken = ++fetchRepliesToken
-  repliesFailed.value = false
+  replyFeedback.value = null
   isLoadingReplies.value = true
+  let focusId: string | null
   try {
     const res = await discussionService.getCommentReplies(
       String(props.comment.id),
@@ -415,18 +525,22 @@ async function loadReplies() {
     if (res.has_more && (typeof next !== 'string' || !next.trim() || seenReplyCursors.has(next))) {
       throw new Error('Invalid discussion replies continuation cursor')
     }
-    discussionCommentTreeContext?.onRepliesLoaded({
-      commentId: String(props.comment.id),
-      replies: res.items,
-      append: cursor !== null,
-    })
+    const firstAddedId =
+      discussionCommentTreeContext?.onRepliesLoaded({
+        commentId: String(props.comment.id),
+        replies: res.items,
+        append: cursor !== null,
+      }) ?? null
+    focusId = showReplies.value ? firstAddedId : (res.items[0]?.id ?? null)
+    replyFeedback.value = !next ? 'finished' : focusId ? 'loaded' : 'unchanged'
     repliesNextCursor.value = next ?? null
     if (next) seenReplyCursors.add(next)
     repliesCursorReady.value = true
     showReplies.value = true
   } catch (err) {
     if (controller.signal.aborted || isAbortError(err) || requestToken !== fetchRepliesToken) return
-    repliesFailed.value = true
+    replyFeedback.value = 'failed'
+    return
   } finally {
     if (requestToken === fetchRepliesToken) {
       isLoadingReplies.value = false
@@ -435,29 +549,35 @@ async function loadReplies() {
       }
     }
   }
+  await moveReplyFocus(focusId)
 }
 
 function handleDelete() {
+  if (!canDelete.value || pendingActions.has('delete')) return
   closeMenu()
   showDeleteDialog.value = true
 }
 
 async function confirmDelete() {
-  if (isDeleting.value) return
-  const commentId = String(props.comment.id)
-  isDeleting.value = true
+  if (!showDeleteDialog.value || !canDelete.value || pendingActions.has('delete')) return
+  const commentId = props.comment.id
+  const controller = new AbortController()
+  pendingActions.set('delete', controller)
   try {
-    await discussionService.deleteComment(commentId)
+    await discussionService.deleteComment(commentId, {
+      skipErrorToast: true,
+    })
+    if (controller.signal.aborted) return
     toastStore.success(t('comment.deleteSuccess'))
     discussionCommentTreeContext?.onDeleted(commentId)
   } catch (err) {
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('comment.error.deleteFailed'))
-    }
+    if (controller.signal.aborted) return
+    toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    isDeleting.value = false
+    if (pendingActions.get('delete') === controller) {
+      pendingActions.delete('delete')
+      showDeleteDialog.value = false
+    }
   }
 }
 
@@ -477,31 +597,46 @@ function openReportDialog() {
   showReportDialog.value = true
 }
 
+function resetReportDialog() {
+  cancelReportSubmission()
+  showReportDialog.value = false
+  reportReason.value = 'spam'
+  reportDescription.value = ''
+}
+
 async function submitReport() {
-  if (!reportReason.value) return
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const controller = new AbortController()
+  reportController = controller
   isSubmittingReport.value = true
   try {
     await discussionService.reportComment(
       String(props.comment.id),
       reportReason.value,
-      reportDescription.value
+      reportDescription.value,
+      { skipErrorToast: true }
     )
+    if (controller.signal.aborted) return
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportDescription.value = ''
+    resetReportDialog()
   } catch (err) {
+    if (controller.signal.aborted) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.reportFailed'))
     }
   } finally {
-    isSubmittingReport.value = false
+    if (reportController === controller) {
+      reportController = null
+      isSubmittingReport.value = false
+    }
   }
 }
 
 onUnmounted(() => {
-  abortFetchReplies()
+  stopSessionObservation()
+  resetPendingActions()
 })
 </script>
 
@@ -657,6 +792,18 @@ onUnmounted(() => {
   align-self: flex-start;
   font-size: var(--text-xs);
   color: var(--color-primary);
+}
+
+.reply-focus-anchor:focus,
+.reply-status:focus {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 0.125rem;
+}
+
+.reply-status {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
 }
 
 .report-form {

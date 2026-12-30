@@ -12,6 +12,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     progress = ref(0),
     dragging = ref(false)
   const canScroll = ref(false)
+  let disposed = false
   let frame = 0,
     resize: ResizeObserver | null = null,
     visibility: IntersectionObserver | null = null,
@@ -25,6 +26,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   const behavior = (): ScrollBehavior =>
     document.body.dataset['motion'] === 'full' ? 'smooth' : 'instant'
   function measure() {
+    if (disposed) return
     frame = 0
     const element = track.value
     if (!element || document.hidden) return
@@ -55,6 +57,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     })
   }
   function schedule() {
+    if (disposed) return
     if (document.body.dataset['motion'] !== 'full') {
       cancelAnimationFrame(frame)
       measure()
@@ -63,8 +66,12 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     if (!frame) frame = requestAnimationFrame(measure)
   }
   function resizeFilm() {
+    if (disposed) return
     viewport?.refresh()
     schedule()
+  }
+  function visibilityChanged() {
+    if (!document.hidden) resizeFilm()
   }
   function go(next: number, focus = false) {
     const element = track.value,
@@ -119,6 +126,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   }
   function pointerdown(event: PointerEvent) {
     if (event.pointerType === 'touch' || event.button !== 0 || !track.value) return
+    if (pointer) return
     pointer = {
       id: event.pointerId,
       x: event.clientX,
@@ -130,7 +138,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   function pointermove(event: PointerEvent) {
     const element = track.value
     if (!pointer || pointer.id !== event.pointerId || !element) return
-    if (!event.buttons) {
+    if ((event.buttons & 1) === 0) {
       pointerend(event)
       return
     }
@@ -150,6 +158,9 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     if (chapter?.enabled.value)
       chapter.seek(element.scrollLeft / Math.max(1, element.scrollWidth - element.clientWidth))
     schedule()
+  }
+  function pointerleave(event: PointerEvent) {
+    if (!dragging.value) pointerend(event)
   }
   function pointerend(event: PointerEvent) {
     if (!pointer || pointer.id !== event.pointerId) return
@@ -179,8 +190,8 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
   onMounted(() => {
     resize = createResizeObserver(resizeFilm)
     visibility = createVisibilityObserver(
-      ([entry]) => {
-        visible = Boolean(entry?.isIntersecting)
+      (entries) => {
+        visible = Boolean(entries.at(-1)?.isIntersecting)
         if (visible) schedule()
       },
       { rootMargin: '300px 0px' }
@@ -213,16 +224,20 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
       visibility.observe(track.value)
     }
     document.addEventListener('journalmotionchange', schedule)
+    document.addEventListener('visibilitychange', visibilityChanged)
     window.addEventListener('resize', resizeFilm)
     schedule()
   })
   onBeforeUnmount(() => {
+    disposed = true
     cancelAnimationFrame(frame)
+    frame = 0
     clearTimeout(wheelEnd)
     if (wheelHandler) track.value?.removeEventListener('wheel', wheelHandler)
     resize?.disconnect()
     visibility?.disconnect()
     document.removeEventListener('journalmotionchange', schedule)
+    document.removeEventListener('visibilitychange', visibilityChanged)
     window.removeEventListener('resize', resizeFilm)
   })
   function setTrack(element: unknown) {
@@ -250,6 +265,7 @@ export function useFilmstrip(posts: Readonly<Ref<JournalPost[]>>) {
     keydown,
     pointerdown,
     pointermove,
+    pointerleave,
     pointerend,
     click,
   }

@@ -1,4 +1,28 @@
+import type { UserProfile } from '@/api/userService'
+import { parseServerDate } from '@/utils/date'
+
 export type PasswordStrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
+
+export const SETTINGS_DASHBOARD_GROUPS = [
+  {
+    id: 'account',
+    title: 'profile.basicInfo',
+    description: 'profile.basicInfoHint',
+    iconName: 'user',
+  },
+  {
+    id: 'appearance',
+    title: 'settings.categoryAppearance',
+    description: 'settings.display',
+    iconName: 'sparkle',
+  },
+  {
+    id: 'privacy',
+    title: 'settings.categoryPrivacy',
+    description: 'profile.accountToolsHint',
+    iconName: 'explore',
+  },
+] as const
 
 export type PasswordStrengthTextKey =
   | 'profile.passwordWeak'
@@ -97,6 +121,26 @@ const DATA_SUMMARY_DEFINITIONS: ReadonlyArray<Omit<DataSummaryItem, 'value'>> = 
   { key: 'reports', labelKey: 'profile.dataSummaryReports' },
 ]
 
+export const editableFields = ['full_name', 'bio'] as const
+
+export function validateProfileResponse(
+  data: UserProfile,
+  submitted?: Partial<Record<(typeof editableFields)[number], string>>
+) {
+  if (
+    typeof data?.username !== 'string' ||
+    !data.username.trim() ||
+    typeof data.email !== 'string' ||
+    !data.email.trim() ||
+    [data.full_name, data.bio, data.avatar_url, data.identity_provider, data.created_at].some(
+      (value) => value != null && typeof value !== 'string'
+    ) ||
+    editableFields.some((field) => submitted?.[field]?.trim() && !data[field]?.trim())
+  ) {
+    throw new Error('Invalid profile response')
+  }
+}
+
 export function resolveProfileDisplayName(options: {
   fullName?: string | null | undefined
   username?: string | null | undefined
@@ -191,9 +235,14 @@ export function buildRestoreAccountRouteQuery(options: {
   }
 }
 
-export function formatOptionalDateTime(value?: string | null, fallback = ''): string {
+export function formatOptionalDateTime(
+  value?: string | null,
+  fallback = '',
+  locale?: string | string[]
+): string {
   if (!value) return fallback
-  return new Date(value).toLocaleString()
+  const date = parseServerDate(value)
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(locale) : fallback
 }
 
 export function formatOptionalIntlDateTime(
@@ -212,7 +261,7 @@ export function formatOptionalIntlDateTime(
       dateStyle: 'medium',
       timeStyle: 'short',
       ...formatOptions,
-    }).format(new Date(value))
+    }).format(parseServerDate(value))
   } catch {
     return value
   }

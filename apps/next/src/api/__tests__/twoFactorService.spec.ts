@@ -1,18 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const post = vi.hoisted(() => vi.fn())
-vi.mock('../client', () => ({ apiClient: { post } }))
+const apiMocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+vi.mock('../client', () => ({ apiClient: apiMocks }))
 import { twoFactorService } from '../twoFactorService'
 
 describe('MFA request cancellation', () => {
-  beforeEach(() => post.mockReset())
+  beforeEach(() => {
+    apiMocks.get.mockReset()
+    apiMocks.post.mockReset()
+  })
+
+  it('passes cancellation through status reads', async () => {
+    const controller = new AbortController()
+    await twoFactorService.getStatus({ signal: controller.signal })
+    expect(apiMocks.get).toHaveBeenCalledExactlyOnceWith('/2fa/status', {
+      signal: controller.signal,
+    })
+  })
 
   it('passes cancellation through code verification while retaining the authenticated request policy', async () => {
     const controller = new AbortController()
     await twoFactorService.verifyLogin('pending', '123456', 'Browser', 'desktop', {
       signal: controller.signal,
     })
-    expect(post).toHaveBeenCalledExactlyOnceWith(
+    expect(apiMocks.post).toHaveBeenCalledExactlyOnceWith(
       '/2fa/verify-login',
       {
         pending_mfa_login_token: 'pending',
@@ -36,7 +47,7 @@ describe('MFA request cancellation', () => {
       undefined,
       { signal: controller.signal }
     )
-    expect(post.mock.calls).toEqual([
+    expect(apiMocks.post.mock.calls).toEqual([
       [
         '/2fa/webauthn/authenticate/options',
         { pending_mfa_login_token: 'pending' },

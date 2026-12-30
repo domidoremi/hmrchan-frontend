@@ -57,7 +57,7 @@ describe.each(['editorial', 'archive'] as const)('%s schedule', (edition) => {
         provide: {
           [journalKey as symbol]: shallowRef(null),
           [journalDialogsKey as symbol]: { remember: vi.fn() },
-          [journalEventsKey as symbol]: { remember: vi.fn() },
+          [journalEventsKey as symbol]: { remember: vi.fn(), reminders: shallowRef(new Set()) },
         },
       },
     })

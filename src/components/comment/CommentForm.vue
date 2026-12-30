@@ -9,6 +9,7 @@
       :subtitle="composerSubtitle"
       :char-count="content.length"
       :max-length="maxLength"
+      :validation-error="validationError"
     >
       <template #guest>
         <div class="login-prompt surface-paper-sketch">
@@ -52,6 +53,9 @@
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
+          :error="Boolean(validationError)"
+          :aria-describedby="validationError?.id"
+          @update:modelValue="autoResize"
         />
       </div>
 
@@ -82,7 +86,7 @@
             <span class="composer-chip">
               {{ successfulImageIds.length }} / {{ maxImages }} {{ t('comment.toolbar.media') }}
             </span>
-            <span v-if="attachmentStatus" role="status" class="form-footer__note">
+            <span v-if="attachmentStatus" class="form-footer__note">
               {{ attachmentStatus }}
             </span>
           </div>
@@ -93,7 +97,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              @click="$emit('cancel')"
+              @click="cancelReply"
             >
               {{ t('common.cancel') }}
             </Button>
@@ -120,17 +124,19 @@ import {
 } from '@/api/commentService'
 import { useAuthStore, useCommentsStore, useToastStore } from '@/stores'
 import type { UploadQueueItem } from '@/types'
-import { validateComment } from '@/utils/security'
+import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
+import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
+import { useCommentDraft as useSavedCommentDraft } from './useCommentDraft'
 import CommentComposerShell from '@/components/comment/shared/CommentComposerShell.vue'
-import { useCommentDraft } from './useCommentDraft'
 
 interface Props {
   postId: string
@@ -154,19 +160,24 @@ const toastStore = useToastStore()
 
 const { user, isAuthenticated } = storeToRefs(authStore)
 
-const draft = useCommentDraft(props)
+const draft = useSavedCommentDraft(props, () => [
+  user.value?.id,
+  isAuthenticated.value,
+  commentsStore.commentReadVersion,
+])
 const content = computed({
   get: () => draft.value.content,
   set: (value: string) => {
     draft.value.content = value
   },
 })
+const replyPrefill = ref('')
 const isSubmitting = computed(() => draft.value.isSubmitting)
 const showUploader = ref(false)
 const attachmentItems = ref<UploadQueueItem[]>([])
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-const uploaderRef = useTemplateRef<{ openPicker: () => void; clear: () => void }>('uploaderRef')
-const maxLength = 2000
+const uploaderRef = useTemplateRef<InstanceType<typeof SketchDropUploader>>('uploaderRef')
+const { maxLength, isContentValid, validationError } = useCommentValidation(content, t)
 const maxImages = 9
 
 const { avatarUrl: userAvatar } = useUserAvatar()
@@ -184,53 +195,76 @@ const composerSubtitle = computed(() =>
     : t('comment.placeholder')
 )
 
-const userAvatarFallbackLabel = computed(() => {
-  const source = user.value?.username?.trim() || '?'
-  return source.slice(0, 1).toUpperCase() || '?'
-})
+const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
 
 const successfulImageIds = computed(() =>
-  attachmentItems.value
-    .filter((item) => item.status === 'success' && item.remoteId)
-    .map((item) => item.remoteId as string)
+  attachmentItems.value.flatMap((item) =>
+    item.status === 'success' && item.remoteId ? [item.remoteId] : []
+  )
 )
 
 const hasIncompleteUploads = computed(
   () => successfulImageIds.value.length !== attachmentItems.value.length
 )
 const attachmentStatus = computed(() => {
-  if (attachmentItems.value.some((item) => item.status === 'uploading')) {
+  if (attachmentItems.value.some((item) => item.status === 'uploading'))
     return t('uploader.status.uploading')
-  }
   if (attachmentItems.value.some((item) => item.status === 'removing')) return t('common.loading')
   return hasIncompleteUploads.value ? t('uploader.status.error') : ''
 })
-const shouldBlockUpdate = computed(
-  () => isSubmitting.value || content.value.trim().length > 0 || attachmentItems.value.length > 0
+const hasDraft = computed(
+  () =>
+    isSubmitting.value ||
+    attachmentItems.value.length > 0 ||
+    (content.value !== replyPrefill.value && content.value.trim().length > 0)
 )
 const updateBlockerId = computed(() => `comment-form:${props.postId}:${props.replyTo ?? 'root'}`)
 
 const uploadHint = computed(() => t('comment.image.tooManyImages'))
 
-const canSubmit = computed(
-  () =>
+const canSubmit = computed(() => {
+  return (
     isAuthenticated.value &&
+    isContentValid.value &&
     !isSubmitting.value &&
     !hasIncompleteUploads.value &&
-    validateComment(content.value).valid
-)
+    !uploaderRef.value?.isRemoving
+  )
+})
 
-useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+useUpdateBlocker(updateBlockerId, hasDraft)
+useCommentDraft(hasDraft, () => props.replyTo, isSubmitting)
+
+function clearDraft() {
+  replyPrefill.value = ''
+  content.value = ''
+  uploaderRef.value?.clear()
+  attachmentItems.value = []
+  showUploader.value = false
+  autoResize()
+}
+
+let uiRevision = 0
+function cancelReply() {
+  uiRevision++
+  clearDraft()
+  emit('cancel')
+}
 
 let disposed = false
 onScopeDispose(() => {
   disposed = true
 })
-watch(draft, () => {
-  uploaderRef.value?.clear()
-  attachmentItems.value = []
-  showUploader.value = false
-})
+watch(
+  draft,
+  () => {
+    replyPrefill.value = ''
+    uploaderRef.value?.clear()
+    attachmentItems.value = []
+    showUploader.value = false
+  },
+  { flush: 'sync' }
+)
 watch(content, autoResize, { immediate: true })
 
 function autoResize() {
@@ -314,40 +348,40 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
     textarea?.selectionEnd
   )
   content.value = result.value
+  autoResize()
   focusSelection(result.caretStart, result.caretEnd)
 }
 
 async function handleSubmit() {
   if (!canSubmit.value) return
-
   const submitted = draft.value
+  const submittedRevision = uiRevision
   submitted.isSubmitting = true
-  let result
+  const submittedContent = submitted.content
+  replyPrefill.value = ''
   try {
-    result = await commentsStore.addComment(props.postId, {
-      content: submitted.content,
+    // Once sent, a write must settle even when this form is closed or remounted.
+    const result = await commentsStore.addComment(props.postId, {
+      content: submittedContent,
       image_ids: successfulImageIds.value,
       ...(props.replyTo ? { parent_id: props.replyTo } : {}),
     })
+    if (result.success && submitted.content === submittedContent) submitted.content = ''
+    if (disposed || submitted !== draft.value || uiRevision !== submittedRevision) return
+    if (result.success) {
+      clearDraft()
+      toastStore.success(t('comment.submitSuccess'))
+      emit('submitted')
+      return
+    }
+    if (result.remainingSeconds) {
+      toastStore.error(t('comment.error.rateLimitedWithTime', { seconds: result.remainingSeconds }))
+    } else toastStore.error(t(result.error || 'comment.error.addFailed'))
+  } catch {
+    if (!disposed && submitted === draft.value && uiRevision === submittedRevision)
+      toastStore.error(t('comment.error.addFailed'))
   } finally {
     submitted.isSubmitting = false
-  }
-  if (result.success) submitted.content = ''
-  if (disposed || submitted !== draft.value) return
-
-  if (result.success) {
-    uploaderRef.value?.clear()
-    showUploader.value = false
-    toastStore.success(t('comment.submitSuccess'))
-    emit('submitted')
-    return
-  }
-
-  const errorKey = result.error || 'comment.error.addFailed'
-  if (result.remainingSeconds) {
-    toastStore.error(t('comment.error.rateLimitedWithTime', { seconds: result.remainingSeconds }))
-  } else {
-    toastStore.error(t(errorKey))
   }
 }
 
@@ -356,7 +390,9 @@ function focus() {
 }
 
 function setContent(text: string) {
+  replyPrefill.value = props.replyTo && text === `@${props.replyToUsername} ` ? text : ''
   content.value = text
+  autoResize()
 }
 
 defineExpose({ focus, setContent })

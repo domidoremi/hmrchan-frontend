@@ -162,7 +162,7 @@ describe('Journal calendar event navigation', () => {
     const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
     expect(reminder.getAttribute('aria-pressed')).toBe('true')
     vi.mocked(localStorage.getItem).mockReturnValue(null)
-    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
     await nextTick()
     expect(page.find(eventButton).exists()).toBe(false)
     expect(reminder.getAttribute('aria-pressed')).toBe('false')

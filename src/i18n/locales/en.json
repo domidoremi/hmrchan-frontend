@@ -796,7 +796,8 @@
     "sort": {
       "newest": "Newest",
       "oldest": "Oldest",
-      "popular": "Popular"
+      "popular": "Popular",
+      "finishReply": "Send or cancel your reply before changing the sort order."
     },
     "validation": {
       "required": "Comment cannot be empty",
@@ -823,6 +824,7 @@
       "invalidFormat": "Invalid image format. Allowed: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "Image file is too large (max 10MB)",
       "tooManyImages": "Maximum 9 images per comment",
+      "retryOrRemove": "Retry or remove failed images before posting.",
       "totalSizeTooLarge": "Total image size is too large (max 50MB)"
     },
     "toolbar": {
@@ -854,6 +856,9 @@
     "newDiscussion": "New Discussion",
     "discussionTitle": "Discussion Title",
     "discussionPlaceholder": "Share your thoughts...",
+    "contentTooLong": "Discussions can contain up to {max} characters. Shorten the text before inserting more.",
+    "titleLengthExceeded": "Titles can contain up to {max} characters. Shorten the title before publishing.",
+    "contentLengthExceeded": "Discussion bodies can contain up to {max} characters. Shorten the text before publishing.",
     "addTags": "Add tags (press Enter to confirm)",
     "mentionHint": "Type {'@'} to reference a post",
     "tagHint": "Use #hashtags in your text or the tag input (max 5)",
@@ -885,6 +890,10 @@
     "viewDetail": "View Details",
     "prevMonth": "Previous month",
     "nextMonth": "Next month",
+    "prevDay": "Previous day",
+    "nextDay": "Next day",
+    "prevWeek": "Previous week",
+    "nextWeek": "Next week",
     "goToday": "Go to today",
     "today": "Today",
     "filterLabel": "Category filter",
@@ -1066,10 +1075,15 @@
     "newPassword": "New Password",
     "confirmPassword": "Confirm New Password",
     "updateSuccess": "Profile updated successfully",
+    "unsavedChanges": "You have unsaved profile changes.",
     "passwordChanged": "Password changed successfully",
     "passwordMismatch": "Passwords do not match",
     "passwordTooShort": "Use 8 or more characters for your password",
     "cropAvatar": "Crop Avatar",
+    "cropHorizontalPosition": "Horizontal position",
+    "cropVerticalPosition": "Vertical position",
+    "cropSize": "Crop size",
+    "cropFailed": "Couldn’t crop the image. Try again or choose another image.",
     "summary": "Account overview",
     "activity": "Recent activity",
     "activityHint": "Manage your saved content and interactions",
@@ -1697,7 +1711,8 @@
       "reminded": "Event saved",
       "removeFavorite": "Remove from favorites: {title}",
       "removeReminderNamed": "Remove saved event: {title}",
-      "saved": "Saved"
+      "saved": "Saved",
+      "likePost": "Like this post"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1747,7 +1762,9 @@
       "eventCount": "{count} events",
       "noneThisMonth": "No events this month",
       "partialLoad": "Some events couldn't be loaded",
-      "taipeiTime": "Taipei time"
+      "removeMissing": "Remove missing events ({count})",
+      "taipeiTime": "Taipei time",
+      "removeUnavailable": "Remove unavailable events ({count})"
     },
     "community": {
       "closed": "Discussion closed",
@@ -1765,7 +1782,8 @@
       "readNamed": "Read: {title}",
       "more": "More discussions",
       "preview": "Discussion preview",
-      "readAndReply": "Read and reply"
+      "readAndReply": "Read and reply",
+      "discardReplies": "Closing will discard your reply drafts. Close anyway?"
     },
     "content": {
       "photo": "Photographs",
@@ -1864,7 +1882,8 @@
       "postFailed": "Couldn't load the full post.",
       "reminderRemoved": "Event removed",
       "saveFailed": "Couldn't save. Try again.",
-      "storageFailed": "Couldn't save this preference."
+      "storageFailed": "Couldn't save this preference.",
+      "likeFailed": "Couldn't update your like. Try again."
     },
     "views": {
       "gallery": "Gallery",

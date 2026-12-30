@@ -21,6 +21,10 @@ describe('swRegister', () => {
   let getRegistrationMock: ReturnType<typeof vi.fn>
   let controllerPostMessage: ReturnType<typeof vi.fn>
   let activePostMessage: ReturnType<typeof vi.fn>
+  let container: EventTarget & {
+    controller: { postMessage: ReturnType<typeof vi.fn> } | null
+    ready: Promise<ServiceWorkerRegistration>
+  }
   let registration: MockRegistration
   let registrationListeners: Record<string, () => void>
   let installingListeners: Record<string, () => void>
@@ -59,20 +63,17 @@ describe('swRegister', () => {
     })
     vi.stubGlobal('ServiceWorkerRegistration', MockServiceWorkerRegistration)
 
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: {
-        serviceWorker: {
-          controller: { postMessage: controllerPostMessage },
-          ready: Promise.resolve(registration),
-          register: registerMock,
-          getRegistration: getRegistrationMock,
-        },
-      },
+    container = Object.assign(new EventTarget(), {
+      controller: { postMessage: controllerPostMessage },
+      ready: Promise.resolve(registration),
+      register: registerMock,
+      getRegistration: getRegistrationMock,
     })
+    vi.stubGlobal('navigator', { serviceWorker: container })
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
   })
 
@@ -85,7 +86,7 @@ describe('swRegister', () => {
       scope: '/',
       updateViaCache: 'none',
     })
-    expect(activePostMessage).toHaveBeenCalledWith({
+    expect(activePostMessage).toHaveBeenCalledExactlyOnceWith({
       type: 'CONFIG',
       payload: {
         apiBase: '/api/v1',
@@ -93,6 +94,73 @@ describe('swRegister', () => {
       },
     })
     expect(registration.update).toHaveBeenCalled()
+  })
+
+  it('configures the replacement controller once without reloading the page', async () => {
+    vi.stubEnv('VITE_API_ENDPOINT', 'https://api.example.test/api/v1')
+    const lifetime = new AbortController()
+    await registerServiceWorker(lifetime.signal)
+    const postMessage = vi.fn()
+    container.controller = { postMessage }
+    container.dispatchEvent(new Event('controllerchange'))
+    container.dispatchEvent(new Event('controllerchange'))
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: 'CONFIG',
+      payload: { apiBase: 'https://api.example.test/api/v1', apiHostnames: ['api.example.test'] },
+    })
+
+    lifetime.abort()
+    container.controller = { postMessage }
+    container.dispatchEvent(new Event('controllerchange'))
+    expect(postMessage).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])(
+    'handles first activation after registration (disposed: %s)',
+    async (disposed) => {
+      const lifetime = new AbortController()
+      const ready = Promise.withResolvers<ServiceWorkerRegistration>()
+      container.ready = ready.promise
+      container.controller = null
+      const active = registration.active
+      registration.active = null
+      await registerServiceWorker(lifetime.signal)
+      expect(activePostMessage).not.toHaveBeenCalled()
+      if (disposed) lifetime.abort()
+      registration.active = active
+      ready.resolve(registration)
+      await Promise.resolve()
+      expect(activePostMessage).toHaveBeenCalledTimes(disposed ? 0 : 1)
+      container.controller = active
+      container.dispatchEvent(new Event('controllerchange'))
+      expect(activePostMessage).toHaveBeenCalledTimes(disposed ? 0 : 1)
+    }
+  )
+
+  it('does not attach listeners or configure a worker after disposal during registration', async () => {
+    const lifetime = new AbortController()
+    const result = registerServiceWorker(lifetime.signal)
+    lifetime.abort()
+    await result
+    container.dispatchEvent(new Event('controllerchange'))
+    expect(registration.update).not.toHaveBeenCalled()
+    expect(registrationListeners['updatefound']).toBeUndefined()
+    expect(activePostMessage).not.toHaveBeenCalled()
+    expect(controllerPostMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps a successful registration when posting config to a retiring worker fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new DOMException('Worker retired', 'InvalidStateError')
+    activePostMessage.mockImplementation(() => {
+      throw error
+    })
+    const result = await registerServiceWorker()
+    expect(result.success).toBe(true)
+    expect(registration.update).toHaveBeenCalledOnce()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('config'), error)
+    container.dispatchEvent(new Event('controllerchange'))
+    expect(controllerPostMessage).toHaveBeenCalledOnce()
   })
 
   it('dispatches an update event when a new worker finishes installing', async () => {

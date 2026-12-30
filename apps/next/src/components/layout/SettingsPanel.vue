@@ -33,6 +33,7 @@
         class="settings-category-switcher"
         role="tablist"
         :aria-label="$t('nav.settings')"
+        @keydown="handleTabListKeydown"
       >
         <button
           v-for="category in visibleSettingsCategories"
@@ -108,7 +109,7 @@
             class="lang-btn"
             :class="{ active: locale === opt.code }"
             :aria-pressed="locale === opt.code"
-            @click="changeLocale(opt.code)"
+            @click="setLocale(opt.code)"
           >
             <span class="lang-flag">{{ opt.flag }}</span>
             <span class="lang-name">{{ opt.name }}</span>
@@ -127,6 +128,7 @@
           class="update-strategy-options"
           role="radiogroup"
           :aria-label="$t('settings.appUpdateTitle')"
+          @keydown="handleRadioGroupKeydown"
         >
           <button
             v-for="opt in appUpdateStrategyOptions"
@@ -138,6 +140,7 @@
             }"
             role="radio"
             :aria-checked="settings.appUpdateStrategy === opt.value"
+            :tabindex="settings.appUpdateStrategy === opt.value ? 0 : -1"
             @click="setAppUpdateStrategy(opt.value)"
           >
             <span class="update-strategy-option__icon">
@@ -161,14 +164,26 @@
         </div>
 
         <div class="toggle-list">
-          <button type="button" class="toggle-btn" @click="toggleHeroSection">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.showHeroSection"
+            :aria-labelledby="`${privacyId}-hero-title`"
+            :aria-describedby="`${privacyId}-hero-description`"
+            @click="toggleHeroSection"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Layers" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleHeroSection') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.heroSectionDesc') }}</span>
+                <span :id="`${privacyId}-hero-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleHeroSection')
+                }}</span>
+                <span :id="`${privacyId}-hero-description`" class="toggle-btn-desc">{{
+                  $t('settings.heroSectionDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.showHeroSection }">
@@ -176,14 +191,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleAnimations">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableAnimations"
+            :aria-labelledby="`${privacyId}-animations-title`"
+            :aria-describedby="`${privacyId}-animations-description`"
+            @click="toggleAnimations"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="sparkle" :fallback-icon="Sparkles" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleAnimations') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.animationsDesc') }}</span>
+                <span :id="`${privacyId}-animations-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleAnimations')
+                }}</span>
+                <span :id="`${privacyId}-animations-description`" class="toggle-btn-desc">{{
+                  $t('settings.animationsDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableAnimations }">
@@ -191,14 +218,26 @@
             </div>
           </button>
 
-          <button type="button" class="toggle-btn" @click="toggleSwipeNavigation">
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            :aria-checked="settings.enableSwipeNavigation"
+            :aria-labelledby="`${privacyId}-swipe-title`"
+            :aria-describedby="`${privacyId}-swipe-description`"
+            @click="toggleSwipeNavigation"
+          >
             <div class="toggle-btn-content">
               <div class="toggle-btn-icon">
                 <AnimatedIcon name="explore" :fallback-icon="Smartphone" size="sm" />
               </div>
               <div class="toggle-btn-text">
-                <span class="toggle-btn-title">{{ $t('settings.toggleSwipeNavigation') }}</span>
-                <span class="toggle-btn-desc">{{ $t('settings.swipeNavigationDesc') }}</span>
+                <span :id="`${privacyId}-swipe-title`" class="toggle-btn-title">{{
+                  $t('settings.toggleSwipeNavigation')
+                }}</span>
+                <span :id="`${privacyId}-swipe-description`" class="toggle-btn-desc">{{
+                  $t('settings.swipeNavigationDesc')
+                }}</span>
               </div>
             </div>
             <div class="toggle-switch" :class="{ active: settings.enableSwipeNavigation }">
@@ -475,6 +514,8 @@ import { usePreferencesSync } from '@/composables/usePreferencesSync'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import type { Theme } from '@/types'
 import type { AnimationIntensity, AppUpdateStrategy } from '@/stores/settings'
+import { handleTabListKeydown } from '@/utils/tabNavigation'
+import { handleRadioGroupKeydown } from '@/utils/radioNavigation'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import AppearancePresetPicker from '@/components/appearance/AppearancePresetPicker.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
@@ -603,11 +644,6 @@ function isSettingsCategoryVisible(category: SettingsCategory) {
 
 function setTheme(value: Theme) {
   themeStore.setTheme(value)
-}
-
-async function changeLocale(code: SupportedLocale) {
-  if (code === locale.value) return
-  await setLocale(code)
 }
 
 function setAppUpdateStrategy(value: AppUpdateStrategy) {

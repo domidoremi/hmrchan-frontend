@@ -44,6 +44,9 @@ export function useArchiveNavigation(
     }
     if (event.key === 'ArrowRight') {
       event.preventDefault()
+      const post = posts.value.find((item) => item.id === row.dataset['selectPost'])
+      if (post) select(post.id)
+      await nextTick()
       showPreview()
       return
     }
@@ -51,6 +54,7 @@ export function useArchiveNavigation(
     event.preventDefault()
     const items = posts.value
     if (!items.length) return
+    const currentIndex = items.findIndex((item) => item.id === row.dataset['selectPost'])
     const index =
       event.key === 'Home'
         ? 0
@@ -58,7 +62,7 @@ export function useArchiveNavigation(
           ? items.length - 1
           : Math.min(
               items.length - 1,
-              Math.max(0, selection.index.value + (event.key === 'ArrowDown' ? 1 : -1))
+              Math.max(0, currentIndex + (event.key === 'ArrowDown' ? 1 : -1))
             )
     select(items[index]!.id)
     await nextTick()
@@ -68,8 +72,16 @@ export function useArchiveNavigation(
     const row = [...(root.value?.querySelectorAll<HTMLElement>('[data-select-post]') || [])].find(
       (el) => el.dataset['selectPost'] === selection.selectedId.value
     )
-    row?.focus({ preventScroll: true })
-    row?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    if (row) {
+      row.focus({ preventScroll: true })
+      row.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+      return
+    }
+    const fallback =
+      root.value?.querySelector<HTMLElement>(
+        '.browse-state-action:not([disabled]):not([aria-disabled="true"])'
+      ) || root.value
+    fallback?.focus({ preventScroll: true })
   }
   function showPreview() {
     preview.value?.scrollIntoView({
@@ -80,6 +92,29 @@ export function useArchiveNavigation(
       ?.querySelector<HTMLElement>('[data-preview-open], button')
       ?.focus({ preventScroll: true })
   }
+  watch(
+    posts,
+    (items) => {
+      const selectedId = selection.selectedId.value
+      const focused = document.activeElement
+      const row = focused?.closest<HTMLElement>('[data-select-post]')
+      if (
+        (!preview.value?.contains(focused) &&
+          !(row && root.value?.contains(row) && row.dataset['selectPost'] === selectedId)) ||
+        items.some((item) => item.id === selectedId)
+      )
+        return
+      void nextTick(() => {
+        const current = document.activeElement
+        if (
+          root.value?.isConnected &&
+          (current === focused || (!focused?.isConnected && current === document.body))
+        )
+          focusSelected()
+      })
+    },
+    { flush: 'sync' }
+  )
   watch(preview, (element, previous) => {
     if (previous) observer?.unobserve(previous)
     if (element) observer?.observe(element)

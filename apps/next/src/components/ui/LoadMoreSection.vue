@@ -7,7 +7,7 @@
             ? t('common.showing', { count: displayCount, total: displayTotal })
             : t('common.loadedCount', { count: displayCount })
         }}</span>
-        <span v-if="hasKnownTotal" class="progress-value">{{ Math.round(progressPercent) }}%</span>
+        <span v-if="hasKnownTotal" class="progress-value">{{ progressLabel }}%</span>
       </PageMetaChip>
     </header>
 
@@ -19,7 +19,10 @@
 
     <div class="load-more-body">
       <div v-if="hasMore" class="load-more-state">
-        <div :ref="setSentinelRef" class="scroll-sentinel">
+        <div
+          :ref="setSentinelRef"
+          :class="sentinelRef || loading || errorMessage ? 'scroll-sentinel' : 'sr-only'"
+        >
           <p
             v-if="errorMessage !== undefined"
             class="sentinel-error"
@@ -33,7 +36,7 @@
               <span class="spinner spinner-sm" />
               <span>{{ t('common.loadingMore') || t('common.loading') }}</span>
             </div>
-            <div v-else class="sentinel-idle">
+            <div v-else-if="sentinelRef && supportsAutoLoad" class="sentinel-idle">
               <span class="idle-dot" />
               <span>{{ t('common.scrollToLoad') || t('common.loadMore') }}</span>
             </div>
@@ -45,9 +48,11 @@
             v-if="allowManual"
             variant="secondary"
             size="md"
-            :loading="loading"
+            :loading="loading && !preserveButtonFocus"
+            :aria-busy="loading || undefined"
+            :aria-disabled="(loading && preserveButtonFocus) || undefined"
             class="load-more-btn"
-            @click="emit('load-more')"
+            @click="requestMore"
           >
             <AnimatedIcon
               name="explore"
@@ -55,7 +60,15 @@
               size="md"
               class="load-more-icon"
             />
-            {{ t(errorMessage ? 'common.retry' : 'common.loadMore') }}
+            {{
+              t(
+                loading && preserveButtonFocus
+                  ? 'common.loadingMore'
+                  : errorMessage
+                    ? 'common.retry'
+                    : 'common.loadMore'
+              )
+            }}
           </Button>
         </div>
       </div>
@@ -86,6 +99,7 @@ interface Props {
   errorMessage?: string | null
   sentinelRef?: (el: HTMLElement | null) => void
   allowManual?: boolean
+  preserveButtonFocus?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -94,22 +108,35 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
-  'load-more': []
+  'load-more': [event?: MouseEvent]
 }>()
 
+function requestMore(event: MouseEvent) {
+  if (props.loading) return
+  if (props.preserveButtonFocus) emit('load-more', event)
+  else emit('load-more')
+}
+
 const { t } = useI18n()
+const supportsAutoLoad = typeof IntersectionObserver !== 'undefined'
 
 const hasKnownTotal = computed(
-  () => typeof props.total === 'number' && Number.isFinite(props.total)
+  () =>
+    typeof props.total === 'number' &&
+    Number.isFinite(props.total) &&
+    (!props.hasMore || props.total > props.count)
 )
 
-const metrics = computed(() => resolveLoadMoreMetrics(props.count, props.total))
+const metrics = computed(() =>
+  resolveLoadMoreMetrics(props.count, hasKnownTotal.value ? props.total : undefined)
+)
 const displayCount = computed(() => metrics.value.count)
 const displayTotal = computed(() => metrics.value.total)
 
-const progressPercent = computed(() => {
-  return metrics.value.progressPercent
-})
+const progressPercent = computed(() => metrics.value.progressPercent)
+const progressLabel = computed(() =>
+  Math.min(props.hasMore ? 99 : 100, Math.round(progressPercent.value))
+)
 
 const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
   const resolved = el instanceof HTMLElement ? el : null
@@ -265,6 +292,10 @@ const setSentinelRef = (el: Element | ComponentPublicInstance | null) => {
 
 .load-more-btn {
   min-width: 10rem;
+}
+
+.load-more-btn[aria-disabled='true'] {
+  cursor: wait;
 }
 
 .load-more-icon {

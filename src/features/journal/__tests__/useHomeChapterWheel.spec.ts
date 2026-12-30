@@ -48,6 +48,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper.unmount()
+  vi.useRealTimers()
   delete document.body.dataset['motion']
   vi.restoreAllMocks()
 })
@@ -56,6 +57,14 @@ function wheel(index: number, deltaY: number, selector = 'button') {
   const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY })
   wrapper.findAll('section')[index]!.get(selector).element.dispatchEvent(event)
   return event.defaultPrevented
+}
+
+function touch(type: 'touchstart' | 'touchend' | 'touchcancel', count: number) {
+  const event = new Event(type)
+  Object.defineProperty(event, 'touches', {
+    value: Array.from({ length: count }, (_, identifier) => ({ identifier })),
+  })
+  window.dispatchEvent(event)
 }
 
 describe('home chapter wheel handoffs', () => {
@@ -70,12 +79,12 @@ describe('home chapter wheel handoffs', () => {
   })
 
   it('does not turn a tap without scrolling or a selected passage into a chapter jump', () => {
-    window.dispatchEvent(new Event('touchstart'))
+    touch('touchstart', 1)
     offset = 700
     window.dispatchEvent(new Event('scroll'))
-    window.dispatchEvent(new Event('touchcancel'))
-    window.dispatchEvent(new Event('touchstart'))
-    window.dispatchEvent(new Event('touchend'))
+    touch('touchcancel', 0)
+    touch('touchstart', 1)
+    touch('touchend', 0)
     window.dispatchEvent(new Event('scrollend'))
     expect(scrollHomeTo).not.toHaveBeenCalled()
     vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection)
@@ -105,22 +114,41 @@ describe('home chapter wheel handoffs', () => {
   })
 
   it('settles a vertical touch only after release and leaves text selection alone', () => {
-    window.dispatchEvent(new Event('touchstart'))
+    touch('touchstart', 1)
     offset = 700
     window.dispatchEvent(new Event('scroll'))
     window.dispatchEvent(new Event('scrollend'))
     expect(scrollHomeTo).not.toHaveBeenCalled()
-    window.dispatchEvent(new Event('touchend'))
+    touch('touchend', 0)
     window.dispatchEvent(new Event('scrollend'))
     expect(scrollHomeTo).toHaveBeenLastCalledWith(894, true)
     vi.mocked(scrollHomeTo).mockClear()
     vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection)
-    window.dispatchEvent(new Event('touchstart'))
+    touch('touchstart', 1)
     offset = 1450
     window.dispatchEvent(new Event('scroll'))
-    window.dispatchEvent(new Event('touchend'))
+    touch('touchend', 0)
     window.dispatchEvent(new Event('scrollend'))
     expect(scrollHomeTo).not.toHaveBeenCalled()
+  })
+
+  it('waits for every touch to end before settling a native scroll', () => {
+    vi.useFakeTimers()
+    touch('touchstart', 2)
+    offset = 700
+    window.dispatchEvent(new Event('scroll'))
+    touch('touchend', 1)
+
+    vi.advanceTimersByTime(220)
+    expect.soft(scrollHomeTo).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('scrollend'))
+    expect.soft(scrollHomeTo).not.toHaveBeenCalled()
+
+    touch('touchend', 0)
+    vi.advanceTimersByTime(219)
+    expect.soft(scrollHomeTo).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(scrollHomeTo).toHaveBeenCalledExactlyOnceWith(894, true)
   })
 
   it('steps to the next chapter on a small detent and holds the same gesture through settling', () => {

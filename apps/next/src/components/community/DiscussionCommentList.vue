@@ -6,34 +6,60 @@
   >
     <CommentThreadHeader :title="$t('comment.title')" :count="commentsCount" />
 
+    <p v-if="closed" class="discussion-closed" role="status">
+      {{ $t('journal.community.closed') }}
+    </p>
     <DiscussionCommentForm
       :key="discussionId"
       :discussion-id="discussionId"
       @submitted="handleCommentAdded"
     />
 
-    <div v-if="isLoading" class="loading-state">
-      <div class="spinner" />
-      <span>{{ $t('common.loading') }}</span>
+    <div
+      v-if="isReadLoading || error"
+      class="read-feedback"
+      :class="{ 'loading-state': isReadLoading }"
+    >
+      <div v-if="isReadLoading" class="spinner" aria-hidden="true" />
+      <span :id="readStatusId" role="status" aria-atomic="true">
+        {{ isReadLoading ? $t('common.loading') : error }}
+      </span>
+      <ControlButton
+        v-if="error"
+        ref="retryControl"
+        class="retry-btn"
+        :aria-describedby="readStatusId"
+        :aria-disabled="isLoading || undefined"
+        @click="retryComments"
+      >
+        <template #start><RefreshCw aria-hidden="true" /></template>
+        {{ $t('common.retry') }}
+      </ControlButton>
     </div>
 
-    <StateIndicator
-      v-else-if="error"
-      variant="error"
-      :description="error"
-      @action="fetchComments"
-    />
-
     <div
-      v-else-if="comments.length === 0"
+      v-else-if="commentsCount === 0 && !preview && !unavailableId"
       class="empty-state"
       :class="{ 'empty-state--guest': !isAuthenticated }"
     >
       <AnimatedIcon name="explore" :fallback-icon="MessageSquare" size="xl" class="empty-icon" />
-      <h4 class="empty-title">{{ $t('comment.empty') }}</h4>
+      <h4 ref="emptyTitle" class="empty-title" tabindex="-1">{{ $t('comment.empty') }}</h4>
     </div>
 
-    <TransitionGroup v-if="comments.length" name="list" tag="div" class="comments-list">
+    <DiscussionCommentCard
+      v-if="preview"
+      :key="preview.id"
+      class="linked-comment-preview"
+      :comment="preview"
+      :discussion-id="discussionId"
+      :discussion-author-id="discussionAuthorId"
+      shared-preview
+    />
+    <p v-else-if="unavailableId" :id="`comment-${unavailableId}`" role="status">
+      {{ $t('comment.sharedUnavailable') }}
+    </p>
+
+    <TransitionGroup v-if="comments.length > 0" name="list" tag="div" class="comments-list">
       <DiscussionCommentCard
         v-for="comment in comments"
         :key="comment.id"
@@ -45,7 +71,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || paginationFeedback" class="comment-pagination">
+    <div v-if="hasMore || (paginationFeedback && commentsCount !== 0)" class="comment-pagination">
       <ControlButton
         v-if="hasMore"
         ref="loadMoreControl"
@@ -74,6 +100,7 @@
 <script setup lang="ts">
 import {
   ref,
+  shallowRef,
   computed,
   provide,
   watch,
@@ -83,23 +110,24 @@ import {
   useId,
   useTemplateRef,
 } from 'vue'
-import { MessageSquare } from '@lucide/vue'
+import { MessageSquare, RefreshCw } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
-import { publicIdKey } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import DiscussionCommentCard from './DiscussionCommentCard.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
-import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { CommentThreadHeader } from '@/components/comment/shared'
+import { useLinkedCommentPreview } from '@/components/comment/shared/useLinkedCommentPreview'
 
 interface Props {
   discussionId: string
   discussionAuthorId?: string
+  closed?: boolean
 }
 
 const props = defineProps<Props>()
@@ -109,12 +137,23 @@ const { isAuthenticated } = storeToRefs(authStore)
 const { t } = useI18n()
 
 const comments = ref<DiscussionComment[]>([])
+const commentsKnown = ref(false)
 const nextCursor = ref<string | null>(null)
 const hasMore = computed(() => nextCursor.value !== null)
 const pageSize = 20
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
-const error = ref<string | null>(null)
+const requestError = shallowRef<ApiError | 'comment.error.fetchFailed' | null>(null)
+const error = computed(() => {
+  const failure = requestError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
+const readStatusId = `comment-read-${useId()}`
+const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryControl')
+const emptyTitle = useTemplateRef<HTMLElement>('emptyTitle')
 const paginationFeedback = ref<'failed' | 'unchanged' | 'finished' | null>(null)
 const pageAnchorId = ref<string | null>(null)
 const paginationStatusId = `comment-pagination-${useId()}`
@@ -131,7 +170,11 @@ function countComments(items: DiscussionComment[]): number {
   return items.reduce((total, item) => total + 1 + countComments(item.replies || []), 0)
 }
 
-const commentsCount = computed(() => countComments(comments.value))
+const commentsCount = computed(() => {
+  if (!commentsKnown.value || isLoading.value || error.value) return null
+  if (comments.value.length === 0 && hasMore.value) return null
+  return countComments(comments.value)
+})
 const loadMoreLabel = computed(() => {
   if (isLoadingMore.value) return 'common.loading'
   return paginationFeedback.value === 'failed' ? 'common.retry' : 'common.viewMore'
@@ -143,6 +186,22 @@ function sortPinnedFirst(items: DiscussionComment[]) {
   return [...pinned, ...rest]
 }
 
+function incomingComments(
+  items: DiscussionComment[],
+  seen = new Set<string>()
+): DiscussionComment[] {
+  const additions: DiscussionComment[] = []
+  for (const item of items) {
+    const key = publicIdKey(item.id)
+    if (deletedCommentIds.has(key) || seen.has(key)) continue
+    seen.add(key)
+    additions.push(
+      item.replies?.length ? { ...item, replies: incomingComments(item.replies) } : item
+    )
+  }
+  return additions
+}
+
 function patchCommentById(
   list: DiscussionComment[],
   commentId: string,
@@ -150,7 +209,7 @@ function patchCommentById(
 ): { items: DiscussionComment[]; updated: boolean } {
   let updated = false
   const items = list.map((item) => {
-    if (String(item.id) === commentId) {
+    if (matchesPublicId(item.id, commentId)) {
       updated = true
       return patcher(item)
     }
@@ -174,7 +233,7 @@ function removeNestedComment(
   const items: DiscussionComment[] = []
 
   for (const item of list) {
-    if (String(item.id) === commentId) {
+    if (matchesPublicId(item.id, commentId)) {
       removedCount += 1
       continue
     }
@@ -212,6 +271,15 @@ function abortFetchCommentsRequest() {
   fetchCommentsController = null
 }
 
+function retryComments() {
+  if (error.value && !isLoading.value) void fetchComments()
+}
+
+function getFocusedButton(control: InstanceType<typeof ControlButton> | null) {
+  const button = control?.$el as HTMLButtonElement | undefined
+  return button && button.ownerDocument.activeElement === button ? button : undefined
+}
+
 async function fetchComments(reset = true, signal?: AbortSignal) {
   if (!reset && (!hasMore.value || isLoading.value || isLoadingMore.value)) return
 
@@ -233,7 +301,6 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     isLoadingMore.value = true
   }
 
-  error.value = null
   paginationFeedback.value = null
   let focusedButton: HTMLButtonElement | undefined
 
@@ -260,21 +327,18 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     // Publishing is available even while the first page is loading or being retried.
     const currentItems = comments.value
     const seenRootIds = new Set(currentItems.map((item) => publicIdKey(item.id)))
-    const additions: DiscussionComment[] = []
-    for (const item of res.items) {
-      const id = publicIdKey(item.id)
-      if (deletedCommentIds.has(id) || seenRootIds.has(id)) continue
-      seenRootIds.add(id)
-      additions.push(item)
-    }
-
-    const items = sortPinnedFirst(additions)
+    commentsKnown.value = true
+    const items = sortPinnedFirst(incomingComments(res.items, seenRootIds))
     if (items.length > 0) {
       comments.value = sortPinnedFirst([...currentItems, ...items])
     }
     nextCursor.value = cursor ?? null
     if (cursor) seenCursors.add(cursor)
-    if (!reset) {
+    if (reset) {
+      focusedButton = getFocusedButton(retryControl.value)
+      if (focusedButton) pageAnchorId.value = items[0]?.id ?? comments.value[0]?.id ?? null
+      requestError.value = null
+    } else {
       if (cursor && items.length === 0) {
         paginationFeedback.value = 'unchanged'
       } else {
@@ -288,7 +352,10 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
     if (requestSignal?.aborted || isAbortError(err) || fetchId !== latestFetchId) return
 
     if (reset) {
-      error.value = err instanceof ApiError ? err.message : t('comment.error.fetchFailed')
+      requestError.value =
+        err instanceof ApiError && (err.messageKey || err.message)
+          ? err
+          : 'comment.error.fetchFailed'
     } else {
       paginationFeedback.value = 'failed'
     }
@@ -306,16 +373,17 @@ async function fetchComments(reset = true, signal?: AbortSignal) {
   await nextTick()
   if (requestSignal?.aborted || fetchId !== latestFetchId) return
 
-  // The final page removes the button; otherwise it should still own focus.
+  // Only transfer focus if the completed request still owns it.
   const doc = focusedButton.ownerDocument
-  const finished = !hasMore.value
-  if (doc.activeElement !== (finished ? doc.body : focusedButton)) return
+  if (doc.activeElement !== (focusedButton.isConnected ? focusedButton : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.pagination-anchor')
-  const target = anchor ?? (finished ? paginationStatus.value : null)
+  const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+  const target = anchor ?? emptyTitle.value ?? more ?? paginationStatus.value
   target?.focus()
 }
 
 function handleCommentAdded(newComment: DiscussionComment) {
+  commentsKnown.value = true
   const id = publicIdKey(newComment.id)
   if (deletedCommentIds.has(id) || comments.value.some((item) => publicIdKey(item.id) === id))
     return
@@ -332,8 +400,8 @@ function handleReplySubmitted({
   if (deletedCommentIds.has(publicIdKey(comment.id))) return
   const patched = patchCommentById(comments.value, parentId, (item) => {
     const existingReplies = item.replies || []
-    if (existingReplies.some((reply) => reply.id === comment.id)) return item
-    unconfirmedReplyIds.add(comment.id)
+    if (existingReplies.some((reply) => matchesPublicId(reply.id, comment.id))) return item
+    unconfirmedReplyIds.add(publicIdKey(comment.id))
     const updatedReplies = [...existingReplies, comment]
     const existingCount = item.reply_count ?? item.replies_count ?? existingReplies.length
     const updatedCount = Math.max(existingCount + 1, updatedReplies.length)
@@ -352,7 +420,7 @@ function handleReplySubmitted({
 function handleDeleted(commentId: string) {
   const updated = removeNestedComment(comments.value, commentId)
   if (updated.removedCount === 0) return
-  unconfirmedReplyIds.delete(commentId)
+  unconfirmedReplyIds.delete(publicIdKey(commentId))
   deletedCommentIds.add(publicIdKey(commentId))
   comments.value = sortPinnedFirst(updated.items)
 }
@@ -374,24 +442,28 @@ function handleRepliesLoaded(payload: {
   replies: DiscussionComment[]
   append: boolean
 }) {
+  let firstAddedId: string | null = null
   const patched = patchCommentById(comments.value, payload.commentId, (item) => {
     const currentReplies = item.replies || []
-    const currentById = new Map(currentReplies.map((reply) => [reply.id, reply]))
+    const currentById = new Map(currentReplies.map((reply) => [publicIdKey(reply.id), reply]))
     const merged = new Map<string, DiscussionComment>()
 
     // Keep server order across pages; locally submitted rows stay at the end until echoed.
     if (payload.append) {
       for (const reply of currentReplies) {
-        if (!unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+        if (!unconfirmedReplyIds.has(publicIdKey(reply.id)))
+          merged.set(publicIdKey(reply.id), reply)
       }
     }
     for (const reply of payload.replies) {
       if (deletedCommentIds.has(publicIdKey(reply.id))) continue
-      if (!merged.has(reply.id)) merged.set(reply.id, currentById.get(reply.id) ?? reply)
-      unconfirmedReplyIds.delete(reply.id)
+      const id = publicIdKey(reply.id)
+      if (!currentById.has(id)) firstAddedId ??= reply.id
+      if (!merged.has(id)) merged.set(id, currentById.get(id) ?? reply)
+      unconfirmedReplyIds.delete(id)
     }
     for (const reply of currentReplies) {
-      if (unconfirmedReplyIds.has(reply.id)) merged.set(reply.id, reply)
+      if (unconfirmedReplyIds.has(publicIdKey(reply.id))) merged.set(publicIdKey(reply.id), reply)
     }
     const replies = [...merged.values()]
     const existingCount = item.reply_count ?? item.replies_count ?? currentReplies.length
@@ -407,9 +479,13 @@ function handleRepliesLoaded(payload: {
   if (patched.updated) {
     comments.value = patched.items
   }
+  return firstAddedId
 }
 
 provide(discussionCommentTreeContextKey, {
+  get closed() {
+    return props.closed
+  },
   onDeleted: handleDeleted,
   onReplySubmitted: handleReplySubmitted,
   onLikeUpdated: handleLikeUpdated,
@@ -420,6 +496,8 @@ watch(
   () => props.discussionId,
   () => {
     comments.value = []
+    commentsKnown.value = false
+    requestError.value = null
     unconfirmedReplyIds.clear()
     deletedCommentIds.clear()
     const controller = new AbortController()
@@ -427,6 +505,24 @@ watch(
     onWatcherCleanup(() => controller.abort())
   },
   { immediate: true }
+)
+
+const { preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
+  routeName: 'discussion-detail',
+  resourceId: () => props.discussionId,
+  viewerId: () => authStore.user?.id,
+  ready: () => !isLoading.value && !error.value,
+  comments: () => comments.value,
+  async load(discussionId, id, signal) {
+    const response = await discussionService.getCommentThread(discussionId, id, {
+      signal,
+      skipErrorToast: true,
+    })
+    return matchesPublicId(response.discussion_id, discussionId) ? response : null
+  },
+})
+const isReadLoading = computed(
+  () => isLoading.value || (loadingPreview.value && !comments.value.length)
 )
 
 onUnmounted(() => {
@@ -451,6 +547,11 @@ onUnmounted(() => {
 
 .comment-section--guest {
   background: color-mix(in srgb, var(--surface-paper-bg) 84%, rgba(255, 255, 255, 0.3));
+}
+
+.discussion-closed {
+  margin: 0;
+  color: var(--color-text-secondary);
 }
 
 .loading-state {

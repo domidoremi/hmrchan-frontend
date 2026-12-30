@@ -2,11 +2,20 @@ import { ref, shallowReactive, shallowRef, triggerRef, onScopeDispose } from 'vu
 import { defineStore } from 'pinia'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import type { Comment, CommentAttachment, CommentFormData } from '@/types'
-import { sanitizeComment, validateComment, commentRateLimiter } from '@/utils/security'
-import { apiClient, commentService, type CommentListResponse, type RequestConfig } from '@/api'
+import { normalizeCommentText, validateComment, commentRateLimiter } from '@/utils/security'
+import { commentService, type CommentListResponse, type RequestConfig } from '@/api'
 
 const MAX_CACHED_POSTS = 20
 type CommentSort = 'newest' | 'oldest' | 'popular'
+
+const reactionErrors = {
+  likeComment: 'comment.error.likeFailed',
+  unlikeComment: 'comment.error.unlikeFailed',
+  favoriteComment: 'comment.error.favoriteFailed',
+  unfavoriteComment: 'comment.error.unfavoriteFailed',
+} as const
+type CommentReaction = keyof typeof reactionErrors
+type ReactionChange = Partial<Pick<Comment, 'is_liked' | 'is_favorited'>>
 
 interface CommentPagination {
   sort: CommentSort
@@ -18,6 +27,8 @@ interface FirstPageRead {
   postId: string
   signal: AbortSignal | undefined
   confirmedRootIds: Set<string>
+  confirmedReplyIds: Set<string>
+  confirmedReactions: Map<string, ReactionChange>
   deletedIds: Set<string>
 }
 
@@ -112,12 +123,15 @@ export const useCommentsStore = defineStore('comments', () => {
     return comment.reply_count ?? comment.replies_count ?? comment.replies?.length ?? 0
   }
 
-  function normalizeCommentTree(comment: Comment): Comment {
-    const replies = comment.replies?.map(normalizeCommentTree)
+  function normalizeCommentTree(
+    comment: Comment,
+    reactions?: ReadonlyMap<string, ReactionChange>
+  ): Comment {
+    const replies = comment.replies?.map((reply) => normalizeCommentTree(reply, reactions))
     const likeCount = getCommentLikeCount(comment)
     const replyCount = comment.reply_count ?? comment.replies_count ?? replies?.length ?? 0
 
-    return {
+    const normalized = {
       ...comment,
       like_count: likeCount,
       likes_count: likeCount,
@@ -125,21 +139,48 @@ export const useCommentsStore = defineStore('comments', () => {
       replies_count: replyCount,
       replies,
     }
+    const change = reactions?.get(comment.id)
+    if (change) applyReaction(normalized, change)
+    return normalized
+  }
+
+  function reconcileReplyPreview(parent: Comment, current: Comment, confirmedIds: Set<string>) {
+    const preview = parent.replies ?? []
+    const seen = new Set(preview.map(({ id }) => id))
+    const missing = current.replies?.filter(({ id }) => confirmedIds.has(id) && !seen.has(id))
+    if (!missing?.length) return
+
+    // The total may already include a reply that falls outside the preview.
+    parent.replies = [...preview, ...missing]
+    const count = Math.max(
+      getCommentReplyCount(parent),
+      getCommentReplyCount(current),
+      parent.replies.length
+    )
+    parent.reply_count = count
+    parent.replies_count = count
   }
 
   function reconcileFirstPage(data: Comment[], read: FirstPageRead): Comment[] {
     const seen = new Set(read.deletedIds)
-    const serverItems: Comment[] = []
+    let serverItems: Comment[] = []
+    const current = getCommentsByPostId(read.postId)
     for (const item of data) {
       if (seen.has(item.id)) continue
       seen.add(item.id)
-      serverItems.push(normalizeCommentTree(item))
+      serverItems.push(normalizeCommentTree(item, read.confirmedReactions))
+    }
+
+    for (const id of read.deletedIds) serverItems = updateCommentTree(serverItems, id, 'delete')
+    if (read.confirmedReplyIds.size) {
+      for (const parent of serverItems) {
+        const cached = current.find(({ id }) => id === parent.id)
+        if (cached) reconcileReplyPreview(parent, cached, read.confirmedReplyIds)
+      }
     }
 
     // Carry only creates acknowledged while this page was in flight, not the old page's other rows.
-    const confirmed = getCommentsByPostId(read.postId).filter(
-      ({ id }) => read.confirmedRootIds.has(id) && !seen.has(id)
-    )
+    const confirmed = current.filter(({ id }) => read.confirmedRootIds.has(id) && !seen.has(id))
     return [...confirmed, ...serverItems]
   }
 
@@ -161,12 +202,13 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function hydrateCommentImages(
-    imageIds: string[] | undefined
+    imageIds: string[] | undefined,
+    config: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
   ): Promise<CommentAttachment[]> {
     if (!imageIds?.length) return []
 
     const settled = await Promise.allSettled(
-      imageIds.map((imageId) => commentService.getImage(imageId, { skipErrorToast: true }))
+      imageIds.map((imageId) => commentService.getImage(imageId, config))
     )
 
     return settled.flatMap((result) => {
@@ -214,6 +256,8 @@ export const useCommentsStore = defineStore('comments', () => {
       postId,
       signal,
       confirmedRootIds: new Set(),
+      confirmedReplyIds: new Set(),
+      confirmedReactions: new Map(),
       deletedIds: new Set(),
     }
     firstPageRead = read
@@ -262,7 +306,7 @@ export const useCommentsStore = defineStore('comments', () => {
     } finally {
       if (firstPageRead === read) {
         firstPageRead = null
-        isLoading.value = false
+        isLoading.value = pendingCommentCreates.size > 0
         currentFetchingPostId.value = null
         if (controller && fetchCommentsController === controller) {
           fetchCommentsController = null
@@ -428,7 +472,12 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function addComment(postId: string, formData: CommentFormData) {
+  async function addComment(
+    postId: string,
+    formData: CommentFormData,
+    config: Pick<RequestConfig, 'signal'> = {}
+  ) {
+    if (config.signal?.aborted) return { success: false, error: 'aborted' }
     if (!commentRateLimiter.canProceed()) {
       const remaining = Math.ceil(commentRateLimiter.getRemainingTime() / 1000)
       return {
@@ -443,7 +492,7 @@ export const useCommentsStore = defineStore('comments', () => {
       return { success: false, error: validation.error }
     }
 
-    const sanitizedContent = sanitizeComment(formData.content)
+    const normalizedContent = normalizeCommentText(formData.content)
     const sessionVersion = commentReadVersion.value
     const pendingCreate = { postId, deletedIds: new Set<string>() }
     pendingCommentCreates.add(pendingCreate)
@@ -452,21 +501,27 @@ export const useCommentsStore = defineStore('comments', () => {
     error.value = null
 
     try {
-      const newComment = await apiClient.post<Comment>(
-        `/posts/${postId}/comments`,
+      const options = { ...config, skipErrorToast: true }
+      const newComment = await commentService.createComment(
+        postId,
         {
-          content: sanitizedContent,
+          content: normalizedContent,
           parent_id: formData.parent_id || null,
-          image_ids: formData.image_ids?.length ? formData.image_ids : undefined,
+          ...(formData.image_ids?.length ? { image_ids: formData.image_ids } : {}),
         },
-        { skipErrorToast: true }
+        options
       )
+      config.signal?.throwIfAborted()
+      if (typeof newComment?.id !== 'string' || !newComment.id.trim()) {
+        throw new Error('Expected an ID for the created comment')
+      }
       const hydratedImages =
         newComment.images && newComment.images.length > 0
           ? newComment.images
           : sessionVersion === commentReadVersion.value
-            ? await hydrateCommentImages(formData.image_ids)
+            ? await hydrateCommentImages(formData.image_ids, options)
             : []
+      config.signal?.throwIfAborted()
       const normalizedNewComment = normalizeCommentTree({
         ...newComment,
         ...((newComment.image_ids ?? formData.image_ids)
@@ -486,6 +541,7 @@ export const useCommentsStore = defineStore('comments', () => {
       const postComments = comments.value.get(postId) || []
       if (formData.parent_id) {
         const parentIdStr = String(formData.parent_id)
+        activeFirstPageRead(postId)?.confirmedReplyIds.add(normalizedNewComment.id)
         const updateReplies = (commentList: Comment[]): Comment[] => {
           return commentList.map((comment) => {
             if (String(comment.id) === parentIdStr) {
@@ -522,17 +578,20 @@ export const useCommentsStore = defineStore('comments', () => {
 
       return { success: true, data: normalizedNewComment }
     } catch {
+      if (config.signal?.aborted) return { success: false, error: 'aborted' }
       if (sessionVersion === commentReadVersion.value) error.value = 'comment.error.addFailed'
       return { success: false, error: 'comment.error.addFailed' }
     } finally {
       pendingCommentCreates.delete(pendingCreate)
-      if (sessionVersion === commentReadVersion.value && !firstPageRead) isLoading.value = false
+      if (sessionVersion === commentReadVersion.value && !firstPageRead) {
+        isLoading.value = pendingCommentCreates.size > 0
+      }
     }
   }
 
   async function deleteComment(postId: string, commentId: string) {
     try {
-      await apiClient.delete(`/comments/${commentId}`, { skipErrorToast: true })
+      await commentService.deleteComment(commentId, { skipErrorToast: true })
 
       // A confirmed deletion applies to this ID regardless of the current viewer.
       activeFirstPageRead(postId)?.deletedIds.add(commentId)
@@ -547,9 +606,10 @@ export const useCommentsStore = defineStore('comments', () => {
       for (const read of replyReads.values()) {
         if (read.postId === postId) read.deletedIds.add(commentId)
       }
-      const postComments = comments.value.get(postId)
-      if (postComments && removeComment(postComments, commentId)) {
-        comments.value.set(postId, [...postComments])
+      const postComments = getCommentsByPostId(postId)
+      const updated = updateCommentTree(postComments, commentId, 'delete')
+      if (updated !== postComments) {
+        comments.value.set(postId, updated)
         touchComments()
       }
 
@@ -559,79 +619,61 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  async function likeComment(commentId: string) {
-    const sessionVersion = commentReadVersion.value
-    try {
-      await commentService.likeComment(commentId, { skipErrorToast: true })
-      if (sessionVersion !== commentReadVersion.value) return { success: true }
+  function applyReaction(comment: Comment, change: ReactionChange) {
+    if (change.is_favorited !== undefined) comment.is_favorited = change.is_favorited
+    if (change.is_liked === undefined || comment.is_liked === change.is_liked) return
 
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_liked = true
-        const nextLikeCount = getCommentLikeCount(comment) + 1
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
-      })
-
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.likeFailed' }
-    }
+    comment.is_liked = change.is_liked
+    const count = Math.max(0, getCommentLikeCount(comment) + (change.is_liked ? 1 : -1))
+    comment.like_count = count
+    comment.likes_count = count
   }
 
-  async function unlikeComment(commentId: string) {
-    const sessionVersion = commentReadVersion.value
+  async function submitReaction(commentId: string, action: CommentReaction) {
+    const version = commentReadVersion.value
     try {
-      await commentService.unlikeComment(commentId, { skipErrorToast: true })
-      if (sessionVersion !== commentReadVersion.value) return { success: true }
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_liked = false
-        const nextLikeCount = Math.max(0, getCommentLikeCount(comment) - 1)
-        comment.like_count = nextLikeCount
-        comment.likes_count = nextLikeCount
-      })
-
-      return { success: true }
+      await commentService[action](commentId, { skipErrorToast: true })
     } catch {
-      return { success: false, error: 'comment.error.unlikeFailed' }
+      const error = version === commentReadVersion.value ? reactionErrors[action] : 'aborted'
+      return { success: false, error } as const
     }
+    if (version !== commentReadVersion.value) return { success: false, error: 'aborted' } as const
+
+    const change =
+      action === 'favoriteComment' || action === 'unfavoriteComment'
+        ? { is_favorited: action === 'favoriteComment' }
+        : { is_liked: action === 'likeComment' }
+    updateCachedReactions(commentId, change)
+    return { success: true } as const
   }
 
-  async function favoriteComment(commentId: string) {
-    const sessionVersion = commentReadVersion.value
-    try {
-      await commentService.favoriteComment(commentId, { skipErrorToast: true })
-      if (sessionVersion !== commentReadVersion.value) return { success: true }
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = true
-      })
-
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.favoriteFailed' }
-    }
+  function likeComment(commentId: string) {
+    return submitReaction(commentId, 'likeComment')
   }
 
-  async function unfavoriteComment(commentId: string) {
-    const sessionVersion = commentReadVersion.value
-    try {
-      await commentService.unfavoriteComment(commentId, { skipErrorToast: true })
-      if (sessionVersion !== commentReadVersion.value) return { success: true }
-
-      updateCommentInAll(commentId, (comment) => {
-        comment.is_favorited = false
-      })
-
-      return { success: true }
-    } catch {
-      return { success: false, error: 'comment.error.unfavoriteFailed' }
-    }
+  function unlikeComment(commentId: string) {
+    return submitReaction(commentId, 'unlikeComment')
   }
 
-  async function reportComment(commentId: string, reason: string, description?: string) {
+  function favoriteComment(commentId: string) {
+    return submitReaction(commentId, 'favoriteComment')
+  }
+
+  function unfavoriteComment(commentId: string) {
+    return submitReaction(commentId, 'unfavoriteComment')
+  }
+
+  async function reportComment(
+    commentId: string,
+    reason: string,
+    description?: string,
+    config?: RequestConfig
+  ) {
     try {
-      await commentService.reportComment(commentId, reason, description, { skipErrorToast: true })
+      await commentService.reportComment(commentId, reason, description, {
+        ...config,
+        skipErrorToast: true,
+      })
 
       return { success: true }
     } catch {
@@ -639,43 +681,43 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
-  function findComment(commentList: Comment[], commentId: string): Comment | null {
-    const commentIdStr = String(commentId)
-    for (const comment of commentList) {
-      if (String(comment.id) === commentIdStr) return comment
-      if (comment.replies) {
-        const found = findComment(comment.replies, commentId)
-        if (found) return found
+  // The cache is shallow. Replace the changed card and its ancestors so their props update.
+  function updateCommentTree(
+    list: Comment[],
+    commentId: string,
+    change: ReactionChange | 'delete'
+  ): Comment[] {
+    for (const [index, comment] of list.entries()) {
+      let updated: Comment
+      if (String(comment.id) === String(commentId)) {
+        if (change === 'delete') return list.toSpliced(index, 1)
+        updated = { ...comment }
+        applyReaction(updated, change)
+      } else {
+        if (!comment.replies?.length) continue
+        const replies = updateCommentTree(comment.replies, commentId, change)
+        if (replies === comment.replies) continue
+        updated = { ...comment, replies }
+        if (change === 'delete') {
+          const count = Math.max(0, getCommentReplyCount(comment) - 1)
+          updated.reply_count = count
+          updated.replies_count = count
+        }
       }
+      if (repliesAwaitingPosition.has(comment)) repliesAwaitingPosition.add(updated)
+      return list.with(index, updated)
     }
-    return null
+    return list
   }
 
-  function removeComment(commentList: Comment[], commentId: string): boolean {
-    const commentIdStr = String(commentId)
-    const index = commentList.findIndex((c) => String(c.id) === commentIdStr)
-    if (index !== -1) {
-      commentList.splice(index, 1)
-      return true
-    }
-    for (const comment of commentList) {
-      if (comment.replies && removeComment(comment.replies, commentId)) {
-        const nextReplyCount = Math.max(0, getCommentReplyCount(comment) - 1)
-        comment.reply_count = nextReplyCount
-        comment.replies_count = nextReplyCount
-        return true
-      }
-    }
-    return false
-  }
-
-  function updateCommentInAll(commentId: string, updater: (comment: Comment) => void) {
+  function updateCachedReactions(commentId: string, change: ReactionChange) {
     let hasUpdated = false
     comments.value.forEach((postComments, postId) => {
-      const comment = findComment(postComments, commentId)
-      if (comment) {
-        updater(comment)
-        comments.value.set(postId, [...postComments])
+      const updated = updateCommentTree(postComments, commentId, change)
+      if (updated !== postComments) {
+        const confirmed = activeFirstPageRead(postId)?.confirmedReactions
+        if (confirmed) confirmed.set(commentId, { ...confirmed.get(commentId), ...change })
+        comments.value.set(postId, updated)
         hasUpdated = true
       }
     })
@@ -690,7 +732,7 @@ export const useCommentsStore = defineStore('comments', () => {
     if (currentFetchingPostId.value === postId) {
       abortFetchCommentsRequest()
       currentFetchingPostId.value = null
-      isLoading.value = false
+      isLoading.value = pendingCommentCreates.size > 0
     }
     abortFetchRepliesRequestsByPost(postId)
     if (comments.value.delete(postId)) {

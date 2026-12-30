@@ -9,6 +9,7 @@ import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
+  type AuthSessionSnapshot,
 } from '@/services/authSessionScope'
 import { reportClientError, reportClientEvent } from '@/utils/clientReporter'
 
@@ -36,7 +37,7 @@ export interface VerificationRequest {
 
 export interface VerificationOptions extends VerificationRequest {
   forceRefresh?: boolean
-  signal?: AbortSignal
+  signal?: AbortSignal | null
   password?: string
 }
 
@@ -52,6 +53,7 @@ export interface VerificationResolution {
 const DEFAULT_TOKEN_TTL_SECONDS = 300
 
 let settleCurrent: ((value: VerificationResolution | null) => void) | null = null
+let currentVerificationSnapshot: AuthSessionSnapshot | null = null
 
 const verificationTokenCache = new Map<string, { token: string; expiresAt: number }>()
 
@@ -132,8 +134,9 @@ async function verifyWithPassword(
   action: VerificationAction,
   password: string,
   resourceId?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal | null
 ): Promise<VerificationResolution> {
+  const sessionSnapshot = captureAuthSessionSnapshot()
   try {
     const response = await authService.verifyIdentity(password, action, resourceId, {
       skipErrorToast: true,
@@ -144,6 +147,9 @@ async function verifyWithPassword(
       action,
       ...(resourceId === undefined ? {} : { resourceId }),
     })
+    if (!isAuthSessionSnapshotCurrent(sessionSnapshot)) {
+      throw new ApiError('Verification cancelled', 400, 'VERIFICATION_CANCELLED')
+    }
     reportClientEvent('verification.password_verified', {
       action,
       hasResourceId: Boolean(resourceId),
@@ -204,7 +210,7 @@ export async function ensureVerificationToken(
   }
 
   const session = captureAuthSessionSnapshot()
-  const input = password?.trim()
+  const input = password?.trim() ? password : undefined
   const result = input
     ? await verifyWithPassword(action, input, request.resourceId, signal)
     : await requestVerification({ ...request, action }, signal)
@@ -220,7 +226,7 @@ export async function ensureVerificationToken(
 
 export async function requestVerification(
   request: VerificationRequest,
-  signal?: AbortSignal
+  signal?: AbortSignal | null
 ): Promise<VerificationResolution | null> {
   signal?.throwIfAborted()
   if (settleCurrent) {
@@ -239,24 +245,40 @@ export async function requestVerification(
     },
     { severity: 'warn' }
   )
-  return new Promise((resolve) => {
-    const cancel = () => finish(null)
-    const finish = (result: VerificationResolution | null) => {
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      cleanup()
+      reject(signal?.reason)
+    }
+    const cleanup = () => {
       signal?.removeEventListener('abort', cancel)
       settleCurrent = null
+      currentVerificationSnapshot = null
       closeVerificationDialog()
+    }
+    const finish = (result: VerificationResolution | null) => {
+      cleanup()
       resolve(result)
     }
     settleCurrent = finish
+    currentVerificationSnapshot = captureAuthSessionSnapshot()
     signal?.addEventListener('abort', cancel, { once: true })
     openVerificationDialog({ ...request })
   })
 }
 
-export function resolveVerification(result: VerificationResolution) {
+export function resolveVerification(
+  result: VerificationResolution,
+  expectedSnapshot?: AuthSessionSnapshot
+) {
   const request = verificationDialogState.currentRequest.value
   if (
     !settleCurrent ||
+    !currentVerificationSnapshot ||
+    !isAuthSessionSnapshotCurrent(currentVerificationSnapshot) ||
+    (expectedSnapshot &&
+      (expectedSnapshot.epoch !== currentVerificationSnapshot.epoch ||
+        expectedSnapshot.principalId !== currentVerificationSnapshot.principalId)) ||
     request?.action !== result.action ||
     request.resourceId !== result.resourceId
   )

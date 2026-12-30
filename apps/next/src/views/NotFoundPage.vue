@@ -15,15 +15,19 @@
 <script setup lang="ts">
 defineOptions({ name: 'NotFoundPage' })
 
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { Home } from '@lucide/vue'
 import Button from '@/components/ui/Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 
-const router = useRouter()
+const route = useRoute()
+const { t } = useI18n()
+const navigate = useNavigationFeedback(() => t('error.goHome'), [() => route.fullPath])
 
 function goHome() {
-  router.push('/')
+  return navigate('/')
 }
 </script>
 

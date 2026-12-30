@@ -36,6 +36,8 @@ const navbarMocks = vi.hoisted(() => {
   const idleTasks: Array<{ task: () => void; cancel: ReturnType<typeof vi.fn> }> = []
   const prefetchExploreDataMock = vi.fn()
   const prefetchAuthorsDataMock = vi.fn()
+  const journalViewLoaded = vi.fn()
+  const legacyExploreViewLoaded = vi.fn()
   const runWhenIdleMock = vi.fn((task: () => void) => {
     const cancel = vi.fn()
     idleTasks.push({ task, cancel })
@@ -46,8 +48,19 @@ const navbarMocks = vi.hoisted(() => {
     idleTasks,
     prefetchExploreDataMock,
     prefetchAuthorsDataMock,
+    journalViewLoaded,
+    legacyExploreViewLoaded,
     runWhenIdleMock,
   }
+})
+
+vi.mock('@/features/journal/JournalPage.vue', () => {
+  navbarMocks.journalViewLoaded()
+  return { default: {} }
+})
+vi.mock('@/views/ExplorePage.vue', () => {
+  navbarMocks.legacyExploreViewLoaded()
+  return { default: {} }
 })
 
 vi.mock('pinia', async () => {
@@ -276,6 +289,8 @@ describe('AppNavbar', () => {
     navbarMocks.runWhenIdleMock.mockClear()
     navbarMocks.prefetchExploreDataMock.mockClear()
     navbarMocks.prefetchAuthorsDataMock.mockClear()
+    navbarMocks.journalViewLoaded.mockClear()
+    navbarMocks.legacyExploreViewLoaded.mockClear()
     authStoreState.user = null
     authStoreState.isAuthenticated = false
     authStoreState.logout.mockClear()
@@ -351,6 +366,33 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'preserves the desktop search while the input method handles Escape (%j)',
+    async (composition) => {
+      const { wrapper, router } = await createWrapper('/search?q=previous')
+      const input = wrapper.get<HTMLInputElement>('.nav-search-shell__input')
+      input.element.focus()
+      await input.setValue('にほん')
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.element.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(input.element.value).toBe('にほん')
+      expect(wrapper.get('.nav-search-shell').classes()).toContain('nav-search-shell--expanded')
+      expect(router.currentRoute.value.fullPath).toBe('/search?q=previous')
+
+      await input.trigger('keydown', { key: 'Escape' })
+      expect(input.element.value).toBe('previous')
+    }
+  )
+
   it('renders the desktop transparent shell without top-level route links', async () => {
     const { wrapper } = await createWrapper()
 
@@ -414,6 +456,34 @@ describe('AppNavbar', () => {
     wrapper.unmount()
   })
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    'keeps the settings dropdown open while the input method handles Escape (%j)',
+    async (composition) => {
+      const { wrapper } = await createWrapper()
+      await wrapper.get('button[aria-label="Settings"]').trigger('click')
+      const input = document.createElement('input')
+      wrapper.get('.settings-panel-stub').element.append(input)
+      input.focus()
+
+      const event = new KeyboardEvent('keydown', {
+        ...composition,
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      input.dispatchEvent(event)
+      await nextTick()
+
+      expect(event.defaultPrevented).toBe(false)
+      expect(wrapper.find('#navbar-settings-panel').exists()).toBe(true)
+      expect(document.activeElement).toBe(input)
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(wrapper.find('#navbar-settings-panel').exists()).toBe(false)
+    }
+  )
+
   it('passes external scrolling mode to the navbar settings panel', async () => {
     const { wrapper } = await createWrapper()
 
@@ -446,6 +516,7 @@ describe('AppNavbar', () => {
   })
 
   it('cancels pending idle prefetch on route change and only executes once per visible cycle', async () => {
+    vi.resetModules()
     authStoreState.isAuthenticated = true
     authStoreState.user = { username: 'momo', email: 'momo@example.com' }
     const { wrapper, router } = await createWrapper()
@@ -465,7 +536,10 @@ describe('AppNavbar', () => {
     navbarMocks.idleTasks[1]?.task()
     await nextTick()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    await vi.dynamicImportSettled()
+    expect(navbarMocks.journalViewLoaded).toHaveBeenCalledOnce()
+    expect(navbarMocks.legacyExploreViewLoaded).not.toHaveBeenCalled()
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     await router.push('/')
@@ -502,7 +576,7 @@ describe('AppNavbar', () => {
     navbarMocks.idleTasks[1]?.task()
     await nextTick()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
@@ -527,7 +601,7 @@ describe('AppNavbar', () => {
     navbarMocks.idleTasks[0]?.task()
     await nextTick()
 
-    expect(navbarMocks.prefetchExploreDataMock).toHaveBeenCalledTimes(1)
+    expect(navbarMocks.prefetchExploreDataMock).not.toHaveBeenCalled()
     expect(navbarMocks.prefetchAuthorsDataMock).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()

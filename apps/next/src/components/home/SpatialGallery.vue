@@ -17,14 +17,11 @@
       class="spatial-gallery__stage"
       tabindex="0"
       :aria-label="t('spatial.gallery')"
-      @keydown.left.prevent="step(-1)"
-      @keydown.right.prevent="step(1)"
-      @keydown.home.prevent="active = 0"
-      @keydown.end.prevent="active = items.length - 1"
+      @keydown="handleNavigationKey"
       @pointerdown="startDrag"
       @pointermove="moveDrag"
       @pointerup="finishDrag"
-      @pointercancel="cancelDrag"
+      @pointercancel="handlePointerCancel"
       @lostpointercapture="handleLostCapture"
       @click.capture="guardClick"
     >
@@ -88,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { CSSProperties } from 'vue'
@@ -141,6 +138,44 @@ function cardStyle(index: number): CSSProperties {
   }
 }
 
+async function handleNavigationKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || !props.items.length) return
+  switch (event.key) {
+    case 'ArrowLeft':
+      step(-1)
+      break
+    case 'ArrowRight':
+      step(1)
+      break
+    case 'Home':
+      active.value = 0
+      break
+    case 'End':
+      active.value = props.items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  const currentStage = stage.value
+  const sourceCard =
+    event.target instanceof Element
+      ? event.target.closest<HTMLButtonElement>('.spatial-gallery__card')
+      : null
+  if (!currentStage || !sourceCard || currentStage.ownerDocument.activeElement !== sourceCard)
+    return
+  await nextTick()
+  if (
+    stage.value !== currentStage ||
+    !currentStage.isConnected ||
+    currentStage.ownerDocument.activeElement !== sourceCard
+  )
+    return
+  currentStage
+    .querySelector<HTMLButtonElement>('.spatial-gallery__card.is-current')
+    ?.focus({ preventScroll: true })
+}
+
 function step(direction: number) {
   if (!props.items.length) return
   active.value = (active.value + direction + props.items.length) % props.items.length
@@ -170,7 +205,8 @@ function moveDrag(event: PointerEvent) {
   }
   drag.value = Math.max(-180, Math.min(180, dx))
 }
-function finishDrag() {
+function finishDrag(event: PointerEvent) {
+  if (gesture?.id !== event.pointerId) return
   if (gesture?.horizontal && Math.abs(drag.value) > 45) step(drag.value < 0 ? 1 : -1)
   cancelDrag()
 }
@@ -180,9 +216,14 @@ function cancelDrag() {
   drag.value = 0
   if (id !== undefined && stage.value?.hasPointerCapture(id)) stage.value.releasePointerCapture(id)
 }
+function handlePointerCancel(event: PointerEvent) {
+  if (gesture?.id !== event.pointerId) return
+  cancelDrag()
+  suppressClick = false
+}
 function handleLostCapture(event: PointerEvent) {
   // Touch first captures the card, then transfers capture to the gallery stage.
-  if (event.target === stage.value) cancelDrag()
+  if (event.target === stage.value && gesture?.id === event.pointerId) cancelDrag()
 }
 function guardClick(event: MouseEvent) {
   if (!suppressClick) return

@@ -1,6 +1,6 @@
 <template>
   <div class="state-indicator" :class="`state-indicator--${variant}`">
-    <div class="state-indicator__visual">
+    <div class="state-indicator__visual" aria-hidden="true">
       <div class="state-indicator__glow" />
       <div class="state-indicator__icon-wrapper">
         <AnimatedIcon

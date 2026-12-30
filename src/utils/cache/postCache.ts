@@ -1,7 +1,10 @@
-import { idbGet, idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
+import { idbSet, idbDelete, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { memoryCache } from './memoryCache'
-import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
+import { enqueueCacheWrite, readMemoryRecord, readStoredRecord } from './readCacheRecord'
+import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
+import { invalidatePostEntityRefresh } from './postEntityRefresh'
 
 export interface CachedPostList {
   cache_key: string
@@ -15,6 +18,9 @@ export interface CachedPostList {
 // -------------------- Internal prune scheduling --------------------
 let postEntityPruneTimer: ReturnType<typeof setTimeout> | null = null
 let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
+
+// Allow each list to finish independently, but never roll back a newer completed merge.
+const pendingSummaryReads = new Map<string, { started: number; committed: number }>()
 
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
@@ -38,28 +44,65 @@ export interface CachedPostEntity {
   cached_at: number
 }
 
+function isPostKey(key: unknown): key is string {
+  return typeof key === 'string' && key.trim().length > 0
+}
+
+function isValidList(list: CachedPostList, key: string): boolean {
+  if (
+    list.cache_key !== key ||
+    isCacheExpired(list.cached_at, CACHE_TTL.POST_LIST) ||
+    !Number.isSafeInteger(list.total) ||
+    list.total < 0 ||
+    !Array.isArray(list.uuids)
+  )
+    return false
+  // Unlike Array.every, iteration also visits holes in a persisted sparse index.
+  for (const uuid of list.uuids) {
+    if (!isPostKey(uuid)) return false
+  }
+  return true
+}
+
+function postEntityKey(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return
+  const id = 'id' in data ? data.id : undefined
+  const key = 'uuid' in data && data.uuid ? data.uuid : id
+  if (!isPostKey(key)) return
+  if (id !== undefined && !matchesPublicId(id, key)) return
+  return publicIdKey(key)
+}
+
+async function writePostEntity(uuid: string, data: unknown): Promise<void> {
+  const cached: CachedPostEntity = { uuid, data, cached_at: Date.now() }
+  memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
+  await enqueueCacheWrite(`post_entity:${uuid}`, () =>
+    idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
+  )
+  schedulePostEntityPrune()
+  cacheStats.recordSet('POST_ENTITY')
+}
+
 export const postCache = {
-  async getPostEntity(uuid: string): Promise<unknown | undefined> {
+  async getPostEntity(id: string): Promise<unknown | undefined> {
     const startTime = performance.now()
+    const uuid = publicIdKey(id)
     const memKey = `post_entity:${uuid}`
 
     try {
-      const memCached = memoryCache.get<CachedPostEntity>(memKey)
-      if (memCached) {
+      const isValid = (record: CachedPostEntity) =>
+        !isCacheExpired(record.cached_at, CACHE_TTL.POST_ENTITY) &&
+        matchesPublicId(postEntityKey(record.data), uuid)
+      const cached =
+        readMemoryRecord(memKey, isValid) ??
+        (await readStoredRecord(STORES.POSTS, `entity:${uuid}`, isValid, {
+          memoryKey: memKey,
+          memoryTtl: CACHE_TTL.MEMORY,
+        }))
+      if (cached) {
         cacheStats.recordHit('POST_ENTITY')
         cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-        return memCached.data
-      }
-
-      const idbCached = await idbGet<CachedPostEntity>(STORES.POSTS, `entity:${uuid}`)
-      if (idbCached) {
-        if (Date.now() - idbCached.cached_at < CACHE_TTL.POST_ENTITY) {
-          memoryCache.set(memKey, idbCached, CACHE_TTL.MEMORY)
-          cacheStats.recordHit('POST_ENTITY')
-          cacheStats.recordResponseTime('POST_ENTITY', performance.now() - startTime)
-          return idbCached.data
-        }
-        await idbDelete(STORES.POSTS, `entity:${uuid}`)
+        return cached.data
       }
 
       cacheStats.recordMiss('POST_ENTITY')
@@ -91,35 +134,45 @@ export const postCache = {
     return result
   },
 
-  async setPostEntity(uuid: string, data: unknown): Promise<void> {
-    const cached: CachedPostEntity = {
-      uuid,
-      data,
-      cached_at: Date.now(),
-    }
-
-    memoryCache.set(`post_entity:${uuid}`, cached, CACHE_TTL.MEMORY)
-
-    await idbSet(STORES.POSTS, { ...cached, uuid: `entity:${uuid}` })
-    schedulePostEntityPrune()
-    cacheStats.recordSet('POST_ENTITY')
+  async setPostEntity(id: string, data: unknown): Promise<void> {
+    const uuid = publicIdKey(id)
+    if (!matchesPublicId(postEntityKey(data), uuid)) return
+    pendingSummaryReads.delete(uuid)
+    return writePostEntity(uuid, data)
   },
 
   async setPostEntities(posts: Array<{ uuid?: string; id?: string }>): Promise<void> {
     await Promise.all(
-      posts.map((post) => {
-        const uuid = post.uuid || post.id
-        if (uuid && typeof uuid === 'string') {
-          return this.setPostEntity(uuid, post)
-        }
-        return Promise.resolve()
+      posts.map(async (post) => {
+        const uuid = postEntityKey(post)
+        if (!uuid) return
+
+        const merges = pendingSummaryReads.get(uuid) ?? { started: 0, committed: 0 }
+        const version = ++merges.started
+        pendingSummaryReads.set(uuid, merges)
+        const loaded = await this.getPostEntity(uuid)
+        if (pendingSummaryReads.get(uuid) !== merges || version < merges.committed) return
+        merges.committed = version
+        if (version === merges.started) pendingSummaryReads.delete(uuid)
+
+        const latest = memoryCache.get<CachedPostEntity>(`post_entity:${uuid}`)
+        const cached = latest ? latest.data : loaded
+        return writePostEntity(
+          uuid,
+          cached !== null && typeof cached === 'object' && !Array.isArray(cached)
+            ? { ...cached, ...post }
+            : post
+        )
       })
     )
   },
 
-  async deletePostEntity(uuid: string): Promise<void> {
+  async deletePostEntity(id: string): Promise<void> {
+    const uuid = publicIdKey(id)
+    pendingSummaryReads.delete(uuid)
+    invalidatePostEntityRefresh(uuid)
     memoryCache.delete(`post_entity:${uuid}`)
-    await idbDelete(STORES.POSTS, `entity:${uuid}`)
+    await enqueueCacheWrite(`post_entity:${uuid}`, () => idbDelete(STORES.POSTS, `entity:${uuid}`))
     cacheStats.recordDelete('POST_ENTITY')
   },
 
@@ -132,8 +185,10 @@ export const postCache = {
     const startTime = performance.now()
     const cacheKey = generateCacheKey('post_list', params)
 
-    const memCached = memoryCache.get<CachedPostList>(cacheKey)
-    const listCache = memCached || (await idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey))
+    const isValid = (list: CachedPostList) => isValidList(list, cacheKey)
+    const listCache =
+      readMemoryRecord(cacheKey, isValid) ??
+      (await readStoredRecord(STORES.POST_LISTS, cacheKey, isValid))
 
     if (!listCache) {
       cacheStats.recordMiss('POST_LIST')
@@ -141,15 +196,11 @@ export const postCache = {
       return undefined
     }
 
-    const age = Date.now() - listCache.cached_at
-    if (age >= CACHE_TTL.POST_LIST) {
-      await idbDelete(STORES.POST_LISTS, cacheKey)
-      cacheStats.recordMiss('POST_LIST')
-      cacheStats.recordResponseTime('POST_LIST', performance.now() - startTime)
-      return undefined
-    }
-
     const entityMap = await this.getPostEntities(listCache.uuids)
+    const latest = memoryCache.get<CachedPostList>(cacheKey)
+    if (latest && latest !== listCache) {
+      return this.getList(params)
+    }
 
     const data: unknown[] = []
     for (const uuid of listCache.uuids) {
@@ -181,9 +232,13 @@ export const postCache = {
   ): Promise<void> {
     const cacheKey = generateCacheKey('post_list', params)
 
-    const uuids = posts
-      .map((post) => post.uuid || post.id)
-      .filter((uuid): uuid is string => typeof uuid === 'string')
+    const uuids: string[] = []
+    for (const post of posts) {
+      const uuid = postEntityKey(post)
+      // An incomplete index can point at an unrelated entity or look like an empty page.
+      if (!uuid) return
+      uuids.push(uuid)
+    }
 
     const listCache: CachedPostList = {
       cache_key: cacheKey,
@@ -194,11 +249,12 @@ export const postCache = {
       etag,
     }
     memoryCache.set(cacheKey, listCache, CACHE_TTL.MEMORY)
-    await idbSet(STORES.POST_LISTS, listCache)
+    await Promise.all([
+      enqueueCacheWrite(cacheKey, () => idbSet(STORES.POST_LISTS, listCache)),
+      this.setPostEntities(posts),
+    ])
     schedulePostListPrune()
     cacheStats.recordSet('POST_LIST')
-
-    await this.setPostEntities(posts)
   },
 
   async clearLists(): Promise<void> {

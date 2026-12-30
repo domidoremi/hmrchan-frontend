@@ -17,6 +17,7 @@ vi.mock('@/utils/turnstile', () => ({
 import TurnstileWidget from '../TurnstileWidget.vue'
 
 type RenderOptions = Parameters<NonNullable<Window['turnstile']>['render']>[1]
+const scriptSelector = 'script[src*="challenges.cloudflare.com/turnstile/v0/api.js"]'
 
 function createTurnstileApi() {
   let response: string | undefined
@@ -55,6 +56,7 @@ describe('TurnstileWidget', () => {
   })
 
   afterEach(() => {
+    document.querySelectorAll(scriptSelector).forEach((script) => script.remove())
     vi.useRealTimers()
     vi.unstubAllGlobals()
     delete window.turnstile
@@ -86,6 +88,42 @@ describe('TurnstileWidget', () => {
     wrapper.unmount()
     expect(turnstile.api.remove).toHaveBeenCalledWith('widget-1')
   })
+
+  it.each(['network', 'timeout'] as const)(
+    'reports each %s script failure and recovers on a later rerender',
+    async (failure) => {
+      const wrapper = mount(TurnstileWidget, {
+        props: { siteKey: 'site-key', execution: 'execute', autoExecute: true },
+      })
+      const failLoading = async () => {
+        const script = document.querySelector(scriptSelector)
+        expect(script).not.toBeNull()
+        if (failure === 'network') script?.dispatchEvent(new Event('error'))
+        else await vi.advanceTimersByTimeAsync(20001)
+        await flushPromises()
+      }
+
+      await failLoading()
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+
+      const retry = wrapper.vm.rerender()
+      await failLoading()
+      await retry
+      expect(wrapper.emitted('error')).toHaveLength(2)
+      expect(wrapper.attributes('data-status')).toBe('error')
+
+      const recovery = wrapper.vm.rerender()
+      const turnstile = createTurnstileApi()
+      window.turnstile = turnstile.api
+      await vi.advanceTimersByTimeAsync(50)
+      await recovery
+      expect(wrapper.emitted('verify')).toEqual([['token-from-execute']])
+      expect(wrapper.attributes('data-status')).toBe('verified')
+      expect(wrapper.emitted('error')).toHaveLength(2)
+      wrapper.unmount()
+    }
+  )
 
   it('keeps execute mode visible and resolves execute() with challenge token', async () => {
     const turnstile = createTurnstileApi()
@@ -196,6 +234,91 @@ describe('TurnstileWidget', () => {
     wrapper.unmount()
   })
 
+  it.each(['reset', 'rerender'] as const)(
+    'ignores an older execute rejection after %s starts a fresh execution',
+    async (method) => {
+      const turnstile = createTurnstileApi()
+      const previous = Promise.withResolvers<void>()
+      turnstile.api.execute.mockImplementationOnce(() => previous.promise)
+      turnstile.api.execute.mockImplementation(() => {})
+      window.turnstile = turnstile.api
+      const wrapper = mount(TurnstileWidget, {
+        props: { siteKey: 'site-key', execution: 'execute' },
+      })
+      try {
+        await flushPromises()
+        const first = wrapper.vm.execute().catch((error: Error) => error)
+        await flushPromises()
+        await wrapper.vm[method]()
+        expect(await first).toBeInstanceOf(Error)
+        const retry = wrapper.vm.execute().catch((error: Error) => error)
+        await flushPromises()
+
+        previous.reject(new Error('Previous execution failed late'))
+        await flushPromises()
+
+        expect(wrapper.emitted('error')).toBeUndefined()
+        expect(wrapper.attributes('data-status')).toBe('executing')
+        ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('fresh-token')
+        expect(await retry).toBe('fresh-token')
+        expect(wrapper.emitted('verify')).toEqual([['fresh-token']])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps a verified result when its execute promise rejects later', async () => {
+    const turnstile = createTurnstileApi()
+    const result = Promise.withResolvers<void>()
+    turnstile.api.execute.mockImplementation(() => result.promise)
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute' },
+    })
+    try {
+      await flushPromises()
+      const execution = wrapper.vm.execute()
+      await flushPromises()
+      ;(turnstile.getLatestOptions()!['callback'] as (token: string) => void)('verified-token')
+      await expect(execution).resolves.toBe('verified-token')
+
+      result.reject(new Error('Execution failed after completion'))
+      await flushPromises()
+
+      expect(wrapper.emitted('error')).toBeUndefined()
+      expect(wrapper.attributes('data-status')).toBe('verified')
+      expect(wrapper.emitted('verify')).toEqual([['verified-token']])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reports a rejection belonging to the current execution', async () => {
+    const turnstile = createTurnstileApi()
+    const result = Promise.withResolvers<void>()
+    turnstile.api.execute.mockImplementation(() => result.promise)
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute' },
+    })
+    try {
+      await flushPromises()
+      const execution = wrapper.vm.execute().catch((error: Error) => error)
+      await flushPromises()
+
+      result.reject(new Error('Current execution failed'))
+      await flushPromises()
+
+      expect(await execution).toBeInstanceOf(Error)
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+      expect(wrapper.emitted('verify')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('bounds a stalled execution instead of leaving the form busy forever', async () => {
     const turnstile = createTurnstileApi()
     turnstile.api.execute.mockImplementation(() => {})
@@ -206,6 +329,24 @@ describe('TurnstileWidget', () => {
     expect(await result).toBeInstanceOf(Error)
     expect(wrapper.attributes('data-status')).toBe('error')
     wrapper.unmount()
+  })
+
+  it('reports an auto-executed challenge failure only once', async () => {
+    const turnstile = createTurnstileApi()
+    turnstile.api.execute.mockRejectedValueOnce(new Error('Current execution failed'))
+    window.turnstile = turnstile.api
+    const wrapper = mount(TurnstileWidget, {
+      props: { siteKey: 'site-key', execution: 'execute', autoExecute: true },
+    })
+    try {
+      await flushPromises()
+      expect(turnstile.api.execute).toHaveBeenCalledOnce()
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(wrapper.attributes('data-status')).toBe('error')
+      expect(wrapper.emitted('verify')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('ignores callbacks and cancellation from a previous challenge after retry', async () => {

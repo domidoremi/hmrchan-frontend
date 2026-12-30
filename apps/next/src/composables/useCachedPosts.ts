@@ -1,6 +1,12 @@
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
-import { ApiError } from '@/api/client'
+import { publicIdKey } from '@/types/publicId'
+import {
+  isPostAccessDenied,
+  shouldDiscardPostDetail,
+  trackPostEntityRefresh,
+} from '@/utils/cache/postEntityRefresh'
 import { postCache } from '@/utils/cache'
+import { fetchPostDetailWithCache } from '@/utils/cache/postDetailRequest'
 
 interface UseCachedPostsOptions {
   revalidate?: boolean
@@ -31,6 +37,48 @@ interface LoadResult<T> {
 
 interface CachedLoadConfig {
   signal?: AbortSignal
+}
+
+interface ActivePostLoad {
+  isCurrent: boolean
+  onInvalidate: () => void
+}
+
+const activePostLoads = new Map<string, Set<ActivePostLoad>>()
+
+function trackPostLoad(id: string, onInvalidate: () => void) {
+  const uuid = publicIdKey(id)
+  const activeLoads = activePostLoads.get(uuid) ?? new Set<ActivePostLoad>()
+  const load: ActivePostLoad = { isCurrent: true, onInvalidate }
+  activeLoads.add(load)
+  activePostLoads.set(uuid, activeLoads)
+
+  return {
+    isCurrent: () => load.isCurrent,
+    dispose: () => {
+      load.isCurrent = false
+      activeLoads.delete(load)
+      if (activeLoads.size === 0 && activePostLoads.get(uuid) === activeLoads) {
+        activePostLoads.delete(uuid)
+      }
+    },
+  }
+}
+
+function invalidatePostLoads(id: string) {
+  const uuid = publicIdKey(id)
+  const activeLoads = activePostLoads.get(uuid)
+  if (!activeLoads) return
+
+  for (const load of activeLoads) {
+    load.isCurrent = false
+    load.onInvalidate()
+  }
+
+  activeLoads.clear()
+  if (activePostLoads.get(uuid) === activeLoads) {
+    activePostLoads.delete(uuid)
+  }
 }
 
 function toError(err: unknown): Error {
@@ -66,15 +114,20 @@ async function loadWithCache<T, P>(
     params: P,
     config?: CachedLoadConfig
   ) => Promise<{ data: T; total?: number; meta?: Record<string, unknown> }>,
-  setCache: (params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>,
+  setCache:
+    ((params: P, data: T, total?: number, meta?: Record<string, unknown>) => Promise<void>) | null,
   state: { value: FetchState },
   dataRef: { value: T },
   totalRef: { value: number } | null,
   options: UseCachedPostsOptions,
   isCurrentRequest: () => boolean,
-  requestConfig?: CachedLoadConfig
+  requestConfig?: CachedLoadConfig,
+  onCached?: (data: T) => void
 ): Promise<LoadResult<T>> {
   const { revalidate = true, onStale, onUpdate, shouldUseStaleOnError } = options
+  const previousTotal = totalRef?.value
+  let cached: Awaited<ReturnType<typeof getCached>> = null
+  let fetching = false
 
   function ensureCurrentRequest() {
     if (!isCurrentRequest() || requestConfig?.signal?.aborted) {
@@ -86,9 +139,6 @@ async function loadWithCache<T, P>(
   state.value.error = null
   state.value.loading = true
   state.value.revalidating = false
-
-  let cached: Awaited<ReturnType<typeof getCached>> = null
-
   try {
     cached = await getCached(params)
     ensureCurrentRequest()
@@ -99,6 +149,7 @@ async function loadWithCache<T, P>(
         totalRef.value = cached.total
       }
       state.value.source = 'cache'
+      onCached?.(cached.data)
 
       if (!revalidate) {
         return {
@@ -113,29 +164,41 @@ async function loadWithCache<T, P>(
       state.value.revalidating = true
     }
 
+    ensureCurrentRequest()
+    fetching = true
     const result = requestConfig ? await fetchFn(params, requestConfig) : await fetchFn(params)
+    fetching = false
     ensureCurrentRequest()
 
-    dataRef.value = result.data
-    if (totalRef && result.total !== undefined) {
-      totalRef.value = result.total
+    try {
+      await setCache?.(params, result.data, result.total, result.meta)
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      // Optional cache persistence must not discard a successful network response.
     }
-    state.value.source = 'network'
-
-    await setCache(params, result.data, result.total, result.meta)
     ensureCurrentRequest()
 
-    onUpdate?.()
+    if (isCurrentRequest()) {
+      dataRef.value = result.data
+      if (totalRef && result.total !== undefined) {
+        totalRef.value = result.total
+      }
+      state.value.source = 'network'
+      onUpdate?.()
+    }
 
     return {
       data: result.data,
-      total: result.total,
+      total: result.total ?? cached?.total ?? previousTotal,
       meta: result.meta,
       fromCache: false,
     }
   } catch (err) {
     ensureCurrentRequest()
-    const canUseStaleCache = shouldUseStaleOnError ? shouldUseStaleOnError(err) : true
+    const canUseStaleCache =
+      fetching &&
+      !(err instanceof Error && err.name === 'AbortError') &&
+      (shouldUseStaleOnError ? shouldUseStaleOnError(err) : true)
     if (cached && canUseStaleCache) {
       dataRef.value = cached.data
       if (totalRef && cached.total !== undefined) {
@@ -146,12 +209,12 @@ async function loadWithCache<T, P>(
       onStale?.()
       return {
         data: cached.data,
-        total: cached.total,
+        total: cached.total ?? previousTotal,
         meta: cached.meta,
         fromCache: true,
       }
     }
-    state.value.error = toError(err)
+    if (isCurrentRequest()) state.value.error = toError(err)
     throw err
   } finally {
     if (isCurrentRequest()) {
@@ -220,7 +283,7 @@ export function useCachedPostList<T>(
   }
 
   function clearCache() {
-    postCache.clearLists()
+    return postCache.clearLists()
   }
 
   return {
@@ -236,6 +299,11 @@ export function useCachedPost<T>(
   fetchFn: (uuid: string, config?: CachedLoadConfig) => Promise<T>,
   options: UseCachedPostsOptions = {}
 ) {
+  const cacheOptions = {
+    ...options,
+    shouldUseStaleOnError: (error: unknown) =>
+      shouldUseStalePostDetailOnError(error) && (options.shouldUseStaleOnError?.(error) ?? true),
+  }
   const data = shallowRef<T | null>(null)
   const state = ref<FetchState>({
     loading: false,
@@ -245,31 +313,64 @@ export function useCachedPost<T>(
   })
   const startRequest = createRequestTracker(state)
 
-  async function load(uuid: string, requestConfig?: CachedLoadConfig) {
-    if (requestConfig?.signal?.aborted) {
-      throw new DOMException('Cached load was cancelled', 'AbortError')
+  async function load(
+    uuid: string,
+    requestConfig?: CachedLoadConfig,
+    onCached?: (post: T) => void
+  ) {
+    requestConfig?.signal?.throwIfAborted()
+    const isCurrentRequest = startRequest()
+    const postLoad = trackPostLoad(uuid, () => {
+      if (isCurrentRequest()) {
+        state.value.loading = false
+        state.value.revalidating = false
+      }
+    })
+    const refresh = trackPostEntityRefresh(uuid)
+    const isCurrent = () => isCurrentRequest() && postLoad.isCurrent()
+    try {
+      return await loadWithCache(
+        uuid,
+        async (id) => {
+          const cached = await postCache.getPostEntity(id)
+          return cached ? { data: cached as T } : null
+        },
+        async (id, config) => {
+          try {
+            return {
+              data: await fetchPostDetailWithCache(
+                id,
+                () => (config ? fetchFn(id, config) : fetchFn(id)),
+                (fresh) => postCache.setPostEntity(id, fresh),
+                () => postCache.deletePostEntity(id),
+                () => isCurrent() && refresh.isActive() && !config?.signal?.aborted
+              ),
+            }
+          } catch (error) {
+            if (isPostAccessDenied(error) && isCurrent() && !config?.signal?.aborted) {
+              data.value = null
+              state.value.source = null
+            }
+            throw error
+          }
+        },
+        null,
+        state,
+        data as { value: T },
+        null,
+        cacheOptions,
+        isCurrent,
+        requestConfig,
+        onCached
+      )
+    } finally {
+      refresh.dispose()
+      postLoad.dispose()
     }
-
-    return loadWithCache(
-      uuid,
-      async (id) => {
-        const cached = await postCache.getPostEntity(id)
-        return cached ? { data: cached as T } : null
-      },
-      async (id, config) => ({
-        data: config ? await fetchFn(id, config) : await fetchFn(id),
-      }),
-      (id, d) => postCache.setPostEntity(id, d),
-      state,
-      data as { value: T },
-      null,
-      options,
-      startRequest(),
-      requestConfig
-    )
   }
 
   async function invalidate(uuid: string) {
+    invalidatePostLoads(uuid)
     await postCache.deletePostEntity(uuid)
   }
 
@@ -282,5 +383,5 @@ export function useCachedPost<T>(
 }
 
 export function shouldUseStalePostDetailOnError(error: unknown): boolean {
-  return !(error instanceof ApiError && error.status === 404)
+  return !shouldDiscardPostDetail(error) && !(error instanceof Error && error.name === 'AbortError')
 }

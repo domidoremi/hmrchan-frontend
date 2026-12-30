@@ -79,9 +79,10 @@ export function useHomeChapterSettle(home: Ref<HTMLElement | undefined>) {
     )
     window.addEventListener(
       'touchend',
-      () => {
-        touching = false
-        if (intent) timer = setTimeout(settle, 220)
+      (event) => {
+        clearTimeout(timer)
+        touching = event.touches.length > 0
+        if (intent && !touching) timer = setTimeout(settle, 220)
       },
       options
     )

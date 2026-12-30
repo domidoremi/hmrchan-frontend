@@ -461,6 +461,17 @@
   }
 }
 
+@media (min-width: 53rem) and (max-width: 59rem) and (max-height: 35rem) {
+  .idol-projection {
+    block-size: max(14rem, calc(100svh - var(--idol-dock-space) - 2 * var(--stage-inset) - 1rem));
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+
+  .idol-feature-media {
+    block-size: auto;
+  }
+}
+
 @media (min-width: 61rem) {
   :root[data-preset='fluent-workspace'] .idol-projection:has(.idol-feature-controls) {
     grid-template: 'screen reel' / minmax(0, 1fr) minmax(10.5rem, 0.36fr);

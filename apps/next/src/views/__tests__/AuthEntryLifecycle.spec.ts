@@ -506,6 +506,62 @@ describe('auth entry lifecycle with real stores and services', () => {
     }
   )
 
+  it.each(['login', 'register'] as const)(
+    'cancels a waiting %s popup and immediately allows reopening',
+    async (page) => {
+      const wrapper = mountEntry(page)
+      await flushPromises()
+      const providerLabel =
+        page === 'login' ? 'auth.googleLoginButton' : 'auth.googleRegisterButton'
+      await button(wrapper, providerLabel).trigger('click')
+      const cancelledPopup = state.openPopup.mock.results[0]!.value
+      expect(wrapper.text()).toContain('auth.googlePopupWaitingTitle')
+      expect(button(wrapper, providerLabel).attributes('aria-busy')).toBe('true')
+
+      const waitingPanel = wrapper
+        .findAll('.auth-inline-state')
+        .find((node) => node.text().includes('auth.googlePopupWaitingTitle'))
+      const cancelButton = waitingPanel
+        ?.findAll('button')
+        .find((node) => node.text() === 'common.cancel')
+      expect(cancelButton, 'The waiting popup must offer a cancel button').toBeDefined()
+      await cancelButton!.trigger('click')
+
+      expect(cancelledPopup.dispose).toHaveBeenCalledOnce()
+      expect(cancelledPopup.popup.close).toHaveBeenCalledOnce()
+      expect(wrapper.text()).not.toContain('auth.googlePopupWaitingTitle')
+      expect(button(wrapper, providerLabel).attributes('disabled')).toBeUndefined()
+      expect(button(wrapper, providerLabel).attributes('aria-busy')).toBeUndefined()
+
+      const replacementResult = deferred<GooglePopupMessage>()
+      const replacementPopup = {
+        status: 'opened',
+        popup: { closed: false, close: vi.fn() },
+        requestId: 'replacement-popup',
+        dispose: vi.fn(),
+        promise: replacementResult.promise,
+      }
+      state.openPopup.mockReturnValueOnce(replacementPopup)
+      await button(wrapper, providerLabel).trigger('click')
+      expect(state.openPopup).toHaveBeenCalledTimes(2)
+
+      popupResult.resolve({
+        type: 'google-auth-result',
+        requestId: 'fixture-popup',
+        status: 'success',
+        handoffCode: 'cancelled-handoff',
+      })
+      await flushPromises()
+
+      expect(transport.post).not.toHaveBeenCalled()
+      expect(navigation.replace).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('auth.googlePopupWaitingTitle')
+      expect(button(wrapper, providerLabel).attributes('aria-busy')).toBe('true')
+      expect(replacementPopup.dispose).not.toHaveBeenCalled()
+      expect(replacementPopup.popup.close).not.toHaveBeenCalled()
+    }
+  )
+
   it('does not let an old password error or finalizer release a replacement request', async () => {
     const old = deferred<unknown>(),
       current = deferred<unknown>()

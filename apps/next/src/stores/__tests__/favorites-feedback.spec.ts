@@ -81,7 +81,7 @@ describe('favorites feedback request boundary', () => {
     { action: 'remove', skipErrorToast: true },
     { action: 'remove', skipErrorToast: false },
   ] as const)(
-    'forwards only the allowed caller flag $skipErrorToast for $action',
+    'forwards the allowed flag $skipErrorToast and idempotency key for $action',
     async ({ action, skipErrorToast }) => {
       const extraAccess = vi.fn(() => {
         throw new Error('An unrelated feedback field must not be read')
@@ -95,12 +95,13 @@ describe('favorites feedback request boundary', () => {
         baseURL: 'https://ignored.invalid',
         baseUrl: 'https://ignored.invalid',
         headers: { 'X-Feedback-Fixture': 'ignored' },
-        idempotencyKey: 'ignored',
+        idempotencyKey: 'favorite-operation',
       })
       const run = invoke(action, feedback)
       expect(await run.promise).toMatchObject({ success: true })
       const signal = expect.any(AbortSignal)
-      const config = action === 'remove' ? { skipErrorToast, signal } : { skipErrorToast }
+      const allowed = { skipErrorToast, idempotencyKey: 'favorite-operation' }
+      const config = action === 'remove' ? { ...allowed, signal } : allowed
       expect(run.service.mock.calls).toEqual([[...run.legacyArgs, config]])
       const forwarded = run.service.mock.calls[0]?.at(-1)
       expect(Object.is(forwarded, feedback)).toBe(false)
@@ -188,9 +189,11 @@ describe('favorites feedback request boundary', () => {
     expect(store.total).toBe(1)
   })
 
-  it('clears stale local state without inventing a removal receipt or changing the total', async () => {
+  it('clears stale local state without inventing a receipt and retains its known total until rechecked', async () => {
     const store = useFavoritesStore()
     serviceMocks.removeByPostId.mockResolvedValueOnce(undefined)
+    const summary = Promise.withResolvers<{ total: number }>()
+    serviceMocks.getSummary.mockReturnValueOnce(summary.promise)
     store.items = [original]
     store.total = 2
     serviceMocks.check.mockResolvedValue({ is_favorited: true })
@@ -200,6 +203,9 @@ describe('favorites feedback request boundary', () => {
     expect(store.items).toEqual([])
     expect(store.total).toBe(2)
     expect(await store.checkFavorited(id(1))).toBe(false)
+    summary.resolve({ total: 1 })
+    await Promise.resolve()
+    expect(store.total).toBe(1)
   })
 
   it.each(['add', 'restore', 'remove'] as const)(
@@ -209,10 +215,9 @@ describe('favorites feedback request boundary', () => {
       const existing = { ...original, id: id(20), post_id: id(2) }
       store.items = [existing]
       store.total = 1
-      serviceMocks.create.mockRejectedValue(new Error('Expected store-boundary fixture rejection'))
-      serviceMocks.removeByPostId.mockRejectedValue(
-        new Error('Expected store-boundary fixture rejection')
-      )
+      const cause = new Error('Expected store-boundary fixture rejection')
+      serviceMocks.create.mockRejectedValue(cause)
+      serviceMocks.removeByPostId.mockRejectedValue(cause)
       let result
       if (action === 'add')
         result = await store.addFavorite(id(1), options, { skipErrorToast: true })
@@ -225,6 +230,7 @@ describe('favorites feedback request boundary', () => {
           : {
               success: false,
               error: action === 'add' ? 'favorite.error.addFailed' : 'favorite.error.removeFailed',
+              cause,
             }
       )
       expect(store.items.map((item) => item.id)).toEqual([existing.id])

@@ -18,7 +18,7 @@
       </div>
     </header>
     <div class="editorial-browse-toolbar" data-reveal>
-      <form class="explore-search" @submit.prevent="$emit('change', 'q', search)">
+      <form class="explore-search" @submit.prevent="commitSearch">
         <JournalIcon name="search" /><input
           id="explore-input"
           ref="searchInput"
@@ -26,6 +26,7 @@
           type="search"
           :placeholder="t('search.placeholder')"
           :aria-label="t('journal.search.inputLabel')"
+          v-on="searchEvents"
         /><button type="submit" class="icon-button" :aria-label="t('common.search')">
           <JournalIcon name="arrow" />
         </button>
@@ -91,7 +92,7 @@
         :post="post"
         :saved="savedPosts.has(post.id)"
         data-reveal
-        @save="(item, event) => $emit('save', item, event)"
+        @save="savePost"
       />
     </div>
     <template v-if="$slots['empty'] && $slots['state']">
@@ -111,7 +112,7 @@
       @retry="$emit('retry')"
       @adjust="searchInput?.focus()"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="resetFilters"
       @settled="focusResults"
     />
     <JournalBrowsePagination
@@ -134,17 +135,18 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, inject, ref, watch, nextTick } from 'vue'
 import { platforms, type JournalPost } from '../models'
 import JournalIcon from '../JournalIcon.vue'
 import JournalPostCard from '../JournalPostCard.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
 import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import type { JournalResourceState } from '../resourceState'
-import { useJournal } from '../context'
+import { favoriteCardKey, useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { sourceGroups } from '../presentation'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 const { t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   posts: JournalPost[]
@@ -170,14 +172,26 @@ const emit = defineEmits<{
   retry: []
   explore: []
 }>()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>(),
-  grid = ref<HTMLElement>(),
+const { search, searchInput, searchEvents, commitSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value)
+)
+const grid = ref<HTMLElement>(),
   runtime = useJournal()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+const rememberSaveFocus = useBrowseFilterFocus(
+  () => props.posts.map((post) => post.id),
+  searchInput
+)
+// The page's favorite-card directive owns focus when a result is removed.
+const pageManagesSaveFocus = Boolean(inject(favoriteCardKey, null))
+function savePost(post: JournalPost, event: MouseEvent) {
+  if (!pageManagesSaveFocus) rememberSaveFocus(event)
+  emit('save', post, event)
+}
 const readState = computed(() => props.state ?? (props.loading ? 'loading' : 'ready'))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(
@@ -204,12 +218,6 @@ function focusPost(id: string) {
   button.focus()
   return button.ownerDocument.activeElement === button
 }
-watch(
-  () => props.query,
-  (value) => {
-    search.value = value
-  }
-)
 const views = [
   { key: 'grid', labelKey: 'journal.views.gallery', icon: 'grid' },
   { key: 'wall', labelKey: 'journal.views.wall', icon: 'image' },

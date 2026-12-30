@@ -8,7 +8,7 @@
       </div>
 
       <h2 class="error-title">{{ headline }}</h2>
-      <p class="error-message">{{ errorMessage }}</p>
+      <p class="error-message" role="alert">{{ errorMessage }}</p>
 
       <div class="error-actions">
         <Button variant="primary" @click="retry">
@@ -40,13 +40,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onErrorCaptured, computed } from 'vue'
+import { ref, onErrorCaptured, onScopeDispose, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { AlertTriangle, RefreshCw, Home, Copy } from '@lucide/vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 
 interface Props {
   fallbackMessage?: string
@@ -67,54 +68,106 @@ const emit = defineEmits<{
   retry: []
 }>()
 
-const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const hasError = ref(false)
-const errorMessage = ref('')
+const navigate = useNavigationFeedback(() => t('nav.home'), [() => route.fullPath, hasError])
+const capturedMessage = ref<string | null>(null)
+const errorMessage = computed(
+  () => props.fallbackMessage || capturedMessage.value || t('common.error')
+)
 const errorDetails = ref('')
 const timestamp = ref('')
-const copyLabel = ref(t('error.copyReport'))
+const copyLabelKey = ref('error.copyReport')
+const copyLabel = computed(() => t(copyLabelKey.value))
+let copyRequest = 0
+let copyController: AbortController | null = null
+
+function invalidateCopy() {
+  copyRequest++
+  copyController?.abort()
+  copyController = null
+  copyLabelKey.value = 'error.copyReport'
+}
+
+onScopeDispose(invalidateCopy)
 
 const isDev = computed(() => import.meta.env.DEV)
 const headline = computed(() => props.headline || t('error.componentError'))
 
-onErrorCaptured((error: Error, instance, info: string) => {
+function normalizeCapturedError(value: unknown): Error {
+  if (value instanceof Error) return value
+  if (typeof value === 'string') return new Error(value)
+  if (
+    value &&
+    typeof value === 'object' &&
+    'message' in value &&
+    typeof value.message === 'string'
+  ) {
+    return new Error(value.message)
+  }
+  return new Error('An unexpected error occurred')
+}
+
+onErrorCaptured((caught: unknown, instance, info: string) => {
+  const error = normalizeCapturedError(caught)
+  invalidateCopy()
   hasError.value = true
-  errorMessage.value = props.fallbackMessage || error.message || 'An unexpected error occurred'
+  const message =
+    caught instanceof Error ||
+    typeof caught === 'string' ||
+    (caught &&
+      typeof caught === 'object' &&
+      'message' in caught &&
+      typeof caught.message === 'string')
+      ? error.message.trim()
+      : ''
+  capturedMessage.value = message || null
   errorDetails.value = `${error.name}: ${error.message}\n\nComponent: ${instance?.$options?.name || 'Unknown'}\nInfo: ${info}\n\nStack:\n${error.stack || 'No stack trace available'}`
   timestamp.value = new Date().toLocaleString()
 
   if (props.logError) {
-    console.error('[ErrorBoundary] Caught error:', error)
+    console.error('[ErrorBoundary] Caught error:', caught)
     console.error('[ErrorBoundary] Component info:', info)
   }
 
-  props.onError?.(error, info)
   emit('error', error, info)
 
   return false
 })
 
-function retry() {
+function resetError() {
   hasError.value = false
-  errorMessage.value = ''
+  capturedMessage.value = null
   errorDetails.value = ''
-  copyLabel.value = t('error.copyReport')
+  invalidateCopy()
+}
+
+watch(() => route.fullPath, resetError)
+
+function retry() {
+  resetError()
   emit('retry')
 }
 
 function goHome() {
-  hasError.value = false
-  router.push('/')
+  if (route.fullPath === '/') {
+    retry()
+    return
+  }
+  return navigate('/')
 }
 
 async function copyReport() {
+  copyController?.abort()
+  const controller = new AbortController()
+  copyController = controller
+  const request = ++copyRequest
   const report = `${errorMessage.value}\n${errorDetails.value}\nTime: ${timestamp.value}`
-  if (await copyToClipboard(report)) {
-    copyLabel.value = t('error.copySuccess')
-    return
-  }
-  copyLabel.value = t('error.copyFailed')
+  const copied = await copyToClipboard(report, controller.signal)
+  if (request !== copyRequest) return
+  copyController = null
+  copyLabelKey.value = copied ? 'error.copySuccess' : 'error.copyFailed'
 }
 </script>
 

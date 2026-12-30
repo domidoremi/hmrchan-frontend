@@ -3,7 +3,8 @@
     <header class="editorial-page-heading" data-reveal>
       <div>
         <h1>
-          {{ t('nav.schedule') }}<em v-if="ready">{{ String(events.length).padStart(2, '0') }}</em>
+          {{ t('nav.schedule')
+          }}<em v-if="countsKnown">{{ String(events.length).padStart(2, '0') }}</em>
         </h1>
         <button class="text-button" data-action="notifications">
           <JournalIcon name="bookmark" />{{ t('journal.nav.savedSchedule') }} {{ reminders.size }}
@@ -24,6 +25,7 @@
           <button
             class="icon-button journal-month-prev"
             :aria-label="t('schedule.prevMonth')"
+            :disabled="!canStepPrevious"
             @click="stepMonth(-1)"
           >
             <JournalIcon name="arrow-left" /></button
@@ -31,6 +33,7 @@
           ><button
             class="icon-button journal-month-next"
             :aria-label="t('schedule.nextMonth')"
+            :disabled="!canStepNext"
             @click="stepMonth(1)"
           >
             <JournalIcon name="arrow" />
@@ -40,12 +43,14 @@
       <section class="schedule-pages">
         <div class="schedule-page-tools">
           <button
+            ref="allDatesButton"
             class="text-button"
-            :class="{ active: selectedDay === 'all' }"
+            :class="{ active: activeDay === null }"
+            :aria-pressed="activeDay === null"
             @click="$emit('change', 'day', 'all')"
           >
-            {{ t('journal.calendar.allEvents') }}
-            <span v-if="ready">{{ events.length }}</span></button
+            {{ allDatesLabel }}
+            <span v-if="countsKnown">{{ currentEvents.length }}</span></button
           ><button
             class="text-button"
             :aria-pressed="savedOnly"
@@ -65,10 +70,15 @@
             v-for="day in days"
             :key="day"
             :data-day="day"
-            :class="{ active: selectedDay === String(day), today: isToday(day) }"
-            :aria-pressed="selectedDay === String(day)"
+            :tabindex="tabDay === day ? 0 : -1"
+            aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Home End"
+            :class="{ active: activeDay === day, today: isToday(day) }"
+            :aria-pressed="activeDay === day"
+            :aria-current="isToday(day) ? 'date' : undefined"
             :aria-label="dayLabel(day)"
             @click="$emit('change', 'day', String(day))"
+            @focus="focusDay(day)"
+            @keydown="navigateDay($event, day)"
           >
             <small>{{ weekday(day) }}</small><b>{{ String(day).padStart(2, '0') }}</b
             ><i :class="{ marked: dayEvents(day).length > 0 }" />
@@ -107,35 +117,48 @@
               </button>
             </article>
           </div>
-          <div v-if="ready && !visible.length" class="empty-state">
+          <div v-if="!error && !visible.length" class="empty-state">
             <JournalIcon name="calendar" />
-            <h3>{{ t('journal.states.noEvents') }}</h3>
+            <h3 tabindex="-1">
+              {{ loading ? t('common.loading') : t('journal.states.noEvents') }}
+            </h3>
             <button
-              v-if="selectedDay !== 'all'"
+              v-if="countsKnown && activeDay !== null"
+              ref="clearDayButton"
               class="text-button"
               @click="$emit('change', 'day', 'all')"
             >
-              {{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow" />
+              {{ allDatesLabel }} <JournalIcon name="arrow" />
             </button>
           </div>
-          <slot v-if="!ready" name="state" />
+          <slot name="state" />
         </div>
       </section>
     </div>
   </div>
 </template>
 <script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import JournalIcon from '../JournalIcon.vue'
 import { useCalendar, type CalendarProps } from './useCalendar'
 const props = defineProps<CalendarProps>()
 const { t } = useI18n({ useScope: 'global' })
+const allDatesLabel = computed(() =>
+  t(props.savedOnly ? 'journal.calendar.allDates' : 'journal.calendar.allEvents')
+)
 const emit = defineEmits<{ change: [key: string, value: string] }>()
 const {
   year,
   number,
   days,
+  activeDay,
+  tabDay,
+  focusDay,
+  navigateDay,
+  countsKnown,
+  currentEvents,
   visible,
   groups,
   monthName,
@@ -143,6 +166,17 @@ const {
   dayEvents,
   weekday,
   dayLabel,
+  canStepPrevious,
+  canStepNext,
   stepMonth,
 } = useCalendar(props, (key, value) => emit('change', key, value))
+const allDatesButton = ref<HTMLButtonElement>()
+const clearDayButton = ref<HTMLButtonElement>()
+watch(activeDay, async (day) => {
+  const clear = clearDayButton.value
+  if (day !== null || !clear?.matches(':focus')) return
+  await nextTick()
+  const { activeElement, body } = clear.ownerDocument
+  if (!clear.isConnected && activeElement === body) allDatesButton.value?.focus()
+})
 </script>

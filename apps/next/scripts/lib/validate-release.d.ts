@@ -1,3 +1,6 @@
+import type { VitestFailureSummary } from './vitest-failure-summary.js'
+import type { BundleBudgetFailureSummary } from './bundle-budget.js'
+
 export const VALIDATION_MODES: readonly [
   'hook',
   'prepush',
@@ -100,6 +103,17 @@ export function resolveValidationArtifactDir(options: {
   timestamp: string
 }): string
 export function buildValidationStageArtifactDir(rootArtifactDir: string, stageId: string): string
+export function buildValidationFailureAnnotation(stage: {
+  id: ValidationStageId
+  commands?: readonly {
+    command: string
+    status: string
+    exitCode?: number | null
+    timedOut?: boolean
+    testFailureSummary?: VitestFailureSummary
+    bundleBudgetFailureSummary?: BundleBudgetFailureSummary
+  }[]
+}): string
 export function classifyValidationChanges(
   changedFiles?: readonly string[] | null
 ): ValidationChanges

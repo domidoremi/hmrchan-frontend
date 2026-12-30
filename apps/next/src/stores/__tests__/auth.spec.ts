@@ -182,6 +182,7 @@ describe('auth store', () => {
     const check = store.ensureAuthInitialized()
     const signal = vi.mocked(authService.resolveSession).mock.calls[0]?.[0]?.signal
     expect(signal?.aborted).toBe(false)
+    expect(store.isLoggingOut).toBe(false)
 
     const login = store.login('tester@example.com', 'test-login-fixture')
     expect(signal?.aborted).toBe(true)
@@ -210,6 +211,7 @@ describe('auth store', () => {
 
     const logout = store.logout()
     expect(signal?.aborted).toBe(true)
+    expect(store.isLoggingOut).toBe(true)
     background.resolve(createSessionSummary())
     await check
     expect(store.user).toBeNull()
@@ -218,6 +220,7 @@ describe('auth store', () => {
 
     foreground.resolve(undefined)
     await logout
+    expect(store.isLoggingOut).toBe(false)
     expect(store.user).toBeNull()
     expect(store.isInitialized).toBe(true)
     expect(mockRouterPush).toHaveBeenCalledExactlyOnceWith('/login')

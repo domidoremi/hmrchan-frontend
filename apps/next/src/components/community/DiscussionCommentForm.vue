@@ -1,5 +1,12 @@
 <template>
+  <Textarea
+    v-if="thread?.closed && hasDraft"
+    :model-value="content"
+    :aria-label="props.parentId ? t('comment.reply') : t('comment.title')"
+    readonly
+  />
   <form
+    v-else-if="!thread?.closed"
     class="discussion-comment-form"
     data-testid="discussion-comment-composer"
     @submit.prevent="handleSubmit"
@@ -13,6 +20,7 @@
       :subtitle="composerSubtitle"
       :char-count="content.length"
       :max-length="maxLength"
+      :validation-error="validationError"
     >
       <template #guest>
         <div class="login-prompt surface-paper-sketch">
@@ -45,6 +53,7 @@
 
       <div class="form-editor">
         <Textarea
+          :key="draftGeneration"
           ref="textareaRef"
           v-model="content"
           class="comment-textarea"
@@ -52,6 +61,8 @@
           :disabled="isSubmitting"
           rows="4"
           :maxlength="maxLength"
+          :error="Boolean(validationError)"
+          :aria-describedby="validationError?.id"
           @update:modelValue="autoResize"
         />
       </div>
@@ -65,7 +76,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              @click="$emit('cancel')"
+              @click="cancelReply"
             >
               {{ t('common.cancel') }}
             </Button>
@@ -80,22 +91,37 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import {
+  computed,
+  inject,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
-import { validateComment, sanitizeComment, commentRateLimiter } from '@/utils/security'
+import { normalizeCommentText, commentRateLimiter } from '@/utils/security'
+import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
+import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
 import Button from '@/components/ui/Button.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 import { CommentComposerShell } from '@/components/comment/shared'
+import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 
 interface Props {
   discussionId: string
@@ -104,6 +130,7 @@ interface Props {
 }
 
 const props = defineProps<Props>()
+const thread = inject(discussionCommentTreeContextKey, null)
 
 const emit = defineEmits<{
   cancel: []
@@ -119,9 +146,12 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
-const isSubmitting = ref(false)
+const draftGeneration = ref(0)
+const replyPrefill = ref('')
+const submitController = shallowRef<AbortController | null>(null)
+const isSubmitting = computed(() => submitController.value !== null)
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
-const maxLength = 2000
+const { maxLength, isContentValid, validationError } = useCommentValidation(content, t)
 
 const { avatarUrl: userAvatar } = useUserAvatar()
 
@@ -138,23 +168,56 @@ const composerSubtitle = computed(() =>
     : t('community.mentionHint')
 )
 
-const userAvatarFallbackLabel = computed(() => {
-  const source = user.value?.username?.trim() || '?'
-  return source.slice(0, 1).toUpperCase() || '?'
-})
-const shouldBlockUpdate = computed(() => {
-  return isSubmitting.value || content.value.trim().length > 0
-})
+const userAvatarFallbackLabel = computed(() => getAvatarFallbackLabel(user.value?.username))
+const hasDraft = computed(
+  () =>
+    isSubmitting.value || (content.value !== replyPrefill.value && content.value.trim().length > 0)
+)
 const updateBlockerId = computed(
   () => `discussion-comment-form:${props.discussionId}:${props.parentId ?? 'root'}`
 )
 
-const canSubmit = computed(() => {
-  const validation = validateComment(content.value)
-  return validation.valid && !isSubmitting.value
-})
+const canSubmit = computed(
+  () => !thread?.closed && isAuthenticated.value && isContentValid.value && !isSubmitting.value
+)
 
-useUpdateBlocker(updateBlockerId, shouldBlockUpdate)
+useUpdateBlocker(updateBlockerId, hasDraft)
+useCommentDraft(hasDraft, () => props.parentId, isSubmitting)
+
+function abortSubmission() {
+  submitController.value?.abort()
+  submitController.value = null
+}
+
+function resetDraft() {
+  abortSubmission()
+  draftGeneration.value++
+  replyPrefill.value = ''
+  content.value = ''
+  autoResize()
+}
+
+function cancelReply() {
+  resetDraft()
+  emit('cancel')
+}
+
+watch(
+  [
+    () => props.discussionId,
+    () => props.parentId,
+    () => (isAuthenticated.value ? user.value?.id : null),
+  ],
+  resetDraft,
+  { flush: 'sync' }
+)
+const unregisterSessionReset = registerPrivateSessionReset(resetDraft)
+const stopSessionObservation = subscribeAuthSessionScope(resetDraft)
+onBeforeUnmount(() => {
+  abortSubmission()
+  unregisterSessionReset()
+  stopSessionObservation()
+})
 
 function autoResize() {
   nextTick(() => {
@@ -207,27 +270,36 @@ async function handleSubmit() {
     return
   }
 
-  isSubmitting.value = true
+  const controller = new AbortController()
+  const submittedContent = content.value
+  submitController.value = controller
+  replyPrefill.value = ''
 
   try {
-    const newComment = await discussionService.addComment(props.discussionId, {
-      content: sanitizeComment(content.value),
-      ...(props.parentId ? { parent_id: props.parentId } : {}),
-    })
+    const newComment = await discussionService.addComment(
+      props.discussionId,
+      {
+        content: normalizeCommentText(submittedContent),
+        ...(props.parentId ? { parent_id: props.parentId } : {}),
+      },
+      { skipErrorToast: true }
+    )
+    if (submitController.value !== controller) return
 
     commentRateLimiter.record()
-    content.value = ''
+    if (content.value === submittedContent) content.value = ''
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted', newComment)
     autoResize()
   } catch (err) {
+    if (submitController.value !== controller) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('comment.error.addFailed'))
     }
   } finally {
-    isSubmitting.value = false
+    if (submitController.value === controller) submitController.value = null
   }
 }
 
@@ -236,6 +308,7 @@ function focus() {
 }
 
 function setContent(text: string) {
+  replyPrefill.value = props.parentId && text === `@${props.replyToUsername} ` ? text : ''
   content.value = text
   autoResize()
 }

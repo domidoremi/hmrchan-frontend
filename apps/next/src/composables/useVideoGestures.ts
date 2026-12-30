@@ -7,6 +7,7 @@ import {
   onScopeDispose,
   type MaybeRefOrGetter,
 } from 'vue'
+import { findChangedTouch } from '@/utils/touch'
 
 export interface GestureOptions {
   videoRef: MaybeRefOrGetter<HTMLVideoElement | null>
@@ -43,6 +44,7 @@ interface CompletedTap {
 
 const SWIPE_THRESHOLD = 10
 const DOUBLE_TAP_DELAY = 300
+const COMPAT_MOUSE_DELAY = 500
 const BRIGHTNESS_STEP = 0.006
 const VOLUME_STEP = 0.006
 const SEEK_STEP = 0.12
@@ -63,6 +65,8 @@ export function useVideoGestures(options: GestureOptions) {
   const singleTapTimers = new Set<ReturnType<typeof setTimeout>>()
   let lastCompletedTap: CompletedTap | null = null
   let doubleTapCandidate: CompletedTap | null = null
+  let activePointerId: number | null = null
+  let lastTouch: { x: number; y: number; time: number } | null = null
 
   const touchState = ref<TouchState>({
     startX: 0,
@@ -118,29 +122,42 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function isInteractiveTarget(event: Event): boolean {
-    const target = event.target as HTMLElement | null
-    if (!target) return false
-    const tag = target.tagName
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return true
-    if (target.closest?.('.vp__panel, .vp__bar, .vp__center-play')) return true
-    return false
+    const target = event.target as Element | null
+    return Boolean(
+      target?.closest?.('button, input, select, textarea, .vp__panel, .vp__bar, .vp__center-play')
+    )
   }
 
   function handleStart(event: TouchEvent | MouseEvent | PointerEvent) {
     const container = getContainerElement()
     if (!container) return
+    if (touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
 
-    if ('buttons' in event && event.buttons === 0) return
+    if ('button' in event && (event.button !== 0 || !(event.buttons & 1))) return
+    if ('touches' in event && event.touches.length !== 1) return
 
-    const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
-    const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
+    const point = 'changedTouches' in event ? event.changedTouches[0] : event
+    if (!point || !Number.isFinite(point.clientX) || !Number.isFinite(point.clientY)) return
 
-    if (clientX === undefined || clientY === undefined) return
+    // A fallback touch can generate a second, delayed mouse click at the same position.
+    if (event.type === 'mousedown' && lastTouch) {
+      const { x, y, time } = lastTouch
+      lastTouch = null
+      if (
+        Date.now() - time < COMPAT_MOUSE_DELAY &&
+        Math.hypot(point.clientX - x, point.clientY - y) <= SWIPE_THRESHOLD
+      ) {
+        return
+      }
+    }
 
     const rect = container.getBoundingClientRect()
-    const x = clientX - rect.left
-    const y = clientY - rect.top
+    const x = point.clientX - rect.left
+    const y = point.clientY - rect.top
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    if ('identifier' in point) activePointerId = point.identifier
+    else if ('pointerId' in event) activePointerId = event.pointerId
 
     touchState.value = {
       startX: x,
@@ -159,26 +176,47 @@ export function useVideoGestures(options: GestureOptions) {
       lastCompletedTap && now - lastCompletedTap.time < DOUBLE_TAP_DELAY ? lastCompletedTap : null
   }
 
+  function activePoint(event: TouchEvent | MouseEvent | PointerEvent) {
+    if ('changedTouches' in event) return findChangedTouch(event, activePointerId)
+    const id = 'pointerId' in event ? event.pointerId : null
+    return id === activePointerId ? event : undefined
+  }
+
   function resetContact() {
+    activePointerId = null
     touchState.value.isDragging = false
     touchState.value.isPointerDown = false
     touchState.value.gestureAxis = null
     doubleTapCandidate = null
   }
 
-  function handleCancel() {
+  function handleCancel(event: TouchEvent | MouseEvent | PointerEvent) {
+    if (!activePoint(event)) return
+    if (event.type === 'touchcancel') lastTouch = null
     resetContact()
     // Keep completed taps on schedule; a canceled contact cannot form a later double tap.
     lastCompletedTap = null
   }
 
-  function handleEnd() {
+  function handleEnd(event: TouchEvent | MouseEvent | PointerEvent) {
     if (!touchState.value.isPointerDown) return
+    const point = activePoint(event)
+    if (!point) return
+    if (event.type === 'touchend') {
+      lastTouch = { x: point.clientX, y: point.clientY, time: Date.now() }
+    }
+    const container = getContainerElement()
+    const endedOutsideContainer =
+      (event.type === 'pointerup' || event.type === 'mouseup') &&
+      !(container && event.target instanceof Node && container.contains(event.target))
     const wasDragging = touchState.value.isDragging
     const candidate = doubleTapCandidate
     resetContact()
 
-    if (wasDragging) return
+    if (wasDragging || endedOutsideContainer) {
+      lastCompletedTap = null
+      return
+    }
 
     if (candidate && singleTapTimers.has(candidate.timer)) {
       clearTimeout(candidate.timer)
@@ -203,16 +241,20 @@ export function useVideoGestures(options: GestureOptions) {
     if (!container || !videoElement) return
     if (!touchState.value.isPointerDown) return
     if (isInteractiveTarget(event)) return
-    if ('buttons' in event && event.buttons === 0) return
-
-    const clientX = 'touches' in event ? event.touches[0]?.clientX : event.clientX
-    const clientY = 'touches' in event ? event.touches[0]?.clientY : event.clientY
-
-    if (clientX === undefined || clientY === undefined) return
+    const point = activePoint(event)
+    if (!point) return
+    if ('buttons' in event && !(event.buttons & 1)) {
+      handleCancel(event)
+      return
+    }
 
     const rect = container.getBoundingClientRect()
-    const x = clientX - rect.left
-    const y = clientY - rect.top
+    const x = point.clientX - rect.left
+    const y = point.clientY - rect.top
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      handleCancel(event)
+      return
+    }
 
     const totalDeltaX = x - touchState.value.startX
     const totalDeltaY = y - touchState.value.startY
@@ -245,20 +287,23 @@ export function useVideoGestures(options: GestureOptions) {
         showIndicator('brightness', Math.round(newBrightness * 100))
       } else {
         const volumeChange = -deltaY * VOLUME_STEP
-        const newVolume = Math.max(0, Math.min(1, currentVolume.value + volumeChange))
+        const newVolume = Math.max(0, Math.min(1, videoElement.volume + volumeChange))
         currentVolume.value = newVolume
         videoElement.volume = newVolume
         onVolumeChange?.(newVolume)
         showIndicator('volume', Math.round(newVolume * 100))
       }
     } else if (touchState.value.gestureAxis === 'horizontal') {
-      const seekChange = deltaX * SEEK_STEP
-      const currentTime = videoElement.currentTime
-      const newTime = Math.max(0, Math.min(videoElement.duration, currentTime + seekChange))
-      seekDirection.value = seekChange > 0 ? 'forward' : 'backward'
-      onSeek?.(newTime)
-      const indicatorValue = Math.max(1, Math.round(Math.abs(seekChange)))
-      showIndicator('seek', indicatorValue)
+      const { currentTime, duration } = videoElement
+      if (Number.isFinite(duration) && duration > 0 && Number.isFinite(currentTime)) {
+        const newTime = Math.max(0, Math.min(duration, currentTime + deltaX * SEEK_STEP))
+        const change = newTime - currentTime
+        if (change !== 0) {
+          seekDirection.value = change > 0 ? 'forward' : 'backward'
+          onSeek?.(newTime)
+          showIndicator('seek', Math.max(1, Math.round(Math.abs(change))))
+        }
+      }
     }
 
     touchState.value.lastX = x
@@ -267,26 +312,36 @@ export function useVideoGestures(options: GestureOptions) {
 
   function initListeners(container: HTMLElement) {
     boundContainer = container
+    window.addEventListener('blur', clearTransientState)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
 
     if ('PointerEvent' in window) {
       container.addEventListener('pointerdown', handleStart as EventListener)
-      container.addEventListener('pointermove', handleMove as EventListener, { passive: false })
-      container.addEventListener('pointerup', handleEnd)
-      container.addEventListener('pointercancel', handleCancel)
+      document.addEventListener('pointermove', handleMove as EventListener, { passive: false })
+      document.addEventListener('pointerup', handleEnd)
+      document.addEventListener('pointercancel', handleCancel)
       return
     }
 
     container.addEventListener('touchstart', handleStart as EventListener, { passive: false })
-    container.addEventListener('touchmove', handleMove as EventListener, { passive: false })
-    container.addEventListener('touchend', handleEnd)
-    container.addEventListener('touchcancel', handleCancel)
+    document.addEventListener('touchmove', handleMove as EventListener, { passive: false })
+    document.addEventListener('touchend', handleEnd)
+    document.addEventListener('touchcancel', handleCancel)
 
     container.addEventListener('mousedown', handleStart as EventListener)
     container.addEventListener('mousemove', handleMove as EventListener)
-    container.addEventListener('mouseup', handleEnd)
+    document.addEventListener('mouseup', handleEnd)
   }
 
   function clearTransientState() {
+    activePointerId = null
+    lastTouch = null
+    touchState.value.isDragging = false
+    touchState.value.isPointerDown = false
+    touchState.value.gestureAxis = null
+    showVolumeIndicator.value = false
+    showBrightnessIndicator.value = false
+    showSeekIndicator.value = false
     if (indicatorTimeout) {
       clearTimeout(indicatorTimeout)
       indicatorTimeout = null
@@ -298,6 +353,8 @@ export function useVideoGestures(options: GestureOptions) {
   }
 
   function cleanupListeners() {
+    window.removeEventListener('blur', clearTransientState)
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
     // Use the saved container reference to ensure cleanup works even if
     // the ref has already been nulled during component unmount.
     const container = boundContainer ?? getContainerElement()
@@ -307,22 +364,26 @@ export function useVideoGestures(options: GestureOptions) {
     }
 
     container.removeEventListener('touchstart', handleStart as EventListener)
-    container.removeEventListener('touchmove', handleMove as EventListener)
-    container.removeEventListener('touchend', handleEnd)
-    container.removeEventListener('touchcancel', handleCancel)
+    document.removeEventListener('touchmove', handleMove as EventListener)
+    document.removeEventListener('touchend', handleEnd)
+    document.removeEventListener('touchcancel', handleCancel)
 
     container.removeEventListener('mousedown', handleStart as EventListener)
     container.removeEventListener('mousemove', handleMove as EventListener)
-    container.removeEventListener('mouseup', handleEnd)
+    document.removeEventListener('mouseup', handleEnd)
 
     container.removeEventListener('pointerdown', handleStart as EventListener)
-    container.removeEventListener('pointermove', handleMove as EventListener)
-    container.removeEventListener('pointerup', handleEnd)
-    container.removeEventListener('pointercancel', handleCancel)
+    document.removeEventListener('pointermove', handleMove as EventListener)
+    document.removeEventListener('pointerup', handleEnd)
+    document.removeEventListener('pointercancel', handleCancel)
 
     boundContainer = null
 
     clearTransientState()
+  }
+
+  function handleVisibilityChange() {
+    if (document.hidden) clearTransientState()
   }
 
   function bindCurrentContainer() {
@@ -369,6 +430,7 @@ export function useVideoGestures(options: GestureOptions) {
       seekDirection.value = direction
       showIndicator('seek', value)
     },
+    reset: clearTransientState,
     dispose,
   }
 }

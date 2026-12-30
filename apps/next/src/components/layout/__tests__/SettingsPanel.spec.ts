@@ -131,9 +131,10 @@ const letterbookStyles = readFileSync(
   'utf8'
 )
 
-function createWrapper(props: Record<string, unknown> = {}) {
+function createWrapper(props: Record<string, unknown> = {}, attachTo?: HTMLElement) {
   return mount(SettingsPanel, {
     props,
+    ...(attachTo ? { attachTo } : {}),
     global: {
       mocks: {
         $t: (key: string) => key,
@@ -295,6 +296,41 @@ describe('SettingsPanel', () => {
     )
   })
 
+  it('moves focus and switches panels with category navigation keys', async () => {
+    const wrapper = createWrapper(
+      { allowedCategories: ['appearance', 'privacy', 'system'] },
+      document.body
+    )
+    const tablist = wrapper.get('[role="tablist"]')
+    const tabs = tablist.findAll<HTMLButtonElement>('[role="tab"]')
+    const appearance = tablist.get<HTMLButtonElement>('#settings-category-tab-appearance')
+    const privacy = tablist.get<HTMLButtonElement>('#settings-category-tab-privacy')
+    const system = tablist.get<HTMLButtonElement>('#settings-category-tab-system')
+    const steps = [
+      [appearance, 'ArrowRight', privacy],
+      [privacy, 'End', system],
+      [system, 'ArrowRight', appearance],
+      [appearance, 'ArrowLeft', system],
+      [system, 'Home', appearance],
+    ] as const
+    try {
+      appearance.element.focus()
+      for (const [from, key, to] of steps) {
+        await from.trigger('keydown', { key })
+        expect(document.activeElement).toBe(to.element)
+        expect(
+          tabs.filter((tab) => tab.attributes('tabindex') === '0').map((tab) => tab.element)
+        ).toEqual([to.element])
+        expect(
+          tabs.filter((tab) => tab.attributes('aria-selected') === 'true').map((tab) => tab.element)
+        ).toEqual([to.element])
+        expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(to.element.id)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('exposes embedded privacy settings as named switches without an orphan tab panel', async () => {
     const wrapper = createWrapper({
       embedded: true,
@@ -306,7 +342,14 @@ describe('SettingsPanel', () => {
     expect(wrapper.find('[role="tablist"], [role="tabpanel"]').exists()).toBe(false)
     expect(panel.attributes('aria-labelledby')).toBeUndefined()
 
-    const switches = panel.findAll('[role="switch"]')
+    const switches = panel
+      .findAll('[role="switch"]')
+      .filter(
+        (control) =>
+          control.attributes('aria-labelledby')?.includes('-cookies-title') ||
+          control.attributes('aria-labelledby')?.includes('-analytics-title') ||
+          control.attributes('aria-labelledby')?.includes('-performance-title')
+      )
     expect(switches).toHaveLength(keys.length)
     for (const [index, control] of switches.entries()) {
       const key = keys[index]
@@ -411,6 +454,24 @@ describe('SettingsPanel', () => {
     expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
     expect(panelMocks.resetPreferences).toHaveBeenCalledTimes(1)
     expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
+  })
+
+  it('allows selecting the current locale to cancel a pending locale change', async () => {
+    const japanese = Promise.withResolvers<void>()
+    panelMocks.setLocale.mockReturnValueOnce(japanese.promise)
+    const wrapper = createWrapper({
+      embedded: true,
+      allowedCategories: ['system'],
+    })
+
+    await findButtonByText(wrapper, '日本語').trigger('click')
+    await findButtonByText(wrapper, 'English').trigger('click')
+
+    expect(panelMocks.setLocale).toHaveBeenNthCalledWith(1, 'ja')
+    expect(panelMocks.setLocale).toHaveBeenNthCalledWith(2, 'en')
+    japanese.resolve()
+    await flushPromises()
+    wrapper.unmount()
   })
 
   it('applies an appearance preset directly', async () => {

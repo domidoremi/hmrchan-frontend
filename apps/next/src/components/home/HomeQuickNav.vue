@@ -128,7 +128,10 @@ function handlePointerUp(event: PointerEvent) {
 }
 
 function handlePointerCancel(event: PointerEvent) {
-  commitDrag(event)
+  if (activePointerId.value !== event.pointerId) return
+
+  resetDragState()
+  shouldSuppressClick.value = false
 }
 
 onBeforeUnmount(() => {

@@ -38,6 +38,49 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 describe('archive keyboard navigation', () => {
+  it.each(['row', 'preview', 'last row', 'last preview', 'outside'])(
+    'keeps focus usable after removing a selected favorite (%s)',
+    async (focused) => {
+      const posts = ref([post('one'), post('two')])
+      const wrapper = mount(
+        defineComponent({
+          setup() {
+            return { ...useArchiveNavigation(posts), posts }
+          },
+          template:
+            '<div :ref="setRoot" tabindex="-1"><button v-for="post in posts" :key="post.id" :data-select-post="post.id" :tabindex="selectedId === post.id ? 0 : -1" @click="select(post.id)">{{ post.title }}</button><aside v-if="posts.length" :ref="setPreview" class="preview-actions"><button aria-pressed="true">Favorite</button></aside><button v-else class="browse-state-action">Browse</button></div>',
+        }),
+        { attachTo: document.body }
+      )
+      try {
+        Element.prototype.scrollIntoView = vi.fn()
+        const action = wrapper.get<HTMLButtonElement>(
+          focused.endsWith('row') ? '[data-select-post="one"]' : '.preview-actions [aria-pressed]'
+        ).element
+        action.focus()
+
+        posts.value = focused.startsWith('last') ? [] : [posts.value[1]!]
+        const outside = document.createElement('button')
+        if (focused === 'outside') {
+          document.body.append(outside)
+          outside.focus()
+        }
+        await nextTick()
+        await nextTick()
+
+        const expected =
+          focused === 'outside'
+            ? outside
+            : focused.startsWith('last')
+              ? wrapper.get('.browse-state-action').element
+              : wrapper.get('[data-select-post="two"]').element
+        expect(document.activeElement).toBe(expected)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
   it('shows list controls only while their collection is on screen and its preview is not', async () => {
     const posts = [post('one')]
     const wrapper = mount(NextCollection, {
@@ -78,6 +121,88 @@ describe('archive keyboard navigation', () => {
     wrapper.unmount()
     expect(visibility.disconnect).toHaveBeenCalled()
   })
+
+  it.each([
+    ['ArrowDown', 'one', 'two'],
+    ['ArrowUp', 'three', 'two'],
+    ['ArrowRight', 'one', 'one'],
+    ['ArrowRight', 'three', 'three'],
+  ])(
+    'handles %s from the focused row after wheel browsing changes the preview',
+    async (key, id, selectedId) => {
+      const frames: FrameRequestCallback[] = []
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) =>
+        frames.push(callback)
+      )
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+      Element.prototype.scrollIntoView = vi.fn()
+      const posts = [post('one'), post('two'), post('three')]
+      const wrapper = mount(NextCollection, {
+        attachTo: document.body,
+        props: {
+          posts,
+          allPosts: posts,
+          savedPosts: new Set<string>(),
+          platform: 'all',
+          sort: 'latest',
+          layout: 'list',
+        },
+        global: {
+          plugins: [createJournalTestI18n('en')],
+          stubs: { JournalIcon: true, JournalImage: true, ArchivePreview: true },
+        },
+      })
+      try {
+        const list = wrapper.get('.archive-result-list')
+        vi.spyOn(list.element, 'getBoundingClientRect').mockReturnValue({
+          left: 100,
+          right: 500,
+          top: 200,
+          bottom: 500,
+        } as DOMRect)
+        wrapper.findAll('.archive-result-row').forEach((row, index) => {
+          vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue({
+            top: 200 + index * 100,
+            bottom: 300 + index * 100,
+            height: 100,
+          } as DOMRect)
+        })
+        const focused = wrapper.get<HTMLButtonElement>(`[data-select-post="${id}"]`)
+        await focused.trigger('mousedown')
+        focused.element.focus()
+        await focused.trigger('click')
+        // JSDOM treats programmatic focus as keyboard focus even after pointer input.
+        const closest = focused.element.closest.bind(focused.element)
+        vi.spyOn(focused.element, 'closest').mockImplementation((selector) =>
+          selector.includes(':focus-visible') ? null : closest(selector)
+        )
+        list.element.dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, clientX: 300, clientY: 350, deltaY: 120 })
+        )
+        window.dispatchEvent(new Event('scroll'))
+        frames.splice(0).forEach((callback) => callback(0))
+        await nextTick()
+        const next = wrapper.get('[data-select-post="two"]')
+        expect(next.attributes('aria-pressed')).toBe('true')
+        expect(document.activeElement).toBe(focused.element)
+
+        await focused.trigger('keydown', { key })
+        const previewOpen = wrapper.get('aside [data-preview-open]')
+        const selected = wrapper.get(`[data-select-post="${selectedId}"]`)
+        expect(previewOpen.attributes('data-open')).toBe(selectedId)
+        expect(document.activeElement).toBe(
+          key === 'ArrowRight' ? previewOpen.element : selected.element
+        )
+        if (key === 'ArrowRight') {
+          await previewOpen.trigger('keydown', { key: 'Escape' })
+        }
+        expect(document.activeElement).toBe(selected.element)
+        expect(selected.attributes('aria-pressed')).toBe('true')
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 
   it('moves focus with selection, opens the focused record, and returns from preview', async () => {
     const opened = vi.fn()

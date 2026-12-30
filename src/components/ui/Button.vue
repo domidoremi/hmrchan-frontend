@@ -30,6 +30,7 @@
 
 <script setup lang="ts">
 import { computed, useSlots, type Component, ref, useTemplateRef } from 'vue'
+import { prefersReducedMotion } from '@/utils/performance'
 
 interface Props {
   variant?:
@@ -132,11 +133,21 @@ const showRightIcon = computed(() => !!props.icon && props.iconPosition === 'rig
 // CSS-based ripple effect (no GSAP)
 function createRipple(event: MouseEvent) {
   if (!shouldUseRipple.value || !rippleContainer.value || !buttonRef.value) return
+  const motion = document.documentElement.dataset['motion']
+  const bodyMotion = document.body.dataset['motion']
+  if (
+    motion === 'none' ||
+    motion === 'reduced' ||
+    bodyMotion === 'none' ||
+    bodyMotion === 'reduced' ||
+    prefersReducedMotion()
+  )
+    return
 
   const button = buttonRef.value
   const rect = button.getBoundingClientRect()
-  const x = event.clientX - rect.left
-  const y = event.clientY - rect.top
+  const x = event.detail ? event.clientX - rect.left : rect.width / 2
+  const y = event.detail ? event.clientY - rect.top : rect.height / 2
 
   const ripple = document.createElement('span')
   ripple.className = 'btn-ripple'
@@ -149,6 +160,7 @@ function createRipple(event: MouseEvent) {
   rippleContainer.value.appendChild(ripple)
 
   ripple.addEventListener('animationend', () => ripple.remove(), { once: true })
+  ripple.addEventListener('animationcancel', () => ripple.remove(), { once: true })
 }
 
 function handleClick(event: MouseEvent) {
@@ -211,7 +223,7 @@ function handleMouseLeave() {
   pointer-events: none;
 }
 
-.btn-ripple-container .btn-ripple {
+.btn-ripple-container :deep(.btn-ripple) {
   position: absolute;
   border-radius: 50%;
   background: currentColor;

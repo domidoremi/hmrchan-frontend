@@ -2,19 +2,28 @@
   <template v-if="journal">
     <div class="compose-heading">
       <span class="eyebrow">COMMUNITY / NEW NOTE</span>
-      <h2 id="dialog-title">发起讨论</h2>
+      <h2 id="dialog-title">{{ t('community.newDiscussion') }}</h2>
     </div>
-    <form id="discussion-form" class="form-stack" @submit.prevent="handleSubmit">
+    <form
+      id="discussion-form"
+      class="form-stack"
+      v-on="compositionEvents"
+      @submit.prevent="handleSubmit"
+    >
       <label class="field compose-title"
-        ><span>标题</span
+        ><span
+          >标题 <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
         ><input
+          :key="titleInput.key.value"
           ref="journalTitle"
-          v-model="title"
+          :value="titleInput.read()"
+          v-on="titleInput.events.value"
           class="composer-title-input"
           name="title"
-          placeholder="聊点什么？"
+          :placeholder="t('community.discussionTitle')"
           :minlength="TITLE_MIN"
           :maxlength="TITLE_MAX"
+          :aria-invalid="titleTooLong || undefined"
           required
           autofocus
       /></label>
@@ -29,44 +38,45 @@
       <label class="field compose-body"
         ><span>正文</span
         ><textarea
-          v-model="content"
+          :key="bodyInput.key.value"
+          ref="journalBody"
+          :value="bodyInput.read()"
+          v-on="bodyInput.events.value"
           class="composer-textarea"
           name="body"
-          placeholder="写在这里"
+          :placeholder="t('community.discussionPlaceholder')"
           :minlength="CONTENT_MIN"
           :maxlength="CONTENT_MAX"
+          :aria-invalid="contentTooLong || undefined"
           required
         />
       </label>
       <div class="draft-meta">
         <span class="draft-status" role="status">{{
           draft.status.value === 'saved'
-            ? '草稿已保存'
+            ? t('spatial.draftSaved')
             : draft.status.value === 'failed'
-              ? '草稿暂时无法保存'
+              ? t('spatial.draftFailed')
               : ''
         }}</span><span class="draft-length">{{ content.length }} / {{ CONTENT_MAX }}</span>
       </div>
       <div class="compose-footer">
         <button
-          v-if="draft.canUndo.value"
           type="button"
           class="text-button"
-          data-draft-undo
-          @click="draft.restore"
-        >
-          撤销清空</button
-        ><button
-          v-else
-          type="button"
-          class="text-button"
-          data-draft-clear
+          :data-draft-clear="canUndo ? undefined : ''"
+          :data-draft-undo="canUndo ? '' : undefined"
           :disabled="isSubmitting"
-          @click="draft.clear"
+          @keydown.enter="preventRepeatedEnter"
+          @click="toggleDraft"
         >
-          清空草稿</button
-        ><button class="button button-dark" type="submit" :disabled="!canSubmit || isSubmitting">
-          {{ isSubmitting ? '发布中…' : '发布讨论' }} <span aria-hidden="true">↗</span>
+          {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}</button><button
+          class="button button-dark"
+          type="submit"
+          :disabled="!canSubmit || isSubmitting"
+        >
+          {{ t(isSubmitting ? 'common.loading' : 'community.publish') }}
+          <span aria-hidden="true">↗</span>
         </button>
       </div>
     </form>
@@ -92,18 +102,16 @@
             : ''
       }}</span>
       <button
-        v-if="draft.hasDraft.value"
+        v-if="draft.hasDraft.value || canUndo"
         type="button"
         :disabled="isSubmitting"
-        @click="draft.clear"
+        @keydown.enter="preventRepeatedEnter"
+        @click="toggleDraft"
       >
-        {{ t('spatial.clearDraft') }}
-      </button>
-      <button v-else-if="draft.canUndo.value" type="button" @click="draft.restore">
-        {{ t('spatial.undo') }}
+        {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}
       </button>
     </div>
-    <div class="composer-body">
+    <div class="composer-body" v-on="compositionEvents">
       <Input
         v-model="title"
         type="text"
@@ -111,7 +119,9 @@
         :placeholder="$t('community.discussionTitle')"
         :minlength="TITLE_MIN"
         :maxlength="TITLE_MAX"
+        :aria-invalid="titleTooLong || undefined"
       />
+      <small v-if="titleTooLong" role="alert">{{ title.length }} / {{ TITLE_MAX }}</small>
 
       <div class="category-selector">
         <button
@@ -136,12 +146,16 @@
         :placeholder="$t('community.discussionPlaceholder')"
         :minlength="CONTENT_MIN"
         :maxlength="CONTENT_MAX"
+        :aria-invalid="contentTooLong || undefined"
         rows="4"
         @update:modelValue="handleInput"
+        @compositionstart="closeMentions"
+        @selectionchange="checkMentionSelection"
         @keydown="handleKeydown"
       />
+      <small v-if="contentTooLong" role="alert">{{ content.length }} / {{ CONTENT_MAX }}</small>
 
-      <div v-if="showMentions" class="mentions-dropdown surface-paper-sketch">
+      <div v-if="mention" class="mentions-dropdown surface-paper-sketch">
         <div v-if="isSearching" class="mentions-loading">
           <span class="spinner spinner-sm" />
         </div>
@@ -194,8 +208,9 @@
           type="text"
           class="tag-input"
           :placeholder="$t('community.addTags')"
-          @keydown.enter.prevent="addTag"
-          @keydown.space.prevent="addTag"
+          :aria-describedby="tagHintId"
+          :aria-invalid="tagLimitExceeded || undefined"
+          @keydown="handleTagKeydown"
         />
         <div v-if="tags.length > 0" class="tags-list">
           <span v-for="tag in tags" :key="tag" class="tag-badge">
@@ -216,7 +231,7 @@
     <div class="composer-footer">
       <div class="composer-hints">
         <span class="paper-chip">{{ $t('community.mentionHint') }}</span>
-        <span class="paper-chip">{{ $t('community.tagHint') }}</span>
+        <span :id="tagHintId" class="paper-chip">{{ $t('community.tagHint') }}</span>
       </div>
       <Button :disabled="!canSubmit || isSubmitting" @click="handleSubmit">
         <span v-if="isSubmitting" class="spinner spinner-sm" />
@@ -227,7 +242,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, useTemplateRef, nextTick } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+  useId,
+  useTemplateRef,
+  nextTick,
+  type Ref,
+} from 'vue'
+import { defaultWindow, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   discussionService,
@@ -238,9 +265,17 @@ import {
 } from '@/api'
 import { useToastStore, useAuthStore } from '@/stores'
 import { useDiscussionDraft } from '@/composables/useDiscussionDraft'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
+import { createTextComposition } from '@/utils/textComposition'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
+import { matchesPublicId } from '@/types/publicId'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -249,11 +284,12 @@ import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 
 const props = defineProps<{ journal?: boolean }>()
 const journalTitle = useTemplateRef<HTMLInputElement>('journalTitle')
+const journalBody = useTemplateRef<HTMLTextAreaElement>('journalBody')
 onMounted(() => {
   if (props.journal) journalTitle.value?.focus({ preventScroll: true })
 })
 const emit = defineEmits<{
-  created: [discussion: Discussion]
+  created: [discussion: Discussion, action?: 'keep-editing']
 }>()
 
 const { t } = useI18n()
@@ -261,6 +297,7 @@ const toastStore = useToastStore()
 
 const textareaRef = useTemplateRef<{ el: HTMLTextAreaElement | null }>('textareaRef')
 const content = ref('')
+const tagHintId = useId()
 const tagInput = ref('')
 const tags = ref<string[]>([])
 const selectedPosts = ref<PostReference[]>([])
@@ -268,34 +305,152 @@ const title = ref('')
 const category = ref<'general' | 'question' | 'sharing' | 'feedback'>('general')
 
 const authStore = useAuthStore()
-const draft = useDiscussionDraft(() => authStore.user?.id, {
-  title,
-  content,
-  tagInput,
-  tags,
-  selectedPosts,
-  category,
-})
+const genericComposing = ref(false)
+function journalInput(
+  field: Ref<string>,
+  editor: Readonly<Ref<HTMLInputElement | HTMLTextAreaElement | null>>
+) {
+  const key = ref(0)
+  const composing = ref(false)
+  let session: ReturnType<typeof captureAuthSessionSnapshot> | undefined
+  let owner = authStore.user?.id
+  const isCurrent = () =>
+    owner === authStore.user?.id && session !== undefined && isAuthSessionSnapshotCurrent(session)
+  function invalidate() {
+    owner = authStore.user?.id
+    composing.value = false
+    key.value++
+  }
+  const events = computed(() => {
+    const generation = key.value
+    const composition = createTextComposition(
+      () => {
+        session = captureAuthSessionSnapshot()
+        composing.value = true
+      },
+      (value) => {
+        composing.value = false
+        field.value = value
+      }
+    )
+    function handle(event: Event) {
+      if (generation !== key.value || event.currentTarget !== editor.value) return
+      if (composing.value && !isCurrent()) return invalidate()
+      composition.handle(event)
+    }
+    return { compositionstart: handle, input: handle, compositionend: handle, change: handle }
+  })
+  const read = () => (composing.value && editor.value ? editor.value.value : field.value)
+  return { key, composing, events, isCurrent, invalidate, read }
+}
+const titleInput = journalInput(title, journalTitle)
+const bodyInput = journalInput(content, journalBody)
+const isComposing = computed(
+  () => genericComposing.value || titleInput.composing.value || bodyInput.composing.value
+)
+function preserveComposingDraft() {
+  for (const [input, field] of [
+    [titleInput, title],
+    [bodyInput, content],
+  ] as const) {
+    if (!input.composing.value || !input.isCurrent()) continue
+    field.value = input.read()
+    input.composing.value = false
+  }
+}
+const draft = useDiscussionDraft(
+  () => authStore.user?.id,
+  {
+    title,
+    content,
+    tagInput,
+    tags,
+    selectedPosts,
+    category,
+  },
+  () => isComposing.value,
+  preserveComposingDraft
+)
+const { canUndo } = draft
 
-const showMentions = ref(false)
+function toggleDraft() {
+  if (canUndo.value) draft.restore()
+  else draft.clear()
+}
+
+function preventRepeatedEnter(event: KeyboardEvent) {
+  if (event.repeat) event.preventDefault()
+}
+
+const mention = shallowRef<{ start: number; end: number } | null>(null)
 const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
-const mentionStart = ref(-1)
 const { isSubmitting } = draft
+// While the IME owns the text, v-model still contains the last confirmed value.
+function endComposition() {
+  genericComposing.value = false
+}
+const compositionEvents = {
+  compositionstart() {
+    if (!props.journal) genericComposing.value = true
+  },
+  compositionend: endComposition,
+  focusout: endComposition,
+}
+
+function shouldKeepEditing() {
+  return isComposing.value || (draft.hasDraft.value && draft.status.value === 'failed')
+}
+function shouldPreventClose() {
+  if (!isComposing.value) draft.flushBeforeClose()
+  return shouldKeepEditing()
+}
+useEventListener(
+  () => journalTitle.value?.closest('dialog'),
+  'journalbeforeclose',
+  (event) => {
+    if (shouldPreventClose()) event.preventDefault()
+  }
+)
+useEventListener(
+  () => (draft.hasDraft.value || isComposing.value ? defaultWindow : null),
+  'beforeunload',
+  (event) => {
+    if (!shouldPreventClose()) return
+    event.preventDefault()
+    event.returnValue = true
+  }
+)
+
 let mentionSearchController: AbortController | null = null
 let mentionSearchToken = 0
 const TITLE_MIN = 2
 const TITLE_MAX = props.journal ? 70 : 200
 const CONTENT_MIN = 10
 const CONTENT_MAX = props.journal ? 2000 : 10000
+const TAG_LIMIT = 5
 
+const titleTooLong = computed(() => title.value.length > TITLE_MAX)
+const contentTooLong = computed(() => content.value.length > CONTENT_MAX)
+const tagLimitExceeded = computed(() => {
+  if (props.journal || tags.value.length < TAG_LIMIT) return false
+  const tag = normalizeTag(tagInput.value)
+  return Boolean(tag) && !tags.value.includes(tag)
+})
 const canSubmit = computed(
-  () => title.value.trim().length >= TITLE_MIN && content.value.trim().length >= CONTENT_MIN
+  () =>
+    !isComposing.value &&
+    !titleTooLong.value &&
+    !contentTooLong.value &&
+    !tagLimitExceeded.value &&
+    title.value.trim().length >= TITLE_MIN &&
+    content.value.trim().length >= CONTENT_MIN
 )
 const shouldBlockUpdate = computed(() => {
   return (
     isSubmitting.value ||
+    isComposing.value ||
     title.value.trim().length > 0 ||
     content.value.trim().length > 0 ||
     tagInput.value.trim().length > 0 ||
@@ -340,47 +495,79 @@ const debouncedSearchPosts = debounce(async (query: string) => {
   } finally {
     if (requestToken === mentionSearchToken) {
       isSearching.value = false
+      mentionSearchController = null
     }
   }
 }, 300)
 
-onUnmounted(() => {
+function closeMentions() {
+  if (!mention.value) return
+  mention.value = null
   mentionSearchController?.abort()
   mentionSearchController = null
+  mentionSearchToken += 1
   debouncedSearchPosts.cancel?.()
+  isSearching.value = false
+  searchResults.value = []
+}
+
+function cancelPendingRequests() {
+  titleInput.invalidate()
+  bodyInput.invalidate()
+  endComposition()
+  closeMentions()
+}
+
+watch(content, closeMentions, { flush: 'sync' })
+watch(() => authStore.user?.id, cancelPendingRequests, { flush: 'sync' })
+const unregisterSessionReset = registerPrivateSessionReset(cancelPendingRequests)
+const unsubscribeSessionScope = subscribeAuthSessionScope(cancelPendingRequests)
+onBeforeUnmount(() => {
+  unregisterSessionReset()
+  unsubscribeSessionScope()
+  cancelPendingRequests()
 })
 
 useUpdateBlocker('discussion-composer:create', shouldBlockUpdate)
 
 function handleInput() {
+  closeMentions()
   const textarea = textareaRef.value?.el
-  if (!textarea) return
-
-  const cursorPos = textarea.selectionStart
-  const textBeforeCursor = content.value.slice(0, cursorPos)
-
-  const atMatch = textBeforeCursor.match(/@([^\s@#]*)$/)
-
-  if (atMatch && atMatch[1] !== undefined) {
-    mentionStart.value = cursorPos - atMatch[0].length
-    const query = atMatch[1]
-
-    if (query.length > 0) {
-      showMentions.value = true
-      debouncedSearchPosts(query)
-    } else {
-      mentionSearchController?.abort()
-      showMentions.value = true
-      searchResults.value = []
-    }
-  } else {
-    mentionSearchController?.abort()
-    showMentions.value = false
+  if (!textarea || textarea.selectionStart !== textarea.selectionEnd) return
+  const end = textarea.selectionStart
+  const match = content.value.slice(0, end).match(/@([^\s@#]*)$/)
+  if (!match) return
+  mention.value = { start: end - match[0].length, end }
+  if (match[1]) {
+    isSearching.value = true
+    debouncedSearchPosts(match[1])
   }
 }
 
+function checkMentionSelection() {
+  const textarea = textareaRef.value?.el
+  const range = mention.value
+  if (!range) return
+  if (
+    !textarea ||
+    textarea.selectionStart !== range.end ||
+    textarea.selectionEnd !== range.end ||
+    textarea.value !== content.value
+  ) {
+    closeMentions()
+    return
+  }
+  return range
+}
+
 function handleKeydown(e: KeyboardEvent) {
-  if (!showMentions.value) return
+  if (e.isComposing || e.keyCode === 229 || !checkMentionSelection()) return
+  if (e.key === 'Escape') {
+    closeMentions()
+    return
+  }
+  const selected = searchResults.value[selectedIndex.value]
+  if (!selected) return
 
   if (e.key === 'ArrowDown') {
     e.preventDefault()
@@ -388,11 +575,9 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (e.key === 'ArrowUp') {
     e.preventDefault()
     selectedIndex.value = Math.max(selectedIndex.value - 1, 0)
-  } else if (e.key === 'Enter' && searchResults.value.length > 0) {
+  } else if (e.key === 'Enter') {
     e.preventDefault()
-    selectMention(searchResults.value[selectedIndex.value]!)
-  } else if (e.key === 'Escape') {
-    showMentions.value = false
+    selectMention(selected)
   }
 }
 
@@ -413,20 +598,22 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function selectMention(post: PostReference) {
-  if (!selectedPosts.value.some((p) => p.id === post.id)) {
+  const range = checkMentionSelection()
+  if (!range || !searchResults.value.includes(post)) return
+  const before = `${content.value.slice(0, range.start)}@${post.title}`
+  const after = content.value.slice(range.end)
+  const separator = /^\s/.test(after) ? '' : ' '
+  if ((before + separator + after).length > CONTENT_MAX) return
+  if (!selectedPosts.value.some((p) => matchesPublicId(p.id, post.id)))
     selectedPosts.value.push(post)
-  }
-
-  const textarea = textareaRef.value?.el
-  if (textarea && mentionStart.value >= 0) {
-    const before = content.value.slice(0, mentionStart.value)
-    const after = content.value.slice(textarea.selectionStart)
-    content.value = before + `@${post.title} ` + after
-  }
-
-  showMentions.value = false
-  selectedIndex.value = 0
-  textareaRef.value?.el?.focus()
+  const caret = before.length + (after.startsWith(' ') ? 1 : separator.length)
+  closeMentions()
+  content.value = before + separator + after
+  nextTick(() => {
+    const textarea = textareaRef.value?.el
+    textarea?.focus()
+    textarea?.setSelectionRange(caret, caret)
+  })
 }
 
 function removePost(postId: string) {
@@ -448,11 +635,11 @@ function extractTagsFromContent(text: string): string[] {
   return extracted
 }
 
-function addTag() {
-  if (tags.value.length >= 5) {
-    tagInput.value = ''
-    return
-  }
+function handleTagKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  if (tagLimitExceeded.value) return
   const tag = normalizeTag(tagInput.value)
   if (tag && !tags.value.includes(tag)) {
     tags.value.push(tag)
@@ -473,7 +660,9 @@ function buildPayload() {
 
   const normalizedTags = tags.value.map(normalizeTag).filter(Boolean)
   const contentTags = extractTagsFromContent(payload.content)
-  const combinedTags = Array.from(new Set([...normalizedTags, ...contentTags])).slice(0, 5)
+  const combinedTags = Array.from(
+    new Set([...normalizedTags, normalizeTag(tagInput.value), ...contentTags].filter(Boolean))
+  ).slice(0, TAG_LIMIT)
   if (combinedTags.length > 0) {
     payload.tags = combinedTags
   }
@@ -484,13 +673,13 @@ function buildPayload() {
   return payload
 }
 
-function isValidationError(err: unknown): err is Error & { details?: { detail?: string } } {
+function isValidationError(err: unknown): err is Error & { status: 422; details?: unknown } {
   return err instanceof Error && 'status' in err && err.status === 422
 }
 
 async function createDiscussion(payload: CreateDiscussionRequest, isActive: () => boolean) {
   try {
-    return await discussionService.create(payload)
+    return await discussionService.create(payload, { skipErrorToast: true })
   } catch (err) {
     if (
       !isActive() ||
@@ -499,12 +688,13 @@ async function createDiscussion(payload: CreateDiscussionRequest, isActive: () =
     )
       throw err
     const { title, content, category } = payload
-    return discussionService.create({ title, content, category })
+    return discussionService.create({ title, content, category }, { skipErrorToast: true })
   }
 }
 
 async function handleSubmit() {
   if (!canSubmit.value) return
+  const submittedRevision = draft.editRevision
   const submission = draft.beginSubmission()
   if (!submission) return
 
@@ -513,17 +703,24 @@ async function handleSubmit() {
     discussion = await createDiscussion(buildPayload(), submission.isActive)
   } catch (err) {
     if (!submission.finish(false)) return
-    toastStore.error(
-      isValidationError(err)
-        ? err.details?.detail || err.message || t('error.validationError')
-        : t('community.publishFailed')
-    )
+    if (isValidationError(err)) {
+      const details = err.details
+      const detail =
+        details && typeof details === 'object' && 'detail' in details ? details.detail : null
+      toastStore.error(
+        typeof detail === 'string' && detail ? detail : err.message || t('error.validationError')
+      )
+    } else toastStore.error(t('community.publishFailed'))
     return
   }
 
+  const hasNewEdits = isComposing.value || draft.editRevision !== submittedRevision
+  if (submission.isActive() && props.journal && hasNewEdits && !isComposing.value)
+    draft.flushBeforeClose()
   if (!submission.finish(true)) return
   toastStore.success(t('community.publishSuccess'))
-  emit('created', discussion)
+  if (props.journal && hasNewEdits) emit('created', discussion, 'keep-editing')
+  else emit('created', discussion)
 }
 
 watch(searchResults, () => {
@@ -741,12 +938,17 @@ watch(searchResults, () => {
 .tag-badge {
   display: inline-flex;
   align-items: center;
+  overflow-wrap: anywhere;
   gap: var(--spacing-1);
   padding: var(--spacing-1) var(--spacing-2);
   background: var(--glass-bg-light);
   border-radius: var(--radius-full);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
+}
+
+.tag-badge .remove-tag {
+  flex: none;
 }
 
 .composer-footer {

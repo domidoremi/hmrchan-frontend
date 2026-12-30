@@ -5,23 +5,43 @@ import {
   failClaimedAction,
   releaseClaimedAction,
   cleanupFailedActions,
+  getQueueStats,
+  setOfflineSyncFallback,
 } from './offlineQueue'
 import { favoriteService } from '@/api/favoriteService'
 import { commentService } from '@/api/commentService'
 import { postService } from '@/api/postService'
-import { getSyncWorker, registerOfflineSync } from './swRegister'
+import { getSyncWorker, requestOfflineSync } from './swRegister'
+import {
+  publishOfflineFavoriteChange,
+  type OfflineFavoriteChange,
+} from '@/services/favoriteChanges'
 import {
   captureAuthSessionSnapshot,
   createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
-  type AuthSessionOperation,
 } from '@/services/authSessionScope'
 // ==================== Listener state ====================
 let autoSyncAttached = false
 let autoSyncHandler: (() => void) | null = null
 let authSessionUnsubscribe: (() => void) | null = null
 let removeSwSyncListener: (() => void) | null = null
+const directSyncs = new Map<string, Promise<void>>()
+
+async function triggerDirectSync(ownerId: string): Promise<void> {
+  const previousSync = directSyncs.get(ownerId) ?? Promise.resolve()
+  const currentSync = previousSync
+    .catch(() => undefined)
+    .then(() => syncOfflineActions(ownerId))
+    .then(() => undefined)
+  directSyncs.set(ownerId, currentSync)
+  try {
+    await currentSync
+  } finally {
+    if (directSyncs.get(ownerId) === currentSync) directSyncs.delete(ownerId)
+  }
+}
 
 export async function syncOfflineActions(ownerId: string | null | undefined): Promise<{
   success: number
@@ -36,40 +56,25 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
   if (!ownerId) return results
 
   const operation = createAuthSessionOperation(ownerId)
-  const recordSessionChange = () => {
-    results.failed++
-    results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
-  }
-  const releaseAction = async (
-    activeOperation: AuthSessionOperation,
-    id: string,
-    leaseId: string
-  ) => {
-    await releaseClaimedAction(id, leaseId)
-    if (!activeOperation.isCurrent()) recordSessionChange()
-  }
-
-  if (!operation.isCurrent()) {
-    recordSessionChange()
-    operation.dispose()
-    return results
-  }
-
+  const canReplay = () => operation.isCurrent() && navigator.onLine !== false
   try {
     const attemptedIds = new Set<string>()
-    let action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
-
-    while (action) {
-      if (!operation.isCurrent()) {
-        if (action.leaseId) await releaseAction(operation, action.id, action.leaseId)
+    let scanFinished = false
+    while (canReplay()) {
+      const action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
+      if (!canReplay()) {
+        if (action?.leaseId) await releaseClaimedAction(action.id, action.leaseId)
+        break
+      }
+      if (!action) {
+        scanFinished = true
         break
       }
       attemptedIds.add(action.id)
+      const leaseId = action.leaseId
+      if (!leaseId) throw new Error('Offline action claim is missing its lease')
+      let favoriteChange: OfflineFavoriteChange | undefined
       try {
-        const leaseId = action.leaseId
-        if (!leaseId) throw new Error('Offline action claim is missing its lease')
-        let handledAsFailure = false
-
         switch (action.type) {
           case 'like': {
             await postService.likePost(action.resourceId, { signal: operation.signal })
@@ -79,72 +84,79 @@ export async function syncOfflineActions(ownerId: string | null | undefined): Pr
             await postService.unlikePost(action.resourceId, { signal: operation.signal })
             break
           }
-          case 'favorite':
-            await favoriteService.create(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
+          case 'favorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const item = await favoriteService.create(
+              id,
               {},
               { idempotencyKey: action.idempotencyKey, signal: operation.signal }
             )
-            break
-          case 'unfavorite':
-            await favoriteService.removeByPostId(
-              assertUuidV7String(action.resourceId, 'favorite post id'),
-              { signal: operation.signal }
-            )
-            break
-          case 'comment':
-            {
-              const rawContent = action.data?.['content']
-              const content = typeof rawContent === 'string' ? rawContent.trim() : ''
-              if (!content) {
-                await failClaimedAction(action.id, leaseId)
-                handledAsFailure = true
-                results.failed++
-                results.errors.push({
-                  id: action.id,
-                  error: '[comment] Missing content',
-                })
-                break
-              }
-              await commentService.createComment(
-                action.resourceId,
-                { content },
-                { idempotencyKey: action.idempotencyKey, signal: operation.signal }
-              )
-            }
-            break
-        }
-
-        if (!handledAsFailure) {
-          if (!operation.isCurrent()) {
-            await releaseAction(operation, action.id, leaseId)
+            favoriteChange = { id, saved: true, item }
             break
           }
-          const completed = await completeClaimedAction(action.id, leaseId)
-          if (!completed) throw new Error('Offline action lease was lost before completion')
-          results.success++
+          case 'unfavorite': {
+            const id = assertUuidV7String(action.resourceId, 'favorite post id')
+            const removed = await favoriteService.removeByPostId(id, { signal: operation.signal })
+            favoriteChange = { id, saved: false, removed: removed !== undefined }
+            break
+          }
+          case 'comment': {
+            const rawContent = action.data?.['content']
+            const content = typeof rawContent === 'string' ? rawContent.trim() : ''
+            if (!content) throw new Error('[comment] Missing content')
+            await commentService.createComment(
+              action.resourceId,
+              { content },
+              { idempotencyKey: action.idempotencyKey, signal: operation.signal }
+            )
+            break
+          }
         }
       } catch (error) {
-        if (!operation.isCurrent()) {
-          if (action.leaseId) await releaseAction(operation, action.id, action.leaseId)
+        if (!canReplay()) {
+          await releaseClaimedAction(action.id, leaseId)
           break
         }
 
-        if (action.leaseId) {
-          await failClaimedAction(action.id, action.leaseId)
-        }
+        await failClaimedAction(action.id, leaseId)
         results.failed++
         results.errors.push({
           id: action.id,
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error:
+            error instanceof Error || error instanceof DOMException
+              ? error.message
+              : 'Unknown error',
         })
+        continue
       }
 
-      action = await claimNextOfflineAction(ownerId, { excludeIds: attemptedIds })
+      // A confirmed write must still be committed locally if the network drops.
+      if (!operation.isCurrent()) {
+        await releaseClaimedAction(action.id, leaseId)
+        break
+      }
+      const completed = await completeClaimedAction(action.id, leaseId)
+      if (!completed) {
+        results.failed++
+        results.errors.push({
+          id: action.id,
+          error: 'Offline action lease was lost before completion',
+        })
+        continue
+      }
+      if (operation.isCurrent() && favoriteChange) publishOfflineFavoriteChange(favoriteChange)
+      results.success++
     }
 
-    if (operation.isCurrent()) {
+    if (scanFinished) {
       await cleanupFailedActions(ownerId)
+    }
+    if (!operation.isCurrent()) {
+      results.failed++
+      results.errors.push({ id: 'session', error: 'Authentication session changed during sync' })
+    } else if (!scanFinished) {
+      results.failed++
+      results.errors.push({ id: 'network', error: 'Network unavailable during sync' })
     }
 
     return results
@@ -163,6 +175,7 @@ export function disposeAutoSync(): void {
   }
   authSessionUnsubscribe?.()
   authSessionUnsubscribe = null
+  setOfflineSyncFallback(null)
 
   autoSyncAttached = false
 }
@@ -177,9 +190,9 @@ export async function triggerSync(ownerId: string | null | undefined): Promise<v
   if (!ownerId || session.principalId !== ownerId) return
 
   const isCurrent = () => isAuthSessionSnapshotCurrent(session)
-  const registered = await registerOfflineSync(isCurrent)
+  const registered = await requestOfflineSync(isCurrent)
   if (!registered && isCurrent() && navigator.onLine !== false) {
-    await syncOfflineActions(ownerId)
+    await triggerDirectSync(ownerId)
   }
 }
 
@@ -195,6 +208,11 @@ export function setupAutoSync(getOwnerId: () => string | null | undefined): void
   }
 
   window.addEventListener('online', autoSyncHandler)
+  setOfflineSyncFallback(async (ownerId) => {
+    if (navigator.onLine !== false && ownerId === getOwnerId()) {
+      await triggerDirectSync(ownerId)
+    }
+  })
   authSessionUnsubscribe = subscribeAuthSessionScope((snapshot) => {
     if (!snapshot.principalId || navigator.onLine === false) return
     void triggerSync(snapshot.principalId).catch((error: unknown) => {
@@ -220,10 +238,16 @@ export function setupSwSyncListener(getOwnerId: () => string | null | undefined)
 
     try {
       const ownerId = getOwnerId()
+      const session = captureAuthSessionSnapshot()
       const result = await syncOfflineActions(ownerId)
-      replyPort?.postMessage({ ok: Boolean(ownerId) && result.failed === 0, result })
+      const drained = ownerId && result.failed === 0 && (await getQueueStats(ownerId)).total === 0
+      replyPort?.postMessage({
+        ok: Boolean(drained) && isAuthSessionSnapshotCurrent(session),
+        result,
+      })
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
+      const message =
+        error instanceof Error || error instanceof DOMException ? error.message : 'Unknown error'
       replyPort?.postMessage({ ok: false, error: message })
     }
   }

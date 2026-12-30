@@ -257,6 +257,9 @@ if (import.meta.hot) {
 }
 
 import { useSettingsStore } from './stores/settings'
+const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
+const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
+
 const settingsStore = useSettingsStore(pinia)
 
 watch(
@@ -434,9 +437,6 @@ function scheduleAuthSurfaceBootstrap(): void {
   scheduleTask(run, { priority: 'background', delay: 12000 })
 }
 
-const CF_BEACON_TOKEN = (import.meta.env.VITE_CF_BEACON_TOKEN ?? '').trim()
-const CF_BEACON_ENABLED = import.meta.env.VITE_ENABLE_CF_BEACON === 'true'
-
 function initCloudflareAnalytics(): void {
   if (!import.meta.env.PROD) return
   if (!CF_BEACON_ENABLED) return
@@ -472,7 +472,11 @@ scheduleTask(
   () => {
     if (scheduledTasksDisposed) return
     import('./utils/cache').then(({ registerServiceWorker }) => {
-      registerServiceWorker().then((result) => {
+      if (scheduledTasksDisposed) return
+      const lifetime = import.meta.hot ? new AbortController() : undefined
+      if (lifetime) import.meta.hot?.dispose(() => lifetime.abort())
+      registerServiceWorker(lifetime?.signal).then((result) => {
+        if (scheduledTasksDisposed) return
         if (!result.success && result.error) {
           reportClientError('sw.register_failed', result.error, undefined, { severity: 'warn' })
         } else if (result.success) {
@@ -482,6 +486,7 @@ scheduleTask(
 
       import('./utils/sw-update-checker').then(
         ({ initSwUpdateChecker, disposeSwUpdateChecker }) => {
+          if (scheduledTasksDisposed) return
           initSwUpdateChecker({
             checkInterval: 30 * 60 * 1000,
             showToast: true,
@@ -644,16 +649,20 @@ scheduleTask(
 scheduleTask(
   async () => {
     if (scheduledTasksDisposed) return
-    const [{ postCache, authorCache }, { cleanupViewRecords }, { cleanupFailedActions }] =
-      await Promise.all([
-        import('./utils/cache'),
-        import('./composables/useViewTracking'),
-        import('./utils/cache/offlineQueue'),
-      ])
+    const [
+      { postCache, authorCache, cleanupPublicSnapshots },
+      { cleanupViewRecords },
+      { cleanupFailedActions },
+    ] = await Promise.all([
+      import('./utils/cache'),
+      import('./composables/useViewTracking'),
+      import('./utils/cache/offlineQueue'),
+    ])
 
     await Promise.allSettled([
       postCache.cleanup(),
       authorCache.cleanup(),
+      cleanupPublicSnapshots(),
       cleanupViewRecords(),
       cleanupFailedActions(),
     ])

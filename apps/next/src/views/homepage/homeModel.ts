@@ -654,10 +654,13 @@ export function mapFeaturedItemToPost(
   translate: HomeTranslate
 ): PostListItem {
   const author = getPrimaryFeaturedAuthor(item)
+  const related = item.related_posts?.[0]
   const postId =
     resolvePostIdFromLink(item.primary_cta?.target) ||
-    item.related_posts?.[0]?.post_id ||
-    item.related_posts?.[0]?.id ||
+    getContractResourceId(related?.post_id) ||
+    getContractResourceId(related?.id) ||
+    related?.post_id ||
+    related?.id ||
     item.id
 
   return {
@@ -764,8 +767,12 @@ export function buildHomePostsFromAggregate(
   return Array.from(deduped.values())
 }
 
-export function resolveStoryDeckTime(item: HomeStoryDeckItem, translate: HomeTranslate): string {
-  if (item.published_at) return formatRelativeTime(item.published_at, translate)
+export function resolveStoryDeckTime(
+  item: HomeStoryDeckItem,
+  translate: HomeTranslate,
+  locale?: string
+): string {
+  if (item.published_at) return formatRelativeTime(item.published_at, translate, locale)
   const meta = normalizeText(item.meta)
   if (!meta) return ''
   const parts = meta
@@ -816,10 +823,12 @@ export function formatScheduleHighlightMeta(
 
 export function formatCommunityHighlightMeta(
   item: HomeCommunityHighlight | null | undefined,
-  translate: HomeTranslate
+  translate: HomeTranslate,
+  locale?: string
 ): string {
   if (!item) return ''
-  return `${item.comment_count} · ${formatRelativeTime(item.updated_at, translate)}`
+  const time = formatRelativeTime(item.updated_at, translate, locale)
+  return time ? `${item.comment_count} · ${time}` : String(item.comment_count)
 }
 
 export function getPortalPreviewAuthorLabel(preview: HomePortalPreview | null | undefined): string {

@@ -29,6 +29,21 @@ describe('resolveHomePostPreviewAction', () => {
     })
   })
 
+  it('previews the linked post when the cached post ID is stale', () => {
+    expect(
+      resolveHomePostPreviewAction({
+        id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a302',
+        post_url: '/post/' + previewablePostId + '?from=home#read',
+      })
+    ).toEqual({ kind: 'preview', postId: previewablePostId })
+  })
+
+  it('falls back to the post ID when the card links to another section', () => {
+    expect(
+      resolveHomePostPreviewAction({ id: previewablePostId, post_url: '/explore?tag=story' })
+    ).toEqual({ kind: 'preview', postId: previewablePostId })
+  })
+
   it('routes legacy post slugs to explore because they are not contract resource ids', () => {
     expect(
       resolveHomePostPreviewAction({

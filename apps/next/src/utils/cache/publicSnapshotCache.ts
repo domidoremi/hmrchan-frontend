@@ -1,4 +1,4 @@
-import { idbDelete, idbGet, idbPruneByIndex, idbSet, STORES } from './idb'
+import { idbDelete, idbDeleteExpired, idbGet, idbPruneByIndex, idbSet, STORES } from './idb'
 import { CACHE_LIMITS, CACHE_TTL, UUIDV7_CUTOVER_EPOCH, generateCacheKey } from './config'
 import { memoryCache } from './memoryCache'
 import { deepClone } from '@/utils/modernAPIs'
@@ -35,20 +35,10 @@ export async function getPublicSnapshot<T>(
   ttl = CACHE_TTL.PUBLIC_SNAPSHOT
 ): Promise<T | undefined> {
   const key = buildSnapshotKey(scope, params)
-  const memCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
-  if (memCached) {
-    return Date.now() - memCached.cached_at >= ttl ? undefined : cloneSnapshotData(memCached.data)
-  }
-
-  const idbCached = await idbGet<PublicSnapshotRecord<T>>(STORES.META, key)
-  const currentMemCached = memoryCache.get<PublicSnapshotRecord<T>>(key)
-  const cached = currentMemCached ?? idbCached
-  if (!cached || Date.now() - cached.cached_at >= ttl) return undefined
-
-  if (!currentMemCached) {
-    memoryCache.set(key, cached, CACHE_TTL.MEMORY_EXTENDED)
-  }
-  return cloneSnapshotData(cached.data)
+  const record = await memoryCache.getOrLoad(key, ttl, CACHE_TTL.MEMORY_EXTENDED, () =>
+    idbGet<PublicSnapshotRecord<T>>(STORES.META, key)
+  )
+  return record ? cloneSnapshotData(record.data) : undefined
 }
 
 export async function setPublicSnapshot<T>(
@@ -74,6 +64,10 @@ export async function deletePublicSnapshot(scope: string, params: object = {}): 
   const key = buildSnapshotKey(scope, params)
   memoryCache.delete(key)
   await idbDelete(STORES.META, key)
+}
+
+export function cleanupPublicSnapshots(): Promise<number> {
+  return idbDeleteExpired(STORES.META, 'cached_at', CACHE_TTL.PUBLIC_SNAPSHOT, 'public_snapshot:')
 }
 
 if (import.meta.hot) {

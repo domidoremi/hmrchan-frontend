@@ -11,12 +11,7 @@ import {
   type HtmlStructuredData,
 } from './htmlDocument'
 import { getContractResourceId } from '../utils/contractResourceId'
-import {
-  resolveConfiguredApiBaseUrl,
-  resolveVpcOriginForPath,
-  type UpstreamRuntimeEnv,
-} from './upstream'
-import * as internalApiGateway from './internalApiGateway'
+import { fetchEdgeMetadata, type EdgeMetadataEnv } from './metadataRequest'
 import {
   formatDiscussionCategory,
   formatDuration,
@@ -29,7 +24,7 @@ import {
 } from './detailDocumentFormatting'
 import { buildTitle, SITE_NAME } from './documentTitle'
 
-export type EdgeRuntimeEnv = UpstreamRuntimeEnv & internalApiGateway.InternalApiGatewayRuntimeEnv
+export type EdgeRuntimeEnv = EdgeMetadataEnv
 
 type EdgeAuthorRelatedPost = {
   id?: string | null
@@ -281,48 +276,10 @@ async function fetchEdgeJson<T>(
   env: EdgeRuntimeEnv | undefined,
   path: string
 ): Promise<{ status: number; data: T | null }> {
-  const baseUrl = resolveConfiguredApiBaseUrl(env)
-  const fallbackOrigin = resolveVpcOriginForPath(path, env)
-  const targetOrigin = baseUrl || fallbackOrigin
-  if (!targetOrigin) {
-    return {
-      status: 503,
-      data: null,
-    }
-  }
-
-  const targetUrl = `${targetOrigin}${path}`
-  const headers = new Headers({
-    Accept: 'application/json',
-    'X-MomiChan-Edge-Metadata': 'true',
-  })
-
-  let response: Response
-
-  if (env?.INTERNAL_API_GATEWAY) {
-    response = await env.INTERNAL_API_GATEWAY.fetch(
-      new Request(internalApiGateway.buildInternalGatewayUrl(path), {
-        method: 'GET',
-        headers: internalApiGateway.withInternalApiGatewayAuth(headers, env),
-      })
-    )
-  } else {
-    response = await fetch(targetUrl, {
-      method: 'GET',
-      headers,
-    })
-  }
-
-  if (!response.ok) {
-    return {
-      status: response.status,
-      data: null,
-    }
-  }
-
+  const response = await fetchEdgeMetadata(env, path)
   return {
     status: response.status,
-    data: unwrapApiPayload<T>(await response.json()),
+    data: response.ok ? unwrapApiPayload<T>(response.data) : null,
   }
 }
 

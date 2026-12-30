@@ -9,6 +9,7 @@ import {
   NavigationFailureType,
   type RouteLocationNormalized,
   type RouteRecordRaw,
+  type RouterScrollBehavior,
   type RouteLocationNormalizedLoadedGeneric,
 } from 'vue-router'
 import { ApiError } from '@/api/client/error-mapping'
@@ -24,9 +25,18 @@ import { isRetryableSessionStatus } from '@/services/authSessionRetry'
 import { captureAuthSessionSnapshot } from '@/services/authSessionScope'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useToastStore } from '@/stores/toast'
+import { getPreferredScrollBehavior } from '@/utils/performance'
+import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
+import {
+  cancelPendingCommentScroll,
+  getCommentScrollPosition,
+  getLinkedCommentId,
+} from './commentAnchor'
 import { syncRoutePageMeta, watchRoutePageMeta } from './routePageMeta'
+import { listenForScrollIntent } from './scrollIntent'
 import {
   buildSessionUnavailableRedirect,
+  getContractResourceRouteId,
   resolveInvalidContractResourceRedirect,
   resolveRouteAuthStoreLoadPolicy,
   resolveRouteSecurityLevel,
@@ -53,6 +63,8 @@ declare module 'vue-router' {
     preserveScrollOnIntraViewNav?: boolean
     /** Allow page content to render directly under the navbar without shell padding/background */
     extendContentUnderNavbar?: boolean
+    deferredAnchor?: string | ((hash: string) => string | undefined)
+    onAnchorMounted?: (element: HTMLElement) => void
   }
 }
 
@@ -75,6 +87,15 @@ function shouldPreserveIntraViewNavigation(
     to.path === from.path &&
     to.hash === from.hash &&
     ['/explore', '/schedule', '/profile/favorites'].includes(to.path)
+  )
+    return true
+
+  if (
+    to.path &&
+    to.path === from.path &&
+    !to.hash &&
+    from.hash &&
+    from.hash === to.meta.deferredAnchor
   )
     return true
 
@@ -240,6 +261,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSecurityPage.vue')),
         meta: {
           title: 'profile.securityHubTitle',
+          deferredAnchor: (hash) => findSecurityPanelByHash(hash)?.hash,
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -263,6 +285,7 @@ const routes: RouteRecordRaw[] = [
         component: journalLegacyView(() => import('@/views/ProfileSettingsPage.vue')),
         meta: {
           title: 'nav.profileSettings',
+          deferredAnchor: '#basic-info',
           securityLevel: 'sensitive',
           dataSensitivity: 'security',
         },
@@ -552,48 +575,92 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-const router = createRouter({
-  history: createWebHistory(),
-  routes,
-  scrollBehavior(to, from, savedPosition) {
-    const smoothBehavior: ScrollBehavior =
-      typeof document !== 'undefined' && document.documentElement.dataset['smoothScroll']
-        ? 'auto'
-        : 'smooth'
+export function createScrollBehavior(): RouterScrollBehavior {
+  let cancelSavedScroll: (() => void) | undefined
+  let cancelDeferredAnchor: (() => void) | undefined
+  return (to, from, savedPosition) => {
+    cancelDeferredAnchor?.()
+    cancelDeferredAnchor = undefined
+    cancelSavedScroll?.()
+    cancelPendingCommentScroll()
+    const smoothBehavior = getPreferredScrollBehavior()
 
     if (savedPosition) {
       return new Promise((resolve) => {
         const targetLeft = savedPosition.left ?? 0
         const targetTop = savedPosition.top ?? 0
         const maxWaitMs = 2000
-        const startTime = Date.now()
+        let frame: number
+        const cancel = () => finish(false)
+        const finish = (restore: boolean) => {
+          cancelAnimationFrame(frame)
+          window.clearTimeout(timeout)
+          stopListening()
+          cancelSavedScroll = undefined
+          resolve(restore ? { left: targetLeft, top: targetTop, behavior: 'auto' } : false)
+        }
 
         const check = () => {
           const maxScrollable = Math.max(
             0,
             document.documentElement.scrollHeight - window.innerHeight
           )
-          const waitedTooLong = Date.now() - startTime > maxWaitMs
-
-          if (maxScrollable >= targetTop || waitedTooLong) {
-            resolve({ left: targetLeft, top: targetTop, behavior: 'auto' })
+          if (maxScrollable >= targetTop) {
+            finish(true)
             return
           }
 
-          requestAnimationFrame(check)
+          frame = requestAnimationFrame(check)
         }
 
-        requestAnimationFrame(check)
+        cancelSavedScroll = cancel
+        const stopListening = listenForScrollIntent(cancel)
+        const timeout = window.setTimeout(() => finish(true), maxWaitMs)
+        frame = requestAnimationFrame(check)
       })
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
       return false
     }
-    if (to.hash) {
-      return { el: to.hash, behavior: smoothBehavior }
+    if (to.name === 'post-detail' || to.name === 'discussion-detail') {
+      const commentId = getLinkedCommentId(to.hash)
+      if (commentId) return getCommentScrollPosition(commentId, smoothBehavior)
+    }
+    if (to.hash && to.name !== 'not-found') {
+      const anchor = to.meta.deferredAnchor
+      const deferred =
+        typeof anchor === 'function' ? anchor(to.hash) : anchor === to.hash ? anchor : undefined
+      const hash = deferred ?? to.hash
+      const id = hash.slice(1)
+      const focused = document.activeElement
+      if (
+        to.path === from.path &&
+        focused?.matches('[role="tab"][aria-selected="true"]') &&
+        focused.getAttribute('aria-controls') === id
+      )
+        return false
+      if (deferred && !document.getElementById(id)) {
+        const onMounted = (element: HTMLElement) => {
+          if (element.id !== id) return
+          delete to.meta.onAnchorMounted
+          element.scrollIntoView({ behavior: smoothBehavior, block: 'start' })
+        }
+        to.meta.onAnchorMounted = onMounted
+        cancelDeferredAnchor = () => {
+          if (to.meta.onAnchorMounted === onMounted) delete to.meta.onAnchorMounted
+        }
+        return false
+      }
+      return { el: hash, behavior: smoothBehavior }
     }
     return { top: 0, behavior: smoothBehavior }
-  },
+  }
+}
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: createScrollBehavior(),
 })
 
 if (import.meta.env.DEV) {
@@ -665,7 +732,9 @@ router.beforeEach(async (to, from) => {
   return true
 })
 
-router.afterEach((to, _from, failure) => {
+let finishPostVisit: ((leftAt: number) => void) | undefined
+
+router.afterEach((to, from, failure) => {
   // Re-selecting the current route supersedes pending navigation but skips beforeEach.
   if (isNavigationFailure(failure, NavigationFailureType.duplicated)) navigationId++
   if (failure) return
@@ -675,14 +744,25 @@ router.afterEach((to, _from, failure) => {
   )
   syncRoutePageMeta(to, i18n.global)
 
-  if (to.name === 'post-detail' && to.params['id']) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('post', String(to.params['id'])).catch(() => {})
-    })
-  } else if (to.name === 'author-detail' && to.params['id']) {
-    import('@/utils/cache/smartPrefetch').then(({ recordAccess }) => {
-      recordAccess('author', String(to.params['id'])).catch(() => {})
-    })
+  const id = getContractResourceRouteId(to)
+  if (to.name === from.name && id === getContractResourceRouteId(from)) return
+
+  const now = performance.now()
+  finishPostVisit?.(now)
+  finishPostVisit = undefined
+
+  if (typeof id !== 'string') return
+  if (to.name === 'post-detail') {
+    const visit = import('@/utils/cache/smartPrefetch')
+      .then(({ startPostVisit }) => startPostVisit(id))
+      .catch(() => undefined)
+    finishPostVisit = (leftAt) => {
+      void visit.then((finish) => finish?.(leftAt - now)).catch(() => undefined)
+    }
+  } else if (to.name === 'author-detail') {
+    void import('@/utils/cache/smartPrefetch')
+      .then(({ recordAccess }) => recordAccess('author', id))
+      .catch(() => undefined)
   }
 })
 

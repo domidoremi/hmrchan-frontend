@@ -4,6 +4,7 @@ const RETRY_TIMEOUT_MS = 30_000
 
 interface VideoPlaybackOptions {
   source: () => string
+  suspended: () => boolean
   video: Readonly<Ref<HTMLVideoElement | null>>
   player: Readonly<Ref<HTMLElement | null>>
   retryButton: Readonly<Ref<HTMLButtonElement | null>>
@@ -15,11 +16,14 @@ interface VideoPlaybackOptions {
     ready: () => void
     timeupdate: (time: number) => void
     canplay: () => void
+    seeking: () => void
+    seeked: () => void
   }
 }
 
 export function useVideoPlayback({
   source,
+  suspended,
   video,
   player,
   retryButton,
@@ -34,6 +38,19 @@ export function useVideoPlayback({
   const bufferedPercent = ref(0)
   let playAttempt = 0
   let lastPlaybackTime = 0
+
+  function forCurrentSource(handler: () => void) {
+    return (event: Event) => {
+      const element = video.value
+      if (
+        !element ||
+        event.currentTarget !== element ||
+        (element.currentSrc && element.currentSrc !== element.src)
+      )
+        return
+      handler()
+    }
+  }
 
   function updateBufferedPercent() {
     const ranges = video.value?.buffered
@@ -75,13 +92,13 @@ export function useVideoPlayback({
 
   function togglePlay() {
     const element = video.value
-    if (!element || recovery.value) return
+    if (!element || recovery.value || suspended()) return
     if (isPlaying.value) element.pause()
     else void startPlayback(element)
   }
 
   function retryPlayback() {
-    if (!video.value || recovery.value !== 'failed') return
+    if (!video.value || recovery.value !== 'failed' || suspended()) return
     recovery.value = 'retrying'
     resetProgress()
     void startPlayback(video.value, true)
@@ -93,12 +110,17 @@ export function useVideoPlayback({
   }
 
   function onPlay() {
+    if (suspended()) {
+      video.value?.pause()
+      return
+    }
     isPlaying.value = true
     playbackEvents.play()
   }
 
   function onPause() {
     isPlaying.value = false
+    isBuffering.value = false
     playbackEvents.pause()
   }
 
@@ -108,11 +130,16 @@ export function useVideoPlayback({
     playbackEvents.ended()
   }
 
+  function updateDuration() {
+    const raw = video.value?.duration ?? 0
+    duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    updateBufferedPercent()
+  }
+
   function onLoadedMetadata() {
     const element = video.value
     if (!element) return
-    const raw = element.duration
-    duration.value = Number.isFinite(raw) && raw > 0 ? raw : 0
+    updateDuration()
     if (
       recovery.value === 'retrying' &&
       lastPlaybackTime > 0 &&
@@ -121,7 +148,6 @@ export function useVideoPlayback({
       element.currentTime = lastPlaybackTime
       currentTime.value = element.currentTime
     }
-    updateBufferedPercent()
     playbackEvents.ready()
   }
 
@@ -137,7 +163,7 @@ export function useVideoPlayback({
   }
 
   function onWaiting() {
-    isBuffering.value = true
+    if (!suspended()) isBuffering.value = true
   }
 
   function onCanPlay() {
@@ -168,6 +194,18 @@ export function useVideoPlayback({
     },
     { flush: 'sync' }
   )
+  watch(suspended, (inactive) => {
+    if (!inactive) return
+    playAttempt += 1
+    const element = video.value
+    if (element && (isPlaying.value || !element.paused || recovery.value === 'retrying')) {
+      element.pause()
+    }
+    isPlaying.value = false
+    isBuffering.value = false
+    if (recovery.value === 'retrying') recovery.value = 'failed'
+    resetView()
+  })
 
   watch(recovery, async (state, previous) => {
     const active = document.activeElement
@@ -200,16 +238,19 @@ export function useVideoPlayback({
     togglePlay,
     retryPlayback,
     mediaEvents: {
-      progress: updateBufferedPercent,
-      error: onMediaError,
-      playing: onPlaying,
-      play: onPlay,
-      pause: onPause,
-      ended: onEnded,
-      loadedmetadata: onLoadedMetadata,
-      timeupdate: onTimeUpdate,
-      waiting: onWaiting,
-      canplay: onCanPlay,
+      progress: forCurrentSource(updateBufferedPercent),
+      error: forCurrentSource(onMediaError),
+      playing: forCurrentSource(onPlaying),
+      play: forCurrentSource(onPlay),
+      pause: forCurrentSource(onPause),
+      ended: forCurrentSource(onEnded),
+      loadedmetadata: forCurrentSource(onLoadedMetadata),
+      durationchange: forCurrentSource(updateDuration),
+      timeupdate: forCurrentSource(onTimeUpdate),
+      waiting: forCurrentSource(onWaiting),
+      canplay: forCurrentSource(onCanPlay),
+      seeking: forCurrentSource(playbackEvents.seeking),
+      seeked: forCurrentSource(playbackEvents.seeked),
     },
   }
 }

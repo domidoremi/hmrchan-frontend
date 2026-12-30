@@ -127,6 +127,7 @@ export const useAuthStore = defineStore('auth', () => {
   const stepUpRequired = ref(false)
   const requestLoading = ref(false)
   const pendingLogout = shallowRef<Promise<void> | null>(null)
+  const isLoggingOut = computed(() => pendingLogout.value !== null)
   const isLoading = computed(() => requestLoading.value || pendingLogout.value !== null)
   const error = ref<string | null>(null)
   const beginAuthRequest = createAuthRequestScope({ isLoading: requestLoading, error })
@@ -817,6 +818,7 @@ export const useAuthStore = defineStore('auth', () => {
     isLoading,
     error,
     isAuthenticated,
+    isLoggingOut,
     isInitialized,
     login,
     verifyRiskLogin,

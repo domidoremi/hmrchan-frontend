@@ -2,32 +2,31 @@
   <div :id="`comment-${comment.id}`" class="comment-card">
     <CommentItemShell
       class="comment-card__shell"
-      :author="getUserDisplayName(comment.user)"
+      :author="authorName || '—'"
       :time="formatTime(comment.created_at)"
       :avatar-src="avatarUrl"
-      :avatar-alt="getUserDisplayName(comment.user)"
+      :avatar-alt="authorName"
       :avatar-fallback="avatarFallbackLabel"
       :is-reply="isReply"
     >
       <template #badges>
+        <Badge v-if="sharedPreview" variant="secondary" size="sm">{{
+          t('comment.sharedPreview')
+        }}</Badge>
         <Badge v-if="comment.is_thread_owner" variant="success" size="sm">
           {{ t('comment.threadOwner') }}
         </Badge>
         <Badge
           v-if="userLevelBadge"
-          :variant="comment.user.level === 'admin' ? 'destructive' : 'secondary'"
+          :variant="comment.user?.level === 'admin' ? 'destructive' : 'secondary'"
           size="sm"
         >
           {{ userLevelBadge }}
         </Badge>
       </template>
 
-      <template #menu>
-        <div
-          v-if="showActions"
-          v-click-outside="showMenu ? closeMenu : undefined"
-          class="comment-menu"
-        >
+      <template v-if="showActions && !sharedPreview" #menu>
+        <div v-click-outside="showMenu ? closeMenu : undefined" class="comment-menu">
           <button
             type="button"
             class="menu-btn"
@@ -38,7 +37,12 @@
           </button>
           <Transition name="dropdown">
             <div v-if="showMenu" class="menu-dropdown surface-paper-sketch" @click.stop>
-              <button type="button" class="menu-item" @click="handleFavorite">
+              <button
+                type="button"
+                class="menu-item"
+                :disabled="pendingReactions.has('favorite')"
+                @click="handleFavorite"
+              >
                 <AnimatedIcon
                   name="explore"
                   :fallback-icon="Bookmark"
@@ -47,7 +51,13 @@
                 />
                 <span>{{ comment.is_favorited ? t('post.unfavorite') : t('post.favorite') }}</span>
               </button>
-              <button v-if="canDelete" type="button" class="menu-item danger" @click="handleDelete">
+              <button
+                v-if="canDelete"
+                type="button"
+                class="menu-item danger"
+                :disabled="pendingDeletion !== undefined"
+                @click="handleDelete"
+              >
                 <AnimatedIcon name="loading" :fallback-icon="Trash2" size="sm" />
                 <span>{{ t('common.delete') }}</span>
               </button>
@@ -91,13 +101,14 @@
         </div>
       </div>
 
-      <template v-if="showActions" #actions>
+      <template v-if="showActions && !sharedPreview" #actions>
         <button
           type="button"
           class="action-btn"
           :class="{ active: comment.is_liked }"
           :aria-label="comment.is_liked ? t('profile.unlike') : t('post.likes')"
           :aria-pressed="comment.is_liked"
+          :aria-disabled="pendingReactions.has('like') || undefined"
           :disabled="!isAuthenticated"
           @click="handleLike"
         >
@@ -107,9 +118,11 @@
         </button>
 
         <button
+          ref="replyButton"
           type="button"
           class="action-btn"
           :disabled="!isAuthenticated || !canReply"
+          :aria-expanded="showReplyForm"
           @click="handleReply"
         >
           <AnimatedIcon name="sparkle" :fallback-icon="MessageCircle" size="sm" />
@@ -117,15 +130,15 @@
         </button>
       </template>
 
-      <template #reply>
+      <template v-if="!sharedPreview" #reply>
         <Transition name="slide-down">
-          <div v-if="showReplyForm" class="reply-form-wrapper">
+          <div v-if="showReplyForm" ref="replyWrapper" class="reply-form-wrapper">
             <CommentForm
               ref="replyFormRef"
               :post-id="postId"
               :reply-to="depth === 0 ? String(comment.id) : String(rootId || comment.id)"
-              :reply-to-username="comment.user.username"
-              @cancel="showReplyForm = false"
+              :reply-to-username="comment.user?.username ?? ''"
+              @cancel="closeReplyForm"
               @submitted="handleReplySubmitted"
             />
           </div>
@@ -205,16 +218,31 @@
 
     <Dialog v-model:isOpen="showReportDialog" :title="t('comment.reportTitle')" size="sm">
       <div class="report-form">
-        <label class="report-label">{{ t('comment.reportReasonLabel') }}</label>
-        <Select v-model="reportReason" size="sm" :aria-label="t('comment.reportReasonLabel')">
+        <label :for="`${reportFormId}-reason`" class="report-label">{{
+          t('comment.reportReasonLabel')
+        }}</label>
+        <Select
+          :id="`${reportFormId}-reason`"
+          v-model="reportReason"
+          size="sm"
+          :disabled="isSubmittingReport"
+        >
           <option value="spam">{{ t('comment.reportReason.spam') }}</option>
           <option value="harassment">{{ t('comment.reportReason.harassment') }}</option>
           <option value="inappropriate">{{ t('comment.reportReason.inappropriate') }}</option>
           <option value="other">{{ t('comment.reportReason.other') }}</option>
         </Select>
 
-        <label class="report-label">{{ t('comment.reportDescriptionLabel') }}</label>
-        <Textarea v-model="reportDescription" size="sm" :maxlength="200" />
+        <label :for="`${reportFormId}-description`" class="report-label">{{
+          t('comment.reportDescriptionLabel')
+        }}</label>
+        <Textarea
+          :id="`${reportFormId}-description`"
+          v-model="reportDescription"
+          size="sm"
+          :disabled="isSubmittingReport"
+          :maxlength="200"
+        />
       </div>
 
       <template #footer>
@@ -230,7 +258,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, nextTick, onUnmounted, useId, useTemplateRef } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  onDeactivated,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -262,12 +299,21 @@ import Select from '@/components/ui/Select.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Badge from '@/components/ui/Badge.vue'
 import CommentItemShell from '@/components/comment/shared/CommentItemShell.vue'
+import { useReplyExpansion } from './shared/useReplyExpansion'
+import { useReplyForm } from './shared/useReplyForm'
+import { useReplyPaginationFeedback } from './shared/useReplyPaginationFeedback'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 
 interface Props {
   comment: Comment
   postId: string
   isReply?: boolean
   showActions?: boolean
+  sharedPreview?: boolean
   depth?: number
   rootId?: string
 }
@@ -283,7 +329,9 @@ const props = withDefaults(defineProps<Props>(), {
 
 const currentDepth = computed(() => props.depth || 0)
 const canReply = computed(() => currentDepth.value < MAX_REPLY_DEPTH)
-const canShowNestedReplies = computed(() => currentDepth.value < MAX_NESTING_DEPTH)
+const canShowNestedReplies = computed(
+  () => !props.sharedPreview && currentDepth.value < MAX_NESTING_DEPTH
+)
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -294,43 +342,88 @@ const commentTreeContext = inject(commentTreeContextKey, null)
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const showMenu = ref(false)
-const showReplyForm = ref(false)
-const showReplies = ref(false)
-const isLoadingReplies = ref(false)
-const replyFeedback = ref<'failed' | 'loaded' | 'unchanged' | 'finished' | null>(null)
+const pendingReactions = shallowReactive(new Map<'like' | 'favorite', symbol>())
+const { showReplyForm, openReplyForm, closeReplyForm } = useReplyForm()
+const showReplies = useReplyExpansion(
+  'post-detail',
+  () => props.postId,
+  () => (canShowNestedReplies.value ? props.comment.replies : undefined)
+)
+const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
+const {
+  isLoadingReplies,
+  replyFeedback,
+  replyFocusId,
+  showReplyStatus,
+  replyStatusMessage,
+  moveReplyFocus,
+} = useReplyPaginationFeedback(loadedRepliesCount)
 const nextReplyCursor = ref<string | null>()
 const seenReplyCursors = new Set<string>()
-const replyFocusId = ref<string | null>(null)
 const replyListId = `post-replies-${useId()}`
 const replyStatusId = `${replyListId}-status`
-const replyList = useTemplateRef<HTMLDivElement>('replyList')
-const replyStatus = useTemplateRef<HTMLParagraphElement>('replyStatus')
-const repliesAction = useTemplateRef<HTMLButtonElement>('repliesAction')
 const showDeleteDialog = ref(false)
+const pendingDeletion = ref<symbol>()
 const showReportDialog = ref(false)
+const reportFormId = `comment-report-${useId()}`
 const isSubmittingReport = ref(false)
 const reportReason = ref('spam')
 const reportDescription = ref('')
-const replyFormRef = useTemplateRef<InstanceType<typeof CommentForm>>('replyFormRef')
 let fetchRepliesController: AbortController | null = null
-let openedFromReplyForm = false
+let focusFirstReplyOnLoad = false
+let reportController: AbortController | null = null
+let unmounted = false
 
-async function moveReplyFocus(id: string | null) {
-  const button = repliesAction.value
-  const doc = button?.ownerDocument
-  const list = replyList.value
-  if (!button || doc?.activeElement !== button || (!id && replyFeedback.value !== 'finished')) {
-    return
-  }
-
-  replyFocusId.value = id
-  await nextTick()
-  if (!list?.isConnected || !doc) return
-  if (doc.activeElement !== button && (button.isConnected || doc.activeElement !== doc.body)) return
-  const anchor = id ? list.querySelector<HTMLElement>('.reply-focus-anchor') : null
-  const target = anchor ?? replyStatus.value
-  target?.focus()
+function cancelReportSubmission() {
+  reportController?.abort()
+  reportController = null
+  isSubmittingReport.value = false
 }
+
+watch(
+  showReportDialog,
+  (isOpen) => {
+    if (!isOpen) cancelReportSubmission()
+  },
+  { flush: 'sync' }
+)
+
+function resetPendingActions() {
+  pendingDeletion.value = undefined
+  clearPendingActions()
+}
+
+function clearPendingActions() {
+  pendingReactions.clear()
+  fetchRepliesController?.abort()
+  fetchRepliesController = null
+  isLoadingReplies.value = false
+  showDeleteDialog.value = false
+  resetReportDialog()
+}
+
+watch(
+  [() => props.comment.id, () => props.postId, () => user.value?.id, isAuthenticated],
+  resetPendingActions,
+  { flush: 'sync' }
+)
+const stopSessionObservation = subscribeAuthSessionScope(resetPendingActions)
+onDeactivated(resetPendingActions)
+
+watch(
+  () => commentTreeContext?.readSignal,
+  () => {
+    // A new first page replaces expanded replies with a fresh preview.
+    fetchRepliesController?.abort()
+    fetchRepliesController = null
+    nextReplyCursor.value = undefined
+    seenReplyCursors.clear()
+    isLoadingReplies.value = false
+    replyFeedback.value = null
+    replyFocusId.value = null
+    focusFirstReplyOnLoad = false
+  }
+)
 
 async function handleShowReplies() {
   if (isLoadingReplies.value) return
@@ -342,7 +435,7 @@ async function handleShowReplies() {
   }
 
   const controller = new AbortController()
-  const isFirstExpansion = nextReplyCursor.value === undefined && !openedFromReplyForm
+  if (!showReplies.value) focusFirstReplyOnLoad = true
   fetchRepliesController = controller
   isLoadingReplies.value = true
   if (loadedRepliesCount.value) showReplies.value = true
@@ -364,17 +457,25 @@ async function handleShowReplies() {
     replyFeedback.value = !result.nextCursor ? 'finished' : firstAddedId ? 'loaded' : 'unchanged'
     showReplies.value = true
   } finally {
-    fetchRepliesController = null
-    isLoadingReplies.value = false
+    if (fetchRepliesController === controller) {
+      fetchRepliesController = null
+      isLoadingReplies.value = false
+    }
   }
-  const focusId = isFirstExpansion ? (props.comment.replies?.[0]?.id ?? firstAddedId) : firstAddedId
+  const focusId = focusFirstReplyOnLoad
+    ? (props.comment.replies?.[0]?.id ?? firstAddedId)
+    : firstAddedId
+  focusFirstReplyOnLoad = false
   await moveReplyFocus(focusId)
 }
 
-const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user.avatar_url))
+const authorName = computed(() =>
+  props.comment.user ? getUserDisplayName(props.comment.user) : ''
+)
+const avatarUrl = computed(() => getUserAvatarUrl(props.comment.user?.avatar_url))
 
 const avatarFallbackLabel = computed(() =>
-  getAvatarFallbackLabel(props.comment.user.username, getUserDisplayName(props.comment.user))
+  getAvatarFallbackLabel(props.comment.user?.username, authorName.value)
 )
 
 const userLevelBadge = computed(() => {
@@ -383,7 +484,8 @@ const userLevelBadge = computed(() => {
     moderator: 'MOD',
     admin: 'ADMIN',
   }
-  return props.comment.user.level ? badges[props.comment.user.level] || null : null
+  const level = props.comment.user?.level
+  return level ? badges[level] || null : null
 })
 
 const commentImages = computed(() =>
@@ -409,11 +511,11 @@ const isAdmin = computed(() => {
 })
 
 const canDelete = computed(() => {
-  if (!user.value) return false
-  return isAdmin.value || user.value.id === props.comment.user.id
+  if (!isAuthenticated.value || !user.value) return false
+  const authorId = props.comment.user?.id
+  return isAdmin.value || Boolean(authorId && user.value.id === authorId)
 })
 
-const loadedRepliesCount = computed(() => props.comment.replies?.length ?? 0)
 const actualRepliesCount = computed(() => Math.max(loadedRepliesCount.value, replyCount.value))
 const canReadReplyPage = computed(
   () =>
@@ -429,18 +531,6 @@ const replyActionLabel = computed(() => {
     ? t('comment.loadMoreReplies')
     : t('comment.showReplies', { count: actualRepliesCount.value })
 })
-const showReplyStatus = computed(
-  () => !isLoadingReplies.value && replyFeedback.value !== null && replyFeedback.value !== 'loaded'
-)
-const replyStatusMessage = computed(() => {
-  if (isLoadingReplies.value) return t('common.loading')
-  if (!replyFeedback.value) return ''
-  if (replyFeedback.value === 'failed') return t('comment.error.fetchRepliesFailed')
-  if (replyFeedback.value === 'finished' && !loadedRepliesCount.value) {
-    return t('comment.repliesPagination.empty')
-  }
-  return t(`comment.repliesPagination.${replyFeedback.value}`)
-})
 
 function formatTime(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
@@ -454,32 +544,38 @@ function closeMenu() {
   showMenu.value = false
 }
 
-async function handleLike() {
+async function submitReaction(
+  action: 'likeComment' | 'unlikeComment' | 'favoriteComment' | 'unfavoriteComment'
+) {
   if (!isAuthenticated.value) {
     toastStore.warning(t('comment.loginRequired'))
     return
   }
 
-  if (props.comment.is_liked) {
-    await commentsStore.unlikeComment(props.comment.id)
-  } else {
-    await commentsStore.likeComment(props.comment.id)
+  const kind = action === 'likeComment' || action === 'unlikeComment' ? 'like' : 'favorite'
+  if (pendingReactions.has(kind)) return
+  const request = Symbol()
+  pendingReactions.set(kind, request)
+  try {
+    const result = await commentsStore[action](props.comment.id)
+    if (pendingReactions.get(kind) !== request) return
+    if (!result.success) {
+      if (result.error !== 'aborted') toastStore.error(t(result.error))
+    } else if (action === 'favoriteComment') {
+      toastStore.success(t('comment.favoriteSuccess'))
+    }
+  } finally {
+    if (pendingReactions.get(kind) === request) pendingReactions.delete(kind)
   }
 }
 
-async function handleFavorite() {
-  closeMenu()
-  if (!isAuthenticated.value) {
-    toastStore.warning(t('comment.loginRequired'))
-    return
-  }
+function handleLike() {
+  return submitReaction(props.comment.is_liked ? 'unlikeComment' : 'likeComment')
+}
 
-  if (props.comment.is_favorited) {
-    await commentsStore.unfavoriteComment(props.comment.id)
-  } else {
-    await commentsStore.favoriteComment(props.comment.id)
-    toastStore.success(t('comment.favoriteSuccess'))
-  }
+function handleFavorite() {
+  closeMenu()
+  return submitReaction(props.comment.is_favorited ? 'unfavoriteComment' : 'favoriteComment')
 }
 
 function handleReply() {
@@ -488,36 +584,46 @@ function handleReply() {
     return
   }
 
-  const isOpening = !showReplyForm.value
-  showReplyForm.value = true
-  nextTick(() => {
-    if (isOpening && props.depth > 0 && replyFormRef.value) {
-      const mentionText = `@${props.comment.user.username} `
-      replyFormRef.value.setContent(mentionText)
-    }
-    replyFormRef.value?.focus()
-  })
+  openReplyForm(props.depth > 0 ? props.comment.user?.username : undefined)
 }
 
 function handleReplySubmitted() {
-  showReplyForm.value = false
-  if (!showReplies.value) openedFromReplyForm = true
+  closeReplyForm()
   showReplies.value = true
   commentTreeContext?.onReplySubmitted(props.rootId || String(props.comment.id))
 }
 
 function handleDelete() {
+  if (!canDelete.value || pendingDeletion.value) return
   closeMenu()
   showDeleteDialog.value = true
 }
 
 async function confirmDelete() {
-  const result = await commentsStore.deleteComment(props.postId, String(props.comment.id))
-  if (result.success) {
-    toastStore.success(t('comment.deleteSuccess'))
-    commentTreeContext?.onDeleted(String(props.comment.id))
-  } else {
-    toastStore.error(t('comment.error.deleteFailed'))
+  if (!showDeleteDialog.value || !canDelete.value || pendingDeletion.value) return
+  const commentId = props.comment.id
+  const listSignal = commentTreeContext?.readSignal
+  const session = captureAuthSessionSnapshot()
+  const request = Symbol()
+  pendingDeletion.value = request
+  try {
+    const result = await commentsStore.deleteComment(props.postId, commentId)
+    if (
+      pendingDeletion.value !== request ||
+      listSignal?.aborted ||
+      !isAuthSessionSnapshotCurrent(session)
+    )
+      return
+    // A successful store update removes this card before the action resolves.
+    if (unmounted && (!listSignal || !result.success)) return
+    if (result.success) {
+      toastStore.success(t('comment.deleteSuccess'))
+      commentTreeContext?.onDeleted(commentId)
+    } else {
+      toastStore.error(t('comment.error.deleteFailed'))
+    }
+  } finally {
+    if (pendingDeletion.value === request) pendingDeletion.value = undefined
   }
 }
 
@@ -538,16 +644,26 @@ function openReportDialog() {
   showReportDialog.value = true
 }
 
-async function submitReport() {
-  if (!reportReason.value) return
+function resetReportDialog() {
+  cancelReportSubmission()
+  showReportDialog.value = false
+  reportReason.value = 'spam'
+  reportDescription.value = ''
+}
 
+async function submitReport() {
+  if (!showReportDialog.value || !reportReason.value || isSubmittingReport.value) return
+  const controller = new AbortController()
+  reportController = controller
   isSubmittingReport.value = true
   try {
     const result = await commentsStore.reportComment(
       String(props.comment.id),
       reportReason.value,
-      reportDescription.value || undefined
+      reportDescription.value || undefined,
+      { signal: controller.signal }
     )
+    if (controller.signal.aborted) return
 
     if (!result.success) {
       toastStore.error(t(result.error || 'comment.error.reportFailed'))
@@ -555,16 +671,21 @@ async function submitReport() {
     }
 
     toastStore.success(t('comment.reportSubmitted'))
-    showReportDialog.value = false
-    reportReason.value = 'spam'
-    reportDescription.value = ''
+    resetReportDialog()
   } finally {
-    isSubmittingReport.value = false
+    if (reportController === controller) {
+      reportController = null
+      isSubmittingReport.value = false
+    }
   }
 }
 
 onUnmounted(() => {
-  fetchRepliesController?.abort()
+  unmounted = true
+  stopSessionObservation()
+  // Deleting this card can unmount it before its successful action settles.
+  // The list signal and session snapshot still suppress stale feedback.
+  clearPendingActions()
 })
 </script>
 

@@ -301,6 +301,107 @@ describe('toast presenter', () => {
     await settle()
     expect(first.querySelector('.toast-viewport')).not.toBeNull()
   })
+  it.each(['body', 'another dialog'] as const)(
+    'moves active feedback to %s when the closing dialog is removed before its close event',
+    async (destination) => {
+      const previous = document.createElement('dialog')
+      const closing = document.createElement('dialog')
+      previous.dataset['toastTest'] = closing.dataset['toastTest'] = ''
+      document.body.append(previous, closing)
+      if (destination === 'another dialog') {
+        previous.open = true
+        previous.dispatchEvent(new Event('toggle'))
+      }
+      closing.open = true
+      closing.dispatchEvent(new Event('toggle'))
+      store.error('Keep available')
+      store.info('Queued message', 0)
+      await settle()
+      expect(closing.querySelector('.toast-viewport')).not.toBeNull()
+
+      closing.open = false
+      closing.remove()
+      closing.dispatchEvent(new Event('close'))
+      await settle()
+
+      expect(closing.querySelector('.toast-viewport')).toBeNull()
+      expect(find('.toast-viewport').parentElement).toBe(
+        destination === 'body' ? document.body : previous
+      )
+      expect(find('.toast-card__message').textContent).toBe('Keep available')
+      expect(store.toasts).toHaveLength(2)
+      find<HTMLButtonElement>('.toast-card__close').click()
+      await settle()
+      expect(find('.toast-card__message').textContent).toBe('Queued message')
+    }
+  )
+  it('continues the remaining time when a removed dialog never sends pointerleave', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset['toastTest'] = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.info('Reading', 1000)
+    store.info('Next', 0)
+    await settle()
+    vi.advanceTimersByTime(300)
+    const viewport = find('.toast-viewport')
+    viewport.dispatchEvent(new Event('pointerenter'))
+    vi.advanceTimersByTime(2000)
+    expect(find('.toast-card__message').textContent).toBe('Reading')
+
+    dialog.open = false
+    dialog.remove()
+    dialog.dispatchEvent(new Event('close'))
+    await settle()
+    expect(viewport.parentElement).toBe(document.body)
+    vi.advanceTimersByTime(699)
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Reading')
+    vi.advanceTimersByTime(1)
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Next')
+  })
+  it('recovers the queue when an open dialog disappears without a close event', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset['toastTest'] = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.error('Keep available')
+    await settle()
+    vi.advanceTimersByTime(20)
+    expect(find('.toast-viewport').parentElement).toBe(dialog)
+
+    dialog.remove()
+    store.info('Next', 0)
+    await settle()
+    vi.advanceTimersByTime(20)
+    await settle()
+    expect(find('.toast-viewport').parentElement).toBe(document.body)
+    expect(find('.toast-card__message').textContent).toBe('Keep available')
+    find<HTMLButtonElement>('.toast-card__close').click()
+    await settle()
+    expect(find('.toast-card__message').textContent).toBe('Next')
+  })
+  it('stops syncing a detached dialog after the toast presenter is unmounted', async () => {
+    const dialog = document.createElement('dialog')
+    dialog.dataset['toastTest'] = ''
+    document.body.append(dialog)
+    dialog.open = true
+    dialog.dispatchEvent(new Event('toggle'))
+    store.error('Keep available')
+    await settle()
+    expect(dialog.querySelector('.toast-viewport')).not.toBeNull()
+
+    app.unmount()
+    dialog.open = false
+    dialog.remove()
+    const queries = vi.spyOn(document, 'querySelectorAll')
+    dialog.dispatchEvent(new Event('close'))
+
+    expect(queries).not.toHaveBeenCalled()
+  })
   it('mounts an existing message in the already open dialog', async () => {
     const dialog = document.createElement('dialog')
     dialog.dataset['toastTest'] = ''

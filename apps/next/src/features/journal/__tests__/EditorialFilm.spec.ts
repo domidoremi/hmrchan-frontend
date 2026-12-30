@@ -6,14 +6,19 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { nextTick, ref } from 'vue'
 import { chapterKey, type ChapterContext } from '../editions/chapterContext'
 
+type VisibilityCallback = (entries: Pick<IntersectionObserverEntry, 'isIntersecting'>[]) => void
+let notifyVisibility: VisibilityCallback
+let notifyResize: () => void
+
 vi.mock('@/utils/modernAPIs', () => ({
-  createResizeObserver: () => ({ observe: vi.fn(), disconnect: vi.fn() }),
-  createVisibilityObserver: (
-    onChange: (entries: Pick<IntersectionObserverEntry, 'isIntersecting'>[]) => void
-  ) => ({
-    observe: () => onChange([{ isIntersecting: true }]),
-    disconnect: vi.fn(),
-  }),
+  createResizeObserver: (onChange: () => void) => {
+    notifyResize = onChange
+    return { observe: vi.fn(), disconnect: vi.fn() }
+  },
+  createVisibilityObserver: (onChange: VisibilityCallback) => {
+    notifyVisibility = onChange
+    return { observe: () => onChange([{ isIntersecting: true }]), disconnect: vi.fn() }
+  },
 }))
 
 const posts: JournalPost[] = ['first', 'second', 'third'].map((id) => ({
@@ -183,6 +188,99 @@ async function renderFilm(chapter?: ChapterContext) {
   await flushPromises()
   return wrapper
 }
+
+it.each([0, 2, 4])(
+  'ends dragging when the primary button is released with buttons=%s',
+  async (remainingButtons) => {
+    const film = await renderFilm()
+    const track = film.get<HTMLElement>('.film-track')
+    const capture = vi.fn()
+    const release = vi.fn()
+    Object.assign(track.element, {
+      setPointerCapture: capture,
+      hasPointerCapture: () => true,
+      releasePointerCapture: release,
+    })
+    async function pointer(type: string, buttons: number, clientX: number) {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons,
+        clientX,
+        clientY: 100,
+      })
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } })
+      track.element.dispatchEvent(event)
+      await nextTick()
+    }
+    await pointer('pointerdown', 1, 300)
+    await pointer('pointermove', 1, 200)
+    expect(track.classes()).toContain('is-dragging')
+    expect(capture).toHaveBeenCalledWith(1)
+
+    await pointer('pointermove', 3, 180)
+    expect(track.classes()).toContain('is-dragging')
+    await pointer('pointermove', remainingButtons, 150)
+    expect(track.classes()).not.toContain('is-dragging')
+    expect(release).toHaveBeenCalledWith(1)
+    const stoppedAt = track.element.scrollLeft
+    await pointer('pointermove', remainingButtons, 50)
+    expect(track.element.scrollLeft).toBe(stoppedAt)
+  }
+)
+
+it('updates frame styles when the filmstrip re-enters in one visibility batch', async () => {
+  const film = await renderFilm()
+  const frame = film.get<HTMLElement>('.film-frame').element
+  document.body.dataset['motion'] = 'full'
+  notifyVisibility([{ isIntersecting: false }, { isIntersecting: true }])
+  const scheduled = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+  expect(scheduled).toBeDefined()
+  scheduled?.(0)
+  expect(frame.style.getPropertyValue('--film-offset')).not.toBe('')
+})
+
+it.each(['visibility', 'resize'] as const)(
+  'ignores a queued %s observer notification after unmount',
+  async (observer) => {
+    document.body.dataset['motion'] = 'full'
+    const film = await renderFilm()
+    const initialFrame = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+    expect(initialFrame).toBeDefined()
+    initialFrame?.(0)
+    const style = vi.spyOn((film.element as HTMLElement).style, 'setProperty')
+
+    film.unmount()
+    wrapper = undefined
+    vi.mocked(window.requestAnimationFrame).mockClear()
+    style.mockClear()
+    if (observer === 'visibility') notifyVisibility([{ isIntersecting: true }])
+    else notifyResize()
+
+    expect(style).not.toHaveBeenCalled()
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+  }
+)
+
+it('does not schedule a pending post update after unmount', async () => {
+  document.body.dataset['motion'] = 'full'
+  const film = await renderFilm()
+  const initialFrame = vi.mocked(window.requestAnimationFrame).mock.lastCall?.[0]
+  expect(initialFrame).toBeDefined()
+  initialFrame?.(0)
+  const updated = film.setProps({ posts: posts.slice(0, 2) })
+  await nextTick()
+  expect(film.findAll('.film-frame')).toHaveLength(2)
+
+  film.unmount()
+  wrapper = undefined
+  vi.mocked(window.requestAnimationFrame).mockClear()
+  await updated
+  await nextTick()
+
+  expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+})
 
 describe('EditorialFilm without visibility or animation-frame notifications', () => {
   it('follows the chapter timeline without consuming wheel gestures and retains keyboard navigation', async () => {

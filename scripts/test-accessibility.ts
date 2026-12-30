@@ -73,8 +73,8 @@ async function resolveChromePath(): Promise<string | null> {
 
       try {
         const puppeteerModule = await import('puppeteer')
-        const executablePath =
-          puppeteerModule.executablePath?.() ?? puppeteerModule.default?.executablePath?.()
+        const executablePath = await (puppeteerModule.executablePath?.() ??
+          puppeteerModule.default?.executablePath?.())
 
         if (
           typeof executablePath === 'string' &&

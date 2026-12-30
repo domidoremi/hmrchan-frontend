@@ -8,6 +8,48 @@ import { computed } from 'vue'
 
 const MOBILE_DOCK_QUERY = '(max-width: 960px)'
 
+const prefetchMocks = vi.hoisted(() => ({
+  journal: vi.fn(),
+  profileLayout: vi.fn(),
+  communityLayout: vi.fn(),
+  legacyPage: vi.fn(),
+  exploreData: vi.fn(),
+  authorsData: vi.fn(),
+}))
+
+vi.mock('@/features/journal/JournalPage.vue', () => {
+  prefetchMocks.journal()
+  return { default: {} }
+})
+vi.mock('@/layouts/ProfileLayout.vue', () => {
+  prefetchMocks.profileLayout()
+  return { default: {} }
+})
+vi.mock('@/layouts/CommunityLayout.vue', () => {
+  prefetchMocks.communityLayout()
+  return { default: {} }
+})
+vi.mock('@/views/ExplorePage.vue', () => {
+  prefetchMocks.legacyPage('explore')
+  return { default: {} }
+})
+vi.mock('@/views/profile/ProfileSectionPage.vue', () => {
+  prefetchMocks.legacyPage('favorites')
+  return { default: {} }
+})
+vi.mock('@/views/CommunityPage.vue', () => {
+  prefetchMocks.legacyPage('community')
+  return { default: {} }
+})
+vi.mock('@/views/SchedulePage.vue', () => {
+  prefetchMocks.legacyPage('schedule')
+  return { default: {} }
+})
+vi.mock('@/utils/prefetch', () => ({
+  prefetchExploreData: prefetchMocks.exploreData,
+  prefetchAuthorsData: prefetchMocks.authorsData,
+}))
+
 vi.mock('pinia', async () => {
   const actual = await vi.importActual<typeof import('pinia')>('pinia')
   const vue = await vi.importActual<typeof import('vue')>('vue')
@@ -126,6 +168,7 @@ function createRect(width: number, height: number): DOMRect {
 
 describe('AppSideNav', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
     authStoreState.user = null
     authStoreState.isAuthenticated = false
     stubMatchMedia(false)
@@ -195,6 +238,30 @@ describe('AppSideNav', () => {
 
     expect(wrapper.find('.app-side-nav__section--utility').exists()).toBe(false)
     expect(wrapper.find('.app-side-nav__link[title="Profile Settings"]').exists()).toBe(false)
+  })
+
+  it('warms the active journal routes and their layouts from the navigation links', async () => {
+    vi.resetModules()
+    authStoreState.user = { username: 'momo' }
+    authStoreState.isAuthenticated = true
+    const wrapper = await createWrapper()
+
+    try {
+      for (const title of ['Explore', 'Favorites', 'Community', 'Schedule']) {
+        const link = wrapper.get('.app-side-nav__link[title="' + title + '"]')
+        await link.trigger('mouseenter')
+        await link.trigger('focus')
+        await vi.dynamicImportSettled()
+      }
+
+      expect(prefetchMocks.journal).toHaveBeenCalledOnce()
+      expect(prefetchMocks.profileLayout).toHaveBeenCalledOnce()
+      expect(prefetchMocks.communityLayout).toHaveBeenCalledOnce()
+      expect(prefetchMocks.legacyPage).not.toHaveBeenCalled()
+      expect(prefetchMocks.exploreData).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('renders the mobile floating dock with six primary routes and syncs its height', async () => {

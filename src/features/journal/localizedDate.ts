@@ -7,8 +7,11 @@ export function journalDateLabel(value: string, locale: string, compact = false)
   const year = Number(match[1]),
     month = Number(match[2]),
     day = Number(match[3])
+  // Avoid Date.UTC's 1900 offset for years below 100.
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
   // Taipei noon preserves the calendar day independently of the host time zone.
-  const date = new Date(Date.UTC(year, month - 1, day, 4))
+  date.setUTCHours(4, 0, 0, 0)
   if (
     date.getUTCFullYear() !== year ||
     date.getUTCMonth() !== month - 1 ||

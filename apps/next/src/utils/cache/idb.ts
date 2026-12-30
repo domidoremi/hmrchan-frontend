@@ -8,6 +8,9 @@ let dbPromise: Promise<IDBDatabase> | null = null
 let activeDb: IDBDatabase | null = null
 const warnedMessages = new Set<string>()
 type StoreFallback<T> = T | (() => T)
+interface IDBReadOptions {
+  throwOnError?: boolean
+}
 
 function resolveFallback<T>(fallback: StoreFallback<T>): T {
   return typeof fallback === 'function' ? (fallback as () => T)() : fallback
@@ -30,6 +33,7 @@ async function withStoreRecovery<T>(
   action: string,
   fallback: StoreFallback<T>,
   operation: (db: IDBDatabase) => Promise<T>,
+  options: IDBReadOptions = {},
   allowRecovery = true
 ): Promise<T> {
   try {
@@ -37,8 +41,9 @@ async function withStoreRecovery<T>(
   } catch (error) {
     if (allowRecovery && error instanceof DOMException && error.name === 'NotFoundError') {
       closeDatabase()
-      return withStoreRecovery(store, action, fallback, operation, false)
+      return withStoreRecovery(store, action, fallback, operation, options, false)
     }
+    if (options.throwOnError) throw error
     warnIdbOnce(`action:${action}`, `[IDB] ${action}:`, error)
     return resolveFallback(fallback)
   }
@@ -66,6 +71,52 @@ function getDB(): Promise<IDBDatabase> {
     })
   dbPromise = opening
   return opening
+}
+
+function writeStore<T>(
+  db: IDBDatabase,
+  store: StoreName,
+  enqueue: (objectStore: IDBObjectStore) => IDBRequest<T>
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite')
+    let failure: { reason: unknown } | undefined
+    const rememberFailure = (reason: unknown) => {
+      failure ??= { reason }
+    }
+
+    // Request events precede commit or rollback; wait for the transaction to finish.
+    tx.oncomplete = () => {
+      if (failure) reject(failure.reason)
+      else resolve()
+    }
+    tx.onabort = () => {
+      reject(
+        failure
+          ? failure.reason
+          : (tx.error ?? new DOMException('IndexedDB write transaction aborted', 'AbortError'))
+      )
+    }
+    tx.onerror = () => {
+      if (tx.error) rememberFailure(tx.error)
+    }
+
+    try {
+      const request = enqueue(tx.objectStore(store))
+      request.onerror = () => {
+        rememberFailure(
+          request.error ?? new DOMException('IndexedDB write request failed', 'UnknownError')
+        )
+      }
+    } catch (error) {
+      rememberFailure(error)
+      try {
+        tx.abort()
+      } catch {
+        // A failed abort attempt still requires the transaction's terminal event.
+      }
+    }
+  })
 }
 
 /** Rejects on storage failure; resolves only when the insertion commits. */
@@ -147,6 +198,8 @@ export async function idbPutMany<T>(store: StoreName, values: T[]): Promise<void
       })
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
+      tx.onabort = () =>
+        reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
     })
   })
 }
@@ -166,6 +219,8 @@ export async function idbDeleteMany(store: StoreName, keys: IDBValidKey[]): Prom
         })
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
       })
     }
   )
@@ -176,37 +231,35 @@ export async function idbPruneByIndex(
   indexName: string,
   maxEntries: number
 ): Promise<number> {
-  const total = await idbCount(store)
-  if (total <= maxEntries) return 0
-
   return withStoreRecovery<number>(store, `Failed to prune ${store}`, 0, async (db) => {
     return new Promise<number>((resolve, reject) => {
       const tx = db.transaction(store, 'readwrite')
       const objectStore = tx.objectStore(store)
-
-      if (!objectStore.indexNames.contains(indexName)) {
-        resolve(0)
-        return
-      }
-
-      const index = objectStore.index(indexName)
-      const toDelete = total - maxEntries
       let deleted = 0
-
-      const request = index.openCursor()
-      request.onsuccess = (event) => {
-        const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-        if (!cursor || deleted >= toDelete) {
-          return
-        }
-        objectStore.delete(cursor.primaryKey)
-        deleted++
-        cursor.continue()
-      }
-      request.onerror = () => reject(request.error)
-
       tx.oncomplete = () => resolve(deleted)
       tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+
+      if (!objectStore.indexNames.contains(indexName)) return
+
+      // Shared stores also contain records outside this index, such as view markers.
+      const index = objectStore.index(indexName)
+      const count = index.count()
+      count.onerror = () => reject(count.error)
+      count.onsuccess = () => {
+        const toDelete = count.result - maxEntries
+        if (toDelete <= 0) return
+
+        const request = index.openKeyCursor()
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) return
+          objectStore.delete(cursor.primaryKey)
+          deleted++
+          if (deleted < toDelete) cursor.continue()
+        }
+      }
     })
   })
 }
@@ -228,14 +281,9 @@ export async function idbGet<T>(store: StoreName, key: IDBValidKey): Promise<T |
 }
 
 export async function idbSet<T>(store: StoreName, value: T): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to set in ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).put(value)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to set in ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.put(value))
+  )
 }
 
 function getDBWithTimeout(openTimeoutMs: number): Promise<IDBDatabase> {
@@ -312,33 +360,40 @@ export async function idbUpdateFirst<T>(
   indexName?: string
 ): Promise<T | undefined> {
   // A failed queue claim must not be reported as a successful empty replay.
-  const db = await getDB()
-  return new Promise<T | undefined>((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite')
-    const objectStore = tx.objectStore(store)
-    const source = indexName ? objectStore.index(indexName) : objectStore
-    const request = source.openCursor()
-    let updatedValue: T | undefined
+  return withStoreRecovery<T | undefined>(
+    store,
+    `Failed to update first record in ${store}`,
+    undefined,
+    async (db) => {
+      return new Promise<T | undefined>((resolve, reject) => {
+        const tx = db.transaction(store, 'readwrite')
+        const objectStore = tx.objectStore(store)
+        const source = indexName ? objectStore.index(indexName) : objectStore
+        const request = source.openCursor()
+        let updatedValue: T | undefined
 
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (!cursor) return
+        request.onsuccess = () => {
+          const cursor = request.result
+          if (!cursor) return
 
-      const value = cursor.value as T
-      if (!predicate(value)) {
-        cursor.continue()
-        return
-      }
+          const value = cursor.value as T
+          if (!predicate(value)) {
+            cursor.continue()
+            return
+          }
 
-      updatedValue = update(value)
-      cursor.update(updatedValue)
-    }
-    request.onerror = () => reject(request.error)
-    tx.oncomplete = () => resolve(updatedValue)
-    tx.onerror = () => reject(tx.error)
-    tx.onabort = () =>
-      reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
-  })
+          updatedValue = update(value)
+          cursor.update(updatedValue)
+        }
+        request.onerror = () => reject(request.error)
+        tx.oncomplete = () => resolve(updatedValue)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
+      })
+    },
+    { throwOnError: true }
+  )
 }
 
 /** Atomically mutates or deletes a keyed record after checking its current value. */
@@ -384,17 +439,12 @@ export async function idbMutate<T>(
 }
 
 export async function idbDelete(store: StoreName, key: IDBValidKey): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to delete from ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).delete(key)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to delete from ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.delete(key))
+  )
 }
 
-export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
+export async function idbGetAll<T>(store: StoreName, options: IDBReadOptions = {}): Promise<T[]> {
   return withStoreRecovery<T[]>(
     store,
     `Failed to get all from ${store}`,
@@ -403,10 +453,17 @@ export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
       return new Promise<T[]>((resolve, reject) => {
         const tx = db.transaction(store, 'readonly')
         const request = tx.objectStore(store).getAll()
-        request.onsuccess = () => resolve(request.result as T[])
+        request.onsuccess = () => {
+          if (!options.throwOnError) resolve(request.result as T[])
+        }
         request.onerror = () => reject(request.error)
+        tx.oncomplete = () => resolve(request.result as T[])
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () =>
+          reject(tx.error ?? new DOMException('IndexedDB transaction aborted', 'AbortError'))
       })
-    }
+    },
+    options
   )
 }
 
@@ -438,22 +495,20 @@ export async function openDB(): Promise<IDBPDatabase> {
 }
 
 export async function idbClear(store: StoreName): Promise<void> {
-  return withStoreRecovery<void>(store, `Failed to clear ${store}`, undefined, async (db) => {
-    return new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(store, 'readwrite')
-      const request = tx.objectStore(store).clear()
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-  })
+  return withStoreRecovery<void>(store, `Failed to clear ${store}`, undefined, (db) =>
+    writeStore(db, store, (objectStore) => objectStore.clear())
+  )
 }
 
 export async function idbDeleteExpired(
   store: StoreName,
   indexName: string,
-  maxAge: number
+  maxAge: number,
+  keyPrefix?: string,
+  boundary: 'inclusive' | 'exclusive' = 'inclusive'
 ): Promise<number> {
   const expireTime = Date.now() - maxAge
+  const exclusive = boundary === 'exclusive'
 
   return withStoreRecovery<number>(
     store,
@@ -464,41 +519,46 @@ export async function idbDeleteExpired(
         const tx = db.transaction(store, 'readwrite')
         const objectStore = tx.objectStore(store)
         let deleted = 0
+        tx.oncomplete = () => resolve(deleted)
+        tx.onerror = () => reject(tx.error)
+        tx.onabort = () => reject(tx.error)
 
-        if (objectStore.indexNames.contains(indexName)) {
-          const index = objectStore.index(indexName)
-          const range = IDBKeyRange.upperBound(expireTime)
-          const request = index.openCursor(range)
-
-          request.onsuccess = (event) => {
-            const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
-            if (cursor) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-              cursor.continue()
-            } else {
-              resolve(deleted)
-            }
+        const indexed = objectStore.indexNames.contains(indexName)
+        function visit(cursor: IDBCursor, timestamp: unknown) {
+          const key = cursor.primaryKey
+          const matches =
+            keyPrefix === undefined || (typeof key === 'string' && key.startsWith(keyPrefix))
+          // Only primary-key order keeps all keys with this prefix together.
+          if (!indexed && !matches) return
+          if (
+            matches &&
+            typeof timestamp === 'number' &&
+            (exclusive ? timestamp < expireTime : timestamp <= expireTime)
+          ) {
+            objectStore.delete(key)
+            deleted++
           }
+          cursor.continue()
+        }
 
+        if (indexed) {
+          const index = objectStore.index(indexName)
+          const request = index.openKeyCursor(IDBKeyRange.upperBound(expireTime, exclusive))
+          request.onsuccess = () => {
+            const cursor = request.result
+            if (cursor) visit(cursor, cursor.key)
+          }
           request.onerror = () => reject(request.error)
           return
         }
 
-        // Fallback: full scan when index is missing
-        const request = objectStore.openCursor()
-        request.onsuccess = (event) => {
-          const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result
+        const range = keyPrefix === undefined ? undefined : IDBKeyRange.lowerBound(keyPrefix)
+        const request = objectStore.openCursor(range)
+        request.onsuccess = () => {
+          const cursor = request.result
           if (cursor) {
             const value = cursor.value as Record<string, unknown>
-            const timestamp = value[indexName]
-            if (typeof timestamp === 'number' && timestamp <= expireTime) {
-              objectStore.delete(cursor.primaryKey)
-              deleted++
-            }
-            cursor.continue()
-          } else {
-            resolve(deleted)
+            visit(cursor, value[indexName])
           }
         }
         request.onerror = () => reject(request.error)

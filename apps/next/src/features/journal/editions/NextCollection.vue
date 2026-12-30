@@ -142,6 +142,7 @@
       <article
         v-for="(post, index) in posts"
         :key="post.id"
+        v-favorite-card="post.id"
         class="post-card next-gallery-card"
         data-reveal
         :class="{ 'next-gallery-text': !post.image }"
@@ -179,6 +180,7 @@
         </button>
         <button
           class="icon-button post-save"
+          v-bind="saveButtonState(post.id)"
           :class="{ saved: savedPosts.has(post.id) }"
           :aria-pressed="savedPosts.has(post.id)"
           :aria-label="
@@ -292,7 +294,7 @@
       @retry="$emit('retry')"
       @adjust="$emit('adjust')"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="$emit('reset', $event)"
       @settled="focusResults"
     />
     <JournalBrowsePagination
@@ -336,7 +338,7 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey } from '../context'
+import { journalKey, useFavoriteCard, useSaveButtonState } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
 import { sourceGroups } from '../presentation'
@@ -400,6 +402,8 @@ const { locale, t } = useI18n({ useScope: 'global' })
 const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const headingId = useId()
 const runtime = inject(journalKey, shallowRef(null))
+const vFavoriteCard = useFavoriteCard()
+const saveButtonState = useSaveButtonState()
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')

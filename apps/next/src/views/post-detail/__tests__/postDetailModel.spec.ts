@@ -139,6 +139,18 @@ describe('postDetailModel', () => {
     ).toBe(true)
   })
 
+  it('hides the published label if the date formatter has no valid date', () => {
+    expect(
+      buildPublishedMeta(
+        { published_at: 'not-a-date' },
+        {
+          formatDate: () => '',
+          translate: (key) => key,
+        }
+      )
+    ).toBe('')
+  })
+
   it('derives published metadata through injected formatters', () => {
     expect(
       buildPublishedMeta(
@@ -149,6 +161,15 @@ describe('postDetailModel', () => {
         }
       )
     ).toBe('post.publishedAt:formatted:2026-04-14T00:00:00Z')
+    expect(
+      buildPublishedMeta(
+        { published_at: 'not-a-date' },
+        {
+          formatDate: () => '',
+          translate: (key) => key,
+        }
+      )
+    ).toBe('')
     expect(
       buildPublishedMeta(null, {
         formatDate: (value) => value,
@@ -304,6 +325,14 @@ describe('postDetailModel', () => {
     expect(resolve(apiError)).toEqual({ action: 'api-error', message: 'server failed' })
     expect(resolve(emptyMessageApiError)).toEqual({ action: 'api-error', message: '' })
     expect(resolve(genericError)).toEqual({ action: 'generic-error' })
+  })
+
+  it('matches UUID aliases for the current post but never navigates to the same post', () => {
+    const currentPostId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    const target = (ids: string[]) =>
+      resolvePostDetailNavigationTarget({ context: { ids, index: 0 }, currentPostId, offset: 1 })
+    expect(target([currentPostId.toUpperCase(), 'Next'])?.postId).toBe('Next')
+    expect(target([currentPostId, currentPostId.toUpperCase()])).toBeNull()
   })
 
   it('resolves adjacent post navigation targets within stored context bounds', () => {
@@ -645,7 +674,7 @@ describe('postDetailModel', () => {
     ).toBe('/media/media-1/medium.jpg')
   })
 
-  it('resolves media hint sources before page-level browser preloading', () => {
+  it('resolves the first visible image or video poster before considering a fallback', () => {
     const calls: string[] = []
     const resolver = {
       getMediaThumbnailUrl: (id: string, size: string) => {
@@ -669,8 +698,8 @@ describe('postDetailModel', () => {
         },
         resolver
       )
-    ).toBe('/media/image-1/large.jpg')
-    expect(calls).toEqual(['media:image-1:large'])
+    ).toBe('/media/video-1/medium.jpg')
+    expect(calls).toEqual(['media:video-1:medium'])
 
     calls.length = 0
     expect(
@@ -678,14 +707,36 @@ describe('postDetailModel', () => {
         { thumbnail_url: '/fallback.jpg', media_files: [{ id: 'video-1', file_type: 'video' }] },
         resolver
       )
-    ).toBe('/fallback.jpg?size=large')
-    expect(calls).toEqual(['fallback:/fallback.jpg:large'])
+    ).toBe('/media/video-1/medium.jpg')
+    expect(calls).toEqual(['media:video-1:medium'])
 
+    calls.length = 0
+    expect(
+      resolvePostDetailMediaHintSource(
+        { media_files: [{ id: 'image-1', file_type: 'image' }] },
+        resolver
+      )
+    ).toBe('/media/image-1/large.jpg')
+    expect(calls).toEqual(['media:image-1:large'])
+
+    calls.length = 0
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 0, thumbnail_url: '/old.jpg' }, resolver)
+    ).toBeNull()
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 1, thumbnail_url: '  ' }, resolver)
+    ).toBeNull()
     expect(resolvePostDetailMediaHintSource(null, resolver)).toBeNull()
+    expect(calls).toEqual([])
+    expect(
+      resolvePostDetailMediaHintSource({ media_count: 1, thumbnail_url: ' /cover.jpg ' }, resolver)
+    ).toBe('/cover.jpg?size=large')
   })
 
   it('returns adjacent media preload indexes with wraparound', () => {
     expect(getAdjacentMediaPreloadIndexes(1, 0)).toEqual([])
+    expect(getAdjacentMediaPreloadIndexes(2, 0)).toEqual([1])
+    expect(getAdjacentMediaPreloadIndexes(2, 1)).toEqual([0])
     expect(getAdjacentMediaPreloadIndexes(4, 0)).toEqual([1, 3])
     expect(getAdjacentMediaPreloadIndexes(4, 3)).toEqual([0, 2])
   })

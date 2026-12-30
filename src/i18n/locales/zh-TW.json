@@ -796,7 +796,8 @@
     "sort": {
       "newest": "最新",
       "oldest": "最早",
-      "popular": "熱門"
+      "popular": "熱門",
+      "finishReply": "請先送出或取消回覆，再切換排序。"
     },
     "validation": {
       "required": "評論內容不能為空",
@@ -823,6 +824,7 @@
       "invalidFormat": "圖片格式無效，支援: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "圖片檔案過大（最大10MB）",
       "tooManyImages": "每條評論最多9張圖片",
+      "retryOrRemove": "請重試或移除上傳失敗的圖片。",
       "totalSizeTooLarge": "圖片總大小過大（最大50MB）"
     },
     "toolbar": {
@@ -854,6 +856,9 @@
     "newDiscussion": "發起討論",
     "discussionTitle": "討論標題",
     "discussionPlaceholder": "分享你的想法...",
+    "contentTooLong": "正文最多 {max} 個字元，請縮短內容後再插入。",
+    "titleLengthExceeded": "標題最多 {max} 個字元，請縮短後再發布。",
+    "contentLengthExceeded": "內文最多 {max} 個字元，請縮短後再發布。",
     "addTags": "新增標籤（按 Enter 確認）",
     "mentionHint": "輸入 {'@'} 引用貼文",
     "tagHint": "在內容使用 # 或標籤輸入框新增（最多 5 個）",
@@ -885,6 +890,10 @@
     "viewDetail": "查看詳情",
     "prevMonth": "上個月",
     "nextMonth": "下個月",
+    "prevDay": "前一天",
+    "nextDay": "後一天",
+    "prevWeek": "上一週",
+    "nextWeek": "下一週",
     "goToday": "回到今天",
     "today": "今天",
     "filterLabel": "分類篩選",
@@ -1066,10 +1075,15 @@
     "newPassword": "新密碼",
     "confirmPassword": "確認新密碼",
     "updateSuccess": "個人資料更新成功",
+    "unsavedChanges": "個人資料仍有尚未儲存的變更。",
     "passwordChanged": "密碼修改成功",
     "passwordMismatch": "兩次輸入的密碼不一致",
     "passwordTooShort": "密碼至少需要8個字元",
     "cropAvatar": "裁剪頭像",
+    "cropHorizontalPosition": "水平位置",
+    "cropVerticalPosition": "垂直位置",
+    "cropSize": "裁剪區域大小",
+    "cropFailed": "裁剪失敗，請重試或選擇其他圖片。",
     "summary": "帳戶概覽",
     "activity": "近期動態",
     "activityHint": "管理你的收藏與互動紀錄",
@@ -1697,7 +1711,8 @@
       "reminded": "已記下",
       "removeFavorite": "取消收藏：{title}",
       "removeReminderNamed": "移除日程：{title}",
-      "saved": "已收藏"
+      "saved": "已收藏",
+      "likePost": "為這則貼文按讚"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1747,7 +1762,9 @@
       "eventCount": "{count} 項活動",
       "noneThisMonth": "本月暫無日程",
       "partialLoad": "部分日程暫時無法載入",
-      "taipeiTime": "台北時間"
+      "removeMissing": "移除找不到的日程（{count} 項）",
+      "taipeiTime": "台北時間",
+      "removeUnavailable": "移除已無法取得的日程（{count} 項）"
     },
     "community": {
       "closed": "討論已結束",
@@ -1765,7 +1782,8 @@
       "readNamed": "閱讀：{title}",
       "more": "更多討論",
       "preview": "討論預覽",
-      "readAndReply": "閱讀與回覆"
+      "readAndReply": "閱讀與回覆",
+      "discardReplies": "關閉後將捨棄回覆草稿。仍要關閉嗎？"
     },
     "content": {
       "photo": "寫真",
@@ -1864,7 +1882,8 @@
       "postFailed": "完整內容暫時無法載入",
       "reminderRemoved": "已移除日程",
       "saveFailed": "暫時無法儲存，請重試",
-      "storageFailed": "暫時無法儲存此偏好"
+      "storageFailed": "暫時無法儲存此偏好",
+      "likeFailed": "按讚狀態更新失敗，請重試"
     },
     "views": {
       "gallery": "畫廊",

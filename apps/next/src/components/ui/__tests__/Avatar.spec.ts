@@ -1,17 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
+import {
+  createApp,
+  defineComponent,
+  h,
+  KeepAlive,
+  nextTick,
+  reactive,
+  ref,
+  type App,
+  type Ref,
+} from 'vue'
 import Avatar from '../Avatar.vue'
 
 const mountedApps: Array<{ app: App; host: HTMLDivElement }> = []
 
-function mountAvatar(props: Record<string, unknown>) {
+function mountAvatar(props: Record<string, unknown>, active?: Ref<boolean>) {
   const host = document.createElement('div')
   document.body.appendChild(host)
 
   const app = createApp(
     defineComponent({
       setup() {
-        return () => h(Avatar, props)
+        return () =>
+          active
+            ? h(KeepAlive, null, { default: () => (active.value ? h(Avatar, props) : null) })
+            : h(Avatar, props)
       },
     })
   )
@@ -90,6 +103,31 @@ describe('UiAvatar', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe('https://example.com/avatar-b.jpg')
   })
 
+  it('keeps the new avatar when the previous image reports a late error', async () => {
+    const props = reactive<Record<string, unknown>>({
+      src: 'https://example.com/avatar-a.jpg',
+      fallback: 'A',
+    })
+    const host = mountAvatar(props)
+    const previousImage = host.querySelector('img')!
+
+    props['src'] = 'https://example.com/avatar-b.jpg'
+    await nextTick()
+    const currentImage = host.querySelector('img')!
+
+    previousImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('https://example.com/avatar-b.jpg')
+    expect(host.querySelector('.ui-avatar__fallback')).toBeNull()
+
+    currentImage.dispatchEvent(new Event('error'))
+    await nextTick()
+
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('.ui-avatar__fallback')?.textContent?.trim()).toBe('A')
+  })
+
   it('skips inline sizing when custom size is requested', () => {
     const host = mountAvatar({
       fallback: 'A',
@@ -97,5 +135,30 @@ describe('UiAvatar', () => {
     })
 
     expect(host.querySelector('.ui-avatar')?.getAttribute('style')).toBeNull()
+  })
+
+  it('retries a failed image once the connection is restored', async () => {
+    const host = mountAvatar({ src: '/avatar.jpg', fallback: 'A' })
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    expect(host.querySelector('img')).toBeNull()
+
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('/avatar.jpg')
+  })
+
+  it('suspends network retries while cached and retries when activated again', async () => {
+    const active = ref(true)
+    const host = mountAvatar({ src: '/avatar.jpg', fallback: 'A' }, active)
+    host.querySelector('img')!.dispatchEvent(new Event('error'))
+    await nextTick()
+    active.value = false
+    await nextTick()
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    active.value = true
+    await nextTick()
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('/avatar.jpg')
   })
 })

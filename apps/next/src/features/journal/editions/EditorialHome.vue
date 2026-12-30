@@ -24,12 +24,13 @@
       <SpatialCover :posts="allPosts" />
       <JournalResourceState
         :state="states.posts"
+        result-selector=".cover-story:not([inert]) button[data-open]"
         label="动态"
         label-key="journal.nav.posts"
         :empty="!allPosts.length"
         empty-message="暂无动态"
         empty-message-key="journal.states.noPosts"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
       />
     </ImmersiveChapter>
     <ImmersiveChapter id="issue-latest" kind="reading" data-reading-section>
@@ -89,7 +90,8 @@
           :events="events"
           :states="states"
           :month-name="monthName"
-          @retry="$emit('retry')"
+          :schedule-to="scheduleTo"
+          @retry="$emit('retry', 'events')"
         />
       </div>
     </ImmersiveChapter>
@@ -101,12 +103,12 @@
         <div class="section-heading">
           <span class="section-number">03</span>
           <h2>{{ t('schedule.title') }}</h2>
-          <RouterLink to="/schedule"
+          <RouterLink :to="scheduleTo"
             >{{ t('journal.calendar.allEvents') }} <JournalIcon name="arrow-up-right"
           /></RouterLink>
         </div>
         <div class="editorial-calendar-body">
-          <RouterLink class="month-poster" to="/schedule" data-tilt
+          <RouterLink class="month-poster" :to="scheduleTo" data-tilt
             ><small>{{ month.slice(0, 4) }}</small
             ><b>{{ month.slice(5) }}</b
             ><span>{{ monthName }}<JournalIcon name="arrow-up-right" /></span><i aria-hidden="true"
@@ -120,12 +122,13 @@
             />
             <JournalResourceState
               :state="states.events"
+              result-selector="button[data-event]"
               label="日程"
               label-key="nav.schedule"
               :empty="!events.length"
               empty-message="本月暂无日程"
               empty-message-key="journal.calendar.noneThisMonth"
-              @retry="$emit('retry')"
+              @retry="$emit('retry', 'events')"
             />
           </div>
         </div>
@@ -165,12 +168,13 @@
           </article>
           <JournalResourceState
             :state="states.discussions"
+            result-selector="button[data-discussion]"
             label="讨论"
             label-key="journal.nav.discussions"
             :empty="!discussions.length"
             empty-message="暂无讨论"
             empty-message-key="journal.states.noDiscussions"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'discussions')"
           />
         </div>
       </section>
@@ -182,6 +186,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { journalCategoryLabel, journalSourceLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
+import { useTaipeiToday } from '../useTaipeiToday'
 import { RouterLink } from 'vue-router'
 import SpatialCover from './SpatialCover.vue'
 import HomeAtmosphere from './HomeAtmosphere.vue'
@@ -190,7 +195,7 @@ import ImmersiveChapter from './ImmersiveChapter.vue'
 import EditorialContents from './EditorialContents.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import '../styles/home-loading.css'
 import EditorialFilm from './EditorialFilm.vue'
 import EditorialReadingAside from './EditorialReadingAside.vue'
@@ -200,20 +205,24 @@ import { sourceGroups } from '../presentation'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import { journalKey } from '../context'
 const { locale, t } = useI18n({ useScope: 'global' })
-const props = defineProps<{
-  states: JournalResourceStates
-  posts: JournalPost[]
-  allPosts: JournalPost[]
-  events: JournalEvent[]
-  discussions: JournalDiscussion[]
-  savedPosts: Set<string>
-  reminders: Set<string>
-  platform: string
-  sort: string
-  month: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    states: JournalResourceStates
+    posts: JournalPost[]
+    allPosts: JournalPost[]
+    events: JournalEvent[]
+    discussions: JournalDiscussion[]
+    savedPosts: Set<string>
+    reminders: Set<string>
+    platform: string
+    sort: string
+    month: string
+    scheduleTo?: string
+  }>(),
+  { scheduleTo: '/schedule' }
+)
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
   sort: [value: string]
@@ -273,7 +282,7 @@ const contents = computed(() => [
     count: props.states.discussions === 'ready' ? props.discussions.length : null,
   },
 ])
-const today = new Date()
+const today = useTaipeiToday()
 const date = computed(() =>
   new Intl.DateTimeFormat(locale.value, {
     timeZone: 'Asia/Taipei',
@@ -281,7 +290,7 @@ const date = computed(() =>
     month: 'short',
     year: 'numeric',
   })
-    .format(today)
+    .format(new Date(today.value + 'T04:00:00Z'))
     .toUpperCase()
 )
 const monthName = computed(() =>

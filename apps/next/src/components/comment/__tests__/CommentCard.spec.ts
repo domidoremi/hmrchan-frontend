@@ -1,14 +1,17 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { reactive, toRefs } from 'vue'
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { reactive, shallowRef, toRefs } from 'vue'
+import { routeLocationKey } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Comment, CommentAttachment } from '@/types'
 import { commentTreeContextKey } from '../commentTreeContext'
 
+enableAutoUnmount(afterEach)
+
 const state = vi.hoisted(() => ({
-  likeComment: vi.fn().mockResolvedValue(undefined),
-  unlikeComment: vi.fn().mockResolvedValue(undefined),
-  favoriteComment: vi.fn().mockResolvedValue(undefined),
-  unfavoriteComment: vi.fn().mockResolvedValue(undefined),
+  likeComment: vi.fn(),
+  unlikeComment: vi.fn(),
+  favoriteComment: vi.fn(),
+  unfavoriteComment: vi.fn(),
   deleteComment: vi.fn().mockResolvedValue({ success: true }),
   reportComment: vi.fn().mockResolvedValue({ success: true }),
   fetchReplies: vi.fn().mockResolvedValue({ success: true }),
@@ -97,13 +100,18 @@ vi.mock('../CommentForm.vue', () => ({
   default: {
     props: ['replyToUsername'],
     emits: ['cancel', 'submitted'],
+    data: () => ({ content: '' }),
     methods: {
       focus: state.replyFormFocus,
-      setContent: state.replyFormSetContent,
+      setContent(this: { content: string }, text: string) {
+        state.replyFormSetContent(text)
+        this.content = text
+      },
     },
     template: `
       <div class="comment-form-stub">
         <span class="reply-to-user">{{ replyToUsername }}</span>
+        <textarea v-model="content" />
         <button type="button" class="cancel-reply-btn" @click="$emit('cancel')">cancel</button>
         <button type="button" class="submit-reply-btn" @click="$emit('submitted')">submit</button>
       </div>
@@ -121,7 +129,7 @@ vi.mock('@/components/ui/ConfirmDialog.vue', () => ({
     emits: ['update:isOpen', 'confirm'],
     template: `
       <div v-if="isOpen" class="confirm-dialog-stub">
-        <button type="button" class="confirm-delete-btn" @click="$emit('confirm')">confirm</button>
+        <button type="button" class="confirm-delete-btn" @click="$emit('confirm'); $emit('update:isOpen', false)">confirm</button>
       </div>
     `,
   },
@@ -142,7 +150,8 @@ vi.mock('@/components/ui/Dialog.vue', () => ({
 
 vi.mock('@/components/ui/Button.vue', () => ({
   default: {
-    template: '<button class="button-stub"><slot /></button>',
+    props: ['loading'],
+    template: '<button class="button-stub" :disabled="loading"><slot /></button>',
   },
 }))
 
@@ -182,7 +191,7 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
 
 import CommentCard from '../CommentCard.vue'
 
-function createComment(overrides: Partial<Comment> = {}): Comment {
+function createComment(overrides: Record<string, unknown> = {}): Comment {
   return {
     id: 'comment-1',
     parent_id: null,
@@ -210,7 +219,9 @@ function mountCommentCard({
   props = {},
   onDeleted = vi.fn(),
   onReplySubmitted = vi.fn(),
+  readSignal = shallowRef<AbortSignal>(),
   attachToBody = false,
+  route = reactive({ name: 'post-detail', params: { id: 'post-1' }, hash: '' }),
 } = {}) {
   const wrapper = mount(CommentCard, {
     ...(attachToBody ? { attachTo: document.body } : {}),
@@ -224,7 +235,11 @@ function mountCommentCard({
         clickOutside: {},
       },
       provide: {
+        [routeLocationKey as symbol]: route,
         [commentTreeContextKey as symbol]: {
+          get readSignal() {
+            return readSignal.value
+          },
           onDeleted,
           onReplySubmitted,
         },
@@ -234,14 +249,16 @@ function mountCommentCard({
       },
     },
   })
-  if (attachToBody) onTestFinished(() => wrapper.unmount())
-
   return { wrapper, onDeleted, onReplySubmitted }
 }
 
 function createReplies(count: number) {
   return Array.from({ length: count }, (_, index) =>
-    createComment({ id: `reply-${index + 1}`, content: `Reply ${index + 1}` })
+    createComment({
+      id: `reply-${index + 1}`,
+      parent_id: 'comment-1',
+      content: `Reply ${index + 1}`,
+    })
   )
 }
 
@@ -253,10 +270,10 @@ describe('CommentCard', () => {
       roles: [],
     }
     state.authStore.isAuthenticated = true
-    state.likeComment.mockReset().mockResolvedValue(undefined)
-    state.unlikeComment.mockReset().mockResolvedValue(undefined)
-    state.favoriteComment.mockReset().mockResolvedValue(undefined)
-    state.unfavoriteComment.mockReset().mockResolvedValue(undefined)
+    state.likeComment.mockReset().mockResolvedValue({ success: true })
+    state.unlikeComment.mockReset().mockResolvedValue({ success: true })
+    state.favoriteComment.mockReset().mockResolvedValue({ success: true })
+    state.unfavoriteComment.mockReset().mockResolvedValue({ success: true })
     state.deleteComment.mockReset().mockResolvedValue({ success: true })
     state.reportComment.mockReset().mockResolvedValue({ success: true })
     state.fetchReplies.mockReset().mockResolvedValue({
@@ -270,6 +287,21 @@ describe('CommentCard', () => {
     state.toastStore.warning.mockReset()
     state.toastStore.error.mockReset()
     state.toastStore.success.mockReset()
+  })
+
+  it('shows the body and gallery without actions or replies in a shared preview', () => {
+    const { wrapper } = mountCommentCard({
+      props: { sharedPreview: true },
+      comment: createComment({
+        replies: createReplies(1),
+        images: [{ id: 'image-1', url: '/full.png', thumbnail_url: '/thumb.png' }],
+      }),
+    })
+    expect(wrapper.text()).toContain('comment.sharedPreview')
+    expect(wrapper.get('.comment-copy').text()).toBe('Hello world')
+    expect(wrapper.get('.comment-gallery__image').attributes('src')).toBe('/thumb.png')
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.find('.replies-section').exists()).toBe(false)
   })
 
   it('renders badges, reply indicator, and gallery content branches', () => {
@@ -314,63 +346,82 @@ describe('CommentCard', () => {
     expect(wrapper.find('.comment-gallery__image').attributes('src')).toBe('/full.png')
   })
 
-  it('opens the reply form, pre-fills mention for nested replies, and submits through the thread context', async () => {
+  it.each([undefined, null])('keeps a reply readable when its author is %s', async (user) => {
+    const { wrapper } = mountCommentCard({
+      comment: createComment({ parent_id: 'root-1', user }),
+      props: { depth: 1, rootId: 'root-1' },
+    })
+    const author = () => wrapper.get('.comment-item-shell-stub').attributes('author')
+    expect(wrapper.get('.comment-copy').text()).toBe('Hello world')
+    expect(author()).toBe('—')
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.find('.menu-item.danger').exists()).toBe(false)
+    await wrapper.get('.action-btn:not([aria-pressed])').trigger('click')
+    await flushPromises()
+    const draft = () => wrapper.get<HTMLTextAreaElement>('.comment-form-stub textarea')
+    expect(draft().element.value).toBe('')
+
+    await draft().setValue('My reply')
+    await wrapper.setProps({ comment: createComment({ parent_id: 'root-1' }) })
+    expect(author()).toBe('alice')
+    expect(draft().element.value).toBe('My reply')
+  })
+
+  it('prefills a nested reply only when opening the form and keeps the draft on refocus', async () => {
     const { wrapper, onReplySubmitted } = mountCommentCard({
-      comment: createComment(),
+      attachToBody: true,
+      comment: createComment({ parent_id: 'root-1' }),
       props: {
         depth: 1,
         rootId: 'root-1',
       },
     })
 
-    await wrapper.findAll('.action-btn')[1]!.trigger('click')
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
+    await reply.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.comment-form-stub').exists()).toBe(true)
-    expect(state.replyFormSetContent).toHaveBeenCalledWith('@alice ')
-    expect(state.replyFormFocus).toHaveBeenCalled()
+    const draft = () => wrapper.get<HTMLTextAreaElement>('.comment-form-stub textarea')
+    expect(draft().element.value).toBe('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
 
-    await wrapper.find('.submit-reply-btn').trigger('click')
+    await draft().setValue('My reply')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('My reply')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.get('.cancel-reply-btn').trigger('click')
+    await reply.trigger('click')
+    await flushPromises()
+    expect(draft().element.value).toBe('@alice ')
+
+    draft().element.focus()
+    await wrapper.get('.submit-reply-btn').trigger('click')
     await flushPromises()
 
     expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+    expect(document.activeElement).toBe(reply.element)
     expect(onReplySubmitted).toHaveBeenCalledWith('root-1')
   })
 
-  it('keeps the nested reply draft when reopening its active form', async () => {
-    const { wrapper } = mountCommentCard({ props: { depth: 1, rootId: 'root-1' } })
-    const replyButton = wrapper.findAll('.action-btn')[1]!
+  it('returns focus to reply on cancel and keeps reply disabled for guests', async () => {
+    const { wrapper } = mountCommentCard({ attachToBody: true })
+    const reply = wrapper.get('.action-btn:not([aria-pressed])')
 
-    await replyButton.trigger('click')
+    expect(reply.attributes('aria-expanded')).toBe('false')
+    await reply.trigger('click')
     await flushPromises()
-    expect(state.replyFormSetContent).toHaveBeenCalledExactlyOnceWith('@alice ')
-    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
-
-    await replyButton.trigger('click')
-    await flushPromises()
-    expect(state.replyFormSetContent).toHaveBeenCalledTimes(1)
-    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
-
-    await wrapper.find('.cancel-reply-btn').trigger('click')
-    expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
-
-    await replyButton.trigger('click')
-    await flushPromises()
-    expect(state.replyFormSetContent).toHaveBeenCalledTimes(2)
-    expect(state.replyFormSetContent).toHaveBeenLastCalledWith('@alice ')
-    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
-  })
-
-  it('closes the reply form on cancel and keeps reply disabled for unauthenticated users', async () => {
-    const { wrapper } = mountCommentCard()
-
-    await wrapper.findAll('.action-btn')[1]!.trigger('click')
-    await flushPromises()
+    expect(reply.attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('.comment-form-stub').exists()).toBe(true)
 
-    await wrapper.find('.cancel-reply-btn').trigger('click')
+    const cancel = wrapper.get<HTMLButtonElement>('.cancel-reply-btn')
+    cancel.element.focus()
+    await cancel.trigger('click')
     await flushPromises()
     expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+    expect(reply.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(reply.element)
 
     state.authStore.isAuthenticated = false
     const { wrapper: guestWrapper } = mountCommentCard()
@@ -408,6 +459,95 @@ describe('CommentCard', () => {
     await guestWrapper.find('.menu-btn').trigger('click')
     await guestWrapper.findAll('.menu-item')[0]!.trigger('click')
     expect(state.toastStore.warning).toHaveBeenCalledWith('comment.loginRequired')
+  })
+
+  async function clickFavorite(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item:first-child').trigger('click')
+  }
+
+  it.each([
+    ['likeComment', 'comment.error.likeFailed'],
+    ['unlikeComment', 'comment.error.unlikeFailed'],
+    ['favoriteComment', 'comment.error.favoriteFailed'],
+    ['unfavoriteComment', 'comment.error.unfavoriteFailed'],
+  ] as const)('reports %s failure once and allows a retry', async (action, error) => {
+    const { wrapper } = mountCommentCard({
+      comment: createComment({
+        is_liked: action === 'unlikeComment',
+        is_favorited: action === 'unfavoriteComment',
+      }),
+    })
+    const click = () =>
+      action === 'likeComment' || action === 'unlikeComment'
+        ? wrapper.get('[aria-pressed]').trigger('click')
+        : clickFavorite(wrapper)
+    state[action].mockResolvedValueOnce({ success: false, error })
+    await click()
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith(error)
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    await click()
+    await flushPromises()
+    expect(state[action]).toHaveBeenCalledTimes(2)
+    expect(state.toastStore.error).toHaveBeenCalledTimes(1)
+    expect(state.toastStore.success).toHaveBeenCalledTimes(action === 'favoriteComment' ? 1 : 0)
+  })
+
+  it('blocks duplicate requests independently and ignores aborted feedback', async () => {
+    const like = Promise.withResolvers<{ success: boolean }>()
+    const favorite = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.likeComment.mockReturnValueOnce(like.promise)
+    state.favoriteComment.mockReturnValueOnce(favorite.promise)
+    const { wrapper } = mountCommentCard()
+    const button = wrapper.get('[aria-pressed]')
+    await button.trigger('click')
+    await button.trigger('click')
+    await clickFavorite(wrapper)
+    await clickFavorite(wrapper)
+    expect(state.likeComment).toHaveBeenCalledTimes(1)
+    expect(state.favoriteComment).toHaveBeenCalledTimes(1)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeDefined()
+
+    favorite.resolve({ success: false, error: 'aborted' })
+    like.resolve({ success: true })
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeUndefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps the new viewer’s pending action when the previous one completes', async () => {
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const current = Promise.withResolvers<{ success: boolean }>()
+    state.favoriteComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const { wrapper } = mountCommentCard()
+    await clickFavorite(wrapper)
+    state.authStore.user.id = 'viewer-2'
+    await clickFavorite(wrapper)
+    expect(state.favoriteComment).toHaveBeenCalledTimes(2)
+    old.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.get('.menu-item:first-child').attributes('disabled')).toBeDefined()
+    current.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.favoriteSuccess')
+  })
+
+  it.each(['unmount', 'comment'] as const)('ignores a late like error after %s', async (change) => {
+    const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.likeComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await wrapper.get('[aria-pressed]').trigger('click')
+    if (change === 'unmount') wrapper.unmount()
+    else await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    pending.resolve({ success: false, error: 'comment.error.likeFailed' })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
   })
 
   it('shares a direct comment link and reports copy failures', async () => {
@@ -456,16 +596,103 @@ describe('CommentCard', () => {
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
   })
 
+  async function openDelete(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.get('.menu-item.danger').trigger('click')
+  }
+
+  it('prevents another delete confirmation while pending and lets a failed deletion retry', async () => {
+    state.authStore.user.id = 'author-1'
+    const deletion = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(deletion.promise)
+    const { wrapper, onDeleted } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await openDelete(wrapper)
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    expect(wrapper.get('.menu-item.danger').attributes('disabled')).toBeDefined()
+    deletion.resolve({ success: false })
+    await flushPromises()
+    expect(state.toastStore.error).toHaveBeenCalledExactlyOnceWith('comment.error.deleteFailed')
+    await wrapper.get('.menu-item.danger').trigger('click')
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await flushPromises()
+    expect(state.deleteComment).toHaveBeenCalledTimes(2)
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('comment-1')
+  })
+
+  it('closes stale delete confirmations and checks the viewer can still delete at confirmation', async () => {
+    state.authStore.user.is_admin = true
+    const { wrapper } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+    await openDelete(wrapper)
+    state.authStore.user.is_admin = false
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    expect(state.deleteComment).not.toHaveBeenCalled()
+  })
+
+  it.each(['user', 'logout', 'comment', 'post', 'unmount'] as const)(
+    'ignores a late deletion result after a change of %s',
+    async (change) => {
+      state.authStore.user.id = 'author-1'
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      state.deleteComment.mockReturnValueOnce(pending.promise)
+      const { wrapper, onDeleted } = mountCommentCard()
+      await openDelete(wrapper)
+      await wrapper.get('.confirm-delete-btn').trigger('click')
+      if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else if (change === 'logout') state.authStore.isAuthenticated = false
+      else if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      else if (change === 'post') await wrapper.setProps({ postId: 'other-post' })
+      else wrapper.unmount()
+      pending.resolve({ success: change !== 'user' && change !== 'post' })
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(onDeleted).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not release a newer deletion when an earlier request settles', async () => {
+    state.authStore.user.id = 'author-1'
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const current = Promise.withResolvers<{ success: boolean }>()
+    state.deleteComment.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+    const { wrapper, onDeleted } = mountCommentCard()
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    await wrapper.setProps({ comment: createComment({ id: 'next' }) })
+    await openDelete(wrapper)
+    await wrapper.get('.confirm-delete-btn').trigger('click')
+    old.resolve({ success: true })
+    await flushPromises()
+    await wrapper.get('.menu-btn').trigger('click')
+    expect(wrapper.get('.menu-item.danger').attributes('disabled')).toBeDefined()
+    expect(onDeleted).not.toHaveBeenCalled()
+    current.resolve({ success: true })
+    await flushPromises()
+    expect(onDeleted).toHaveBeenCalledExactlyOnceWith('next')
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.deleteSuccess')
+  })
+
   it('submits reports successfully and surfaces report failures', async () => {
     const { wrapper } = mountCommentCard()
 
     await wrapper.find('.menu-btn').trigger('click')
     await wrapper.findAll('.menu-item')[2]!.trigger('click')
     expect(wrapper.find('.dialog-stub').exists()).toBe(true)
+    const labels = wrapper.findAll<HTMLLabelElement>('.report-label')
+    expect(labels[0]!.element.control).toBe(wrapper.get('select').element)
+    expect(labels[1]!.element.control).toBe(wrapper.get('textarea').element)
 
     await wrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
-    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined)
+    expect(state.reportComment).toHaveBeenCalledWith('comment-1', 'spam', undefined, {
+      signal: expect.any(AbortSignal),
+    })
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.reportSubmitted')
 
     state.reportComment
@@ -477,6 +704,171 @@ describe('CommentCard', () => {
     await failureWrapper.findAll('.button-stub')[1]!.trigger('click')
     await flushPromises()
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.reportFailed')
+  })
+
+  async function openReport(wrapper: ReturnType<typeof mountCommentCard>['wrapper']) {
+    await wrapper.get('.menu-btn').trigger('click')
+    await wrapper.findAll('.menu-item')[2]!.trigger('click')
+  }
+
+  it.each(['account change', 'comment change', 'submission'])(
+    'starts a fresh report after %s',
+    async (change) => {
+      const { wrapper } = mountCommentCard()
+      await openReport(wrapper)
+      await wrapper.get('select').setValue('other')
+      await wrapper.get('textarea').setValue('Earlier details')
+
+      if (change === 'account change') {
+        await wrapper.get('.button-stub').trigger('click')
+        state.authStore.user.id = 'viewer-2'
+      } else if (change === 'comment change') {
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      } else {
+        await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      }
+      await flushPromises()
+      expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+      await openReport(wrapper)
+      expect(wrapper.get('select').element.value).toBe('spam')
+      expect(wrapper.get('textarea').element.value).toBe('')
+    }
+  )
+
+  it('locks the submitted fields until a report fails and keeps cancellation available', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    const reason = wrapper.get('select')
+    const description = wrapper.get('textarea')
+    await reason.setValue('other')
+    await description.setValue('Details')
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    expect(reason.element.disabled).toBe(true)
+    expect(description.element.disabled).toBe(true)
+    expect(wrapper.get<HTMLButtonElement>('.button-stub').element.disabled).toBe(false)
+
+    pending.resolve({ success: false })
+    await flushPromises()
+    expect(reason.element.disabled).toBe(false)
+    expect(description.element.disabled).toBe(false)
+    expect(reason.element.value).toBe('other')
+    expect(description.element.value).toBe('Details')
+  })
+
+  it.each(['cancel', 'user', 'logout', 'comment', 'unmount'] as const)(
+    'cancels pending report feedback on %s',
+    async (change) => {
+      const pending = Promise.withResolvers<{ success: boolean }>()
+      let signal: AbortSignal | undefined
+      state.reportComment.mockImplementationOnce(async (_id, _reason, _description, config) => {
+        signal = config?.signal
+        return pending.promise
+      })
+      const { wrapper } = mountCommentCard()
+      await openReport(wrapper)
+      await wrapper.findAll('.button-stub')[1]!.trigger('click')
+      if (change === 'cancel') await wrapper.findAll('.button-stub')[0]!.trigger('click')
+      else if (change === 'user') state.authStore.user.id = 'viewer-2'
+      else if (change === 'logout') state.authStore.isAuthenticated = false
+      else if (change === 'comment')
+        await wrapper.setProps({ comment: createComment({ id: 'new' }) })
+      else wrapper.unmount()
+      await flushPromises()
+      pending.resolve({ success: true })
+      await flushPromises()
+      expect(signal?.aborted).toBe(true)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves a reopened form when an old report completes', async () => {
+    const oldReport = Promise.withResolvers<{ success: boolean }>()
+    const currentReport = Promise.withResolvers<{ success: boolean }>()
+    state.reportComment
+      .mockReturnValueOnce(oldReport.promise)
+      .mockReturnValueOnce(currentReport.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await wrapper.findAll('.button-stub')[0]!.trigger('click')
+    await openReport(wrapper)
+    await wrapper.get('textarea').setValue('New report')
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+
+    oldReport.resolve({ success: true })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('New report')
+    expect(wrapper.findAll('.button-stub')[1]!.attributes('disabled')).toBeDefined()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    currentReport.resolve({ success: true })
+    await flushPromises()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('comment.reportSubmitted')
+    expect(wrapper.find('.dialog-stub').exists()).toBe(false)
+  })
+
+  it('ignores a failed old report after the dialog is cancelled', async () => {
+    const pending = Promise.withResolvers<{ success: boolean; error: string }>()
+    state.reportComment.mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountCommentCard()
+    await openReport(wrapper)
+    await wrapper.findAll('.button-stub')[1]!.trigger('click')
+    await wrapper.findAll('.button-stub')[0]!.trigger('click')
+    pending.resolve({ success: false, error: 'comment.error.reportFailed' })
+    await flushPromises()
+    expect(state.toastStore.error).not.toHaveBeenCalled()
+  })
+
+  it('opens the linked preview and focuses the new reply on the next manual page', async () => {
+    const replies = createReplies(3)
+    const comment = createComment({ reply_count: 3, replies: replies.slice(0, 2) })
+    const route = reactive({
+      name: 'post-detail',
+      params: { id: 'post-1' },
+      hash: '#comment-reply-2',
+    })
+    const { wrapper } = mountCommentCard({ comment, route, attachToBody: true })
+    expect(wrapper.get('#comment-reply-2').text()).toContain('Reply 2')
+    expect(state.fetchReplies).not.toHaveBeenCalled()
+    const nextPage = Promise.withResolvers<{
+      success: true
+      nextCursor: null
+      firstAddedId: string
+    }>()
+    state.fetchReplies.mockReturnValueOnce(nextPage.promise)
+    const action = wrapper.get<HTMLButtonElement>('.show-replies-btn')
+    expect(action.text()).toContain('comment.loadMoreReplies')
+    action.element.focus()
+    await action.trigger('click')
+    await wrapper.setProps({ comment: { ...comment, replies } })
+    nextPage.resolve({ success: true, nextCursor: null, firstAddedId: 'reply-3' })
+    await flushPromises()
+
+    expect(document.activeElement).toBe(wrapper.get('#comment-reply-3').element)
+  })
+
+  it('opens only the matching reply group when the link changes', async () => {
+    const route = reactive({
+      name: 'post-detail',
+      params: { id: 'other-post' },
+      hash: '#comment-reply-1',
+    })
+    const { wrapper } = mountCommentCard({
+      comment: createComment({ replies: createReplies(1) }),
+      route,
+    })
+    expect(wrapper.find('#comment-reply-1').exists()).toBe(false)
+    route.params.id = 'post-1'
+    route.hash = '#comment-reply-10'
+    await flushPromises()
+    expect(wrapper.find('#comment-reply-1').exists()).toBe(false)
+
+    route.hash = '#comment-reply-1'
+    await flushPromises()
+    expect(wrapper.get('#comment-reply-1').text()).toContain('Reply 1')
+    expect(state.fetchReplies).not.toHaveBeenCalled()
   })
 
   it('completes a partial preview, retries the same cursor in place, and focuses newly loaded replies', async () => {
@@ -637,6 +1029,42 @@ describe('CommentCard', () => {
     }
   )
 
+  it('restarts reply pagination when the comment list reloads its preview', async () => {
+    const preview = createReplies(1)
+    const comment = createComment({ reply_count: 4, replies: preview })
+    const readSignal = shallowRef(new AbortController().signal)
+    const previous = Promise.withResolvers<{ success: false; error: 'aborted' }>()
+    const current = Promise.withResolvers<{ success: true; nextCursor: null; firstAddedId: null }>()
+    state.fetchReplies
+      .mockResolvedValueOnce({ success: true, nextCursor: 'old-page', firstAddedId: null })
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const { wrapper } = mountCommentCard({ comment, readSignal })
+    const action = () => wrapper.get('.show-replies-btn')
+    await action().trigger('click')
+    await flushPromises()
+    await action().trigger('click')
+    const previousOptions = state.fetchReplies.mock.calls[1]?.[2] as {
+      cursor: string
+      signal: AbortSignal
+    }
+    expect(previousOptions.cursor).toBe('old-page')
+
+    readSignal.value = new AbortController().signal
+    await wrapper.setProps({ comment: { ...comment, replies: [...preview] } })
+    expect(previousOptions.signal.aborted).toBe(true)
+    await action().trigger('click')
+    expect(state.fetchReplies.mock.calls[2]?.[2]?.cursor).toBeNull()
+    expect(state.fetchReplies.mock.calls[2]?.[2]?.seenCursors.size).toBe(0)
+
+    previous.resolve({ success: false, error: 'aborted' })
+    await flushPromises()
+    expect(action().text()).toContain('common.loading')
+    current.resolve({ success: true, nextCursor: null, firstAddedId: null })
+    await flushPromises()
+    expect(wrapper.find('.show-replies-btn').exists()).toBe(false)
+  })
+
   it('keeps an actionable entry and does not show an error when a reply request is aborted', async () => {
     state.fetchReplies.mockResolvedValueOnce({ success: false, error: 'aborted' })
     const { wrapper } = mountCommentCard({ comment: createComment({ reply_count: 1 }) })
@@ -739,15 +1167,14 @@ describe('CommentCard', () => {
     expect(state.toastStore.warning).toHaveBeenCalledTimes(2)
 
     state.authStore.isAuthenticated = true
-    const pendingFetch = Promise.withResolvers<{ success: boolean }>()
-    state.fetchReplies
-      .mockReset()
-      .mockImplementation(
-        (_commentId: string, _postId: string, options: { signal: AbortSignal }) => {
-          options.signal.addEventListener('abort', () => pendingFetch.resolve({ success: false }))
-          return pendingFetch.promise
-        }
-      )
+    state.fetchReplies.mockReset().mockImplementation(
+      (_commentId: string, _postId: string, options: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          options.signal.addEventListener('abort', () => resolve({ success: false }), {
+            once: true,
+          })
+        })
+    )
 
     const { wrapper: fetchWrapper } = mountCommentCard({
       comment: createComment({ id: 'comment-abort', reply_count: 1 }),
@@ -755,8 +1182,31 @@ describe('CommentCard', () => {
     await fetchWrapper.find('.show-replies-btn').trigger('click')
     const requestOptions = state.fetchReplies.mock.calls[0]?.[2] as { signal: AbortSignal }
     fetchWrapper.unmount()
-    pendingFetch.resolve({ success: false })
 
     expect(requestOptions.signal.aborted).toBe(true)
+  })
+
+  it('keeps the nested reply draft when reopening its active form', async () => {
+    const { wrapper } = mountCommentCard({ props: { depth: 1, rootId: 'root-1' } })
+    const replyButton = wrapper.findAll('.action-btn')[1]!
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledExactlyOnceWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(1)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(1)
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(2)
+
+    await wrapper.find('.cancel-reply-btn').trigger('click')
+    expect(wrapper.find('.comment-form-stub').exists()).toBe(false)
+
+    await replyButton.trigger('click')
+    await flushPromises()
+    expect(state.replyFormSetContent).toHaveBeenCalledTimes(2)
+    expect(state.replyFormSetContent).toHaveBeenLastCalledWith('@alice ')
+    expect(state.replyFormFocus).toHaveBeenCalledTimes(3)
   })
 })

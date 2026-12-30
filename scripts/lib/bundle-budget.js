@@ -116,6 +116,36 @@ const METRIC_REASON_CODES = {
   homeInitialAssetCount: 'home-initial-asset-count-exceeded',
 }
 
+export function buildBundleBudgetFailureSummary(report) {
+  if (report?.status !== 'failed' || !Array.isArray(report.violations)) return null
+
+  const violations = []
+  const seenMetrics = new Set()
+  for (const violation of report.violations) {
+    if (
+      !violation ||
+      typeof violation.metric !== 'string' ||
+      !Object.hasOwn(METRIC_REASON_CODES, violation.metric) ||
+      seenMetrics.has(violation.metric) ||
+      !Number.isSafeInteger(violation.actual) ||
+      !Number.isFinite(violation.limit) ||
+      violation.limit < 0 ||
+      violation.actual <= violation.limit ||
+      violation.overBy !== violation.actual - violation.limit
+    ) {
+      return null
+    }
+    seenMetrics.add(violation.metric)
+    violations.push({
+      metric: violation.metric,
+      actual: violation.actual,
+      limit: violation.limit,
+      overBy: violation.actual - violation.limit,
+    })
+  }
+  return violations.length > 0 ? { violations } : null
+}
+
 function buildViolation(metric, actual, limit) {
   return {
     metric,

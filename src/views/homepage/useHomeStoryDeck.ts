@@ -22,8 +22,10 @@ export function useHomeStoryDeck(options: {
   mediaPosts: ComputedRef<PostListItem[]>
   featuredRailPostIds: ComputedRef<Set<string>>
   translate: HomeTranslate
+  locale: Ref<string>
 }) {
-  const { homeAggregate, homeSourcePosts, mediaPosts, featuredRailPostIds, translate } = options
+  const { homeAggregate, homeSourcePosts, mediaPosts, featuredRailPostIds, translate, locale } =
+    options
 
   const rawStoryCards = computed<StoryDeckCard[]>(() => {
     const liveItems = homeAggregate.value?.story_deck.items ?? []
@@ -38,7 +40,7 @@ export function useHomeStoryDeck(options: {
           title: normalizeText(item.title) || formatStoryTitle(post, translate),
           excerpt: normalizeText(item.summary) || formatStoryExcerpt(post, translate),
           author,
-          time: resolveStoryDeckTime(item, translate),
+          time: resolveStoryDeckTime(item, translate, locale.value),
           detailLink: resolvePostLink(item.deep_link, item.post_id),
         }
       })
@@ -55,7 +57,9 @@ export function useHomeStoryDeck(options: {
         title: formatStoryTitle(post, translate),
         excerpt: formatStoryExcerpt(post, translate),
         author,
-        time: post.published_at ? formatRelativeTime(post.published_at, translate) : '',
+        time: post.published_at
+          ? formatRelativeTime(post.published_at, translate, locale.value)
+          : '',
         detailLink: resolvePostLink(null, post.id),
       }
     })

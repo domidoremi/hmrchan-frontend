@@ -15,13 +15,15 @@
         :has-more="!showFeature && hasMore"
         :state="states.posts"
         :heading="t('journal.home.latest')"
-        v-bind="retry ? { retry } : {}"
+        v-bind="{
+          ...(retry ? { retry } : {}),
+          ...(!showFeature && loadMore ? { loadMore } : {}),
+        }"
         @change="change"
         @reset="resetFilters"
-        @retry="$emit('retry')"
+        @retry="$emit('retry', 'posts')"
         @more="$emit('more')"
         @adjust="searchInput?.focus()"
-        @explore="router.push('/explore')"
         @open="$emit('open', $event)"
         @save="(post, event) => $emit('save', post, event)"
       >
@@ -38,8 +40,7 @@
               type="search"
               :placeholder="t('journal.search.inputLabel')"
               :aria-label="t('journal.search.inputLabel')"
-              @input="scheduleSearch"
-              @compositionend="scheduleSearch"
+              v-on="searchEvents"
             />
             <button type="submit" class="icon-button" :aria-label="t('common.search')">
               <JournalIcon name="arrow" />
@@ -57,7 +58,7 @@
       <section class="archive-panel idol-home-panel" data-reveal>
         <div class="panel-heading">
           <h2>{{ t('journal.home.monthEvents', { month: monthName }) }}</h2>
-          <RouterLink class="icon-button" to="/schedule"
+          <RouterLink class="icon-button" :to="scheduleTo"
             ><JournalIcon name="arrow-up-right" /><span class="sr-only">{{
               t('journal.home.openCalendar')
             }}</span></RouterLink
@@ -90,12 +91,13 @@
           </article>
           <JournalResourceState
             :state="states.events"
+            result-selector="button[data-event]"
             label="日程"
             label-key="nav.schedule"
             :empty="!events.length"
             empty-message="本月暂无日程"
             empty-message-key="journal.calendar.noneThisMonth"
-            @retry="$emit('retry')"
+            @retry="$emit('retry', 'events')"
           />
         </div>
       </section>
@@ -123,29 +125,31 @@
         </article>
         <JournalResourceState
           :state="states.discussions"
+          result-selector="button[data-discussion]"
           label="讨论"
           label-key="journal.nav.discussions"
           :empty="!discussions.length"
           empty-message="暂无讨论"
           empty-message-key="journal.states.noDiscussions"
-          @retry="$emit('retry')"
+          @retry="$emit('retry', 'discussions')"
         />
       </section>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { RouterLink, useRouter } from 'vue-router'
+import { matchedRouteKey, onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { journalEventTimeLabel } from '../localizedEventTime'
 import { journalCategoryLabel } from '../controlLabels'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
+import { useBrowseSearch } from '../useBrowseSearch'
 import JournalIcon from '../JournalIcon.vue'
 import JournalResourceState from '../JournalResourceState.vue'
 import NextStage from './NextStage.vue'
 import NextCollection from './NextCollection.vue'
-import type { JournalResourceStates } from '../resourceState'
+import type { JournalResource, JournalResourceStates } from '../resourceState'
 import type { JournalPost, JournalEvent, JournalDiscussion } from '../models'
 import '../styles/home-loading.css'
 
@@ -161,15 +165,17 @@ const props = withDefaults(
     platform: string
     sort: string
     month: string
+    scheduleTo?: string
     query?: string
     layout?: string
     hasMore?: boolean
     retry?: () => Promise<void>
+    loadMore?: () => Promise<boolean>
   }>(),
-  { query: '', layout: 'grid', hasMore: false }
+  { scheduleTo: '/schedule', query: '', layout: 'grid', hasMore: false }
 )
 const emit = defineEmits<{
-  retry: []
+  retry: [resource: JournalResource]
   open: [post: JournalPost]
   save: [post: JournalPost, event: MouseEvent]
   platform: [value: string]
@@ -179,57 +185,44 @@ const emit = defineEmits<{
   more: []
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
-const featuredPosts = shallowRef<JournalPost[]>([])
 const showFeature = computed(() => !props.query.trim())
 const homePosts = computed(() => (showFeature.value ? props.posts.slice(0, 6) : props.posts))
-watch(
-  () => props.allPosts,
-  (values) => {
-    if (props.query.trim() || props.platform !== 'all' || !values.length) return
-    const photos = values.filter((post) => post.image)
-    featuredPosts.value = (photos.length ? photos : values).slice(0, 4)
-  },
-  { immediate: true }
+const featuredPosts = computed(() => {
+  const photos = props.allPosts.filter((post) => post.image)
+  return (photos.length ? photos : props.allPosts).slice(0, 4)
+})
+const { search, searchInput, searchEvents, commitSearch, cancelSearch } = useBrowseSearch(
+  () => props.query,
+  (value) => emit('change', 'q', value),
+  'live'
 )
-const router = useRouter()
-const search = ref(props.query),
-  searchInput = ref<HTMLInputElement>()
 const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.sort],
   searchInput
 )
-let timer: ReturnType<typeof setTimeout> | undefined
-function commitSearch() {
-  clearTimeout(timer)
-  if (search.value.trim() !== props.query) emit('change', 'q', search.value.trim())
-}
-function scheduleSearch(event: Event) {
-  clearTimeout(timer)
-  if (event instanceof InputEvent && event.isComposing) return
-  timer = setTimeout(commitSearch, 300)
-}
 function change(key: string, value: string, event?: MouseEvent) {
+  if (key === 'q' && !value) cancelSearch()
   if (event) rememberFilterFocus(event)
   if (key === 'platform') emit('platform', value)
   else if (key === 'sort') emit('sort', value)
   else emit('change', key, value)
 }
 function resetFilters(event?: MouseEvent) {
+  cancelSearch()
   if (event) rememberFilterFocus(event)
   emit('reset')
 }
 watch(
   () => props.query,
   async (value, previous) => {
-    clearTimeout(timer)
-    search.value = value
     if (Boolean(value.trim()) === Boolean(previous.trim())) return
     await nextTick()
     if (document.activeElement === searchInput.value)
       searchInput.value?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
   }
 )
-onBeforeUnmount(() => clearTimeout(timer))
+// A lazy destination can take longer to load than the search debounce.
+if (inject(matchedRouteKey, null)) onBeforeRouteLeave(cancelSearch)
 const monthName = computed(() =>
   new Intl.DateTimeFormat(locale.value, { month: 'long', timeZone: 'Asia/Taipei' }).format(
     new Date(props.month + '-01T04:00:00Z')

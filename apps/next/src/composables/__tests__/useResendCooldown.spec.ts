@@ -54,6 +54,20 @@ describe('useResendCooldown', () => {
     expect(cooldown.remainingSeconds.value).toBe(14)
   })
 
+  it('does not extend the cooldown when the system clock rolls back', () => {
+    const cooldown = mountCooldown()
+    cooldown.start()
+    vi.advanceTimersByTime(10_000)
+    vi.setSystemTime(Date.now() - 3_600_000)
+    window.dispatchEvent(new Event('focus'))
+    expect(cooldown.remainingSeconds.value).toBe(50)
+    vi.advanceTimersByTime(49_000)
+    expect(cooldown.remainingSeconds.value).toBe(1)
+    vi.advanceTimersByTime(1000)
+    expect(cooldown.remainingSeconds.value).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it.each(['focus', 'visibilitychange'])(
     'refreshes on %s without shortening or restarting the cooldown',
     (event) => {

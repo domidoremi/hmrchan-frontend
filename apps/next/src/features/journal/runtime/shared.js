@@ -4,10 +4,10 @@ export function installUI(runtime, environment) {
   const { document, feedback, translate } = environment
   const listeners = []
   let disposed = false
-  function listen(target, name, callback) {
+  function listen(target, name, callback, options) {
     if (!target) return
-    target.addEventListener(name, callback)
-    listeners.push(() => target.removeEventListener(name, callback))
+    target.addEventListener(name, callback, options)
+    listeners.push(() => target.removeEventListener(name, callback, options))
   }
   const paths = {
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
@@ -162,25 +162,41 @@ export function installUI(runtime, environment) {
     dialogTrail = [],
     returning = false,
     outsideFocus
+  let dialogActive = false
+  let backdropPointerGesture = null
+  function discardRemovedViews(previous) {
+    const retained = new Set([dialogView, ...dialogTrail].map((view) => view?.onDiscard))
+    const callbacks = new Set(previous.map((view) => view?.onDiscard))
+    for (const onDiscard of callbacks) if (onDiscard && !retained.has(onDiscard)) onDiscard()
+  }
+  function clearDialogViews() {
+    const previous = [dialogView, ...dialogTrail]
+    dialogTrail = []
+    dialogView = null
+    discardRemovedViews(previous)
+  }
   function dialogSnapshot(saveFields) {
     const content = document.querySelector('#dialog-content')
-    // A pending submission can change the draft while another view is open.
-    // Let its owner save and render the fields instead of replaying stale input.
+    // Let draft owners save live fields before navigating or refreshing.
     saveFields?.()
+    const fields =
+      saveFields || dialogView?.restoreFields === false
+        ? []
+        : content.querySelectorAll('input,textarea,select')
     return {
       scroll: content.scrollTop,
       focus: focusSelector(document.activeElement),
-      fields: saveFields
-        ? []
-        : [...content.querySelectorAll('input,textarea,select')].map((el, index) => ({
-            index,
-            value: el.value,
-            checked: el.checked,
-          })),
+      fields: Array.from(fields, (el, index) => ({
+        index,
+        value: el.value,
+        checked: el.checked,
+      })),
     }
   }
   function openDialog(content, className = '', view) {
     if (disposed) return
+    backdropPointerGesture = null
+    const previousViews = [dialogView, ...dialogTrail]
     const el = document.querySelector('#app-dialog')
     const wasOpen = el.open
     const refreshing = wasOpen && !returning && view?.key && view.key === dialogView?.key
@@ -197,6 +213,7 @@ export function installUI(runtime, environment) {
     }
     document.dispatchEvent(new Event('dialogwillchange'))
     dialogView = view
+    discardRemovedViews(previousViews)
     runtime.Experience?.clearBook?.()
     if (!refreshing) runtime.Atelier?.clearDialogFlight(el, returning)
     el.className = className
@@ -217,6 +234,7 @@ export function installUI(runtime, environment) {
     refreshBackLabel()
     hydrate(el)
     prepareDialogLinks(el)
+    dialogActive = true
     document.body.classList.add('app-dialog-open')
     if (!wasOpen) el.showModal()
     if (toastElement?.classList.contains('visible')) el.append(toastElement)
@@ -274,6 +292,13 @@ export function installUI(runtime, environment) {
   function closeDialog(immediate = false) {
     const el = document.querySelector('#app-dialog')
     if (!el.open) return
+    backdropPointerGesture = null
+    // Check for unsaved edits before dialogwillchange tears down the active view.
+    if (
+      immediate !== true &&
+      !el.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
+    )
+      return
     document.dispatchEvent(new Event('dialogwillchange'))
     runtime.Experience?.clearBook?.()
     if (toastElement) document.body.append(toastElement)
@@ -283,13 +308,15 @@ export function installUI(runtime, environment) {
   }
   function finishDialogClose() {
     const el = document.querySelector('#app-dialog')
-    if (disposed || el.open) return
+    if (disposed || el.open || !dialogActive) return
+    dialogActive = false
+    backdropPointerGesture = null
     document.body.classList.remove('app-dialog-open')
     if (toastElement) document.body.append(toastElement)
-    dialogTrail = []
-    dialogView = null
+    clearDialogViews()
     const focus = outsideFocus
     outsideFocus = null
+    document.dispatchEvent(new Event('dialogclosed'))
     if (focus?.isConnected) focus.focus({ preventScroll: true })
   }
   function read(key, fallback) {
@@ -315,19 +342,78 @@ export function installUI(runtime, environment) {
     closeDialog()
   })
   const dialog = document.querySelector('#app-dialog')
-  listen(dialog, 'keydown', (event) => trapDialogTab(dialog, event))
-  listen(document.querySelector('#app-dialog'), 'close', finishDialogClose)
-  listen(document.querySelector('#app-dialog'), 'click', (event) => {
-    const box = event.currentTarget.getBoundingClientRect()
+  listen(dialog, 'keydown', (event) => {
     if (
+      dialog.open &&
+      event.key === 'Enter' &&
+      event.repeat &&
+      event.target.matches?.(
+        'button[data-remind],button[data-dialog-save],button[data-dialog-like]'
+      )
+    )
+      event.preventDefault()
+    trapDialogTab(dialog, event)
+  })
+  listen(dialog, 'close', finishDialogClose)
+  function isBackdropEvent(event) {
+    const box = event.currentTarget.getBoundingClientRect()
+    return (
       event.target === event.currentTarget &&
       (event.clientX < box.left ||
         event.clientX > box.right ||
         event.clientY < box.top ||
         event.clientY > box.bottom)
     )
+  }
+  listen(
+    dialog,
+    'pointerdown',
+    (event) => {
+      backdropPointerGesture = {
+        pointerId: event.pointerId,
+        startedOnBackdrop: isBackdropEvent(event),
+        endedOnBackdrop: false,
+      }
+    },
+    true
+  )
+  listen(
+    dialog,
+    'pointerup',
+    (event) => {
+      if (backdropPointerGesture?.pointerId === event.pointerId)
+        backdropPointerGesture.endedOnBackdrop = isBackdropEvent(event)
+    },
+    true
+  )
+  listen(
+    dialog,
+    'pointercancel',
+    () => {
+      backdropPointerGesture = null
+    },
+    true
+  )
+  listen(
+    dialog,
+    'click',
+    (event) => {
+      const gesture = backdropPointerGesture
+      backdropPointerGesture = null
+      if (!isBackdropEvent(event)) return
+      // A drag across the dialog boundary can also click the native backdrop.
+      if (
+        event.detail > 0 &&
+        (!gesture ||
+          !gesture.startedOnBackdrop ||
+          !gesture.endedOnBackdrop ||
+          ('pointerId' in event && gesture.pointerId !== event.pointerId))
+      )
+        return
       closeDialog()
-  })
+    },
+    true
+  )
   runtime.UI = {
     icon,
     hydrate,
@@ -342,6 +428,8 @@ export function installUI(runtime, environment) {
     dispose() {
       if (disposed) return
       disposed = true
+      backdropPointerGesture = null
+      clearDialogViews()
       clearTimeout(toastTimer)
       toastAction = null
       toastElement?.classList.remove('visible')

@@ -29,7 +29,11 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string) => key }),
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ fullPath: '/authors' }),
+}))
+vi.mock('@/stores', () => ({ useToastStore: () => ({ error: vi.fn() }) }))
 vi.mock('@/components/appearance', async () => ({
   PageHeroShell: { template: '<header><slot name="heading" /><slot name="actions" /></header>' },
   ControlButton: (await import('@/components/appearance/ControlButton.vue')).default,
@@ -128,7 +132,7 @@ describe('Author directory request lifecycle', () => {
       retry.element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       expect(mocks.listAuthors).toHaveBeenCalledTimes(2)
       expect(visibleAuthors(wrapper)).toEqual(['saved'])
-      expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+      expect(wrapper.get<HTMLButtonElement>('.load-more-btn').element.disabled).toBe(true)
       firstRetry.reject(new Error('Service Unavailable'))
       await flushPromises()
 
@@ -171,7 +175,7 @@ describe('Author directory request lifecycle', () => {
     await flushPromises()
     expect(wrapper.get('.authors-source-status').text()).toBe('authors.cachedDirectory')
     expect(wrapper.find('.load-more-btn').exists()).toBe(false)
-    await wrapper.get('.authors-retry').trigger('click')
+    await wrapper.get('.state-indicator--error .state-indicator__actions button').trigger('click')
     await flushPromises()
     expect(visibleAuthors(wrapper)).toEqual(['new'])
     expect(wrapper.find('.authors-source-notice').exists()).toBe(false)
@@ -222,11 +226,12 @@ describe('Author directory request lifecycle', () => {
 
   it('uses a fresh request after leaving while a snapshot refresh is pending', async () => {
     const abandoned = Promise.withResolvers<Page>()
+    const fresh = Promise.withResolvers<Page>()
     mocks.getPublicSnapshot.mockResolvedValueOnce(page([author('saved')]))
     mocks.listAuthors
       .mockRejectedValueOnce(new Error('Service Unavailable'))
       .mockReturnValueOnce(abandoned.promise)
-      .mockResolvedValueOnce(page([author('new')]))
+      .mockReturnValueOnce(fresh.promise)
     const { wrapper, leave, reopen } = render()
     await flushPromises()
     await wrapper.get('.authors-retry').trigger('click')
@@ -234,10 +239,14 @@ describe('Author directory request lifecycle', () => {
     expect(mocks.listAuthors.mock.lastCall?.[1]?.signal.aborted).toBe(true)
     await reopen()
 
-    expect(wrapper.get<HTMLButtonElement>('.authors-retry').element.disabled).toBe(false)
+    expect(wrapper.get<HTMLButtonElement>('.authors-retry').element.disabled).toBe(true)
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
     await wrapper.get('.authors-retry').trigger('click')
-    await flushPromises()
+    expect(mocks.listAuthors).toHaveBeenCalledTimes(3)
     abandoned.resolve(page([author('abandoned')]))
+    await flushPromises()
+    expect(visibleAuthors(wrapper)).toEqual(['saved'])
+    fresh.resolve(page([author('new')]))
     await flushPromises()
 
     expect(visibleAuthors(wrapper)).toEqual(['new'])

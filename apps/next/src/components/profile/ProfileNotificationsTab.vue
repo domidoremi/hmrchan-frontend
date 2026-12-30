@@ -1,16 +1,15 @@
 <template>
-  <div class="notifications-tab" data-testid="profile-notifications-tab">
+  <div ref="notificationsTab" class="notifications-tab" data-testid="profile-notifications-tab">
     <StateIndicator
-      v-if="error && !showContinuation && notifications.length === 0"
+      v-if="error && isEmpty"
+      class="notifications-result"
+      tabindex="-1"
       variant="error"
       :description="error"
       @action="fetchNotifications"
     />
 
-    <div
-      v-else-if="isLoading && !showContinuation && notifications.length === 0"
-      class="notifications-skeleton"
-    >
+    <div v-else-if="isLoading && isEmpty" class="notifications-skeleton">
       <div v-for="i in 4" :key="i" class="notification-skeleton">
         <Skeleton variant="avatar" />
         <div class="notification-skeleton__content">
@@ -23,12 +22,14 @@
 
     <template v-else>
       <StateIndicator
-        v-if="notifications.length === 0"
+        v-if="isEmpty"
+        class="notifications-result"
+        tabindex="-1"
         variant="empty"
         :description="emptyDescription"
       />
 
-      <div v-else class="notifications-list">
+      <div v-else-if="notifications.length" class="notifications-list">
         <article
           v-for="message in notifications"
           :key="message.id"
@@ -118,8 +119,8 @@
               v-if="!message.is_read"
               variant="ghost"
               size="sm"
-              :loading="pendingReadId === message.id"
-              @click.stop="handleMarkAsRead(message.id)"
+              :loading="notifStore.isMessageActionPending(message, 'read')"
+              @click.stop="handleMessageAction(message, 'read', $event)"
             >
               {{ t('profile.markAsRead') }}
             </Button>
@@ -127,8 +128,8 @@
               v-if="!message.archived_at"
               variant="ghost"
               size="sm"
-              :loading="pendingArchiveId === message.id"
-              @click.stop="handleArchive(message.id)"
+              :loading="notifStore.isMessageActionPending(message, 'archive')"
+              @click.stop="handleMessageAction(message, 'archive', $event)"
             >
               {{ t('profile.archiveAction') }}
             </Button>
@@ -191,12 +192,13 @@ import {
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Bell, ChevronRight, Heart, MessageCircle, ShieldAlert } from '@lucide/vue'
-import { useNotificationsStore } from '@/stores'
+import { useNotificationsStore, useToastStore } from '@/stores'
 import { type InboxMessage } from '@/api/inboxService'
 import { formatRelativeTime } from '@/utils/date'
 import { isSafeRedirect } from '@/utils/security'
 import { resolveAvatarSrc, getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import {
+  type AuthSessionSnapshot,
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
 } from '@/services/authSessionScope'
@@ -209,21 +211,36 @@ import Avatar from '@/components/ui/Avatar.vue'
 const { t } = useI18n()
 const router = useRouter()
 const notifStore = useNotificationsStore()
+const toastStore = useToastStore()
 
 const notifications = computed(() => notifStore.items)
 const isLoading = computed(() => notifStore.isLoading)
 const error = computed(() => (notifStore.error ? t(notifStore.error) : null))
 const hasMore = computed(() => notifStore.hasMore)
+const firstPageRetryable = computed(
+  () =>
+    (notifStore.hasInitialized || notifications.value.length > 0) &&
+    error.value !== null &&
+    !hasMore.value
+)
 const pendingPage = shallowRef<symbol | null>(null)
+const isRetryingFirstPage = ref(false)
 const pageComplete = ref(false)
 const continuationStatusId = useId()
 const continuationStatus = useTemplateRef<HTMLParagraphElement>('continuationStatus')
-const showContinuation = computed(() => hasMore.value || pendingPage.value !== null)
+const showContinuation = computed(
+  () =>
+    hasMore.value ||
+    firstPageRetryable.value ||
+    isRetryingFirstPage.value ||
+    pendingPage.value !== null
+)
+const isEmpty = computed(() => notifications.value.length === 0 && !showContinuation.value)
 const isLoadingMore = computed(
   () => showContinuation.value && (isLoading.value || pendingPage.value !== null)
 )
 const continuationError = computed(() =>
-  hasMore.value && !isLoadingMore.value ? error.value : null
+  (hasMore.value || firstPageRetryable.value) && !isLoadingMore.value ? error.value : null
 )
 const continuationMessage = computed(() => {
   if (continuationError.value) return continuationError.value
@@ -236,19 +253,89 @@ const emptyDescription = computed(() => {
   return t('profile.noNotifications')
 })
 
-const pendingReadId = ref<string | null>(null)
-const pendingArchiveId = ref<string | null>(null)
+const notificationsTab = useTemplateRef<HTMLDivElement>('notificationsTab')
+type ActionFocus = {
+  button: HTMLButtonElement
+  messageId: string | null
+  index: number
+  session: AuthSessionSnapshot
+}
+let pendingActionFocus: ActionFocus | null = null
+let isUnmounted = false
 let navigationRequest = 0
+let pendingOpen: { id: string; sequence: number } | null = null
+
 onBeforeUnmount(() => {
-  navigationRequest += 1
+  isUnmounted = true
+  pendingOpen = null
+  pendingActionFocus = null
 })
+
+function resetContinuation() {
+  pendingPage.value = null
+  isRetryingFirstPage.value = false
+  pageComplete.value = false
+}
+
+watch(
+  [() => notifStore.status, () => notifStore.category],
+  () => {
+    resetContinuation()
+    pendingActionFocus = null
+    navigationRequest += 1
+  },
+  { flush: 'sync' }
+)
+
+// Live updates can move the same retry action between the list footer and the full-page error.
+watch(showContinuation, () => {
+  if (error.value) captureRetryFocus()
+})
+
+watch([notifications, isLoading], () => {
+  const source = pendingActionFocus
+  if (!source) return
+  const { activeElement, body } = source.button.ownerDocument
+  if (
+    !isAuthSessionSnapshotCurrent(source.session) ||
+    (activeElement !== source.button && activeElement !== body)
+  ) {
+    pendingActionFocus = null
+  }
+})
+
+watch(
+  [notifications, isLoading, showContinuation],
+  () => {
+    const source = pendingActionFocus
+    if (!source || source.button.isConnected) return
+    const { activeElement, body } = source.button.ownerDocument
+    if (isUnmounted || !isAuthSessionSnapshotCurrent(source.session) || activeElement !== body)
+      return
+
+    const rows = Array.from(
+      notificationsTab.value?.querySelectorAll<HTMLElement>('[data-notification-id]') ?? []
+    )
+    const row =
+      rows.find((item) => item.dataset['notificationId'] === source.messageId) ??
+      rows[Math.min(source.index, rows.length - 1)]
+    const title = row?.querySelector<HTMLElement>(
+      '.notification-item__open, .notification-item__title[tabindex]'
+    )
+    const result = notificationsTab.value?.querySelector<HTMLElement>('.notifications-result')
+    const retry = source.messageId === null && error.value ? findRetryButton() : null
+    const target = retry ?? title ?? result
+    if (!target) return
+    pendingActionFocus = null
+    target.focus()
+  },
+  { flush: 'post' }
+)
 
 watch(
   () => isLoading.value && !hasMore.value,
   (refreshing) => {
-    if (!refreshing) return
-    pendingPage.value = null
-    pageComplete.value = false
+    if (refreshing && !isRetryingFirstPage.value) resetContinuation()
   }
 )
 
@@ -280,19 +367,40 @@ function getNotificationAnimation(message: InboxMessage) {
   return 'sparkle'
 }
 
+function findRetryButton() {
+  return notificationsTab.value?.querySelector<HTMLButtonElement>(
+    '.notifications-result button, .notifications-load-more button'
+  )
+}
+
+function captureRetryFocus() {
+  const button = findRetryButton()
+  if (button && button.ownerDocument.activeElement === button) {
+    pendingActionFocus = {
+      button,
+      messageId: null,
+      index: 0,
+      session: captureAuthSessionSnapshot(),
+    }
+  }
+}
+
 function fetchNotifications() {
+  captureRetryFocus()
   return notifStore.fetchNotifications(true)
 }
 
 async function loadMore(event: MouseEvent) {
-  if (isLoadingMore.value || !hasMore.value) return
+  if (isLoadingMore.value || (!hasMore.value && !firstPageRetryable.value)) return
   const button = event.currentTarget
   if (!(button instanceof HTMLButtonElement)) return
 
   const request = Symbol()
+  const retryingFirstPage = firstPageRetryable.value
   pendingPage.value = request
+  isRetryingFirstPage.value = retryingFirstPage
   try {
-    const addedIds = await notifStore.loadMoreWithAddedIds()
+    const addedIds = await notifStore.loadMoreWithAddedIds(retryingFirstPage)
     if (!addedIds || pendingPage.value !== request || !button.isConnected || hasMore.value) return
 
     // Keep the button mounted until the final rows and status are ready to receive focus.
@@ -312,25 +420,72 @@ async function loadMore(event: MouseEvent) {
     const target = firstTitle ?? continuationStatus.value
     target?.focus()
   } finally {
-    if (pendingPage.value === request) pendingPage.value = null
+    if (pendingPage.value === request) {
+      pendingPage.value = null
+      isRetryingFirstPage.value = false
+    }
   }
 }
 
-async function handleMarkAsRead(messageId: string) {
-  pendingReadId.value = messageId
-  try {
-    await notifStore.markAsRead(messageId)
-  } finally {
-    pendingReadId.value = null
-  }
+function canActOnMessage(message: InboxMessage, action: 'read' | 'archive') {
+  const current = notifStore.items.find((row) => row.id === message.id)
+  if (!current) return false
+  if (action === 'archive') return !current.archived_at
+  return !current.is_read && current.aggregate_count === message.aggregate_count
 }
 
-async function handleArchive(messageId: string) {
-  pendingArchiveId.value = messageId
+function captureActionFocus(
+  messageId: string,
+  event: MouseEvent | undefined,
+  session: AuthSessionSnapshot
+) {
+  const button = event?.currentTarget
+  const source =
+    button instanceof HTMLButtonElement && button.ownerDocument.activeElement === button
+      ? {
+          button,
+          messageId,
+          index: notifications.value.findIndex((message) => message.id === messageId),
+          session,
+        }
+      : null
+  pendingActionFocus = source
+  return source
+}
+
+function clearFinishedActionFocus(source: ActionFocus | null) {
+  if (pendingActionFocus !== source) return
+  // A replacement refresh can outlive the action that removed this button.
+  if (source && !source.button.isConnected && isLoading.value) return
+  pendingActionFocus = null
+}
+
+async function handleMessageAction(
+  message: InboxMessage,
+  action: 'read' | 'archive',
+  event?: MouseEvent
+) {
+  if (!canActOnMessage(message, action) || notifStore.isMessageActionPending(message, action))
+    return
+  const session = captureAuthSessionSnapshot()
+  const source = captureActionFocus(message.id, event, session)
   try {
-    await notifStore.archiveMessage(messageId)
+    const ok = await (action === 'read'
+      ? notifStore.markAsRead(message.id)
+      : notifStore.archiveMessage(message.id))
+    if (
+      ok ||
+      isUnmounted ||
+      !isAuthSessionSnapshotCurrent(session) ||
+      !canActOnMessage(message, action)
+    )
+      return
+    toastStore.error(t('toast.actionFailed'), undefined, {
+      title: t(action === 'read' ? 'profile.markAsRead' : 'profile.archiveAction'),
+    })
   } finally {
-    pendingArchiveId.value = null
+    await nextTick()
+    clearFinishedActionFocus(source)
   }
 }
 
@@ -372,29 +527,45 @@ function resolveActionTarget(actionUrl: string | null | undefined): NavigationTa
 
 async function handleMessageClick(message: InboxMessage) {
   const target = resolveActionTarget(message.action_url)
-  if (!target) return
+  if (!target || pendingOpen?.id === message.id) return
 
-  const request = ++navigationRequest
+  const request = { id: message.id, sequence: ++navigationRequest }
   const originRoute = router.currentRoute.value
   const session = captureAuthSessionSnapshot()
-
-  if (!message.is_read) {
-    await notifStore.markAsRead(message.id)
+  pendingOpen = request
+  try {
+    if (target.kind === 'internal') {
+      const failure = await router.push(target.to)
+      if (failure) return
+    } else {
+      window.location.assign(target.to)
+    }
+  } catch {
+    if (
+      !isUnmounted &&
+      pendingOpen === request &&
+      router.currentRoute.value === originRoute &&
+      isAuthSessionSnapshotCurrent(session)
+    ) {
+      toastStore.error(t('toast.actionFailed'), undefined, {
+        title: t('profile.tabs.notifications'),
+      })
+    }
+    return
+  } finally {
+    if (pendingOpen === request) pendingOpen = null
   }
 
+  // A successful route change can unmount the tab before the navigation promise resolves.
   if (
-    request !== navigationRequest ||
-    router.currentRoute.value !== originRoute ||
+    message.is_read ||
+    request.sequence !== navigationRequest ||
     !isAuthSessionSnapshotCurrent(session)
   )
     return
-
-  if (target.kind === 'internal') {
-    await router.push(target.to)
-    return
+  if (canActOnMessage(message, 'read')) {
+    void notifStore.markAsRead(message.id)
   }
-
-  window.location.assign(target.to)
 }
 
 function formatDate(dateStr: string): string {

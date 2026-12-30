@@ -27,7 +27,7 @@
       </div>
     </div>
     <StateIndicator
-      v-if="error"
+      v-if="error && favorites.length === 0"
       variant="error"
       :description="error"
       @action="() => fetchFavorites(true)"
@@ -76,6 +76,8 @@
               class="remove-btn"
               :title="$t('favorites.remove')"
               :aria-label="$t('favorites.remove')"
+              :disabled="removingFavoriteIds.has(profileRowKey(favorite.id))"
+              :aria-busy="removingFavoriteIds.has(profileRowKey(favorite.id))"
               @click.stop="removeFavorite(favorite.id)"
               @keydown.enter.stop
               @keydown.space.stop
@@ -86,12 +88,20 @@
         </ProfilePostPreviewCard>
       </div>
 
+      <StateIndicator
+        v-if="error && !hasMoreForUi"
+        variant="error"
+        :description="error"
+        @action="() => fetchFavorites(true)"
+      />
+
       <LoadMoreSection
         v-if="hasMoreForUi"
         :count="visibleFavorites.length"
         :total="total"
         :has-more="hasMoreForUi"
         :loading="isLoadingMore"
+        :error-message="error"
         :sentinel-ref="setSentinelRef"
         @load-more="loadMore"
       />
@@ -100,9 +110,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { profileRowKey } from './profilePagination'
 import { X } from '@lucide/vue'
 import { useAuthStore, useToastStore, useFavoritesStore } from '@/stores'
 import { storeToRefs } from 'pinia'
@@ -112,14 +123,24 @@ import { useProgressiveRender } from '@/composables/useProgressiveRender'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useForwardedElementRef } from '@/composables/useForwardedElementRef'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
+import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstrap'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfilePostPreviewCard from '@/components/profile/ProfilePostPreviewCard.vue'
-import { buildFavoritePostPreview, type PostPreviewModel } from '@/components/profile/postPreview'
+import {
+  buildFavoritePostPreview,
+  getLinkedFavoritePost,
+  type PostPreviewModel,
+} from '@/components/profile/postPreview'
 
 withDefaults(
   defineProps<{
@@ -136,16 +157,28 @@ const authStore = useAuthStore()
 const toastStore = useToastStore()
 const favStore = useFavoritesStore()
 const { isAuthenticated } = storeToRefs(authStore)
+const navigate = useNavigationFeedback(
+  () => t('profile.tabs.favorites'),
+  [isAuthenticated, () => authStore.user?.id]
+)
 
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 const favoriteSearch = ref('')
+const favoriteQuery = computed(() => favoriteSearch.value.trim().toLocaleLowerCase())
 const favoriteLayout = ref<'grid' | 'list'>('grid')
+const removingFavoriteIds = ref(new Set<string>())
 const favorites = computed(() => favStore.items)
 const filteredFavorites = computed(() =>
   favorites.value.filter((favorite) => {
-    const query = favoriteSearch.value.trim().toLocaleLowerCase()
+    const query = favoriteQuery.value
+    const post = getLinkedFavoritePost(favorite)
     return (
       !query ||
-      `${favorite.post?.title ?? ''} ${favorite.post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
+      `${post?.title ?? ''} ${post?.author_name ?? ''} ${favorite.folder_name ?? ''} ${(favorite.tags ?? []).join(' ')}`
         .toLocaleLowerCase()
         .includes(query)
     )
@@ -161,6 +194,21 @@ const preferredPageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 
 const { elementRef: sentinelRef, setElementRef: setSentinelRef } =
   useForwardedElementRef<HTMLElement>()
 let bootstrapPromise: Promise<boolean> | null = null
+let bootstrapScope: (() => boolean) | null = null
+let hasObservedScope = false
+let authSessionToken = 0
+let isUnmounted = false
+function captureFavoritesScope() {
+  const token = authSessionToken
+  const owner = currentUserId.value
+  const snapshot = captureAuthSessionSnapshot()
+  return () =>
+    !isUnmounted &&
+    token === authSessionToken &&
+    owner === currentUserId.value &&
+    isAuthSessionSnapshotCurrent(snapshot)
+}
+let activeFavoritesScope: (() => boolean) | null = null
 
 const {
   visibleItems: visibleFavorites,
@@ -172,6 +220,12 @@ const {
 })
 
 const hasMoreForUi = computed(() => hasMore.value || hasMoreToRender.value)
+const canAutoLoadMore = computed(
+  () => hasMoreToRender.value || (!favoriteQuery.value && hasMore.value)
+)
+watch(canAutoLoadMore, (enabled) => {
+  if (!enabled) setSentinelRef(null)
+})
 const visibleFavoriteCards = computed(() =>
   visibleFavorites.value.map((favorite) => ({
     favorite,
@@ -183,70 +237,108 @@ const thumbnailSizes =
   '(max-width: 500px) 100vw, (max-width: 900px) 50vw, (max-width: 1200px) 33vw, 25vw'
 
 async function fetchFavorites(reset = true): Promise<boolean> {
-  if (!isAuthenticated.value) return false
-  if (bootstrapPromise) {
-    return bootstrapPromise
-  }
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.() || !isAuthenticated.value) return false
+  if (bootstrapPromise && bootstrapScope === isCurrent) return bootstrapPromise
   return favStore.fetchFavorites(reset)
 }
 
 async function bootstrapFavorites(reset = true): Promise<boolean> {
-  if (bootstrapPromise) {
-    return bootstrapPromise
-  }
-
-  bootstrapPromise = (async () => {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return false
+  if (bootstrapPromise && bootstrapScope === isCurrent) return bootstrapPromise
+  const pending = (async () => {
     const ready = await ensureProtectedPageReady(authStore, 'authenticated')
+    if (!isCurrent()) return false
     if (!ready) {
       favoriteSearch.value = ''
       favStore.$reset()
       return false
     }
-
     return favStore.fetchFavorites(reset)
-  })().finally(() => {
-    bootstrapPromise = null
+  })()
+  const tracked = pending.finally(() => {
+    if (bootstrapPromise === tracked) {
+      bootstrapPromise = null
+      bootstrapScope = null
+    }
   })
-
-  return bootstrapPromise
+  bootstrapPromise = tracked
+  bootstrapScope = isCurrent
+  return tracked
 }
 
 async function loadMore(): Promise<boolean> {
+  const isCurrent = activeFavoritesScope
+  if (!isCurrent?.()) return false
+  if (isLoading.value) return false
+  if (error.value) return hasMore.value ? favStore.loadMore() : fetchFavorites(true)
   if (hasMoreToRender.value) {
     revealNextBatch()
     return true
   }
-  if (!hasMore.value || isLoading.value) return false
-  return favStore.loadMore()
+  if (isLoading.value) return false
+  if (!hasMore.value) return error.value ? fetchFavorites(true) : false
+  const route = router.currentRoute.value
+  const query = favoriteSearch.value
+  const ok = await favStore.loadMore()
+  if (
+    ok &&
+    isCurrent() &&
+    route === router.currentRoute.value &&
+    query === favoriteSearch.value &&
+    hasMoreToRender.value
+  )
+    revealNextBatch()
+  return ok
 }
 
 useInfiniteScroll(sentinelRef, loadMore, {
   rootMargin: '800px',
-  enabled: () => hasMoreForUi.value && !isLoading.value && !isLoadingMore.value,
+  enabled: () => canAutoLoadMore.value && !isLoading.value && !isLoadingMore.value && !error.value,
 })
 
 async function removeFavorite(favoriteId: string) {
+  const key = profileRowKey(favoriteId)
+  if (!activeFavoritesScope?.() || removingFavoriteIds.value.has(key)) return
   const original = favorites.value.find((item) => item.id === favoriteId)
   const position = favorites.value.findIndex((item) => item.id === favoriteId)
   const owner = authStore.user?.id
-  const result = await favStore.removeFavorite(favoriteId)
-  if (owner !== authStore.user?.id) return
-  if (result.success && original && owner === authStore.user?.id) {
+  const sessionToken = authSessionToken
+  // The global undo action can outlive this tab and its local auth watcher.
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    sessionToken === authSessionToken &&
+    isAuthenticated.value &&
+    owner === authStore.user?.id &&
+    isAuthSessionSnapshotCurrent(session)
+  const pending = removingFavoriteIds.value
+  pending.add(key)
+  const result = await favStore.removeFavorite(favoriteId).finally(() => {
+    pending.delete(key)
+  })
+  if (!isCurrent()) return
+  if (result.success && original) {
     let restoring = false
     let restored = false
     toastStore.info(t('favorites.removed'), 8000, {
       action: {
         label: t('spatial.undo'),
+        sessionScoped: true,
         onClick: async () => {
-          if (restoring || restored || !isAuthenticated.value || owner !== authStore.user?.id)
-            return
+          if (restoring || restored || !isCurrent()) return
           restoring = true
-          const result = await favStore.restoreFavorite(original, position)
-          restoring = false
-          if (owner !== authStore.user?.id) return
-          restored = result.success
-          if (result.success) toastStore.success(t('spatial.favoriteRestored'))
-          else toastStore.error(t('common.error'))
+          try {
+            const result = await favStore.restoreFavorite(original, position, {
+              skipErrorToast: true,
+            })
+            if (!isCurrent()) return
+            if (!result.success) throw new Error(t('common.error'))
+            restored = true
+            toastStore.success(t('spatial.favoriteRestored'))
+          } finally {
+            restoring = false
+          }
         },
       },
     })
@@ -257,20 +349,34 @@ async function removeFavorite(favoriteId: string) {
 
 function goToPreview(preview: PostPreviewModel) {
   cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
-  router.push(preview.target)
+  return navigate(preview.target)
 }
 
 watch(
-  isAuthenticated,
-  (authenticated) => {
-    if (!authenticated) {
+  [isAuthenticated, currentUserId, sessionEpoch],
+  ([authenticated]) => {
+    const wasObserved = hasObservedScope
+    hasObservedScope = true
+    authSessionToken += 1
+    activeFavoritesScope = null
+    removingFavoriteIds.value = new Set()
+    bootstrapPromise = null
+    bootstrapScope = null
+    if (!authenticated || wasObserved) {
+      favoriteSearch.value = ''
       favStore.$reset()
-      return
     }
+    if (!authenticated) return
+    activeFavoritesScope = captureFavoritesScope()
     void bootstrapFavorites(favStore.items.length === 0)
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
+
+onUnmounted(() => {
+  isUnmounted = true
+  unsubscribeSession()
+})
 </script>
 
 <style scoped>
@@ -380,11 +486,16 @@ watch(
   opacity: 1;
 }
 
-.favorite-card:focus-visible .remove-btn {
+.favorite-card:focus-within .remove-btn {
   opacity: 1;
 }
 
-.remove-btn:hover {
+.remove-btn:disabled {
+  cursor: wait;
+  opacity: 1;
+}
+
+.remove-btn:hover:not(:disabled) {
   background: var(--color-error);
   border-color: var(--color-error);
   color: var(--color-white);

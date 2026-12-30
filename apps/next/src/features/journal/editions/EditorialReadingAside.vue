@@ -25,7 +25,7 @@
       <header>
         <span class="reading-panel-symbol"><JournalIcon name="calendar" /></span>
         <h3>{{ t('journal.home.monthEvents', { month: monthName }) }}</h3>
-        <RouterLink to="/schedule" :aria-label="t('journal.home.openCalendar')">
+        <RouterLink :to="scheduleTo" :aria-label="t('journal.home.openCalendar')">
           <JournalIcon name="arrow-up-right" />
         </RouterLink>
       </header>
@@ -39,6 +39,7 @@
       </article>
       <JournalResourceState
         :state="states.events"
+        result-selector="button[data-event]"
         label="日程"
         label-key="nav.schedule"
         :empty="!events.length"
@@ -82,6 +83,7 @@ const props = defineProps<{
   events: JournalEvent[]
   states: JournalResourceStates
   monthName: string
+  scheduleTo: string
 }>()
 defineEmits<{ retry: [] }>()
 const { t } = useI18n({ useScope: 'global' })

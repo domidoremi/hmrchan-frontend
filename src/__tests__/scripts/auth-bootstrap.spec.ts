@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -615,16 +616,23 @@ describe('auth bootstrap helpers', () => {
 
   it(
     'does not reference the retired public passwordless options facade',
-    () => {
+    async () => {
       const legacyPublicPath = ['/api/v1/auth', 'passwordless', 'options'].join('/')
-      const offenders = ['src', 'functions', 'scripts']
+      const files = ['src', 'functions', 'scripts']
         .map((path) => join(repoRoot, path))
         .flatMap(listFiles)
         .filter((path) => /\.(?:ts|tsx|vue|js|mjs|cjs)$/.test(path))
-        .flatMap((path) => {
-          const content = readFileSync(path, 'utf8')
-          return content.includes(legacyPublicPath) ? [relative(repoRoot, path)] : []
-        })
+      const offenders: string[] = []
+      const batchSize = 16
+      for (let offset = 0; offset < files.length; offset += batchSize) {
+        const matches = await Promise.all(
+          files.slice(offset, offset + batchSize).map(async (path) => {
+            const content = await readFile(path, 'utf8')
+            return content.includes(legacyPublicPath) ? [relative(repoRoot, path)] : []
+          })
+        )
+        offenders.push(...matches.flat())
+      }
 
       expect(offenders).toEqual([])
     },

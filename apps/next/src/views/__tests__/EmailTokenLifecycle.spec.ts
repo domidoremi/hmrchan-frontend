@@ -50,6 +50,23 @@ async function submitReset(wrapper: VueWrapper) {
   await wrapper.get('form').trigger('submit')
   await flushPromises()
 }
+function expectResetMismatch(wrapper: VueWrapper, visible: boolean) {
+  const confirmation = wrapper.get('#confirm_password')
+  const errors = wrapper.findAll('.field-error')
+  expect.soft(errors).toHaveLength(visible ? 1 : 0)
+  expect.soft(wrapper.findAll('#reset-confirm-password-error')).toHaveLength(visible ? 1 : 0)
+  expect
+    .soft(confirmation.attributes('aria-describedby'))
+    .toBe(visible ? 'reset-confirm-password-error' : undefined)
+  expect.soft(confirmation.attributes('aria-invalid')).toBe(visible ? 'true' : undefined)
+  expect.soft(confirmation.classes().includes('ui-input--error')).toBe(visible)
+  if (visible) {
+    expect.soft(errors[0]?.attributes('id')).toBe('reset-confirm-password-error')
+    expect.soft(errors[0]?.attributes('role')).toBe('alert')
+    expect.soft(errors[0]?.text()).toBe('auth.passwordMismatch')
+    expect.soft(errors[0]?.isVisible()).toBe(true)
+  }
+}
 function button(wrapper: VueWrapper, label: string) {
   const match = wrapper.findAll('button').find((node) => node.text() === label)
   if (!match) throw new Error(`Missing button ${label}`)
@@ -77,6 +94,70 @@ describe('email token pages with real services and toast store', () => {
     disposePinia(pinia)
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('keeps reset mismatch feedback associated until either field matches or confirmation clears', async () => {
+    const wrapper = mount(ResetPasswordPage, { global: globalConfig })
+    const newPassword = wrapper.get('#new_password')
+    const confirmation = wrapper.get('#confirm_password')
+    const submit = wrapper.get('button[type="submit"]')
+    const differentPassword = password + 'different'
+    expectResetMismatch(wrapper, false)
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    await newPassword.setValue(password)
+    expectResetMismatch(wrapper, false)
+    await confirmation.setValue(differentPassword)
+    expectResetMismatch(wrapper, true)
+    expect(submit.attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.post).not.toHaveBeenCalled()
+
+    await confirmation.setValue('')
+    expectResetMismatch(wrapper, false)
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    await confirmation.setValue(differentPassword)
+    expectResetMismatch(wrapper, true)
+    await confirmation.setValue(password)
+    expectResetMismatch(wrapper, false)
+    expect(submit.attributes('disabled')).toBeUndefined()
+
+    await confirmation.setValue(differentPassword)
+    expectResetMismatch(wrapper, true)
+    await newPassword.setValue(differentPassword)
+    expectResetMismatch(wrapper, false)
+    expect(submit.attributes('disabled')).toBeUndefined()
+    expect(transport.post).not.toHaveBeenCalled()
+    expect(useToastStore().toasts).toHaveLength(0)
+    expect(navigation.push).not.toHaveBeenCalled()
+    expect(navigation.replace).not.toHaveBeenCalled()
+    expect(navigation.back).not.toHaveBeenCalled()
+  })
+
+  it('keeps an empty new-password mismatch and clears both drafts and feedback for a replacement token', async () => {
+    const wrapper = mount(ResetPasswordPage, { global: globalConfig })
+    const newPassword = wrapper.get('#new_password')
+    const confirmation = wrapper.get('#confirm_password')
+    await confirmation.setValue(password)
+    expectResetMismatch(wrapper, true)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await newPassword.setValue(password + 'different')
+    expectResetMismatch(wrapper, true)
+
+    state.route.query = { token: 'second-token' }
+    await flushPromises()
+    expect((newPassword.element as HTMLInputElement).value).toBe('')
+    expect((confirmation.element as HTMLInputElement).value).toBe('')
+    expectResetMismatch(wrapper, false)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(transport.post).not.toHaveBeenCalled()
+    expect(useToastStore().toasts).toHaveLength(0)
+    expect(navigation.push).not.toHaveBeenCalled()
+    expect(navigation.replace).not.toHaveBeenCalled()
+    expect(navigation.back).not.toHaveBeenCalled()
   })
 
   it('aborts reset on disposal and does not create a late invalid-token redirect', async () => {

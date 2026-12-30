@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
+  ApiNetworkError,
   extractApiErrorMeta,
   handleErrorResponse,
+  handleTransportError,
   normalizeResponse,
 } from '../client/error-mapping'
 
@@ -30,6 +32,10 @@ vi.mock('@/stores/toast', () => ({
 describe('api error mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('normalizes wrapped responses and paginated payloads', () => {
@@ -160,6 +166,26 @@ describe('api error mapping', () => {
     expect(toastError).toHaveBeenCalledWith('error.tooManyRequestsWithTime:{"seconds":12}')
   })
 
+  it('uses retry-after HTTP dates for rate-limit errors', async () => {
+    const now = Date.UTC(2030, 0, 1, 12)
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    const response = Response.json(
+      { error: { code: 'RATE_LIMITED', message: 'Too many requests' } },
+      {
+        status: 429,
+        headers: { 'Retry-After': new Date(now + 12_000).toUTCString() },
+      }
+    )
+
+    await expect(handleErrorResponse(response)).rejects.toMatchObject({
+      status: 429,
+      code: 'RATE_LIMITED',
+      message: 'error.tooManyRequestsWithTime:{"seconds":12}',
+    } satisfies Partial<ApiError>)
+    expect(toastError).toHaveBeenCalledWith('error.tooManyRequestsWithTime:{"seconds":12}')
+  })
+
   it('maps Cloudflare tunnel HTML failures to service unavailable errors', async () => {
     const response = new Response('<h1>Error 1033</h1><p>Cloudflare Tunnel error</p>', {
       status: 404,
@@ -170,5 +196,46 @@ describe('api error mapping', () => {
       status: 530,
       message: 'error.serviceUnavailable',
     } satisfies Partial<ApiError>)
+  })
+
+  it.each([
+    {
+      error: new DOMException('Aborted', 'AbortError'),
+      failedDuringFetch: true,
+      key: 'error.timeout',
+      network: false,
+    },
+    {
+      error: new TypeError('Failed to fetch'),
+      failedDuringFetch: true,
+      key: 'error.serviceUnavailable',
+      network: true,
+    },
+    {
+      error: new TypeError('Network request failed'),
+      failedDuringFetch: true,
+      key: 'error.networkError',
+      network: true,
+    },
+    {
+      error: new TypeError('Invalid response body'),
+      failedDuringFetch: false,
+      key: 'error.networkError',
+      network: false,
+    },
+  ])(
+    'marks only generated transport messages with $key',
+    async ({ error, failedDuringFetch, key, network }) => {
+      const failure = handleTransportError(error, true, failedDuringFetch)
+      await expect(failure).rejects.toMatchObject({ message: key, messageKey: key })
+      const mapped = await failure.catch((error: unknown) => error)
+      expect(mapped instanceof ApiNetworkError).toBe(network)
+    }
+  )
+
+  it('keeps unmarked error text and does not mislabel an existing API error', async () => {
+    const error = new ApiError('A server-supplied explanation', 400)
+    expect(error.messageKey).toBeUndefined()
+    await expect(handleTransportError(error, true, true)).rejects.toBe(error)
   })
 })

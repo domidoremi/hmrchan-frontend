@@ -92,6 +92,6 @@ export function unlockBodyScroll(): void {
   const shouldRestoreScroll = snapshot.preserveScrollY
   snapshot = null
   if (shouldRestoreScroll) {
-    window.scrollTo(0, restoreScrollY)
+    window.scrollTo({ left: 0, top: restoreScrollY, behavior: 'instant' })
   }
 }

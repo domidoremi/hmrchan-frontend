@@ -49,7 +49,7 @@
                 :placeholder="$t('common.search')"
                 autocomplete="off"
                 enterkeyhint="search"
-                @keydown.esc.prevent="handleDesktopSearchEscape"
+                @keydown.esc="handleDesktopSearchEscape"
               />
             </label>
             <button
@@ -329,9 +329,9 @@ import {
 } from '@lucide/vue'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserDisplayName } from '@/utils/user'
-import { useFocusTrap } from '@/composables/useFocusTrap'
+import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { useUserAvatar, preloadUserAvatar } from '@/composables/useUserAvatar'
-import { prefetchExploreData, prefetchAuthorsData } from '@/utils/prefetch'
+import { prefetchAuthorsData } from '@/utils/prefetch'
 import { runWhenIdle, throttleRAF, scheduleDOMUpdate } from '@/utils/performance'
 import { resolveNavbarDropdownPosition } from '@/components/layout/navbarDropdownPosition'
 import { withProfileReturnTo } from '@/utils/profileReturnTo'
@@ -397,14 +397,16 @@ const navbarRef = useTemplateRef<HTMLElement>('navbarRef')
 const desktopSearchInputRef = useTemplateRef<HTMLInputElement>('desktopSearchInputRef')
 
 const desktopSearchInputId = 'navbar-desktop-search'
+const isSettingsDropdownPositioned = ref(false)
+const isUserDropdownPositioned = ref(false)
 
-useFocusTrap(settingsDropdownRef, showSettings, {
+useFocusTrap(settingsDropdownRef, () => showSettings.value && isSettingsDropdownPositioned.value, {
   autoFocus: true,
   restoreFocus: false,
   onEscape: () => closeSettings({ restoreFocus: true }),
 })
 
-useFocusTrap(userDropdownRef, showUserMenu, {
+useFocusTrap(userDropdownRef, () => showUserMenu.value && isUserDropdownPositioned.value, {
   autoFocus: true,
   restoreFocus: false,
   initialFocus: '.user-menu-card',
@@ -413,8 +415,6 @@ useFocusTrap(userDropdownRef, showUserMenu, {
 
 const settingsDropdownStyle = ref<Record<string, string>>({})
 const userDropdownStyle = ref<Record<string, string>>({})
-const isSettingsDropdownPositioned = ref(false)
-const isUserDropdownPositioned = ref(false)
 
 const isMobile = ref(false)
 const isNavbarHidden = ref(false)
@@ -462,8 +462,7 @@ function runOncePrefetch(key: string, loader: () => void) {
 
 function prefetchExplorePage() {
   runOncePrefetch('explore', () => {
-    import('@/views/ExplorePage.vue').catch(() => {})
-    prefetchExploreData()
+    import('@/features/journal/JournalPage.vue').catch(() => {})
   })
 }
 
@@ -622,7 +621,9 @@ function handleNavbarActionsFocusOut(event: FocusEvent) {
   collapseDesktopSearch(true)
 }
 
-function handleDesktopSearchEscape() {
+function handleDesktopSearchEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   desktopSearchQuery.value = typeof route.query['q'] === 'string' ? route.query['q'] : ''
   collapseDesktopSearch(!desktopSearchQuery.value)
 }
@@ -707,7 +708,10 @@ async function handleLogout() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (event.key !== 'Escape') return
+  if (isFocusTrapCovered(showUserMenu.value ? userDropdownRef.value : settingsDropdownRef.value))
+    return
 
   if (showUserMenu.value) {
     event.preventDefault()
@@ -759,6 +763,12 @@ function updateDropdownPosition(kind: 'settings' | 'user') {
     }),
 
     ({ triggerRect, dropdownRect, viewportWidth, viewportHeight }) => {
+      if (
+        kind === 'settings'
+          ? !showSettings.value || settingsDropdownRef.value !== dropdownEl
+          : !showUserMenu.value || userDropdownRef.value !== dropdownEl
+      )
+        return
       const position = resolveNavbarDropdownPosition({
         triggerRect,
         dropdownRect,

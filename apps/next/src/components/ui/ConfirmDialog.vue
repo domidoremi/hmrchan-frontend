@@ -1,7 +1,14 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="!isActive">
     <Transition name="confirm-dialog">
-      <div v-if="isOpen" class="confirm-dialog-overlay" @click.self="handleBackdropClick">
+      <div
+        v-if="isOpen"
+        class="confirm-dialog-overlay"
+        @pointerdown.capture="onBackdropPointerDown"
+        @pointerup.capture="onBackdropPointerUp"
+        @pointercancel.capture="resetBackdropPointerGesture"
+        @click="handleBackdropClick"
+      >
         <div
           ref="contentRef"
           class="confirm-dialog"
@@ -31,7 +38,10 @@
             </p>
           </div>
 
-          <div class="confirm-dialog__actions">
+          <div
+            class="confirm-dialog__actions"
+            @keydown.enter="$event.repeat && $event.preventDefault()"
+          >
             <Button variant="outline" size="sm" class="confirm-dialog__btn" @click="handleCancel">
               {{ cancelText }}
             </Button>
@@ -39,6 +49,7 @@
               :variant="confirmVariant"
               size="sm"
               :loading="loading"
+              :disabled="confirmDisabled"
               class="confirm-dialog__btn"
               @click="handleConfirm"
             >
@@ -52,7 +63,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted, type Component, useId, useTemplateRef } from 'vue'
+import {
+  computed,
+  watch,
+  onActivated,
+  onDeactivated,
+  onUnmounted,
+  ref,
+  type Component,
+  useId,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, Trash2, Info, HelpCircle, CheckCircle } from '@lucide/vue'
 import Button from './Button.vue'
@@ -70,12 +91,14 @@ export interface ConfirmDialogProps {
   cancelText?: string
   variant?: 'danger' | 'warning' | 'info' | 'success' | 'default'
   loading?: boolean
+  confirmDisabled?: boolean
   closeOnBackdrop?: boolean
 }
 
 const props = withDefaults(defineProps<ConfirmDialogProps>(), {
   variant: 'default',
   loading: false,
+  confirmDisabled: false,
   closeOnBackdrop: true,
 })
 
@@ -91,7 +114,8 @@ const baseId = useId()
 const titleId = `${baseId}-title`
 const descriptionId = `${baseId}-description`
 
-const isDialogOpen = computed(() => props.isOpen)
+const isActive = ref(true)
+const isDialogOpen = computed(() => isActive.value && props.isOpen)
 
 useFocusTrap(contentRef, isDialogOpen, {
   autoFocus: true,
@@ -158,35 +182,86 @@ const confirmText = computed(() => props.confirmText || t('common.confirm'))
 const cancelText = computed(() => props.cancelText || t('common.cancel'))
 
 function handleConfirm() {
-  if (props.loading) return
+  if (!isDialogOpen.value || props.loading || props.confirmDisabled) return
   emit('confirm')
   emit('update:isOpen', false)
 }
 
 function handleCancel() {
-  if (props.loading) return
+  if (!isDialogOpen.value || props.loading) return
   emit('cancel')
   emit('update:isOpen', false)
 }
 
-function handleBackdropClick() {
-  if (props.closeOnBackdrop && !props.loading) {
+let backdropPointerGesture: {
+  pointerId: number
+  startedOnBackdrop: boolean
+  endedOnBackdrop: boolean
+} | null = null
+
+function onBackdropPointerDown(event: PointerEvent) {
+  backdropPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnBackdrop: event.target === event.currentTarget,
+    endedOnBackdrop: false,
+  }
+}
+
+function onBackdropPointerUp(event: PointerEvent) {
+  if (backdropPointerGesture?.pointerId === event.pointerId) {
+    backdropPointerGesture.endedOnBackdrop = event.target === event.currentTarget
+  }
+}
+
+function resetBackdropPointerGesture() {
+  backdropPointerGesture = null
+}
+
+function handleBackdropClick(event: MouseEvent) {
+  const gesture = backdropPointerGesture
+  resetBackdropPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // Cross-boundary pointer clicks can target the backdrop as their common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnBackdrop || !gesture.endedOnBackdrop))
+    return
+  if (props.closeOnBackdrop) {
     handleCancel()
   }
 }
 
+let ownsScrollLock = false
+
+function releaseScrollLock() {
+  if (!ownsScrollLock) return
+  ownsScrollLock = false
+  unlockBodyScroll()
+}
+
 watch(
-  () => props.isOpen,
-  (isOpen, wasOpen) => {
-    if (isOpen && !wasOpen) lockBodyScroll()
-    if (!isOpen && wasOpen) unlockBodyScroll()
+  isDialogOpen,
+  (isOpen) => {
+    resetBackdropPointerGesture()
+    if (isOpen) {
+      contentRef.value?.removeAttribute('inert')
+      lockBodyScroll()
+      ownsScrollLock = true
+    } else {
+      contentRef.value?.setAttribute('inert', '')
+      releaseScrollLock()
+    }
   },
   { immediate: true }
 )
 
-onUnmounted(() => {
-  if (props.isOpen) unlockBodyScroll()
+onActivated(() => {
+  isActive.value = true
 })
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
+onUnmounted(releaseScrollLock)
 </script>
 
 <style scoped>
@@ -207,6 +282,9 @@ onUnmounted(() => {
   z-index: var(--z-modal);
   width: 100%;
   max-width: 24rem;
+  max-height: calc(100dvh - var(--spacing-4) * 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--spacing-6);
   border-radius: var(--radius-xl);
   background: var(--glass-bg-strong);

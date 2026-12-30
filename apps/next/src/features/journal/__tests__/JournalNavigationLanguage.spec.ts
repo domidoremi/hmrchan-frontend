@@ -71,6 +71,65 @@ async function routerAt(path: string) {
 }
 
 describe.each(['editorial', 'archive'] as const)('%s public navigation language', (edition) => {
+  it('marks the current tab on account routes with mixed case or trailing slashes', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/')
+    const wrapper = mount(JournalShell, {
+      global: {
+        plugins: [router, createJournalTestI18n('en'), pinia],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+
+    for (const [url, path] of [
+      ['/Profile/Security/?tab=devices#active', '/profile/security'],
+      ['/profile/settings/', '/profile/settings'],
+      ['/profile/', '/profile'],
+    ] as const) {
+      await router.push(url)
+      const nav = wrapper.get('.account-workspace .account-navigation')
+      const current = nav.get('a.is-current')
+      expect(current.attributes('href')).toBe(path)
+      expect(current.attributes('aria-current')).toBe('page')
+      expect(nav.findAll('[aria-current="page"]')).toHaveLength(1)
+    }
+  })
+
+  it('does not show an account workspace on unknown paths starting with profile', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/profile/missing')
+    const wrapper = mount(JournalShell, {
+      global: {
+        plugins: [router, createJournalTestI18n('en'), pinia],
+        stubs: { JournalIcon: true },
+      },
+    })
+    wrappers.push(wrapper)
+
+    expect(wrapper.find('.account-workspace').exists()).toBe(false)
+    expect(wrapper.find('.account-navigation').exists()).toBe(false)
+  })
+
+  it('uses the matched route for favorites rather than the account workspace', async () => {
+    mocks.edition = edition
+    const router = await routerAt('/profile/favorites/')
+    const i18n = createJournalTestI18n('en')
+    const wrapper = mount(JournalShell, {
+      global: { plugins: [router, i18n, pinia], stubs: { JournalIcon: true } },
+    })
+    wrappers.push(wrapper)
+
+    expect(wrapper.find('.account-workspace').exists()).toBe(false)
+    expect(wrapper.find('.journal-legacy').exists()).toBe(false)
+    expect(document.body.dataset['page']).toBe('favorites')
+    const link =
+      edition === 'archive'
+        ? '.favorites-trigger'
+        : '.desktop-navigation a[href="/profile/favorites"]'
+    expect(wrapper.get(link).attributes('aria-current')).toBe('page')
+  })
+
   it('keeps the intended public destinations reachable from an auth entry', async () => {
     mocks.edition = edition
     mocks.auth.isAuthenticated = false
@@ -181,6 +240,25 @@ describe.each(['editorial', 'archive'] as const)('%s public navigation language'
     expect(mocks.setMotion).not.toHaveBeenCalled()
     expect(router.currentRoute.value.path).toBe('/')
   })
+})
+
+it('marks the author directory in both archive menus only on a matched destination', async () => {
+  mocks.edition = 'archive'
+  const router = await routerAt('/Authors/')
+  const wrapper = mount(JournalShell, {
+    global: { plugins: [router, createJournalTestI18n('en'), pinia], stubs: { JournalIcon: true } },
+  })
+  wrappers.push(wrapper)
+
+  const link = '.desktop-navigation a[href="/authors"]'
+  expect(wrapper.get(link).classes()).toContain('active')
+  expect(wrapper.get(link).attributes('aria-current')).toBe('page')
+  await wrapper.get('.mobile-menu-button').trigger('click')
+  expect(wrapper.get('.idol-menu a[href="/authors"]').attributes('aria-current')).toBe('page')
+
+  await router.push('/authors/missing')
+  expect(wrapper.get(link).classes()).not.toContain('active')
+  expect(wrapper.get(link).attributes('aria-current')).toBeUndefined()
 })
 
 it('keeps the account security destination and current marker when its label changes', async () => {

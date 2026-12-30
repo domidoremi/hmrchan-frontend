@@ -1,5 +1,10 @@
 <template>
-  <div class="thread-toolbar paper-rule" role="toolbar" :aria-label="$t('comment.toolbar.label')">
+  <div
+    class="thread-toolbar paper-rule"
+    role="toolbar"
+    :aria-label="$t('comment.toolbar.label')"
+    @keydown="handleKeydown"
+  >
     <button
       v-for="tool in visibleTools"
       :key="tool.id"
@@ -8,6 +13,8 @@
       :disabled="disabled"
       :aria-label="$t(tool.label)"
       :title="$t(tool.label)"
+      :tabindex="tool.id === tabStopId ? 0 : -1"
+      @focus="activeToolId = tool.id"
       @click="$emit('action', tool.id)"
     >
       <component :is="tool.icon" :size="16" />
@@ -17,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { AtSign, Code2, Link2, MessageCircleHeart, Paperclip, Quote } from '@lucide/vue'
 
 interface Props {
@@ -42,6 +49,46 @@ const tools = [
 const visibleTools = computed(() =>
   tools.filter((tool) => (tool.id === 'media' ? props.showMediaAction : true))
 )
+const activeToolId = ref<(typeof tools)[number]['id']>('emoji')
+const tabStopId = computed(
+  () =>
+    visibleTools.value.find((tool) => tool.id === activeToolId.value)?.id ??
+    visibleTools.value[0]?.id
+)
+
+function handleKeydown(event: KeyboardEvent) {
+  if (
+    props.disabled ||
+    event.defaultPrevented ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
+  ) {
+    return
+  }
+
+  const toolbar = event.currentTarget
+  const source = event.target
+  if (!(toolbar instanceof HTMLElement) || !(source instanceof Element)) return
+  const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+  const current = source.closest<HTMLButtonElement>('button')
+  const index = current ? buttons.indexOf(current) : -1
+  if (index < 0) return
+
+  const direction = getComputedStyle(toolbar).direction === 'rtl' ? -1 : 1
+  const delta = (event.key === 'ArrowRight' ? 1 : -1) * direction
+  const next =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? buttons.length - 1
+        : (index + delta + buttons.length) % buttons.length
+  event.preventDefault()
+  buttons[next]?.focus({ preventScroll: true })
+}
 
 defineEmits<{
   action: [tool: 'emoji' | 'mention' | 'link' | 'quote' | 'code' | 'media']

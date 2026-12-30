@@ -31,7 +31,8 @@ export function createMotionPreference({ read, save, changed, signal }) {
   window.addEventListener(
     'storage',
     (event) => {
-      if (event.key !== 'momichan-journal:presentation-motion') return
+      if (event.storageArea && event.storageArea !== localStorage) return
+      if (event.key !== null && event.key !== 'momichan-journal:presentation-motion') return
       choice = normalize(read('presentation-motion', 'full'))
       sync()
     },

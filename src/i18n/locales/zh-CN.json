@@ -796,7 +796,8 @@
     "sort": {
       "newest": "最新",
       "oldest": "最早",
-      "popular": "热门"
+      "popular": "热门",
+      "finishReply": "请先发送或取消回复，再切换排序。"
     },
     "validation": {
       "required": "评论内容不能为空",
@@ -823,6 +824,7 @@
       "invalidFormat": "图片格式无效，支持: jpg, jpeg, png, webp, gif",
       "fileTooLarge": "图片文件过大（最大10MB）",
       "tooManyImages": "每条评论最多9张图片",
+      "retryOrRemove": "请重试或移除上传失败的图片。",
       "totalSizeTooLarge": "图片总大小过大（最大50MB）"
     },
     "toolbar": {
@@ -854,6 +856,9 @@
     "newDiscussion": "发起讨论",
     "discussionTitle": "讨论标题",
     "discussionPlaceholder": "分享你的想法...",
+    "contentTooLong": "正文最多 {max} 个字符，请缩短内容后再插入。",
+    "titleLengthExceeded": "标题最多 {max} 个字符，请缩短后再发布。",
+    "contentLengthExceeded": "正文最多 {max} 个字符，请缩短后再发布。",
     "addTags": "添加标签（按回车确认）",
     "mentionHint": "输入 {'@'} 引用帖子",
     "tagHint": "正文里用 # 或标签输入框添加（最多 5 个）",
@@ -885,6 +890,10 @@
     "viewDetail": "查看详情",
     "prevMonth": "上个月",
     "nextMonth": "下个月",
+    "prevDay": "上一天",
+    "nextDay": "下一天",
+    "prevWeek": "上一周",
+    "nextWeek": "下一周",
     "goToday": "回到今天",
     "today": "今天",
     "filterLabel": "分类筛选",
@@ -1066,10 +1075,15 @@
     "newPassword": "新密码",
     "confirmPassword": "确认新密码",
     "updateSuccess": "个人资料更新成功",
+    "unsavedChanges": "个人资料还有未保存的修改。",
     "passwordChanged": "密码修改成功",
     "passwordMismatch": "两次输入的密码不一致",
     "passwordTooShort": "密码至少需要8个字符",
     "cropAvatar": "裁剪头像",
+    "cropHorizontalPosition": "水平位置",
+    "cropVerticalPosition": "垂直位置",
+    "cropSize": "裁剪区域大小",
+    "cropFailed": "裁剪失败，请重试或选择其他图片。",
     "summary": "账户概览",
     "activity": "近期动态",
     "activityHint": "管理你的收藏与互动记录",
@@ -1697,7 +1711,8 @@
       "reminded": "已记下",
       "removeFavorite": "取消收藏：{title}",
       "removeReminderNamed": "移除日程：{title}",
-      "saved": "已收藏"
+      "saved": "已收藏",
+      "likePost": "为这条动态点赞"
     },
     "appearance": {
       "archiveEdition": "Next",
@@ -1747,7 +1762,9 @@
       "eventCount": "{count} 项活动",
       "noneThisMonth": "本月暂无日程",
       "partialLoad": "部分日程暂时无法加载",
-      "taipeiTime": "台北时间"
+      "removeMissing": "移除找不到的日程（{count} 项）",
+      "taipeiTime": "台北时间",
+      "removeUnavailable": "移除已不可用的日程（{count} 项）"
     },
     "community": {
       "closed": "讨论已结束",
@@ -1765,7 +1782,8 @@
       "readNamed": "阅读：{title}",
       "more": "更多讨论",
       "preview": "讨论预览",
-      "readAndReply": "阅读与回复"
+      "readAndReply": "阅读与回复",
+      "discardReplies": "关闭后将丢弃回复草稿。仍要关闭吗？"
     },
     "content": {
       "photo": "写真",
@@ -1864,7 +1882,8 @@
       "postFailed": "完整内容暂时无法加载",
       "reminderRemoved": "已移除日程",
       "saveFailed": "暂时未能保存，请重试",
-      "storageFailed": "暂时无法保存此偏好"
+      "storageFailed": "暂时无法保存此偏好",
+      "likeFailed": "点赞状态更新失败，请重试"
     },
     "views": {
       "gallery": "画廊",

@@ -126,6 +126,7 @@
       <article
         v-for="post in posts"
         :key="post.id"
+        v-save-target="post.id"
         class="post-card next-gallery-card"
         :class="{ 'next-gallery-text': !post.image }"
         :data-post="post.id"
@@ -273,7 +274,7 @@
       @retry="$emit('retry')"
       @adjust="$emit('adjust')"
       @explore="$emit('explore')"
-      @reset="$emit('reset')"
+      @reset="$emit('reset', $event)"
       @settled="focusResults"
     />
     <JournalBrowsePagination
@@ -296,7 +297,7 @@
       :post="selected"
       :index="index"
       :total="posts.length"
-      :visible="!previewVisible"
+      :visible="rootVisible && !previewVisible"
       @step="step"
       @preview="showPreview"
     />
@@ -306,7 +307,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { journalKey } from '../context'
+import { journalKey, useJournalSaveTarget } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
 import { sourceGroups } from '../presentation'
@@ -364,6 +365,7 @@ const emit = defineEmits<{
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
 const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
+const vSaveTarget = useJournalSaveTarget()
 const runtime = inject(journalKey, shallowRef(null))
 const collection = ref<HTMLElement>()
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
@@ -429,6 +431,7 @@ const {
   step,
   setRoot,
   setPreview,
+  rootVisible,
   previewVisible,
   select,
   keydown,

@@ -10,20 +10,19 @@
             variant="ghost"
             size="sm"
             type="button"
-            :loading="isLoading"
-            :disabled="isLoading || isSaving"
+            :disabled="isProfileBusy"
             @click="refreshSettingsData"
           >
             <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
-            {{ $t('common.refresh') }}
+            {{ $t(isLoading ? 'common.loading' : 'common.refresh') }}
           </Button>
         </template>
       </ProfileSubPageHeader>
 
       <StateIndicator
-        v-if="error && !profile"
+        v-if="profileError && !profile"
         variant="error"
-        :description="error"
+        :description="error ?? t('common.error')"
         @action="fetchProfile()"
       />
 
@@ -52,19 +51,13 @@
       </template>
 
       <template v-else-if="profile">
+        <div v-if="error" class="settings-refresh-error" role="alert">
+          <p>{{ error ?? t('common.error') }}</p>
+          <Button variant="ghost" :disabled="isProfileBusy" @click="fetchProfile()">
+            {{ $t('common.retry') }}
+          </Button>
+        </div>
         <div class="settings-dashboard">
-          <div v-if="error" class="field-hint-row" role="alert">
-            <p class="field-error">{{ error }}</p>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              :disabled="isSaving"
-              @click="fetchProfile()"
-            >
-              {{ $t('common.retry') }}
-            </Button>
-          </div>
           <section class="settings-overview glass-surface--editorial">
             <div class="settings-overview__copy">
               <p class="settings-overview__eyebrow">{{ $t('profile.summary') }}</p>
@@ -109,7 +102,7 @@
               :aria-selected="activeSettingsGroup === group.id"
               :tabindex="activeSettingsGroup === group.id ? 0 : -1"
               role="tab"
-              @click="activeSettingsGroup = group.id"
+              @click="selectSettingsGroup(group.id)"
             >
               <div class="settings-group-switcher__icon">
                 <AnimatedIcon :name="group.iconName" :fallback-icon="group.icon" size="sm" />
@@ -143,15 +136,17 @@
                     </div>
                     <div class="avatar-section">
                       <div class="avatar-wrapper">
-                        <img
-                          v-if="profileAvatarPreviewUrl"
+                        <Avatar
                           class="avatar-preview"
                           :src="profileAvatarPreviewUrl"
                           :alt="profile.username"
-                        />
-                        <div v-else class="avatar-preview avatar-placeholder">
-                          <AnimatedIcon name="user" :fallback-icon="User" size="xl" />
-                        </div>
+                          size="custom"
+                          loading="eager"
+                        >
+                          <template #fallback>
+                            <AnimatedIcon name="user" :fallback-icon="User" size="xl" />
+                          </template>
+                        </Avatar>
                         <div class="avatar-badge">
                           <AnimatedIcon name="sparkle" :fallback-icon="Camera" size="sm" />
                         </div>
@@ -166,16 +161,43 @@
                           class="avatar-uploader"
                           :title="$t('profile.uploadAvatar')"
                           :description="$t('profile.avatarSectionHint')"
-                          :select-label="$t('uploader.select')"
+                          :select-label="
+                            $t(isUploadingAvatar ? 'common.loading' : 'uploader.select')
+                          "
                           :hint="$t('profile.avatarMetaHint')"
                           accept="image/jpeg,image/png,image/gif,image/webp"
                           :multiple="false"
                           :max-files="1"
                           :auto-upload="false"
+                          :disabled="isProfileBusy"
                           :validate-fn="validateAvatarUpload"
                           @error="toastStore.error($event)"
                           @selected="handleAvatarQueueSelected"
                         />
+                        <p v-if="isUploadingAvatar" class="avatar-hint" role="status">
+                          {{ $t('uploader.status.uploading') }}
+                        </p>
+                        <div v-else-if="failedAvatarFile" class="avatar-retry">
+                          <p class="avatar-hint">{{ $t('uploader.errors.uploadFailed') }}</p>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            :disabled="isProfileBusy"
+                            @click="!isProfileBusy && retryAvatarUpload()"
+                          >
+                            {{ $t('common.retry') }}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            :disabled="isProfileBusy"
+                            @click="discardFailedAvatar"
+                          >
+                            {{ $t('profile.discardAvatarChange') }}
+                          </Button>
+                        </div>
                         <div class="avatar-meta">
                           <span>{{ $t('profile.avatarMetaHint') }}</span>
                           <span class="meta-dot" />
@@ -186,7 +208,11 @@
                   </section>
 
                   <!-- Basic Info Section -->
-                  <section id="basic-info" class="settings-section glass-surface--editorial">
+                  <section
+                    id="basic-info"
+                    ref="basicInfo"
+                    class="settings-section glass-surface--editorial"
+                  >
                     <div class="settings-section-head">
                       <div class="settings-section-icon">
                         <AnimatedIcon name="explore" :fallback-icon="FileText" size="sm" />
@@ -238,6 +264,7 @@
                           maxlength="255"
                           :placeholder="$t('profile.fullNamePlaceholder')"
                           autocomplete="name"
+                          @update:model-value="editRevisions.full_name++"
                         />
                       </div>
                       <p class="field-hint">{{ $t('profile.displayNameHint') }}</p>
@@ -257,6 +284,7 @@
                           maxlength="500"
                           rows="4"
                           :placeholder="$t('profile.bioPlaceholder')"
+                          @update:model-value="editRevisions.bio++"
                         />
                       </div>
                       <div class="field-hint-row">
@@ -270,8 +298,11 @@
                       </div>
                     </div>
 
+                    <p v-if="profileChanges && !isSaving" role="status" class="field-hint">
+                      {{ $t('profile.unsavedChanges') }}
+                    </p>
                     <div class="form-actions">
-                      <Button type="submit" :disabled="isSaving || !hasProfileChanges">
+                      <Button type="submit" :disabled="profileEditInProgress || !profileChanges">
                         <span v-if="isSaving" class="spinner spinner-sm" />
                         <AnimatedIcon v-else name="sparkle" :fallback-icon="Save" size="sm" />
                         {{ $t('common.save') }}
@@ -279,8 +310,8 @@
                       <Button
                         type="button"
                         variant="ghost"
-                        :disabled="isSaving || isLoading"
-                        @click="fetchProfile(true)"
+                        :disabled="isProfileBusy"
+                        @click="fetchProfile({ resetForm: true })"
                       >
                         <AnimatedIcon name="loading" :fallback-icon="RefreshCw" size="sm" />
                         {{ $t('common.reset') }}
@@ -353,10 +384,10 @@
                   </div>
 
                   <div class="account-status-card">
-                    <div class="account-status-copy" role="status">
+                    <div class="account-status-copy">
                       <p class="two-factor-status-label">{{ $t('profile.accountStatusLabel') }}</p>
-                      <p class="two-factor-status-value">{{ accountStatusLabel }}</p>
-                      <p class="field-hint">{{ accountStatusHint }}</p>
+                      <p class="two-factor-status-value" role="status">{{ accountStatusLabel }}</p>
+                      <p v-if="accountStatusHint" class="field-hint">{{ accountStatusHint }}</p>
                     </div>
 
                     <div class="account-actions">
@@ -476,7 +507,7 @@
 
     <Teleport to="body">
       <ImageCropper
-        v-if="showCropper"
+        v-if="cropImageSrc"
         :image-src="cropImageSrc"
         @crop="handleCroppedImage"
         @cancel="closeCropper"
@@ -534,13 +565,21 @@
         </Button>
       </template>
     </Dialog>
+    <DraftLeaveGuard
+      route-name="profile-settings"
+      :dirty="hasProfileDraft && !!authStore.user"
+      :signal="pageController.signal"
+      :title="$t('profile.editProfile')"
+      :message="$t('spatial.draftFailed')"
+      :confirm-text="$t('spatial.clearDraft')"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 defineOptions({ name: 'ProfileSettingsPage' })
 
-import { ref, computed, nextTick, onMounted, onBeforeUnmount, useTemplateRef } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleTabListKeydown } from '@/utils/tabNavigation'
 // ... icons imports ...
@@ -556,18 +595,22 @@ import {
   Trash2,
   Palette,
 } from '@lucide/vue'
-import { userService, normalizeAvatarUrl, type UserProfile, ApiError } from '@/api'
+import { userService, type UserProfile, ApiError } from '@/api'
 import { useAuthStore, useToastStore } from '@/stores'
 import {
   captureAuthSessionSnapshot,
-  createAuthSessionOperation,
   subscribeAuthSessionScope,
   type AuthSessionSnapshot,
 } from '@/services/authSessionScope'
-import type { UploadQueueItem } from '@/types'
-import { refreshAvatarCache } from '@/composables/useUserAvatar'
+import { getUserAvatarPreviewUrl, refreshAvatarCache } from '@/composables/useUserAvatar'
 import { isVerificationCancelledError } from '@/api/verificationBridge'
 import { useAccountDeletion } from '@/views/profile-settings/useAccountDeletion'
+import Avatar from '@/components/ui/Avatar.vue'
+import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import DraftLeaveGuard from '@/components/ui/DraftLeaveGuard.vue'
+import { useProfileAvatarUpload } from './profile-settings/useProfileAvatarUpload'
+import { useProfileSettingsNavigation } from './profile-settings/useProfileSettingsNavigation'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -583,6 +626,8 @@ import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import {
   buildDataSummaryItems,
   buildRestoreAccountRouteQuery,
+  editableFields,
+  validateProfileResponse,
   formatOptionalDateTime,
   resolveAuthSourceSummaryKey,
   resolveIdentityProvider,
@@ -591,27 +636,56 @@ import {
 
 const ImageCropper = defineAsyncComponent(() => import('@/components/ui/ImageCropper.vue'))
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
-const activeSettingsGroup = ref<'account' | 'appearance' | 'privacy'>('account')
+const { activeSettingsGroup, selectSettingsGroup } = useProfileSettingsNavigation()
 
 const profile = ref<UserProfile | null>(null)
 // ... refs ...
 const isLoading = ref(false)
 const isSaving = ref(false)
-const error = ref<string | null>(null)
+const profileError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = profileError.value
+  if (failure instanceof ApiError) {
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  }
+  return failure ? t(failure) : null
+})
 const exportController = shallowRef<AbortController | null>(null)
 const isRestoringAccount = ref(false)
 const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
-const showCropper = ref(false)
-const cropImageSrc = ref('')
-const avatarUploaderRef = useTemplateRef<{ clear: () => void }>('avatarUploaderRef')
 let profileFetchController: AbortController | null = null
 let settingsSession = captureAuthSessionSnapshot()
 let disposed = false
-const profileAvatarPreviewUrl = computed(() => normalizeAvatarUrl(profile.value?.avatar_url))
+const pageController = new AbortController()
+const {
+  closeCropper,
+  cropImageSrc,
+  discardFailedAvatar,
+  failedAvatarFile,
+  handleAvatarQueueSelected,
+  handleCroppedImage,
+  isUploadingAvatar,
+  resetAvatarUpload,
+  retryAvatarUpload,
+  validateAvatarUpload,
+} = useProfileAvatarUpload(pageController.signal, async (url) => {
+  const session = settingsSession
+  if (!isCurrentSession(session)) return
+  if (profile.value) profile.value.avatar_url = url
+  if (authStore.user) authStore.user.avatar_url = url
+  refreshAvatarCache()
+  await authStore.fetchCurrentUser()
+  if (isCurrentSession(session)) toastStore.success(t('profile.avatarUpdated'))
+})
+const profileEditInProgress = computed(
+  () => isSaving.value || isUploadingAvatar.value || !!cropImageSrc.value
+)
+const isProfileBusy = computed(() => isLoading.value || profileEditInProgress.value)
+const profileAvatarPreviewUrl = computed(() => getUserAvatarPreviewUrl(profile.value?.avatar_url))
 const {
   accountStatusLabel,
   accountStatusHint,
@@ -673,31 +747,50 @@ const dataSummaryItems = computed(() => {
   }))
 })
 
-function editableFields(data: UserProfile | null) {
+function profileEditableValues(data: UserProfile | null) {
   return { full_name: data?.full_name ?? '', bio: data?.bio ?? '' }
 }
 
-const form = ref(editableFields(null))
-const hasProfileChanges = computed(() => {
-  const saved = editableFields(profile.value)
-  return form.value.full_name !== saved.full_name || form.value.bio !== saved.bio
+const form = ref(profileEditableValues(null))
+const editRevisions = { full_name: 0, bio: 0 }
+const profileChanges = computed(() => {
+  if (!profile.value) return null
+  const changes: Partial<typeof form.value> = {}
+  for (const field of editableFields) {
+    if (form.value[field] !== (profile.value[field] ?? '')) changes[field] = form.value[field]
+  }
+  return Object.keys(changes).length ? changes : null
 })
-
+const hasProfileDraft = computed(
+  () => profileEditInProgress.value || !!profileChanges.value || !!failedAvatarFile.value
+)
+useUpdateBlocker(
+  'profile-settings',
+  () => !pageController.signal.aborted && (isLoading.value || hasProfileDraft.value)
+)
 function isCurrentSession(session: AuthSessionSnapshot) {
-  return !disposed && session === settingsSession && session.principalId === authStore.user?.id
+  return (
+    !disposed &&
+    !authStore.isLoggingOut &&
+    !pageController.signal.aborted &&
+    session === settingsSession &&
+    session.principalId === authStore.user?.id
+  )
 }
 
 function applyProfile(
   data: UserProfile,
-  baseline: ReturnType<typeof editableFields>,
-  previousAvatar: UserProfile['avatar_url']
+  baseline: ReturnType<typeof profileEditableValues>,
+  previousAvatar: UserProfile['avatar_url'],
+  revisions: typeof editRevisions
 ) {
   const avatar = profile.value?.avatar_url
   profile.value =
     avatar !== undefined && avatar !== previousAvatar ? { ...data, avatar_url: avatar } : data
-  const saved = editableFields(data)
+  const saved = profileEditableValues(data)
   for (const field of ['full_name', 'bio'] as const) {
-    if (form.value[field] === baseline[field]) form.value[field] = saved[field]
+    if (editRevisions[field] === revisions[field] && form.value[field] === baseline[field])
+      form.value[field] = saved[field]
   }
 }
 
@@ -718,17 +811,18 @@ function cancelProfileFetch() {
   isLoading.value = false
 }
 
-async function fetchProfile(reset = false) {
+async function fetchProfile(options: { resetForm?: boolean } = {}) {
   const session = settingsSession
-  if (!isCurrentSession(session) || isSaving.value) return
+  if (!isCurrentSession(session) || profileEditInProgress.value) return
   cancelProfileFetch()
   const controller = new AbortController()
   profileFetchController = controller
   // Refresh only clean fields. Reset may replace the draft that existed at click time.
-  const baseline = reset ? { ...form.value } : editableFields(profile.value)
+  const revisions = { ...editRevisions }
+  const baseline = options.resetForm ? { ...form.value } : profileEditableValues(profile.value)
   const previousAvatar = profile.value?.avatar_url
   isLoading.value = true
-  error.value = null
+  profileError.value = null
 
   try {
     const data = await userService.getProfile({
@@ -736,10 +830,12 @@ async function fetchProfile(reset = false) {
       skipErrorToast: true,
     })
     if (controller.signal.aborted || !isCurrentSession(session)) return
-    applyProfile(data, baseline, previousAvatar)
+    validateProfileResponse(data)
+    applyProfile(data, baseline, previousAvatar, revisions)
   } catch (err) {
     if (controller.signal.aborted || !isCurrentSession(session)) return
-    error.value = err instanceof ApiError && err.message ? err.message : t('common.error')
+    profileError.value = err instanceof ApiError ? err : 'common.error'
+    if (profile.value) toastStore.error(error.value ?? t('common.error'))
   } finally {
     if (profileFetchController === controller) {
       isLoading.value = false
@@ -795,36 +891,31 @@ async function refreshSettingsData() {
 
 async function saveProfile() {
   const session = settingsSession
-  if (isSaving.value || !profile.value || !hasProfileChanges.value || !isCurrentSession(session))
+  const generation = settingsRefreshVersion
+  const isSaveCurrent = () => generation === settingsRefreshVersion && isCurrentSession(session)
+  const changes = profileChanges.value
+  if (!isCurrentSession(session) || profileEditInProgress.value || !changes || !profile.value)
     return
-
   cancelProfileFetch()
   const previousAvatar = profile.value.avatar_url
-  const saved = editableFields(profile.value)
   const submitted = { ...form.value }
+  const revisions = { ...editRevisions }
   isSaving.value = true
-
   try {
-    const updated = await userService.updateProfile(
-      {
-        ...(submitted.full_name !== saved.full_name ? { full_name: submitted.full_name } : {}),
-        ...(submitted.bio !== saved.bio ? { bio: submitted.bio } : {}),
-      },
-      { skipErrorToast: true }
-    )
-    if (!isCurrentSession(session)) return
-    applyProfile(updated, submitted, previousAvatar)
-    if (authStore.user) Object.assign(authStore.user, editableFields(updated))
-    error.value = null
-    toastStore.success(t('profile.updateSuccess'))
+    const updated = await userService.updateProfile(changes, { skipErrorToast: true })
+    if (!isSaveCurrent()) return
+    validateProfileResponse(updated, changes)
+    applyProfile(updated, submitted, previousAvatar, revisions)
+    if (authStore.user) Object.assign(authStore.user, profileEditableValues(updated))
+    profileError.value = null
+    if (!profileChanges.value) toastStore.success(t('profile.updateSuccess'))
   } catch (err) {
-    if (!isCurrentSession(session)) return
+    if (!isSaveCurrent()) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    if (isCurrentSession(session)) isSaving.value = false
+    if (isSaveCurrent()) isSaving.value = false
   }
 }
-
 async function openRestoreAccountFlow() {
   const session = settingsSession
   if (!isCurrentSession(session) || !canRestoreAccount.value || isRestoringAccount.value) return
@@ -843,15 +934,21 @@ async function openRestoreAccountFlow() {
 
 async function exportAccountData() {
   const session = settingsSession
-  if (exportController.value || !isCurrentSession(session)) return
+  if (exportController.value || !profile.value || !isCurrentSession(session)) return
 
   const controller = new AbortController()
   exportController.value = controller
   try {
     await userService.exportData({ signal: controller.signal, skipErrorToast: true })
-    if (isCurrentSession(session)) toastStore.success(t('profile.exportDataSuccess'))
+    if (!controller.signal.aborted && isCurrentSession(session))
+      toastStore.success(t('profile.exportDataSuccess'))
   } catch (err) {
-    if (!isCurrentSession(session) || isVerificationCancelledError(err)) return
+    if (
+      controller.signal.aborted ||
+      !isCurrentSession(session) ||
+      isVerificationCancelledError(err)
+    )
+      return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     if (exportController.value === controller) exportController.value = null
@@ -859,103 +956,16 @@ async function exportAccountData() {
 }
 
 function formatDateTime(value?: string | null) {
-  return formatOptionalDateTime(value, '—')
+  return formatOptionalDateTime(value, '—', locale.value)
 }
 
-const AVATAR_LIMITS = {
-  MAX_FILE_SIZE_MB: 5,
-  ALLOWED_TYPES: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'],
-}
-
-function validateAvatarUpload(file: File): string | null {
-  if (!AVATAR_LIMITS.ALLOWED_TYPES.includes(file.type)) {
-    return t('profile.avatarTypeError')
-  }
-
-  const sizeMB = file.size / (1024 * 1024)
-  if (sizeMB > AVATAR_LIMITS.MAX_FILE_SIZE_MB) {
-    return t('profile.avatarSizeError', { max: AVATAR_LIMITS.MAX_FILE_SIZE_MB })
-  }
-
-  return null
-}
-
-function openAvatarCropper(file: File) {
-  const validationError = validateAvatarUpload(file)
-  if (validationError) {
-    toastStore.error(validationError)
-    return
-  }
-
-  const session = settingsSession
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    if (!isCurrentSession(session)) return
-    cropImageSrc.value = e.target?.result as string
-    showCropper.value = true
-  }
-  reader.readAsDataURL(file)
-}
-
-function handleAvatarQueueSelected(items: UploadQueueItem[]) {
-  const selectedItem = items[0]
-  if (!selectedItem) return
-  openAvatarCropper(selectedItem.file)
-  avatarUploaderRef.value?.clear()
-}
-
-function closeCropper() {
-  showCropper.value = false
-  cropImageSrc.value = ''
-}
-
-async function handleCroppedImage(blob: Blob) {
-  closeCropper()
-  const ownerId = authStore.user?.id
-  if (!ownerId) return
-
-  const operation = createAuthSessionOperation(ownerId)
-  const isCurrent = () => !disposed && operation.isCurrent()
-  try {
-    if (!isCurrent()) return
-    const file = new File([blob], 'avatar.png', { type: 'image/png' })
-    const result = await userService.uploadAvatar(file, {
-      signal: operation.signal,
-      skipErrorToast: true,
-    })
-    if (!isCurrent()) return
-
-    const cleanUrl = result.url
-
-    if (profile.value) {
-      profile.value.avatar_url = cleanUrl
-    }
-    if (authStore.user) {
-      authStore.user.avatar_url = cleanUrl
-    }
-
-    refreshAvatarCache()
-
-    await authStore.fetchCurrentUser()
-    if (isCurrent()) toastStore.success(t('profile.avatarUpdated'))
-  } catch (err) {
-    if (!isCurrent()) return
-    if (err instanceof ApiError) {
-      toastStore.error(err.message)
-    } else {
-      toastStore.error(t('common.error'))
-    }
-  } finally {
-    operation.dispose()
-  }
-}
-
-const stopSessionObservation = subscribeAuthSessionScope((session) => {
-  settingsSession = session
+let settingsRefreshVersion = 0
+function resetSettingsState() {
+  settingsRefreshVersion++
   cancelProfileFetch()
   profile.value = null
-  form.value = editableFields(null)
-  error.value = null
+  form.value = profileEditableValues(null)
+  profileError.value = null
   isSaving.value = false
   resetAccountDeletion()
   cancelDataSummary()
@@ -963,14 +973,41 @@ const stopSessionObservation = subscribeAuthSessionScope((session) => {
   exportController.value?.abort()
   exportController.value = null
   isRestoringAccount.value = false
-  closeCropper()
-  // The session changes before the auth store publishes its new user.
-  if (session.principalId) {
-    void nextTick(() => {
-      if (isCurrentSession(session)) void refreshSettingsData()
-    })
-  }
+  resetAvatarUpload()
+  editRevisions.full_name += 1
+  editRevisions.bio += 1
+}
+
+let settingsRefreshQueued = false
+function queueSettingsRefresh() {
+  if (settingsRefreshQueued) return
+  settingsRefreshQueued = true
+  // Scope changes precede the store user and its private-state reset.
+  void nextTick(() => {
+    settingsRefreshQueued = false
+    if (isCurrentSession(settingsSession)) void refreshSettingsData()
+  })
+}
+
+const stopSessionObservation = subscribeAuthSessionScope((session) => {
+  settingsSession = session
+  resetSettingsState()
+  queueSettingsRefresh()
 })
+
+const unregisterSessionReset = registerPrivateSessionReset(() => {
+  resetSettingsState()
+})
+
+watch(
+  () => authStore.user?.id,
+  (userId, previousUserId) => {
+    if (userId === previousUserId) return
+    resetSettingsState()
+    queueSettingsRefresh()
+  },
+  { flush: 'sync' }
+)
 
 onMounted(() => {
   if (isCurrentSession(settingsSession)) void refreshSettingsData()
@@ -978,6 +1015,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  pageController.abort()
+  resetAvatarUpload()
+  unregisterSessionReset()
   stopSessionObservation()
   exportController.value?.abort()
   cancelProfileFetch()

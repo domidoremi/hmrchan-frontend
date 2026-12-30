@@ -151,6 +151,44 @@ describe('modernAPIs', () => {
     expect(transitionCallback).toHaveBeenCalled()
   })
 
+  it('permits observation and cleanup without visibility support or invented callbacks', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    vi.stubGlobal('IntersectionObserverEntry', undefined)
+    const callback = vi.fn()
+    const { createVisibilityObserver } = await loadModernApis()
+    const observer = createVisibilityObserver(callback, { threshold: [0, 0.5], rootMargin: '10px' })
+    const element = document.createElement('div')
+    expect(() => {
+      observer.observe(element)
+      observer.unobserve(element)
+      observer.disconnect()
+    }).not.toThrow()
+    expect(observer.takeRecords()).toEqual([])
+    expect(observer.thresholds).toEqual([0, 0.5])
+    expect(callback).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps native intersection notifications without the entry constructor', async () => {
+    let notify: IntersectionObserverCallback | undefined
+    const native = vi.fn(
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          notify = callback
+        }
+      }
+    )
+    vi.stubGlobal('IntersectionObserver', native)
+    vi.stubGlobal('IntersectionObserverEntry', undefined)
+    const { createVisibilityObserver } = await loadModernApis()
+    const callback = vi.fn()
+    const observer = createVisibilityObserver(callback, { threshold: 0.25, trackVisibility: true })
+    const entries = [{ isIntersecting: true }] as IntersectionObserverEntry[]
+    notify?.(entries, observer)
+    expect(callback).toHaveBeenCalledExactlyOnceWith(entries, observer)
+    expect(native).toHaveBeenCalledWith(callback, { threshold: 0.25 })
+  })
+
   it('evaluates network and media preferences', async () => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
@@ -242,16 +280,131 @@ describe('modernAPIs', () => {
     await expect(cancellable.promise).resolves.toBe('ok')
   })
 
-  it('falls back to document.execCommand when clipboard writes are unavailable', async () => {
+  it('does not start a clipboard write when already cancelled', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
-      value: undefined,
+      value: { writeText },
     })
-    const execCommand = vi.fn<Document['execCommand']>(() => true)
+    document.execCommand = vi.fn(() => true)
+    const controller = new AbortController()
+    controller.abort()
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard('cancelled-copy', controller.signal)).resolves.toBe(false)
+
+    expect(writeText).not.toHaveBeenCalled()
+    expect(document.execCommand).not.toHaveBeenCalled()
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it.each(['resolve', 'reject'])(
+    'does not report success or run a fallback after a cancelled clipboard write %ss',
+    async (outcome) => {
+      const writing = Promise.withResolvers<void>()
+      const writeText = vi.fn().mockReturnValue(writing.promise)
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      document.execCommand = vi.fn(() => true)
+      const controller = new AbortController()
+      const { copyToClipboard } = await loadModernApis()
+
+      const copying = copyToClipboard('cancelled-copy', controller.signal)
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('cancelled-copy')
+      controller.abort()
+      if (outcome === 'resolve') writing.resolve()
+      else writing.reject(new Error('Clipboard unavailable'))
+
+      await expect(copying).resolves.toBe(false)
+      expect(document.execCommand).not.toHaveBeenCalled()
+      expect(document.querySelector('textarea')).toBeNull()
+    }
+  )
+
+  it.each(['success', 'failure', 'exception'])(
+    'removes the fallback copy field and restores focus on %s',
+    async (outcome) => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      const button = document.createElement('button')
+      document.body.append(button)
+      button.focus()
+      const copy = vi.fn(() => {
+        if (outcome === 'exception') throw new Error('Copy unavailable')
+        return outcome === 'success'
+      })
+      document.execCommand = copy
+      const { copyToClipboard } = await loadModernApis()
+
+      await expect(copyToClipboard('fallback-copy')).resolves.toBe(outcome === 'success')
+      expect(copy).toHaveBeenCalledWith('copy')
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(document.activeElement).toBe(button)
+    }
+  )
+
+  it('keeps focus moved by a copy handler after the clipboard API fails', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('Unavailable')) },
+    })
+    const button = document.createElement('button')
+    const input = document.createElement('input')
+    document.body.append(button, input)
+    button.focus()
+    const execCommand = vi.fn<Document['execCommand']>(() => {
+      input.focus()
+      return true
+    })
     document.execCommand = execCommand
     const { copyToClipboard } = await loadModernApis()
 
     await expect(copyToClipboard('fallback-copy')).resolves.toBe(true)
     expect(execCommand).toHaveBeenCalledWith('copy')
+    expect(document.activeElement).toBe(input)
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+})
+
+describe('scheduled task failures without scheduler.postTask', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('scheduler', undefined)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  it.each([
+    ['user-visible', 0],
+    ['user-visible', 25],
+    ['background', 0],
+    ['background', 25],
+  ] as const)('rejects synchronous %s callback failures after %i ms', async (priority, delay) => {
+    let idle: (() => void) | undefined
+    vi.stubGlobal('requestIdleCallback', (callback: () => void) => {
+      idle = callback
+      return 1
+    })
+    const { scheduleTask } = await loadModernApis()
+    const failure = new Error('Task failed')
+    let task!: Promise<never>
+    expect(() => {
+      task = scheduleTask(
+        () => {
+          throw failure
+        },
+        { priority, delay }
+      )
+    }).not.toThrow()
+    const result = task.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
+    )
+    expect(() => vi.advanceTimersByTime(delay)).not.toThrow()
+    expect(typeof idle).toBe(priority === 'background' ? 'function' : 'undefined')
+    expect(() => idle?.()).not.toThrow()
+    await expect(result).resolves.toEqual({ error: failure })
   })
 })

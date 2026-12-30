@@ -1,5 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { nextTick, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProfileLayout from '@/layouts/ProfileLayout.vue'
@@ -26,10 +26,20 @@ const routedSections = profileSections.filter(
 
 enableAutoUnmount(afterEach)
 
+const authStore = reactive<{ user: { id: string } | null }>({ user: null })
+vi.mock('@/stores', () => ({
+  useAuthStore: () => authStore,
+}))
+function setSession(owner: string | null) {
+  authStore.user = owner ? { id: owner } : null
+  transitionAuthSessionScope(owner)
+}
+
 const reports = vi.hoisted(() => ({ getMyReports: vi.fn(), getSummary: vi.fn() }))
 vi.mock('@/api', () => ({ reportService: reports, ApiError: class extends Error {} }))
 vi.mock('@/composables/usePreferredPageSize', () => ({ usePreferredPageSize: () => ref(20) }))
-vi.mock('vue-i18n', () => ({
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
     t: (key: string) => key,
     te: () => false,
@@ -120,17 +130,17 @@ vi.mock('@/components/profile/ProfileRelationsTab.vue', () => ({
 
 describe('ProfileSectionPage', () => {
   beforeEach(() => {
-    transitionAuthSessionScope('user-a')
+    setSession('user-a')
     reports.getMyReports.mockReset().mockResolvedValue(reportPage('first report'))
     reports.getSummary.mockReset().mockResolvedValue({ reports: 1 })
   })
 
   afterEach(() => {
-    transitionAuthSessionScope(null)
+    setSession(null)
   })
 
   it('does not request a private list when mounted without a session', async () => {
-    transitionAuthSessionScope(null)
+    setSession(null)
     const wrapper = await mountSection('reports')
     await flushPromises()
     expect(wrapper.find('[data-testid="profile-section-content"]').exists()).toBe(false)
@@ -143,13 +153,13 @@ describe('ProfileSectionPage', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('first report')
 
-    transitionAuthSessionScope(null)
+    setSession(null)
     await nextTick()
     expect(wrapper.find('[data-testid="profile-reports-tab"]').exists()).toBe(false)
     expect(reports.getMyReports).toHaveBeenCalledTimes(1)
 
     reports.getMyReports.mockResolvedValueOnce(reportPage('next report'))
-    transitionAuthSessionScope('user-b')
+    setSession('user-b')
     await flushPromises()
     expect(wrapper.text()).toContain('next report')
     expect(wrapper.text()).not.toContain('first report')
@@ -163,8 +173,8 @@ describe('ProfileSectionPage', () => {
       .mockResolvedValueOnce(reportPage('current report'))
     const wrapper = await mountSection('reports')
     const signal: AbortSignal = reports.getMyReports.mock.calls[0]![1].signal
-    if (owner === 'user-a') transitionAuthSessionScope(null)
-    transitionAuthSessionScope(owner)
+    if (owner === 'user-a') setSession(null)
+    setSession(owner)
     await flushPromises()
     expect(signal.aborted).toBe(true)
     expect(wrapper.text()).toContain('current report')

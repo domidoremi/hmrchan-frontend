@@ -30,7 +30,9 @@ export interface JournalRuntime {
         label?: string
         labelKey?: string
         saveFields?(): void
+        restoreFields?: boolean
         render(): void
+        onDiscard?(): void
       }
     ): void
     icon(name: string): string

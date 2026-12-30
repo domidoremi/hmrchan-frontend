@@ -19,6 +19,7 @@ let longTaskObserver: PerformanceObserver | null = null
 let resourceObserver: PerformanceObserver | null = null
 let visibilityHandler: (() => void) | null = null
 let ttiLoadHandler: (() => void) | null = null
+let ttiTimer: ReturnType<typeof setTimeout> | null = null
 
 function observeLCP(): void {
   if (!('PerformanceObserver' in window)) return
@@ -28,14 +29,12 @@ function observeLCP(): void {
       const entries = list.getEntries()
       const lastEntry = entries[entries.length - 1] as PerformanceEntry & { renderTime?: number }
 
+      if (!lastEntry) return
       metrics.lcp = lastEntry.renderTime || lastEntry.startTime
 
       if (import.meta.env.DEV) {
         console.log('LCP:', metrics.lcp, 'ms')
       }
-
-      observer.disconnect()
-      lcpObserver = null
     })
 
     lcpObserver = observer
@@ -60,7 +59,6 @@ function observeFID(): void {
       }
 
       observer.disconnect()
-      fcpObserver = null
       fidObserver = null
     })
 
@@ -101,17 +99,17 @@ function observeFCP(): void {
   try {
     const observer = new PerformanceObserver((list) => {
       const entries = list.getEntries()
-      const firstEntry = entries[0]
+      const firstEntry = entries.find((entry) => entry.name === 'first-contentful-paint')
+      if (!firstEntry) return
 
-      if (firstEntry) {
-        metrics.fcp = firstEntry.startTime
+      metrics.fcp = firstEntry.startTime
 
-        if (import.meta.env.DEV) {
-          console.log('FCP:', metrics.fcp, 'ms')
-        }
+      if (import.meta.env.DEV) {
+        console.log('FCP:', metrics.fcp, 'ms')
       }
 
       observer.disconnect()
+      fcpObserver = null
     })
 
     fcpObserver = observer
@@ -143,8 +141,10 @@ function measureTTFB(): void {
 function estimateTTI(): void {
   if (!('performance' in window)) return
 
-  ttiLoadHandler = () => {
-    setTimeout(() => {
+  const scheduleMeasurement = () => {
+    ttiLoadHandler = null
+    ttiTimer = setTimeout(() => {
+      ttiTimer = null
       try {
         const navigationEntry = performance.getEntriesByType(
           'navigation'
@@ -159,13 +159,16 @@ function estimateTTI(): void {
         }
       } catch {
         // Fallback silently if API not supported
-      } finally {
-        ttiLoadHandler = null
       }
     }, 0)
   }
 
-  window.addEventListener('load', ttiLoadHandler, { once: true })
+  if (document.readyState === 'complete') {
+    scheduleMeasurement()
+  } else {
+    ttiLoadHandler = scheduleMeasurement
+    window.addEventListener('load', ttiLoadHandler, { once: true })
+  }
 }
 
 function observeLongTasks(): void {
@@ -290,6 +293,10 @@ export function disposePerformanceMonitoring(): void {
   if (ttiLoadHandler) {
     window.removeEventListener('load', ttiLoadHandler)
     ttiLoadHandler = null
+  }
+  if (ttiTimer !== null) {
+    clearTimeout(ttiTimer)
+    ttiTimer = null
   }
 
   isInitialized = false

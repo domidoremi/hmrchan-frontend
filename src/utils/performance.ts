@@ -59,17 +59,17 @@ export function debounce<T extends (...args: Parameters<T>) => void>(
 ): ((...args: Parameters<T>) => void) & { cancel?: () => void } {
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   const debounced = (...args: Parameters<T>) => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
     }
     timeoutId = setTimeout(() => {
-      fn(...args)
       timeoutId = null
+      fn(...args)
     }, delay)
   }
 
   debounced.cancel = () => {
-    if (timeoutId) {
+    if (timeoutId !== null) {
       clearTimeout(timeoutId)
       timeoutId = null
     }
@@ -90,10 +90,10 @@ export function throttleRAF<T extends unknown[]>(fn: (...args: T) => void): Thro
 
     if (rafId === null) {
       rafId = requestAnimationFrame(() => {
-        if (lastArgs) {
-          fn(...lastArgs)
-        }
+        const frameArgs = lastArgs
         rafId = null
+        lastArgs = null
+        if (frameArgs) fn(...frameArgs)
       })
     }
   }
@@ -188,9 +188,17 @@ export function runWhenIdle(task: () => void, timeout = 2000): () => void {
   }
 }
 
+function appendResourceHint(link: HTMLLinkElement, signal?: AbortSignal): void {
+  if (signal?.aborted) return
+  signal?.addEventListener('abort', () => link.remove(), { once: true })
+  document.head.appendChild(link)
+}
+
 export function preloadResource(
   url: string,
-  as: 'script' | 'style' | 'image' | 'font' | 'fetch' = 'fetch'
+  as: 'script' | 'style' | 'image' | 'font' | 'fetch' = 'fetch',
+  signal?: AbortSignal,
+  responsive?: { srcset: string; sizes: string }
 ): void {
   // Deduplicate: skip if a preload link for this URL already exists
   if (document.querySelector(`link[rel="preload"][href="${CSS.escape(url)}"]`)) return
@@ -202,21 +210,25 @@ export function preloadResource(
 
   if (as === 'font') {
     link.crossOrigin = 'anonymous'
+  } else if (as === 'image' && responsive) {
+    link.setAttribute('imagesrcset', responsive.srcset)
+    link.setAttribute('imagesizes', responsive.sizes)
   }
 
-  document.head.appendChild(link)
+  appendResourceHint(link, signal)
 }
 
-export function preconnect(url: string): void {
+export function preconnect(url: string, signal?: AbortSignal): void {
   if (document.querySelector(`link[rel="preconnect"][href="${CSS.escape(url)}"]`)) return
 
   const link = document.createElement('link')
   link.rel = 'preconnect'
   link.href = url
   link.crossOrigin = 'anonymous'
-  document.head.appendChild(link)
+  appendResourceHint(link, signal)
 }
 
+const IMAGE_WARMUP_TIMEOUT_MS = 15_000
 const pendingDecodedImages = new Map<string, Promise<void>>()
 
 export function warmDecodedImage(url: string | null | undefined): Promise<void> {
@@ -233,15 +245,24 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
     const image = new Image()
     image.decoding = 'async'
     let decodeStarted = false
+    let settled = false
 
     const settle = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
       image.onload = null
       image.onerror = null
       resolve()
     }
 
+    const timeout = setTimeout(() => {
+      settle()
+      if (!decodeStarted) image.removeAttribute('src')
+    }, IMAGE_WARMUP_TIMEOUT_MS)
+
     const decodeIfPossible = () => {
-      if (decodeStarted) return
+      if (settled || decodeStarted) return
       decodeStarted = true
 
       if (typeof image.decode !== 'function') {
@@ -249,18 +270,11 @@ export function warmDecodedImage(url: string | null | undefined): Promise<void> 
         return
       }
 
-      image
-        .decode()
-        .catch(() => undefined)
-        .finally(settle)
+      void image.decode().then(settle, settle)
     }
 
-    image.onload = () => {
-      decodeIfPossible()
-    }
-    image.onerror = () => {
-      settle()
-    }
+    image.onload = decodeIfPossible
+    image.onerror = settle
     image.src = url
 
     if (image.complete) {
@@ -285,6 +299,23 @@ export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return false
   if (typeof window.matchMedia !== 'function') return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export function getPreferredScrollBehavior(): ScrollBehavior {
+  if (typeof document === 'undefined') return 'smooth'
+  const root = document.documentElement
+  const motion = root.dataset['motion']
+  const journalMotion = document.body.dataset['motion']
+  if (
+    motion === 'none' ||
+    motion === 'reduced' ||
+    journalMotion === 'none' ||
+    journalMotion === 'reduced' ||
+    (journalMotion !== 'full' && prefersReducedMotion())
+  ) {
+    return 'instant'
+  }
+  return root.dataset['smoothScroll'] ? 'auto' : 'smooth'
 }
 
 export function getAnimationDuration(defaultMs: number): number {

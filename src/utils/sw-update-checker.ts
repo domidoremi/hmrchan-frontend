@@ -28,11 +28,18 @@ import {
   subscribeToUpdateBlockers,
 } from './app-update/updateBlockers'
 import { reportClientError, reportClientEvent } from './clientReporter'
+import { onSWUpdate } from './cache/swRegister'
 
 const SW_UPDATE_DEBUG = import.meta.env.DEV || import.meta.env['VITE_ENABLE_DEBUG'] === 'true'
+const REGISTRATION_LOOKUP_TIMEOUT_MS = 5_000
+const UPDATE_CHECK_TIMEOUT_MS = 30_000
+const pendingWorkerWaits = new Set<() => void>()
 
 let isInitialized = false
 let isChecking = false
+let readyToCheck = false
+let installationCheckPending = false
+let installationCleanup: (() => void) | null = null
 let checkIntervalId: ReturnType<typeof setInterval> | null = null
 let visibilityHandler: (() => void) | null = null
 let controllerChangeHandler: (() => void) | null = null
@@ -267,8 +274,8 @@ function handleCoordinatorMessage(message: AppUpdateCoordinatorMessage): void {
 
     case 'activation-complete':
       lastKnownWaitingScriptUrl = null
-      clearUpdateUiState()
-      resetActivationState()
+      pendingActivation = null
+      dismissUpdateToast()
       break
 
     case 'toast-release':
@@ -346,9 +353,9 @@ function activateWaitingWorker(
   pendingActivation = { worker, mode }
   lastPromptDowngradeKey = null
   lastAutoReloadBlockedKey = null
-  // ToastContainer restores focus and closes a successful manual action itself.
-  if (mode === 'manual') updatePrompt = null
-  else dismissUpdateToast()
+  // Keep the worker identity until controllerchange confirms its activation.
+  // ToastContainer can close a successful action before that confirmation.
+  if (mode === 'auto') dismissUpdateToast()
   clearAutoReloadTimer()
 
   coordinator.publish({
@@ -458,27 +465,68 @@ function handleActivatedWorker(scriptUrl: string, mode: 'auto' | 'manual'): void
   showAutoRefreshBlockedToast()
 }
 
+function reportUpdateCheckFailure(error: unknown): void {
+  if (SW_UPDATE_DEBUG) {
+    console.error('[SW Update] Check failed:', error)
+  }
+  reportClientError('sw.update.check_failed', error)
+}
+
+async function waitForWorker<T>(request: Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  const deadline = Promise.withResolvers<undefined>()
+  const timer = window.setTimeout(() => {
+    deadline.reject(new DOMException('Service worker request timed out', 'TimeoutError'))
+  }, timeoutMs)
+  const cancel = () => {
+    window.clearTimeout(timer)
+    deadline.resolve(undefined)
+  }
+  pendingWorkerWaits.add(cancel)
+  try {
+    return await Promise.race([request, deadline.promise])
+  } finally {
+    pendingWorkerWaits.delete(cancel)
+    cancel()
+  }
+}
+
+function lookupRegistration(): Promise<ServiceWorkerRegistration | undefined> {
+  return waitForWorker(navigator.serviceWorker.getRegistration(), REGISTRATION_LOOKUP_TIMEOUT_MS)
+}
+
 async function checkForUpdates(showToast: boolean): Promise<void> {
-  if (isChecking || !('serviceWorker' in navigator)) return
+  if (!readyToCheck || isChecking || !('serviceWorker' in navigator)) return
   isChecking = true
   const token = initToken
+  const checkInstalledWorker = installationCheckPending
+  installationCheckPending = false
 
   try {
-    const container = navigator.serviceWorker
-    const registration = (await container.getRegistration()) || (await container.ready)
-    if (token !== initToken || !registration) return
-    if (!registration.active && !registration.installing && !registration.waiting) return
-
-    try {
-      await registration.update()
-    } catch (error) {
-      if (isInvalidStateError(error)) {
-        logDebug('Update already in progress')
-        return
-      }
-      throw error
+    const registration = await lookupRegistration()
+    if (token !== initToken) return
+    if (
+      !registration ||
+      (!registration.active && !registration.installing && !registration.waiting)
+    ) {
+      dismissUpdateToast()
+      if (!pendingActivation) lastKnownWaitingScriptUrl = null
+      return
     }
 
+    if (!checkInstalledWorker) {
+      try {
+        await waitForWorker(registration.update(), UPDATE_CHECK_TIMEOUT_MS)
+      } catch (error) {
+        if (token !== initToken) return
+        if (isInvalidStateError(error)) {
+          logDebug('Update already in progress')
+          if (!registration.waiting) return
+        } else {
+          if (!registration.waiting) throw error
+          reportUpdateCheckFailure(error)
+        }
+      }
+    }
     if (token !== initToken) return
     if (!registration.waiting) {
       dismissUpdateToast()
@@ -517,12 +565,12 @@ async function checkForUpdates(showToast: boolean): Promise<void> {
     }
   } catch (error) {
     if (token !== initToken) return
-    if (SW_UPDATE_DEBUG) {
-      console.error('[SW Update] Check failed:', error)
-    }
-    reportClientError('sw.update.check_failed', error)
+    reportUpdateCheckFailure(error)
   } finally {
-    if (token === initToken) isChecking = false
+    if (token === initToken) {
+      isChecking = false
+      if (installationCheckPending) void checkForUpdates(showToastEnabled)
+    }
   }
 }
 
@@ -535,7 +583,7 @@ async function maybeHandleWaitingWorker(reason: string): Promise<void> {
 async function handleManualUpdateAction(prompt: UpdatePrompt): Promise<void> {
   if (updatePrompt !== prompt || !coordinator?.isLeader()) return
 
-  const registration = await navigator.serviceWorker.getRegistration()
+  const registration = await lookupRegistration()
   if (updatePrompt !== prompt || !coordinator?.isLeader()) return
 
   // Different builds share /sw.js. The click belongs to this worker and prompt only.
@@ -586,6 +634,8 @@ function attachReactiveReevaluation(showToast: boolean): void {
 export function disposeSwUpdateChecker(): void {
   if (!isInitialized) return
   initToken += 1
+  for (const cancel of pendingWorkerWaits) cancel()
+  pendingWorkerWaits.clear()
 
   if (checkIntervalId) {
     clearInterval(checkIntervalId)
@@ -604,6 +654,8 @@ export function disposeSwUpdateChecker(): void {
 
   interactionCleanup?.()
   interactionCleanup = null
+  installationCleanup?.()
+  installationCleanup = null
   blockerCleanup?.()
   blockerCleanup = null
   routeWatchStop?.()
@@ -617,6 +669,8 @@ export function disposeSwUpdateChecker(): void {
   resetActivationState()
   isInitialized = false
   isChecking = false
+  readyToCheck = false
+  installationCheckPending = false
   lastKnownWaitingScriptUrl = null
   lastPromptDowngradeKey = null
   lastAutoReloadBlockedKey = null
@@ -628,12 +682,23 @@ export function disposeSwUpdateChecker(): void {
 
 export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
   if (isInitialized) return
+  if (!('serviceWorker' in navigator)) {
+    reportClientEvent('sw.update.unsupported')
+    return
+  }
   isInitialized = true
   const token = ++initToken
   const { checkInterval = 30 * 60 * 1000, showToast = true, router, pinia } = options
-
-  if (!('serviceWorker' in navigator)) {
-    reportClientEvent('sw.update.unsupported')
+  const onReadyFailure = (error: unknown) => {
+    if (token !== initToken) return
+    disposeSwUpdateChecker()
+    reportClientError('sw.update.ready_failed', error, undefined, { severity: 'warn' })
+  }
+  let ready: Promise<ServiceWorkerRegistration>
+  try {
+    ready = navigator.serviceWorker.ready
+  } catch (error) {
+    onReadyFailure(error)
     return
   }
 
@@ -643,18 +708,21 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
   showToastEnabled = showToast
   lastInteractionAt = Date.now()
 
-  coordinator = new AppUpdateCoordinator({
-    onLeadershipChange: handleLeaderStateChange,
-    onMessage: handleCoordinatorMessage,
+  installationCleanup = onSWUpdate(() => {
+    installationCheckPending = true
+    void checkForUpdates(showToastEnabled)
   })
-  coordinator.start()
 
-  attachInteractionTracking()
-  attachReactiveReevaluation(showToast)
-
-  navigator.serviceWorker.ready
+  ready
     .then((registration) => {
       if (!isInitialized || token !== initToken) return
+      coordinator = new AppUpdateCoordinator({
+        onLeadershipChange: handleLeaderStateChange,
+        onMessage: handleCoordinatorMessage,
+      })
+      coordinator.start()
+      attachInteractionTracking()
+      attachReactiveReevaluation(showToast)
 
       let observedController = navigator.serviceWorker.controller
       controllerChangeHandler = () => {
@@ -696,6 +764,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
       }
 
       navigator.serviceWorker.addEventListener('controllerchange', controllerChangeHandler)
+      readyToCheck = true
 
       checkIntervalId = setInterval(() => {
         void checkForUpdates(showToast)
@@ -713,10 +782,7 @@ export function initSwUpdateChecker(options: SwUpdateOptions = {}): void {
 
       void checkForUpdates(showToast)
     })
-    .catch((error) => {
-      if (token !== initToken) return
-      reportClientError('sw.update.ready_failed', error, undefined, { severity: 'warn' })
-    })
+    .catch(onReadyFailure)
 }
 
 export async function clearAllCaches(): Promise<boolean> {

@@ -27,7 +27,11 @@
         <slot />
       </div>
 
-      <div v-if="$slots['actions']" class="comment-item-shell__actions">
+      <div
+        v-if="$slots['actions']"
+        class="comment-item-shell__actions"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+      >
         <slot name="actions" />
       </div>
 

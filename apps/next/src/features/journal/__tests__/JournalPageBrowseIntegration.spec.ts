@@ -1,22 +1,39 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive, ref, shallowRef, type AsyncComponentLoader, type Ref } from 'vue'
+import {
+  createMemoryHistory,
+  createRouter,
+  isNavigationFailure,
+  NavigationFailureType,
+  type Router,
+} from 'vue-router'
 import {
   discussionService,
   type Discussion,
   type DiscussionListResponse,
 } from '@/api/discussionService'
+import {
+  scheduleService,
+  type ScheduleListResponse,
+  type ScheduleResponse,
+} from '@/api/scheduleService'
+import { postService, type PostListItem } from '@/api/postService'
+import { searchService } from '@/api/searchService'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
 import EditorialHome from '../editions/EditorialHome.vue'
-import { journalKey } from '../context'
+import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
 import { journalFavoriteFeedback } from '../feedback'
-import type { JournalRuntime } from '../runtime'
+import { createJournalRuntime, type JournalRuntime } from '../runtime'
+import { journalDateLabel } from '../localizedDate'
 import { journalDialogsKey } from '../useJournalDialogs'
 import { journalEventsKey } from '../useJournalEvents'
 import type { JournalDiscussion, JournalEvent, JournalPost } from '../models'
 import type { JournalResourceStates } from '../resourceState'
+import { prepareJournalDialogHost } from './journalDialogHost'
 import { createJournalTestI18n } from './journalTestI18n'
 
 type Edition = 'editorial' | 'archive'
@@ -37,19 +54,31 @@ const mocks = vi.hoisted(() => ({
   edition: 'editorial' as Edition,
   route: {
     path: '/explore',
-    name: 'explore',
+    matched: [],
+    hash: '',
     params: {} as Record<string, string>,
     query: {} as Record<string, string>,
   },
   data: null as ControlledData | null,
+  useRealData: false,
   usedPages: [] as string[],
   load: vi.fn<(more?: boolean) => Promise<void>>(),
   router: { push: vi.fn(), replace: vi.fn() },
-  auth: { user: undefined as { id: string } | undefined, isAuthenticated: false },
-  showFavoriteCards: undefined as ((entries: IntersectionObserverEntry[]) => void) | undefined,
+  useRealRouter: false,
+  autoFavoriteCards: true,
+  showFavoriteCards: undefined as
+    ((entries: Partial<IntersectionObserverEntry>[]) => void) | undefined,
+  auth: {
+    user: undefined as { id: string } | undefined,
+    isAuthenticated: false,
+    isInitialized: true,
+  },
+  ensureAccount: vi.fn(),
+  openDiscussion: vi.fn<(item: JournalDiscussion, onReplies?: (total: number) => void) => void>(),
+  ui: { openDialog: vi.fn(), toast: vi.fn<JournalRuntime['UI']['toast']>() },
   favorites: {
     items: [] as { post_id: string }[],
-    checkFavorited: vi.fn(),
+    getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
     restoreFavorite: vi.fn(),
@@ -61,27 +90,38 @@ vi.mock('@/config/designEdition', () => ({
     return mocks.edition
   },
 }))
-vi.mock('vue-router', async () => ({
-  ...(await vi.importActual<typeof import('vue-router')>('vue-router')),
-  useRoute: () => mocks.route,
-  useRouter: () => mocks.router,
-}))
+vi.mock('vue-router', async () => {
+  const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
+  return {
+    ...actual,
+    useRoute: () => (mocks.useRealRouter ? actual.useRoute() : mocks.route),
+    useRouter: () => (mocks.useRealRouter ? actual.useRouter() : mocks.router),
+  }
+})
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
+  useToastStore: () => ({ success: vi.fn(), error: vi.fn() }),
 }))
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: () => ({ settings: { appearancePreset: 'material-expressive' } }),
 }))
-vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: vi.fn() }))
+vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/utils/modernAPIs', () => ({
   createResizeObserver: () => null,
   createVisibilityObserver: (
-    callback: (entries: IntersectionObserverEntry[]) => void,
+    callback: (entries: Partial<IntersectionObserverEntry>[]) => void,
     options?: IntersectionObserverInit
   ) => {
     if (options?.rootMargin === '100px') mocks.showFavoriteCards = callback
-    return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }
+    return {
+      observe: (target: Element) => {
+        if (mocks.autoFavoriteCards && target.matches('.post-card'))
+          callback([{ isIntersecting: true, target }])
+      },
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    }
   },
 }))
 vi.mock('../useJournalData', async (importOriginal) => {
@@ -89,7 +129,8 @@ vi.mock('../useJournalData', async (importOriginal) => {
   return {
     useJournalData: (page: Ref<string>) => {
       mocks.usedPages.push(page.value)
-      if (page.value === 'community') return actual.useJournalData(page)
+      if (mocks.useRealData || page.value === 'community' || page.value === 'schedule')
+        return actual.useJournalData(page)
       if (!mocks.data) throw new Error('Controlled journal data was not prepared')
       return mocks.data
     },
@@ -98,10 +139,7 @@ vi.mock('../useJournalData', async (importOriginal) => {
 vi.mock('../useJournalDialogs', () => ({ journalDialogsKey: Symbol('test-journal-dialogs') }))
 vi.mock('../useJournalEvents', () => ({ journalEventsKey: Symbol('test-journal-events') }))
 vi.mock('../useJournalDiscussion', () => ({
-  useJournalDiscussion: () => ({ open: vi.fn() }),
-}))
-vi.mock('../useJournalOperationScope', () => ({
-  useJournalOperationScope: () => ({ capture: () => () => true }),
+  useJournalDiscussion: () => ({ open: mocks.openDiscussion }),
 }))
 vi.mock('../asyncView', async () => {
   const { defineAsyncComponent } = await import('vue')
@@ -113,6 +151,12 @@ vi.mock('../asyncView', async () => {
 })
 
 const wrappers: VueWrapper[] = []
+let saves: ReturnType<typeof useJournalSaveScope>
+function unmountPage(wrapper: VueWrapper) {
+  wrapper.unmount()
+  wrappers.splice(wrappers.indexOf(wrapper), 1)
+}
+
 const routes = [
   ['/explore', 'explore'],
   ['/profile/favorites', 'favorites'],
@@ -175,35 +219,53 @@ function finishRequest(data: ControlledData, state: 'ready' | 'error') {
   data.loading.value = false
 }
 
+function reflectQueryChanges() {
+  mocks.router.replace.mockImplementation(
+    (location: { query: Record<string, string>; hash?: string }) => {
+      mocks.route.query = location.query
+      mocks.route.hash = location.hash ?? ''
+      return Promise.resolve()
+    }
+  )
+}
+
 async function renderPage(
   edition: Edition,
   path: string,
   data: ControlledData | null,
-  runtime: JournalRuntime | null = null
+  routerOrRuntime?: Router | JournalRuntime
 ) {
+  const router = routerOrRuntime && 'push' in routerOrRuntime ? routerOrRuntime : undefined
+  const runtime = routerOrRuntime && !('push' in routerOrRuntime) ? routerOrRuntime : undefined
   mocks.edition = edition
+  mocks.useRealRouter = Boolean(router)
   mocks.route.path = path
-  mocks.route.name =
-    (
-      {
-        '/': 'home',
-        '/explore': 'explore',
-        '/schedule': 'schedule',
-        '/community': 'community',
-        '/profile/favorites': 'profile-favorites',
-      } as Record<string, string>
-    )[path] ?? 'home'
   if (edition === 'archive' && path !== '/') mocks.route.query['view'] ??= 'list'
   mocks.data = data
   const i18n = createJournalTestI18n('en')
+  const reminders = shallowRef(new Set<string>())
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
-      plugins: [i18n],
+      plugins: [i18n, ...(router ? [router] : [])],
       provide: {
-        [journalKey as symbol]: shallowRef(runtime),
+        [journalSavesKey as symbol]: saves,
+        [journalKey as symbol]: shallowRef(
+          runtime ??
+            (path === '/community' || path === '/profile/favorites' || path === '/explore'
+              ? {
+                  UI: mocks.ui,
+                  mount: vi.fn(),
+                  Experience: { savedFeedback: vi.fn() },
+                  SpatialMotion: { layout: (_root: Element, change: () => void) => change() },
+                }
+              : null)
+        ),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
-        [journalEventsKey as symbol]: { remember: vi.fn() },
+        [journalEventsKey as symbol]: {
+          remember: vi.fn(),
+          reminders,
+        },
       },
       stubs: {
         JournalIcon: true,
@@ -214,21 +276,63 @@ async function renderPage(
     },
   })
   wrappers.push(wrapper)
-  await vi.waitFor(() => {
-    expect(
-      wrapper
-        .find(
-          path === '/'
-            ? edition === 'archive'
-              ? '.archive-home'
-              : '.editorial-home'
-            : `.${edition}-${path === '/community' ? 'community' : 'browse'}`
-        )
-        .exists()
-    ).toBe(true)
-  })
+  const section =
+    path === '/' ? 'home' : ['/community', '/schedule'].includes(path) ? path.slice(1) : 'browse'
+  await vi.dynamicImportSettled()
   await flushPromises()
-  return { wrapper, i18n }
+  expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
+  return { wrapper, i18n, reminders }
+}
+
+async function renderRoutedBrowse(edition: Edition, path: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path, component: { template: '<div />' } }],
+  })
+  await router.push({ path, query: { view: 'list' } })
+  const data = controlledData()
+  data.posts.value = [post('first')]
+  finishRequest(data, 'ready')
+  const { wrapper } = await renderPage(edition, path, data, router)
+  return { router, wrapper }
+}
+
+async function holdSearch(edition: Edition, path: string) {
+  const { router, wrapper } = await renderRoutedBrowse(edition, path)
+  const input = wrapper.get<HTMLInputElement>('form input[type="search"]')
+  const form = wrapper.get('form:has(input[type="search"])')
+  const navigation = Promise.withResolvers<boolean>()
+  const entered = Promise.withResolvers<void>()
+  const stop = router.beforeEach((to) => {
+    if (to.query['q'] !== 'first') return
+    stop()
+    entered.resolve()
+    return navigation.promise
+  })
+  await input.setValue('  first  ')
+  await form.trigger('submit')
+  await entered.promise
+  async function finish(allowed = true) {
+    navigation.resolve(allowed)
+    await flushPromises()
+  }
+  return { wrapper, router, input, form, finish }
+}
+
+function expectFreshEnter(target: Element) {
+  const enter = (repeat: boolean) =>
+    new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+  expect(target.dispatchEvent(enter(true))).toBe(false)
+  expect(target.dispatchEvent(enter(false))).toBe(true)
+}
+
+async function expectFreshArchiveOpen(wrapper: VueWrapper) {
+  const row = wrapper.get('.archive-result-row:focus')
+  const collection = wrapper.getComponent({ name: 'NextCollection' })
+  await row.trigger('keydown', { key: 'Enter', repeat: true })
+  expect(collection.emitted('open')).toBeUndefined()
+  await row.trigger('keydown', { key: 'Enter', repeat: false })
+  expect(collection.emitted('open')).toHaveLength(1)
 }
 
 function expectCount(
@@ -273,32 +377,780 @@ function expectArchiveSelection(wrapper: VueWrapper, id: string, originalPreview
 
 beforeEach(() => {
   mocks.data = null
+  mocks.useRealData = false
   mocks.usedPages.length = 0
-  mocks.route = reactive({ path: '/explore', name: 'explore', params: {}, query: {} })
+  mocks.route = reactive({ path: '/explore', matched: [], hash: '', params: {}, query: {} })
   mocks.load.mockReset().mockResolvedValue(undefined)
   mocks.router.push.mockReset()
   mocks.router.replace.mockReset()
-  mocks.auth.user = undefined
-  mocks.auth.isAuthenticated = false
+  mocks.useRealRouter = false
+  mocks.autoFavoriteCards = true
   mocks.showFavoriteCards = undefined
+  mocks.auth = reactive({ user: undefined, isAuthenticated: false, isInitialized: true })
+  wrappers.push(
+    mount({
+      setup() {
+        saves = useJournalSaveScope(() => mocks.auth.user?.id)
+        return () => null
+      },
+    })
+  )
+  mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.openDiscussion.mockClear()
+  mocks.ui.openDialog.mockClear()
+  mocks.ui.toast.mockClear()
   mocks.favorites.items = []
-  mocks.favorites.checkFavorited.mockReset().mockResolvedValue(false)
+  mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
-  mocks.favorites.removeFavoriteByPostId.mockReset().mockResolvedValue({ success: true })
+  mocks.favorites.removeFavoriteByPostId
+    .mockReset()
+    .mockImplementation(async (post_id: string) => ({ success: true, data: { post_id } }))
   mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
+})
+
+describe('JournalPage → archive Home search pagination', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('matches the home search field to the spotlight for a blank URL search', async () => {
+    mocks.route.query = { q: '  \u3000' }
+    const data = controlledData()
+    data.posts.value = [post('first')]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('archive', '/', data)
+    const input = wrapper.get<HTMLInputElement>('input[type="search"]')
+    expect(input.element.value).toBe('')
+    expect(wrapper.find('.idol-feature').exists()).toBe(true)
+    mocks.route.query['q'] = '  Original  '
+    await nextTick()
+    expect(input.element.value).toBe('Original')
+    expect(wrapper.find('.idol-feature').exists()).toBe(false)
+    expect(mocks.router.replace).not.toHaveBeenCalled()
+  })
+
+  it('keeps the live search timer when a delayed search lands during typing', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.setValue('  second  ')
+    await vi.advanceTimersByTimeAsync(200)
+    await finish()
+    expect(input.element.value).toBe('  second  ')
+    await vi.advanceTimersByTimeAsync(99)
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(router.currentRoute.value.query['q']).toBe('second')
+    expect(input.element.value).toBe('second')
+  })
+
+  it('does not reinstate a removed search chip while its navigation is pending', async () => {
+    const { router, wrapper, input, finish } = await holdSearch('archive', '/')
+    await finish()
+    const removal = deferred()
+    const stop = router.beforeEach((to) => {
+      if (to.query['q'] === undefined) return removal.promise
+      return undefined
+    })
+    vi.useFakeTimers()
+    await input.setValue('second')
+    await wrapper.get('.active-query-summary .chip').trigger('click')
+    await vi.advanceTimersByTimeAsync(300)
+    removal.complete()
+    await flushPromises()
+    stop()
+
+    expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+    expect(input.element.value).toBe('')
+    await input.setValue('third')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(router.currentRoute.value.query['q']).toBe('third')
+  })
+
+  it('supersedes a pending search when live input returns to the current URL', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.setValue('')
+    await vi.advanceTimersByTimeAsync(300)
+    await finish()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+    expect(input.element.value).toBe('')
+  })
+
+  it('keeps an unfinished IME candidate when a pending search lands', async () => {
+    const { router, input, finish } = await holdSearch('archive', '/')
+    vi.useFakeTimers()
+    await input.trigger('compositionstart')
+    input.element.value = 'spring hua'
+    await input.trigger('input', { isComposing: true })
+    await finish()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    expect(input.element.value).toBe('spring hua')
+
+    input.element.value = 'spring 花'
+    await input.trigger('compositionend')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(router.currentRoute.value.query['q']).toBe('spring 花')
+  })
+
+  it.each(['external', 'first'])(
+    'cancels live search edits when an external search for %s wins navigation',
+    async (q) => {
+      const { router, input, finish } = await holdSearch('archive', '/')
+      vi.useFakeTimers()
+      await input.setValue('second')
+      await router.push({ path: '/', query: { view: 'list', q } })
+      await finish()
+      await vi.advanceTimersByTimeAsync(350)
+      expect(router.currentRoute.value.query['q']).toBe(q)
+      expect(input.element.value).toBe(q)
+    }
+  )
+
+  const cursor = 'home-search-next+/='
+  function searchPage(ids: string[], next: string | null = null) {
+    return {
+      items: ids.map((id): PostListItem => ({
+        id,
+        platform: 'official',
+        title: `Original title ${id}`,
+        content: `Original body ${id}`,
+        author_name: 'Original author',
+        published_at: '2026-11-30T00:00:00Z',
+        view_count: 0,
+        like_count: 0,
+        comment_count: 0,
+        media_count: 0,
+      })),
+      has_more: next !== null,
+      next_cursor: next,
+    }
+  }
+
+  it.each([
+    { name: 'new results', addsResult: true },
+    { name: 'only duplicate results', addsResult: false },
+  ])('retries a failed search continuation and completes with $name', async ({ addsResult }) => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const failure = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const recovery = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockReturnValueOnce(failure.promise)
+      .mockReturnValueOnce(recovery.promise)
+    const { wrapper, i18n } = await renderPage('archive', '/', null)
+    const firstRow = wrapper.get('.next-gallery-card[data-post="first"]').element
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    expect.soft(button.text()).toContain(i18n.global.t('common.loadingMore'))
+    expect.soft(button.attributes('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+
+    failure.reject(new Error('Search continuation unavailable'))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['first']
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+    expect(wrapper.get('.load-more button').element).toBe(button.element)
+    expect(document.activeElement).toBe(button.element)
+    expect.soft(button.text()).toContain(i18n.global.t('common.retry'))
+    await button.trigger('click')
+    expect(search.mock.calls.map(([params]) => params)).toEqual([
+      { q: 'Original', limit: 24, cursor: null },
+      { q: 'Original', limit: 24, cursor },
+      { q: 'Original', limit: 24, cursor },
+    ])
+
+    recovery.resolve(searchPage(addsResult ? ['first', 'second', 'second'] : ['first', 'first']))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      addsResult ? ['first', 'second'] : ['first']
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="first"]').element).toBe(firstRow)
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    const status = wrapper.find('.browse-pagination-status')
+    expect
+      .soft(status.exists() ? status.text() : undefined)
+      .toBe(i18n.global.t('common.noMoreItems'))
+    expect(
+      document.activeElement?.matches(
+        addsResult ? '[data-open="second"]' : '.browse-pagination-status'
+      )
+    ).toBe(true)
+    if (addsResult) expectFreshEnter(wrapper.get('[data-open="second"]').element)
+  })
+
+  it('retries the first search page without restarting the other home sections', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const schedules = vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const pending = Promise.withResolvers<DiscussionListResponse>()
+    const discussions = vi.spyOn(discussionService, 'list').mockReturnValue(pending.promise)
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockRejectedValueOnce(new Error('Search offline'))
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+    const { wrapper } = await renderPage('archive', '/', null)
+    const retry = wrapper.get<HTMLButtonElement>('.browse-state-action')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, null])
+    expect(schedules).toHaveBeenCalledOnce()
+    expect(discussions).toHaveBeenCalledOnce()
+    expect(discussions.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    expect(document.activeElement?.getAttribute('data-open')).toBe('first')
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+
+    pending.resolve({ items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(false)
+    expect(wrapper.find('.next-gallery-card[data-post="first"]').exists()).toBe(true)
+  })
+
+  it('keeps all search pages and the end marker when retrying the home calendar', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const calendar = Promise.withResolvers<ScheduleListResponse>()
+    const schedules = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockReturnValueOnce(calendar.promise)
+    const discussions = vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockImplementation(({ cursor: key }) =>
+        Promise.resolve(key ? searchPage(['second']) : searchPage(['first'], cursor))
+      )
+    const { wrapper } = await renderPage('archive', '/', null)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    const second = wrapper.get('.next-gallery-card[data-post="second"]').element
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+
+    const retry = wrapper.get<HTMLButtonElement>('.archive-agenda .home-resource-state button')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
+      'loading'
+    )
+    expect(wrapper.get('.next-gallery-card[data-post="second"]').element).toBe(second)
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+
+    calendar.resolve({ calendar_month: '2026-11', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.get('.archive-agenda .home-resource-state').attributes('data-state')).toBe(
+      'ready'
+    )
+    expect(document.activeElement).toBe(wrapper.get('.archive-agenda [role="status"]').element)
+    expect(schedules).toHaveBeenCalledTimes(2)
+    expect(discussions).toHaveBeenCalledOnce()
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, cursor])
+    expect(wrapper.get('.next-gallery-card[data-post="second"]').element).toBe(second)
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+  })
+
+  it('paginates search results while the home calendar is still loading', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original', month: '2026-11' }
+    const calendar = Promise.withResolvers<ScheduleListResponse>()
+    const schedules = vi.spyOn(scheduleService, 'list').mockReturnValueOnce(calendar.promise)
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockResolvedValueOnce(searchPage(['second']))
+    const { wrapper } = await renderPage('archive', '/', null)
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(true)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(search.mock.calls.map(([params]) => params.cursor)).toEqual([null, cursor])
+    expect(schedules.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    expect(
+      wrapper.findAll('.next-gallery-card').map((card) => card.attributes('data-post'))
+    ).toEqual(['first', 'second'])
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(true)
+    expect(document.activeElement?.getAttribute('data-open')).toBe('second')
+
+    calendar.resolve({ calendar_month: '2026-11', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(schedules).toHaveBeenCalledOnce()
+    expect(wrapper.find('.home-resource-state[data-state="loading"]').exists()).toBe(false)
+    expect(wrapper.findAll('.next-gallery-card')).toHaveLength(2)
+  })
+
+  it.each(['empty', 'error'])(
+    'drops stale spotlight links when clearing search (%s)',
+    async (outcome) => {
+      mocks.useRealData = true
+      mocks.route.query = { month: '2026-11' }
+      const empty = { items: [], has_more: false, next_cursor: null }
+      vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+        ...empty,
+        calendar_month: params?.month ?? '',
+      }))
+      vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+      vi.spyOn(searchService, 'searchPosts').mockResolvedValue(searchPage(['result']))
+      const refresh = Promise.withResolvers<ReturnType<typeof searchPage>>()
+      vi.spyOn(postService, 'listPosts')
+        .mockResolvedValueOnce(searchPage(['original']))
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce(searchPage(['fresh']))
+      const { wrapper } = await renderPage('archive', '/', null)
+      expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe('original')
+
+      mocks.route.query['q'] = 'Original'
+      await flushPromises()
+      expect(wrapper.find('.idol-feature').exists()).toBe(false)
+      expect(wrapper.find('.next-gallery-card[data-post="result"]').exists()).toBe(true)
+      delete mocks.route.query['q']
+      await flushPromises()
+      expect.soft(wrapper.find('.idol-feature [data-open]').exists()).toBe(false)
+
+      if (outcome === 'error') refresh.reject(new Error('Feed unavailable'))
+      else refresh.resolve(empty)
+      await flushPromises()
+      expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe(outcome)
+      expect(wrapper.find('.idol-feature [data-open]').exists()).toBe(false)
+      expect(wrapper.get('.idol-story-open').element.tagName).toBe('A')
+
+      mocks.route.query['month'] = '2026-12'
+      await flushPromises()
+      expect(wrapper.get('.idol-story-open').attributes('data-open')).toBe('fresh')
+    }
+  )
+
+  it('leaves the new home feed alone when a continuation settles after the default month changes', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:00Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.useRealData = true
+    mocks.route.query = { q: 'Original' }
+    vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+      calendar_month: params?.month ?? '',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    }))
+    vi.spyOn(discussionService, 'list').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const oldPage = Promise.withResolvers<ReturnType<typeof searchPage>>()
+    const search = vi
+      .spyOn(searchService, 'searchPosts')
+      .mockResolvedValueOnce(searchPage(['first'], cursor))
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValueOnce(searchPage(['fresh']))
+    const { wrapper } = await renderPage('archive', '/', null)
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    const signal = search.mock.calls[1]?.[1]?.signal
+    expect(signal?.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(new Date('2026-12-31T16:00:00Z').getTime() - Date.now())
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(search.mock.calls.map(([params]) => params)).toEqual([
+      { q: 'Original', limit: 24, cursor: null },
+      { q: 'Original', limit: 24, cursor },
+      { q: 'Original', limit: 24, cursor: null },
+    ])
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['fresh']
+    )
+
+    oldPage.resolve(searchPage(['stale']))
+    await flushPromises()
+    expect(wrapper.findAll('.next-gallery-card').map((row) => row.attributes('data-post'))).toEqual(
+      ['fresh']
+    )
+    expect(wrapper.find('.browse-pagination-status').exists()).toBe(false)
+    expect(document.activeElement?.getAttribute('data-open')).not.toBe('fresh')
+  })
+})
+
+describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', (edition) => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('links every home calendar entry to the explicit month without carrying feed filters', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { q: 'autumn', sort: 'popular', day: '17', saved: '1', month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(scheduleService, 'list').mockImplementation(async (params) => ({
+      ...empty,
+      calendar_month: params?.month ?? '',
+    }))
+    vi.spyOn(searchService, 'searchPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const { wrapper } = await renderPage(edition, '/', null)
+    const destinations = () =>
+      wrapper.findAll('a[to^="/schedule"]').map((link) => link.attributes('to'))
+    const expected = (path: string) => (edition === 'archive' ? [path] : [path, path, path])
+    expect(destinations()).toEqual(expected('/schedule?month=2026-11'))
+    mocks.route.query['month'] = '2027-01'
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule?month=2027-01'))
+    mocks.route.query['month'] = '2027-13'
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule'))
+    delete mocks.route.query['month']
+    await flushPromises()
+    expect(destinations()).toEqual(expected('/schedule'))
+  })
+
+  function scheduleEvent(date: string): ScheduleResponse {
+    return {
+      id: `event-${date}`,
+      title: 'Evening concert',
+      category: 'live',
+      display_day: date,
+      start_date: `${date}T11:00:00Z`,
+      is_all_day: false,
+      is_published: true,
+      created_at: `${date}T00:00:00Z`,
+    }
+  }
+
+  async function renderReminders(saved = true) {
+    mocks.useRealData = true
+    const ids = ['first', 'middle', 'last']
+    mocks.route.query = { month: '2026-11', ...(saved ? { saved: '1' } : {}) }
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2026-11',
+      items: ids.map((id, i) => ({ ...scheduleEvent(`2026-11-${11 + i}`), id })),
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper, reminders } = await renderPage(edition, '/schedule', null)
+    reminders.value = new Set(ids)
+    await flushPromises()
+    const button = (id: string) => wrapper.get<HTMLButtonElement>(`[data-remind="${id}"]`).element
+    return { wrapper, reminders, button }
+  }
+
+  it('moves focus to adjacent saved reminders and then to the empty state', async () => {
+    const { wrapper, reminders, button } = await renderReminders()
+    button('middle').focus()
+    reminders.value = new Set(['first', 'last'])
+    await flushPromises()
+    expect(document.activeElement).toBe(button('last'))
+    expectFreshEnter(button('last'))
+
+    reminders.value = new Set(['first'])
+    await flushPromises()
+    expect(document.activeElement).toBe(button('first'))
+    reminders.value = new Set()
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.empty-state h3').element)
+  })
+
+  it('keeps focus on the same control type when a focused saved event disappears', async () => {
+    const { wrapper, reminders } = await renderReminders()
+    wrapper.get<HTMLButtonElement>('[data-event="middle"]').element.focus()
+    reminders.value = new Set(['first'])
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-event="first"]').element)
+  })
+
+  it('does not steal focus from the calendar during reminder removal', async () => {
+    const { wrapper, reminders, button } = await renderReminders()
+    button('middle').focus()
+    reminders.value = new Set(['first', 'last'])
+    const day = wrapper.get<HTMLButtonElement>('[data-day="12"]').element
+    day.focus()
+    await flushPromises()
+    expect(document.activeElement).toBe(day)
+  })
+
+  it('keeps a focused reminder in the unfiltered list and ignores held Enter', async () => {
+    const { reminders, button } = await renderReminders(false)
+    const middle = button('middle')
+    middle.focus()
+    reminders.value = new Set(['first', 'last'])
+    await flushPromises()
+    expect(document.activeElement).toBe(middle)
+    expect(middle.getAttribute('aria-pressed')).toBe('false')
+    expectFreshEnter(middle)
+  })
+
+  it('preserves home panel focus while a new post search is loading', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(postService, 'listPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const search = Promise.withResolvers<typeof empty>()
+    vi.spyOn(searchService, 'searchPosts').mockReturnValue(search.promise)
+    vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      ...empty,
+      calendar_month: '2026-11',
+      items: [scheduleEvent('2026-11-14')],
+    })
+    const { wrapper } = await renderPage(edition, '/', null)
+    const button = wrapper.get<HTMLButtonElement>('button[data-event]').element
+    button.focus()
+    mocks.route.query['q'] = 'festival'
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+    search.resolve(empty)
+    await flushPromises()
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('keeps focus through a failed home retry and focuses the recovered event in the same panel', async () => {
+    mocks.useRealData = true
+    mocks.route.query = { month: '2026-11' }
+    const empty = { items: [], has_more: false, next_cursor: null }
+    vi.spyOn(postService, 'listPosts').mockResolvedValue(empty)
+    vi.spyOn(discussionService, 'list').mockResolvedValue(empty)
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    const list = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Calendar offline'))
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({
+        ...empty,
+        calendar_month: '2026-11',
+        items: [scheduleEvent('2026-11-14')],
+      })
+    const { wrapper, i18n } = await renderPage(edition, '/', null)
+    const panel = wrapper.get(
+      edition === 'archive' ? '.archive-agenda' : '.editorial-calendar-body'
+    )
+    const button = panel.get<HTMLButtonElement>('.home-resource-state button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(button.text()).toBe(i18n.global.t('journal.browse.retrying'))
+    expect(wrapper.findAll('.home-resource-state button')).toHaveLength(1)
+    await button.trigger('click')
+    expect(list).toHaveBeenCalledTimes(2)
+
+    retry.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).not.toBe('true')
+    expect(button.text()).toBe(i18n.global.t('common.retry'))
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(panel.get('[data-event]').element)
+    expect(list).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    ['2026-02', '01', '1'],
+    ['2026-02', '1', '1'],
+    ['2024-02', '29', '29'],
+    ['2026-02', '29', null],
+    ['2026-02', '0', null],
+    ['2026-02', '1e0', null],
+  ] as const)(
+    'matches the selected date to events for %s and day=%s',
+    async (month, day, selected) => {
+      mocks.route.query = { month, day, calendar: 'month' }
+      const last = month === '2024-02' ? '29' : '28'
+      const items = [scheduleEvent(`${month}-01`), scheduleEvent(`${month}-${last}`)]
+      vi.spyOn(scheduleService, 'list').mockResolvedValueOnce({
+        calendar_month: month,
+        items,
+        has_more: false,
+        next_cursor: null,
+      })
+      const { wrapper } = await renderPage(edition, '/schedule', null)
+      const pressed = wrapper.findAll('[data-day][aria-pressed="true"]')
+      expect(pressed.map((button) => button.attributes('data-day'))).toEqual(
+        selected ? [selected] : []
+      )
+      const allDates =
+        edition === 'archive'
+          ? '.archive-calendar-toolbar > button:last-child'
+          : '.schedule-page-tools > button:first-child'
+      expect(wrapper.get(allDates).attributes('aria-pressed')).toBe(String(selected === null))
+      const events = wrapper
+        .findAll('[data-event]')
+        .map((button) => button.attributes('data-event'))
+      expect(events).toEqual(
+        selected ? [`event-${month}-${selected.padStart(2, '0')}`] : items.map((item) => item.id)
+      )
+    }
+  )
+
+  it('keeps the selected date across Taipei midnight at the end of the default month', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-31T15:59:59Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    reflectQueryChanges()
+    mocks.route.query = { calendar: 'month' }
+    const event = scheduleEvent('2027-01-31')
+    const list = vi.spyOn(scheduleService, 'list').mockResolvedValue({
+      calendar_month: '2027-01',
+      items: [event],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    const preferences = { ...mocks.route.query }
+    await wrapper.get('[data-day="31"]').trigger('click')
+    expect(mocks.route.query).toEqual({ ...preferences, month: '2027-01', day: '31' })
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(wrapper.get('[data-day="31"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-event]').attributes('data-event')).toBe(event.id)
+    expect(list.mock.calls.map(([params]) => params?.month)).toEqual(['2027-01'])
+  })
+
+  it('drops the selected day when switching months and preserves schedule preferences', async () => {
+    const preferences = {
+      saved: '1',
+      calendar: 'month',
+      ...(edition === 'archive' ? { view: 'list' } : {}),
+    }
+    mocks.route.query = { month: '2026-12', day: '31', ...preferences }
+    vi.spyOn(scheduleService, 'list').mockResolvedValueOnce({
+      calendar_month: '2026-12',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    await wrapper.get('.journal-month-next').trigger('click')
+    expect(mocks.router.replace).toHaveBeenCalledExactlyOnceWith({
+      path: '/schedule',
+      query: { ...preferences, month: '2027-01' },
+    })
+  })
+
+  it.each([0, 1])('waits for a successful retry before showing %i events', async (count) => {
+    mocks.route.query = { month: '2026-11', day: '14' }
+    const event = scheduleEvent('2026-11-14')
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    const list = vi
+      .spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper, i18n } = await renderPage(edition, '/schedule', null)
+    const date = journalDateLabel('2026-11-14', 'en')
+    const day = wrapper.get('[data-day="14"]')
+    const label = () =>
+      edition === 'archive' ? day.get('.month-day-context').text() : day.attributes('aria-label')
+    const totalSelector =
+      edition === 'archive' ? '.archive-calendar-inspector .meta-count' : 'h1 em'
+    expect(wrapper.get('.journal-state p').text()).toBe(i18n.global.t('common.loadingFailed'))
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find(totalSelector).exists()).toBe(false)
+    expect(label()).toBe(date)
+
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(list.mock.calls.map(([params]) => params?.month)).toEqual(['2026-11', '2026-11'])
+    expect(wrapper.find('.journal-state').exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toBe(i18n.global.t('common.loading'))
+    expect(document.activeElement).toBe(wrapper.get('.empty-state h3').element)
+    expect(wrapper.find(totalSelector).exists()).toBe(false)
+    expect(label()).toBe(date)
+
+    retry.resolve({
+      calendar_month: '2026-11',
+      items: count ? [event] : [],
+      has_more: false,
+      next_cursor: null,
+    })
+    await flushPromises()
+    expect(wrapper.get(totalSelector).text()).toBe(
+      edition === 'archive' ? String(count) : `0${count}`
+    )
+    expect(label()).toBe(i18n.global.t('journal.calendar.dayLabel', { date, count }))
+    expect(wrapper.findAll('[data-event]').map((button) => button.text())).toEqual(
+      count ? [event.title] : []
+    )
+    expect(wrapper.findAll('.empty-state').map((state) => state.get('h3').text())).toEqual(
+      count ? [] : [i18n.global.t('journal.states.noEvents')]
+    )
+    expect(document.activeElement).toBe(
+      wrapper.get(count ? '[data-event]' : '.empty-state h3').element
+    )
+  })
+
+  it('restores the retry button after another schedule error unless the user moves focus', async () => {
+    mocks.route.query = { month: '2026-11', day: '14' }
+    const retry = Promise.withResolvers<ScheduleListResponse>()
+    vi.spyOn(scheduleService, 'list')
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Still offline'))
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper } = await renderPage(edition, '/schedule', null)
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.journal-state button').element)
+
+    await wrapper.get('.journal-state button').trigger('click')
+    const day = wrapper.get<HTMLButtonElement>('[data-day="14"]')
+    day.element.focus()
+    retry.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(wrapper.find('.journal-state button').exists()).toBe(true)
+    expect(document.activeElement).toBe(day.element)
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community', (edition) => {
   const rows = edition === 'archive' ? '.forum-thread' : '.editorial-discussion'
+  const total = edition === 'archive' ? '.forum-threads .meta-count' : 'h1 em'
   const cursor = 'discussion-next+/='
 
-  function discussionPage(id: string, next: string | null = null): DiscussionListResponse {
+  function discussionPage(
+    id: string,
+    next: string | null = null,
+    category: Discussion['category'] = 'general'
+  ): DiscussionListResponse {
     const discussion: Discussion = {
       id,
       title: `Discussion ${id}`,
       content: `Discussion body ${id}`,
       author: { id: 'author', username: 'Author' },
-      category: 'general',
+      category,
       tags: [],
       view_count: 0,
       likes_count: 0,
@@ -309,6 +1161,461 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   }
 
   afterEach(() => vi.restoreAllMocks())
+
+  it('uses the matched route for community data and pagination without rewriting the URL', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/community', children: [{ path: '', component: { template: '<div />' } }] },
+      ],
+    })
+    const url = '/Community/?view=list#Latest'
+    await router.push(url)
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second'))
+
+    const { wrapper } = await renderPage(edition, '/community', controlledData(), router)
+    expect(wrapper.get(rows).text()).toContain('Discussion first')
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+
+    expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor })
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(router.currentRoute.value.fullPath).toBe(url)
+  })
+
+  it.each(['switch accounts', 'leave', 'late failure'])(
+    'ignores a pending compose request after %s',
+    async (change) => {
+      vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+      mocks.auth.user = { id: 'reader' }
+      mocks.auth.isAuthenticated = true
+      const loading = Promise.withResolvers<void>()
+      mocks.ensureAccount.mockReturnValueOnce(loading.promise)
+      const { wrapper } = await renderPage(edition, '/community', null)
+      await wrapper.get('header button').trigger('click')
+      expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+      if (change === 'switch accounts') mocks.auth.user = { id: 'another' }
+      else unmountPage(wrapper)
+      if (change === 'late failure') loading.reject(new Error('Offline'))
+      else loading.resolve()
+      await flushPromises()
+      expect(mocks.ui.openDialog).not.toHaveBeenCalled()
+      expect(mocks.ui.toast).not.toHaveBeenCalled()
+      expect(mocks.router.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the composer available after an initial account check fails', async () => {
+    vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+    mocks.auth.isInitialized = false
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(mocks.router.push).not.toHaveBeenCalled()
+    expect(mocks.ui.toast).toHaveBeenCalledWith(
+      i18n.global.t('journal.toast.connectFailed'),
+      undefined,
+      { type: 'error' }
+    )
+    mocks.auth.isInitialized = true
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    await wrapper.get('header button').trigger('click')
+    await flushPromises()
+    expect(mocks.ui.openDialog).toHaveBeenCalledOnce()
+  })
+
+  async function openComposer(wrapper: VueWrapper) {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    await wrapper.get('header button').trigger('click')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    return new DOMWrapper(document.querySelector<HTMLFormElement>('#discussion-form')!)
+  }
+
+  async function submitDiscussion(wrapper: VueWrapper, created: Discussion) {
+    const form = await openComposer(wrapper)
+    await form.get('input[name=title]').setValue(created.title)
+    await form.get('textarea').setValue(created.content)
+    await form.get('select').setValue(created.category)
+    await form.trigger('submit')
+    return form
+  }
+
+  async function publishDiscussion(wrapper: VueWrapper) {
+    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+    })
+    const created = discussionPage('new').items[0]!
+    vi.spyOn(discussionService, 'create').mockResolvedValueOnce(created)
+    await submitDiscussion(wrapper, created)
+    await flushPromises()
+    expect(mocks.openDiscussion.mock.calls[0]?.[0].id).toBe(created.id)
+    return mocks.openDiscussion.mock.calls[0]?.[1]
+  }
+
+  describe('closing the discussion editor', () => {
+    const key = 'momichan:discussion-draft:v1:reader'
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    let runtime: JournalRuntime
+    let dialog: HTMLDialogElement
+    let close: HTMLButtonElement
+
+    beforeEach(() => {
+      dialog = prepareJournalDialogHost().dialog
+      close = dialog.querySelector<HTMLButtonElement>('[data-close]')!
+      vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
+      runtime = createJournalRuntime(vi.fn())
+      vi.spyOn(discussionService, 'list').mockResolvedValue(discussionPage('first'))
+      mocks.ui.openDialog.mockImplementation(runtime.UI.openDialog)
+    })
+
+    afterEach(() => {
+      runtime.dispose()
+      vi.unstubAllGlobals()
+      mocks.ui.openDialog.mockReset()
+    })
+
+    it.each(['close', 'cancel'])(
+      'keeps unsaved text on %s if another tab replaced the draft',
+      async (action) => {
+        const { wrapper, i18n } = await renderPage(edition, '/community', null)
+        const form = await openComposer(wrapper)
+        const body = form.get<HTMLTextAreaElement>('textarea')
+        await body.setValue('Only in this editor')
+        if (action === 'cancel') window.dispatchEvent(new Event('pagehide'))
+        const other = JSON.stringify({
+          title: 'Other tab',
+          content: 'Other body',
+          version: 1,
+          savedAt: Date.now(),
+        })
+        localStorage.setItem(key, other)
+        if (action === 'close') close.click()
+        else dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+        await flushPromises()
+        expect(dialog.open).toBe(true)
+        expect(dialog.querySelector('textarea')).toBe(body.element)
+        expect(body.element.value).toBe('Only in this editor')
+        expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+        close.click()
+        await flushPromises()
+        expect(dialog.open).toBe(true)
+        expect(localStorage.getItem(key)).toBe(other)
+
+        await form.get('[data-draft-clear]').trigger('click')
+        close.click()
+        await flushPromises()
+        expect(dialog.open).toBe(false)
+        expect(localStorage.getItem(key)).toBe(other)
+      }
+    )
+
+    it('retries a failed backdrop save and closes once storage recovers', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      await form.get('textarea').setValue('Recoverable draft')
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      })
+      dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: -1 }))
+      await flushPromises()
+      expect(write).toHaveBeenCalledWith(key, expect.any(String))
+      expect(dialog.open).toBe(true)
+      write.mockRestore()
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ content: 'Recoverable draft' })
+    })
+
+    it('only stops unloading a saved draft if another tab replaced it and it was not cleared', async () => {
+      const { wrapper, i18n } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('Saved in this tab')
+      window.dispatchEvent(new Event('pagehide'))
+      await nextTick()
+      expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftSaved'))
+      expect(canUnload()).toBe(true)
+
+      const other = JSON.stringify({
+        content: 'Saved in another tab',
+        version: 1,
+        savedAt: Date.now(),
+      })
+      localStorage.setItem(key, other)
+      expect(canUnload()).toBe(false)
+      await nextTick()
+      expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+      expect(canUnload()).toBe(false)
+      expect(body.element.value).toBe('Saved in this tab')
+      expect(localStorage.getItem(key)).toBe(other)
+
+      await form.get('[data-draft-clear]').trigger('click')
+      expect(canUnload()).toBe(true)
+      expect(localStorage.getItem(key)).toBe(other)
+    })
+
+    it('stops unloading if the draft cannot be saved until the editor is unmounted', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.setValue('Only in the editor')
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      })
+      try {
+        expect(canUnload()).toBe(false)
+        expect(write).toHaveBeenCalledWith(key, expect.any(String))
+        expect(body.element.value).toBe('Only in the editor')
+
+        unmountPage(wrapper)
+        write.mockClear()
+        expect(canUnload()).toBe(true)
+        expect(write).not.toHaveBeenCalled()
+      } finally {
+        write.mockRestore()
+      }
+    })
+
+    it('rechecks a saved copy after a temporary read failure without rewriting it', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      await form.get('textarea').setValue('Saved in this tab')
+      window.dispatchEvent(new Event('pagehide'))
+      const saved = localStorage.getItem(key)
+      expect(saved).toContain('Saved in this tab')
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+        throw new Error('Storage temporarily unavailable')
+      })
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(true)
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(localStorage.getItem(key)).toBe(saved)
+    })
+
+    it('protects unfinished composition on cancel without blocking forced teardown', async () => {
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      const body = form.get<HTMLTextAreaElement>('textarea')
+      await body.trigger('compositionstart')
+      body.element.value = '草稿'
+      await body.trigger('input')
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await flushPromises()
+      expect(dialog.querySelector('textarea')).toBe(body.element)
+      expect(body.element.value).toBe('草稿')
+      runtime.UI.closeDialog(true)
+      expect(dialog.open).toBe(false)
+    })
+  })
+
+  it.each(['published', 'edited while publishing', 'replaced in another editor'])(
+    'retains the current draft after publishing: %s',
+    async (scenario) => {
+      const { dialog, content } = prepareJournalDialogHost()
+      vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
+      const runtime = createJournalRuntime(vi.fn())
+      const key = 'momichan:discussion-draft:v1:reader'
+      const created = discussionPage('new', null, 'question').items[0]!
+      const pending = Promise.withResolvers<Discussion>()
+      vi.spyOn(discussionService, 'list').mockResolvedValue(discussionPage('new'))
+      vi.spyOn(discussionService, 'create').mockReturnValueOnce(pending.promise)
+      mocks.ui.openDialog.mockImplementation(runtime.UI.openDialog)
+      mocks.openDiscussion.mockImplementationOnce(({ id }) => {
+        runtime.UI.openDialog('<h2 id="dialog-title">Published</h2>', 'discussion-dialog', {
+          key: id,
+          render: vi.fn(),
+        })
+      })
+      try {
+        const { wrapper } = await renderPage(edition, '/community', null)
+        const form = await submitDiscussion(wrapper, created)
+        const next = { title: 'Next note', content: 'Next discussion body', category: 'sharing' }
+        if (scenario === 'edited while publishing') {
+          await form.get('input').setValue(next.title)
+          await form.get('textarea').setValue(next.content)
+          await form.get('select').setValue(next.category)
+        } else if (scenario === 'replaced in another editor') {
+          localStorage.setItem(key, JSON.stringify({ ...next, version: 1, savedAt: Date.now() }))
+        }
+        const originalTitle = form.get<HTMLInputElement>('input').element
+        originalTitle.focus()
+        pending.resolve(created)
+        await flushPromises()
+        const empty = scenario === 'published'
+        const saved = localStorage.getItem(key)
+        expect(saved === null).toBe(empty)
+        const keepEditing = scenario === 'edited while publishing'
+        expect(mocks.openDiscussion).toHaveBeenCalledTimes(keepEditing ? 0 : 1)
+        expect(content.querySelector('#dialog-title')?.textContent === 'Published').toBe(
+          !keepEditing
+        )
+        expect(content.querySelector('#discussion-form') === form.element).toBe(keepEditing)
+        expect(originalTitle.isConnected).toBe(keepEditing)
+        if (!keepEditing) {
+          dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+          await flushPromises()
+        }
+        const returned = new DOMWrapper(content)
+        const title = returned.get<HTMLInputElement>('input').element
+        expect(title === originalTitle).toBe(keepEditing)
+        expect(title.value).toBe(empty ? '' : next.title)
+        expect(returned.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+          empty ? '' : next.content
+        )
+        expect(returned.get<HTMLSelectElement>('select').element.value).toBe(
+          empty ? 'general' : next.category
+        )
+        expect(returned.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(empty)
+        expect(document.activeElement).toBe(title)
+        runtime.UI.closeDialog(true)
+        expect(localStorage.getItem(key)).toBe(saved)
+        expect(discussionService.create).toHaveBeenCalledOnce()
+      } finally {
+        runtime.dispose()
+        vi.unstubAllGlobals()
+        mocks.ui.openDialog.mockReset()
+        mocks.openDiscussion.mockReset()
+      }
+    }
+  )
+
+  it('keeps unsaved edits visible when the published discussion refreshes', async () => {
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce({ items: [], has_more: false })
+      .mockResolvedValueOnce(discussionPage('new'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    mocks.ui.openDialog.mockImplementationOnce((html: string) => {
+      document.body.insertAdjacentHTML('beforeend', html)
+    })
+    const created = discussionPage('new').items[0]!
+    const pending = Promise.withResolvers<Discussion>()
+    vi.spyOn(discussionService, 'create').mockReturnValueOnce(pending.promise)
+    const form = await submitDiscussion(wrapper, created)
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    await form.get('textarea').setValue('Still writing the next draft')
+    pending.resolve(created)
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(wrapper.get(rows).text()).toContain(created.title)
+    expect(mocks.openDiscussion).not.toHaveBeenCalled()
+    expect(form.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+    expect(form.get<HTMLTextAreaElement>('textarea').element.value).toBe(
+      'Still writing the next draft'
+    )
+    expect(form.get<HTMLButtonElement>('button[type=submit]').element.disabled).toBe(false)
+  })
+
+  it('refreshes the empty list in server order without delaying the new discussion', async () => {
+    const refresh = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce({ items: [], has_more: false })
+      .mockReturnValueOnce(refresh.promise)
+    const { wrapper } = await renderPage(edition, '/community', null)
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    const onReplies = await publishDiscussion(wrapper)
+    expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20 })
+    onReplies?.(3)
+    const pinned = { ...discussionPage('pinned').items[0]!, is_pinned: true }
+    const page = discussionPage('new')
+    refresh.resolve({ ...page, items: [pinned, ...page.items, ...page.items] })
+    await flushPromises()
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(
+      wrapper.findAll('[data-community-row]').map((row) => row.attributes('data-community-row'))
+    ).toEqual(['pinned', 'new'])
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('3')
+    onReplies?.(4)
+    await flushPromises()
+    expect(wrapper.findAll(rows)[1]!.get('small').text()).toContain('4')
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries only the list if the refresh fails and does not insert an unlisted discussion', async () => {
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first'))
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(discussionPage('listed'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    const onReplies = await publishDiscussion(wrapper)
+    await wrapper.get('.journal-state button').trigger('click')
+    await flushPromises()
+    onReplies?.(4)
+    await flushPromises()
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(discussionService.create).toHaveBeenCalledOnce()
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion listed')
+    expect(wrapper.get(rows).get('small').text()).toContain('0')
+  })
+
+  it('cancels stale pagination on publish and keeps the current category and fresh cursor', async () => {
+    mocks.route.query['category'] = '提问'
+    const previous = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('old', cursor, 'question'))
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(discussionPage('new', 'fresh'))
+      .mockResolvedValueOnce(discussionPage('answer', null, 'question'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    await wrapper.get('.load-more button').trigger('click')
+    await publishDiscussion(wrapper)
+    expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+    expect(list.mock.calls[2]?.[0]).toEqual({ limit: 20 })
+    previous.resolve(discussionPage('stale', null, 'question'))
+    await flushPromises()
+    expect(wrapper.find(rows).exists()).toBe(false)
+    await wrapper.get('.load-more button').trigger('click')
+    await flushPromises()
+    expect(list.mock.calls[3]?.[0]).toEqual({ limit: 20, cursor: 'fresh' })
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(wrapper.get(rows).text()).toContain('Discussion answer')
+  })
+
+  it('waits for the final page before declaring a filtered discussion list empty', async () => {
+    mocks.route.query['category'] = '提问'
+    vi.spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValueOnce(discussionPage('second', null, 'question'))
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    expect(wrapper.find(rows).exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    const categories = wrapper.get('[role="group"]')
+    expect(categories.attributes('aria-label')).toBe(i18n.global.t('journal.community.categories'))
+    expect(categories.get('[aria-pressed="true"]').text()).toBe(
+      i18n.global.t('journal.community.question')
+    )
+
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(wrapper.get(rows).text()).toContain('Discussion second')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="second"]').element)
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+
+    mocks.route.query['category'] = '反馈'
+    await nextTick()
+    expect(wrapper.find(rows).exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toContain(
+      i18n.global.t('journal.states.noDiscussions')
+    )
+  })
 
   it('retries a failed discussion continuation with the same cursor and keeps existing rows', async () => {
     const failure = Promise.withResolvers<DiscussionListResponse>()
@@ -326,6 +1633,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const button = wrapper.get<HTMLButtonElement>('.load-more button')
     button.element.focus()
     await button.trigger('click')
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.attributes('aria-disabled')).toBe('true')
     expect(document.activeElement).toBe(button.element)
@@ -337,6 +1645,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(list.mock.calls[1]?.[0]).toEqual({ limit: 20, cursor })
     const status = wrapper.get('.community-pagination-status')
     expect(status.text()).toBe(i18n.global.t('common.loadingFailed'))
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
     expect(wrapper.find('.journal-state button').exists()).toBe(false)
     expect(wrapper.get(rows).element).toBe(firstRow)
     expect(wrapper.get('.load-more button').element).toBe(button.element)
@@ -370,6 +1679,42 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.findAll(rows)[1]?.element.contains(document.activeElement)).toBe(true)
   })
 
+  it('preserves completion and focus when a discussion continuation crosses the Taipei month boundary', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-31T15:59:00Z'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const response = Promise.withResolvers<DiscussionListResponse>()
+    const list = vi
+      .spyOn(discussionService, 'list')
+      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockReturnValueOnce(response.promise)
+    const { wrapper, i18n } = await renderPage(edition, '/community', null)
+    const firstRow = wrapper.get(rows).element
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20 },
+      { limit: 20, cursor },
+    ])
+
+    await vi.advanceTimersByTimeAsync(new Date('2026-12-31T16:00:00Z').getTime() - Date.now())
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
+    expect(document.activeElement).toBe(button.element)
+
+    response.resolve(discussionPage('second'))
+    await flushPromises()
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+    expect(wrapper.get(rows).element).toBe(firstRow)
+    expect(wrapper.findAll(rows)[1]?.text()).toContain('Discussion second')
+    expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect
+      .soft(wrapper.get('.community-pagination-status').text())
+      .toBe(i18n.global.t('common.noMoreItems'))
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="second"]').element)
+  })
+
   it('focuses the first new discussion and keeps the next page available', async () => {
     const nextPage = discussionPage('second', 'last-page')
     nextPage.items.push(...discussionPage('third').items)
@@ -389,6 +1734,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.get('.community-pagination-status').text()).toBe('')
     const focusAfterNextPage = document.activeElement
     const firstNewDiscussion = wrapper.get('button[data-community-row="second"]').element
+    expectFreshEnter(firstNewDiscussion)
 
     await button.trigger('click')
     await flushPromises()
@@ -398,6 +1744,13 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
       { limit: 20, cursor: 'last-page' },
     ])
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
+  })
+
+  it('matches discussions with a padded URL search', async () => {
+    mocks.route.query['q'] = '  Discussion first  '
+    vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+    const { wrapper } = await renderPage(edition, '/community', null)
+    expect(wrapper.get(rows).text()).toContain('Discussion first')
   })
 
   it('keeps focus on the continuation control when new discussions do not match the search', async () => {
@@ -420,6 +1773,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(wrapper.get('.load-more button').element).toBe(button.element)
     expect(wrapper.get('.community-pagination-status').text()).toBe('')
     expect(document.activeElement).toBe(button.element)
+    expectFreshEnter(button.element)
   })
 
   it('keeps focus through a duplicate-only continuation and focuses completion on a duplicate-only final page', async () => {
@@ -463,20 +1817,76 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
   })
 
   it('retries an initial discussion failure without a cursor', async () => {
+    const retry = Promise.withResolvers<DiscussionListResponse>()
     const list = vi
       .spyOn(discussionService, 'list')
       .mockRejectedValueOnce(new Error('Initial discussions unavailable'))
-      .mockResolvedValueOnce(discussionPage('first'))
+      .mockReturnValueOnce(retry.promise)
     const { wrapper } = await renderPage(edition, '/community', null)
     expect(wrapper.findAll(rows)).toHaveLength(0)
     expect(wrapper.find('.load-more').exists()).toBe(false)
+    expect(wrapper.get(total).text()).toBe('—')
 
-    await wrapper.get('.journal-state button').trigger('click')
+    const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(document.activeElement).toBe(wrapper.get('.journal-state p').element)
+    expect(wrapper.get(total).text()).toBe('—')
+    retry.resolve(discussionPage('first', cursor))
     await flushPromises()
     expect(list.mock.calls.map(([params]) => params)).toEqual([{ limit: 20 }, { limit: 20 }])
     expect(wrapper.get(rows).text()).toContain('Discussion first')
     expect(wrapper.find('.journal-state').exists()).toBe(false)
+    expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '1' : '01')
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row]').element)
   })
+
+  it.each([false, true])(
+    'focuses the next useful control after an empty discussion retry (more: %s)',
+    async (more) => {
+      mocks.route.query = { category: '反馈' }
+      vi.spyOn(discussionService, 'list')
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockRejectedValueOnce(new Error('Still offline'))
+        .mockResolvedValueOnce(discussionPage('hidden', more ? cursor : null))
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.journal-state button').element)
+      expect(wrapper.get(total).text()).toBe('—')
+
+      await wrapper.get('.journal-state button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get(total).text()).toBe(edition === 'archive' ? '0' : '00')
+      expect(document.activeElement).toBe(
+        wrapper.get(more ? '.load-more button' : '.empty-state h3').element
+      )
+    }
+  )
+
+  it.each(['category', 'blur'])(
+    'respects a focus change during a discussion retry: %s',
+    async (change) => {
+      const retry = Promise.withResolvers<DiscussionListResponse>()
+      vi.spyOn(discussionService, 'list')
+        .mockRejectedValueOnce(new Error('Offline'))
+        .mockReturnValueOnce(retry.promise)
+      const { wrapper } = await renderPage(edition, '/community', null)
+      const button = wrapper.get<HTMLButtonElement>('.journal-state button')
+      button.element.focus()
+      await button.trigger('click')
+      const category = wrapper.get<HTMLButtonElement>(
+        '.forum-categories button, .community-index-bar .chip'
+      )
+      if (change === 'category') category.element.focus()
+      else wrapper.get<HTMLElement>('.journal-state p').element.blur()
+      retry.resolve(discussionPage('first'))
+      await flushPromises()
+      expect(document.activeElement).toBe(change === 'category' ? category.element : document.body)
+    }
+  )
 
   it('aborts a discussion continuation on exit and starts a new page without the old cursor', async () => {
     const oldPage = Promise.withResolvers<DiscussionListResponse>()
@@ -488,8 +1898,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     const { wrapper } = await renderPage(edition, '/community', null)
     await wrapper.get('.load-more button').trigger('click')
     expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(false)
-    wrapper.unmount()
-    wrappers.splice(wrappers.indexOf(wrapper), 1)
+    unmountPage(wrapper)
     expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
 
     const { wrapper: fresh } = await renderPage(edition, '/community', null)
@@ -507,22 +1916,158 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
 
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   mocks.data = null
   localStorage.removeItem('momichan-journal:archive-density')
+  localStorage.removeItem('momichan:discussion-draft:v1:reader')
   document.body.innerHTML = ''
+})
+
+describe('JournalPage account checks', () => {
+  const id = '019ab001-0000-7000-8000-000000000001'
+
+  async function startSave() {
+    const loading = Promise.withResolvers<void>()
+    mocks.ensureAccount.mockReturnValueOnce(loading.promise)
+    const data = controlledData()
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    await wrapper.get('.post-save').trigger('click')
+    expect(mocks.ensureAccount).toHaveBeenCalledOnce()
+    return { loading, wrapper }
+  }
+
+  it.each(['switch accounts', 'sign back in', 'session reset', 'navigate', 'unmount'])(
+    'discards a pending save after %s',
+    async (change) => {
+      mocks.auth.user = { id: 'reader' }
+      mocks.auth.isAuthenticated = true
+      const { loading, wrapper } = await startSave()
+      if (change === 'switch accounts') mocks.auth.user = { id: 'another' }
+      else if (change === 'sign back in') {
+        mocks.auth.user = undefined
+        mocks.auth.user = { id: 'reader' }
+      } else if (change === 'session reset') resetPrivateSessionState()
+      else if (change === 'navigate') mocks.route.path = '/profile/favorites'
+      else unmountPage(wrapper)
+      loading.resolve()
+      await flushPromises()
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+      expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+      expect(mocks.router.push).not.toHaveBeenCalled()
+    }
+  )
+
+  it('retains a save across initial account restoration', async () => {
+    mocks.auth.isInitialized = false
+    const { loading } = await startSave()
+    resetPrivateSessionState()
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isInitialized = true
+    mocks.auth.isAuthenticated = true
+    loading.resolve()
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])(
+    'redirects a confirmed guest only while the page is mounted (%s)',
+    async (active) => {
+      mocks.auth.isInitialized = false
+      const { loading, wrapper } = await startSave()
+      if (!active) unmountPage(wrapper)
+      resetPrivateSessionState()
+      mocks.auth.isInitialized = true
+      loading.resolve()
+      await flushPromises()
+      expect(mocks.router.push).toHaveBeenCalledTimes(active ? 1 : 0)
+      expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe('JournalPage visible favorites', () => {
+  const first = '019ab001-0000-7000-8000-000000000001'
+  const second = '019ab001-0000-7000-8000-000000000002'
+  const third = '019ab001-0000-7000-8000-000000000003'
+
+  beforeEach(() => {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockImplementation(async (id: string) => id !== first)
+  })
+
+  it.each(['editorial', 'archive'] as const)(
+    'checks cards when %s finishes loading after the posts',
+    async (edition) => {
+      mocks.route.query = { view: 'grid' }
+      const data = controlledData()
+      data.posts.value = [post(second)]
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, '/explore', data)
+      expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(second)
+      expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+    }
+  )
+
+  it('checks newly selected previews and only the remaining unseen gallery cards', async () => {
+    const data = controlledData()
+    const { wrapper } = await renderPage('archive', '/explore', data)
+    data.posts.value = [post(first), post(second), post(third)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(first)
+    await wrapper.get(`.archive-result-row[data-select-post="${second}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.preview-face').attributes('data-post')).toBe(second)
+    expect(wrapper.get('.preview-actions [aria-pressed]').attributes('aria-pressed')).toBe('true')
+    expect(mocks.favorites.getFavoriteStatus.mock.calls).toEqual([[first], [second]])
+    await wrapper.get('.next-view-toggle button').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.findAll('.post-save').map((button) => button.attributes('aria-pressed'))
+    ).toEqual(['false', 'true', 'true'])
+    expect(mocks.favorites.getFavoriteStatus.mock.calls).toEqual([[first], [second], [third]])
+  })
+
+  it('rechecks mounted cards on a session reset and ignores a late check from the old session', async () => {
+    const old = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(old.promise)
+    const data = controlledData()
+    data.posts.value = [post(second)]
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage('editorial', '/explore', data)
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(second)
+    resetPrivateSessionState()
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+    old.resolve(false)
+    await flushPromises()
+    expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+
+    data.posts.value = []
+    await nextTick()
+    resetPrivateSessionState()
+    await flushPromises()
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it('keeps the requested save direction through an unknown status and an already-saved response', async () => {
+    mocks.autoFavoriteCards = false
     const id = '019ab001-0000-7000-8000-000000000001'
     const data = controlledData()
     data.posts.value = [post(id)]
     finishRequest(data, 'ready')
     mocks.auth.user = { id: 'owner' }
     mocks.auth.isAuthenticated = true
-    mocks.favorites.checkFavorited
-      .mockResolvedValueOnce(null)
+    mocks.favorites.getFavoriteStatus
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(true)
     const { wrapper } = await renderPage(edition, '/explore', data)
@@ -545,6 +2090,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   })
 
   it('keeps a confirmed favorite when an older card visibility check finishes', async () => {
+    mocks.autoFavoriteCards = false
     const id = '019ab001-0000-7000-8000-000000000001'
     const data = controlledData()
     data.posts.value = [post(id)]
@@ -552,13 +2098,11 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     mocks.auth.user = { id: 'owner' }
     mocks.auth.isAuthenticated = true
     const check = deferred()
-    mocks.favorites.checkFavorited.mockReturnValueOnce(check.promise.then(() => false))
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(check.promise.then(() => false))
     const { wrapper } = await renderPage(edition, '/explore', data)
     const card = wrapper.get('.post-card').element
     mocks.showFavoriteCards!([{ target: card, isIntersecting: true } as IntersectionObserverEntry])
-    expect(mocks.favorites.checkFavorited).toHaveBeenCalledExactlyOnceWith(id, {
-      preserveUnknown: true,
-    })
+    expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledExactlyOnceWith(id)
 
     document.dispatchEvent(
       new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
@@ -588,7 +2132,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     finishRequest(data, 'ready')
     mocks.auth.user = { id: 'owner' }
     mocks.auth.isAuthenticated = true
-    mocks.favorites.checkFavorited.mockResolvedValue(true)
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
     mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: true, data: removed })
     const toast = vi.fn<JournalRuntime['UI']['toast']>()
     const runtime = {
@@ -666,12 +2210,657 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       expect(row('other').exists()).toBe(true)
     }
   )
+  it('shares a visible card’s favorite check with dialogs before a post opens', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    const updated = vi.fn()
+    document.addEventListener('journalfavoritechange', updated)
+    try {
+      data.posts.value = [post(id)]
+      finishRequest(data, 'ready')
+      await flushPromises()
+      expect(wrapper.get('.post-save').attributes('aria-pressed')).toBe('true')
+      expect(updated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: { id, saved: true, observed: true } })
+      )
+    } finally {
+      document.removeEventListener('journalfavoritechange', updated)
+    }
+  })
+
+  it('does not start a write if the page closes during the status check', async () => {
+    const { wrapper } = await openSavedCards()
+    const status = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValueOnce(status.promise)
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('aria-busy')).toBe('true')
+    unmountPage(wrapper)
+    status.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    const { wrapper: current } = await openSavedCards()
+    expect(current.get('.post-save').attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps a pending save on a reopened page and permits retry after failure', async () => {
+    const removal = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.removeFavoriteByPostId.mockReturnValueOnce(removal.promise)
+    const { wrapper: previous } = await openSavedCards()
+    await previous.get('.post-save').trigger('click')
+    await flushPromises()
+    unmountPage(previous)
+    const { wrapper: current } = await openSavedCards()
+    const button = current.get('.post-save')
+    expect.soft(button.attributes('aria-busy')).toBe('true')
+    expect.soft(button.attributes('aria-disabled')).toBe('true')
+    expect(current.findAll('.post-save').at(1)?.attributes('aria-busy')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect.soft(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    removal.resolve({ success: false })
+    await flushPromises()
+    expect(mocks.ui.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+      type: 'error',
+    })
+    expect(button.attributes('aria-busy')).toBeUndefined()
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes an already absent favorite without offering an undo and keeps keyboard focus', async () => {
+    const { buttons, finish } = await startRemoval(2, 0, { alreadyAbsent: true })
+    await finish()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(buttons[1])
+  })
+
+  it.each([false, true])(
+    'keeps an undo action after leaving only within its original session (reset: %s)',
+    async (reset) => {
+      const { wrapper: previous } = await openSavedCards()
+      const original = { ...mocks.favorites.items[0], notes: 'New', tags: ['live'] }
+      mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({
+        success: true,
+        data: original,
+      })
+      await previous.get('.post-save').trigger('click')
+      await flushPromises()
+      const action = mocks.ui.toast.mock.lastCall?.[1]
+      if (!action) throw new Error('Expected an undo action')
+      unmountPage(previous)
+      if (reset) resetPrivateSessionState()
+      await action.run()
+      expect(mocks.favorites.restoreFavorite.mock.calls).toEqual(
+        reset ? [] : [[original, 0, { skipErrorToast: true }]]
+      )
+    }
+  )
+
+  it('does not unlock a newer save when the old session finishes', async () => {
+    const old = Promise.withResolvers<{ success: boolean }>()
+    const latest = Promise.withResolvers<void>()
+    mocks.favorites.removeFavoriteByPostId
+      .mockReturnValueOnce(old.promise)
+      .mockImplementationOnce(async (post_id: string) => {
+        await latest.promise
+        return { success: true, data: { post_id } }
+      })
+    const { wrapper: previous } = await openSavedCards()
+    await previous.get('.post-save').trigger('click')
+    await flushPromises()
+    unmountPage(previous)
+    resetPrivateSessionState()
+    const { wrapper: current } = await openSavedCards()
+    const button = current.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledTimes(2)
+    old.resolve({ success: true })
+    await flushPromises()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect.soft(button.attributes('aria-busy')).toBe('true')
+    latest.resolve()
+    await flushPromises()
+    expect(button.attributes('aria-busy')).toBeUndefined()
+    expect(mocks.ui.toast).toHaveBeenCalledOnce()
+  })
+
+  async function openSavedCards(count = 2, view: 'grid' | 'list' = 'grid', hasMore = false) {
+    const ids = Array.from(
+      { length: count },
+      (_, i) => '019ab001-0000-7000-8000-00000000000' + (i + 1)
+    )
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    mocks.favorites.items = ids.map((post_id) => ({ post_id }))
+    mocks.route.query = { view }
+    const data = controlledData()
+    data.posts.value = ids.map(post)
+    data.hasMore.value = hasMore
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, '/profile/favorites', data)
+    return { wrapper, ids, data }
+  }
+
+  async function startRemoval(
+    count: number,
+    index: number,
+    {
+      hasMore = false,
+      view = 'grid',
+      alreadyAbsent = false,
+    }: { hasMore?: boolean; view?: 'grid' | 'list'; alreadyAbsent?: boolean } = {}
+  ) {
+    const { wrapper, ids, data } = await openSavedCards(count, view, hasMore)
+    if (view === 'list') {
+      await wrapper.get(`.archive-result-row[data-select-post="${ids[index]}"]`).trigger('click')
+      await flushPromises()
+    }
+    const buttons = wrapper.findAll<HTMLButtonElement>('.post-save').map((item) => item.element)
+    const source =
+      view === 'list'
+        ? wrapper.get<HTMLButtonElement>('.preview-actions [aria-pressed="true"]').element
+        : buttons[index]
+    if (!source) throw new Error('Expected a saved card at index ' + index)
+    const removal = deferred()
+    mocks.favorites.removeFavoriteByPostId.mockImplementationOnce(async (id: string) => {
+      await removal.promise
+      mocks.favorites.items = mocks.favorites.items.filter((item) => item.post_id !== id)
+      data.posts.value = data.posts.value.filter((item) => item.id !== id)
+      return alreadyAbsent ? { success: true } : { success: true, data: { post_id: id } }
+    })
+    source.focus()
+    source.click()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(source)
+    async function finish() {
+      removal.complete()
+      await flushPromises()
+      expect(source!.isConnected).toBe(false)
+    }
+    return { wrapper, buttons, source, finish }
+  }
+
+  it.each([
+    [1, 2],
+    [2, 1],
+  ])('moves focus from removed favorite %i to neighboring favorite %i', async (index, neighbor) => {
+    const { buttons, finish } = await startRemoval(3, index)
+    await finish()
+    expect(document.activeElement).toBe(buttons[neighbor])
+  })
+
+  it.each([
+    [true, '.load-more button'],
+    [false, '.browse-state-action'],
+  ] as const)(
+    'focuses the remaining action after the last card is removed (more: %s)',
+    async (more, selector) => {
+      const { wrapper, finish } = await startRemoval(1, 0, { hasMore: more })
+      await finish()
+      expect(document.activeElement).toBe(wrapper.get(selector).element)
+    }
+  )
+
+  describe.runIf(edition === 'archive')('favorite list preview', () => {
+    it('returns focus to the selected result after removing a preview', async () => {
+      const { wrapper, source, finish } = await startRemoval(3, 1, { view: 'list' })
+      expect(source.getAttribute('aria-disabled')).toBe('true')
+      expect(source.getAttribute('aria-busy')).toBe('true')
+      await finish()
+      const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
+      expect(document.activeElement).toBe(row.element)
+      expect(row.attributes('data-post')).toBe(wrapper.get('.preview-face').attributes('data-post'))
+    })
+
+    it('requires a new Enter press to open the selected result', async () => {
+      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      await finish()
+      expect(wrapper.get('.archive-result-row:focus').attributes('aria-pressed')).toBe('true')
+      await expectFreshArchiveOpen(wrapper)
+    })
+
+    it.each([
+      [true, '.load-more button'],
+      [false, '.browse-state-action'],
+    ] as const)(
+      'focuses the remaining action when the last preview disappears (more: %s)',
+      async (hasMore, selector) => {
+        const { wrapper, finish } = await startRemoval(1, 0, { view: 'list', hasMore })
+        await finish()
+        expect(document.activeElement).toBe(wrapper.get(selector).element)
+      }
+    )
+
+    it('preserves a change of focus while removing a preview', async () => {
+      const { wrapper, finish } = await startRemoval(3, 1, { view: 'list' })
+      const input = wrapper.get<HTMLInputElement>('#explore-input').element
+      input.focus()
+      await finish()
+      expect(document.activeElement).toBe(input)
+    })
+  })
+
+  it('requires a fresh Enter press to activate the newly focused favorite', async () => {
+    const { wrapper, finish } = await startRemoval(3, 0)
+    await finish()
+    const target = wrapper.get('.post-save').element
+    expect(document.activeElement).toBe(target)
+    expectFreshEnter(target)
+  })
+
+  it('preserves a focus change while a favorite is being removed', async () => {
+    const { wrapper, finish } = await startRemoval(3, 1)
+    const input = wrapper.get<HTMLInputElement>('#explore-input').element
+    input.focus()
+    await finish()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does not reclaim focus after the user blurs the pending favorite button', async () => {
+    const { source, finish } = await startRemoval(3, 1)
+    source.blur()
+    await finish()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('does not restore focus in a different sort order after removing a favorite', async () => {
+    const { finish } = await startRemoval(3, 1)
+    mocks.route.query = { view: 'grid', sort: 'popular' }
+    await nextTick()
+    await finish()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  const newPostId = '019ab001-0000-7000-8000-000000000001'
+  async function addFromCard() {
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    data.posts.value = [post(newPostId)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    const button = wrapper.get('.post-save')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.addFavorite).toHaveBeenCalledExactlyOnceWith(newPostId, undefined, {
+      skipErrorToast: true,
+    })
+    expect(button.attributes('aria-pressed')).toBe('true')
+    return button
+  }
+
+  it('adds and removes a favorite from the same card', async () => {
+    const button = await addFromCard()
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(newPostId, {
+      skipErrorToast: true,
+    })
+    expect(button.attributes('aria-pressed')).toBe('false')
+  })
+
+  it.each([undefined, { post_id: newPostId }, { id: newPostId, post_id: 'other' }])(
+    'does not offer undo without a matching favorite receipt (%j)',
+    async (data) => {
+      mocks.favorites.addFavorite.mockResolvedValueOnce({ success: true, data })
+      await addFromCard()
+      expect(mocks.ui.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
+        type: 'success',
+      })
+    }
+  )
+
+  async function addWithUndo() {
+    const added = { id: '019ab001-0000-7000-8000-000000000002', post_id: newPostId }
+    mocks.favorites.addFavorite.mockResolvedValueOnce({ success: true, data: added })
+    const button = await addFromCard()
+    const action = mocks.ui.toast.mock.lastCall?.[1]
+    if (!action) throw new Error('Expected an undo action')
+    return { button, action, added }
+  }
+
+  it('binds undo to the added favorite and updates the card on success', async () => {
+    const { button, action, added } = await addWithUndo()
+    await action.run()
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).toHaveBeenCalledExactlyOnceWith(
+      newPostId,
+      { skipErrorToast: true },
+      added.id
+    )
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps the card saved if the favorite has changed before undo', async () => {
+    const { button, action } = await addWithUndo()
+    mocks.favorites.removeFavoriteByPostId.mockResolvedValueOnce({ success: false })
+    await expect(action.run()).rejects.toThrow('journal-action-failed')
+    await flushPromises()
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-busy')).toBeUndefined()
+  })
+
+  it('keeps an existing favorite when the user clicked an unchecked card', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    const check = Promise.withResolvers<boolean>()
+    mocks.favorites.getFavoriteStatus.mockReturnValue(check.promise)
+    mocks.route.query = { view: 'grid' }
+    const data = controlledData()
+    const { wrapper } = await renderPage(edition, '/explore', data)
+    data.posts.value = [post(id)]
+    finishRequest(data, 'ready')
+    await flushPromises()
+    const button = wrapper.get('.post-save')
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    check.resolve(true)
+    await flushPromises()
+    expect(mocks.favorites.removeFavoriteByPostId).not.toHaveBeenCalled()
+    expect(mocks.favorites.addFavorite).not.toHaveBeenCalled()
+    expect(button.attributes('aria-pressed')).toBe('true')
+  })
+
+  it.runIf(edition === 'archive')(
+    'retries a failed home post continuation without clearing existing posts',
+    async () => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      data.hasMore.value = true
+      data.resourceStates.value = { posts: 'error', events: 'ready', discussions: 'ready' }
+      const request = deferred()
+      mocks.load.mockImplementation((more = false) => {
+        beginRequest(data, more)
+        return request.promise
+      })
+      const { wrapper } = await renderPage(edition, '/', data)
+      const retry = wrapper.get('.browse-state-action')
+      await retry.trigger('click')
+      expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first'])
+      expect(data.resourceStates.value.events).toBe('ready')
+      expect(data.resourceStates.value.discussions).toBe('ready')
+
+      data.posts.value.push(post('second'))
+      finishRequest(data, 'ready')
+      request.complete()
+      await flushPromises()
+      expect(data.posts.value.map(({ id }) => id)).toEqual(['first', 'second'])
+      expect(data.resourceStates.value.posts).toBe('ready')
+    }
+  )
+
+  it.each(routes)(
+    'matches the field and local results for a padded URL search on %s',
+    async (path) => {
+      mocks.route.query = { view: 'list', q: '  title first\u3000' }
+      const data = controlledData()
+      data.fixture.value = path === '/explore'
+      data.posts.value = [post('first'), post('second')]
+      finishRequest(data, 'ready')
+      const { wrapper, i18n } = await renderPage(edition, path, data)
+      const input = wrapper.get<HTMLInputElement>('#explore-input')
+      expect(input.element.value).toBe('title first')
+      expectCount(wrapper, edition, i18n, 1)
+      expect(wrapper.text()).toContain('Original title first')
+
+      mocks.route.query['q'] = '  \u3000'
+      await nextTick()
+      expect(input.element.value).toBe('')
+      expectCount(wrapper, edition, i18n, 2)
+      expect(mocks.router.replace).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(routes)('preserves searches matching filter defaults on %s', async (path) => {
+    reflectQueryChanges()
+    mocks.route.query = { view: 'list', sort: 'popular' }
+    const data = controlledData()
+    finishRequest(data, 'ready')
+    const { wrapper } = await renderPage(edition, path, data)
+    const input = wrapper.get('#explore-input')
+    const form = wrapper.get('form:has(#explore-input)')
+    for (const term of ['all', 'week', '全部', 'latest']) {
+      await input.setValue(term)
+      await form.trigger('submit')
+      expect(mocks.route.query).toEqual({ view: 'list', sort: 'popular', q: term })
+    }
+
+    await wrapper.get('select:has(option[value="latest"])').setValue('latest')
+    expect(mocks.route.query).toEqual({ view: 'list', q: 'latest' })
+    await input.setValue('   ')
+    await form.trigger('submit')
+    expect(mocks.route.query).toEqual({ view: 'list' })
+  })
+
+  it.each(routes)('retains edits made during a delayed search on %s', async (path) => {
+    const { router, input, form, finish } = await holdSearch(edition, path)
+    await input.setValue('  second draft  ')
+    await finish()
+    expect(router.currentRoute.value.query['q']).toBe('first')
+    expect(input.element.value).toBe('  second draft  ')
+
+    await form.trigger('submit')
+    await flushPromises()
+    expect(router.currentRoute.value.query['q']).toBe('second draft')
+    expect(input.element.value).toBe('second draft')
+  })
+
+  it('retains edits when a filter carries a pending search into a new navigation', async () => {
+    const { wrapper, router, input, finish } = await holdSearch(edition, '/explore')
+    await input.setValue('second draft')
+    await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+    await flushPromises()
+    await finish()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list', q: 'first', sort: 'popular' })
+    expect(input.element.value).toBe('second draft')
+  })
+
+  it('accepts the same external search after an aborted search', async () => {
+    const path = '/explore'
+    const { router, input, finish } = await holdSearch(edition, path)
+    await input.setValue('second draft')
+    await finish(false)
+    expect(router.currentRoute.value.query['q']).toBeUndefined()
+    expect(input.element.value).toBe('second draft')
+
+    await router.push({ path, query: { q: 'first' } })
+    expect(input.element.value).toBe('first')
+  })
+
+  it.each(routes)(
+    'preserves the current hash when browse filters change or reset on %s',
+    async (path) => {
+      reflectQueryChanges()
+      mocks.route.query = { view: 'list' }
+      mocks.route.hash = '#latest'
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      const { wrapper } = await renderPage(edition, path, data)
+
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      expect(mocks.router.replace).toHaveBeenLastCalledWith({
+        path,
+        query: { view: 'list', sort: 'popular' },
+        hash: '#latest',
+      })
+      expect(mocks.route.hash).toBe('#latest')
+
+      await wrapper
+        .get('.browse-filter-row .text-button, .next-filter-selects .text-button')
+        .trigger('click')
+      expect(mocks.router.replace).toHaveBeenLastCalledWith({
+        path,
+        query: { view: 'list' },
+        hash: '#latest',
+      })
+      expect(mocks.route.hash).toBe('#latest')
+    }
+  )
+
+  it.each(routes)('merges rapid filter changes before navigation settles on %s', async (path) => {
+    const { router, wrapper } = await renderRoutedBrowse(edition, path)
+    const navigations = [deferred(), deferred()]
+    const guardEntered = vi.fn()
+    const cancelled = vi.fn()
+    router.beforeEach((to) => {
+      if (!to.query['type']) {
+        guardEntered(to.query['sort'] ? 'sort' : 'platform')
+        return navigations[to.query['sort'] ? 1 : 0]!.promise
+      }
+      return undefined
+    })
+    router.afterEach((to, _from, failure) => {
+      if (isNavigationFailure(failure, NavigationFailureType.cancelled)) cancelled(to.query)
+    })
+    const sourceFilter =
+      edition === 'archive'
+        ? '.next-collection-filters .chips .chip'
+        : '.browse-filter-row .chips .chip'
+
+    try {
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('platform'))
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('sort'))
+      navigations[0]!.complete()
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce())
+      expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+      await wrapper.get('select:has(option[value="文字"])').setValue('文字')
+      await vi.waitFor(() => expect(router.currentRoute.value.query['type']).toBe('文字'))
+
+      expect(router.currentRoute.value.query).toEqual({
+        view: 'list',
+        platform: 'official',
+        sort: 'popular',
+        type: '文字',
+      })
+      navigations[1]!.complete()
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(2))
+      expect(router.currentRoute.value.query['sort']).toBe('popular')
+    } finally {
+      navigations.forEach((navigation) => navigation.complete())
+      await flushPromises()
+    }
+  })
+
+  it.each(routes)(
+    'starts a fresh filter update after the route hash changes on %s',
+    async (path) => {
+      const data = controlledData()
+      data.posts.value = [post('first')]
+      finishRequest(data, 'ready')
+      mocks.route.query = { view: 'list' }
+      const navigations = [deferred(), deferred()]
+      const locations: Array<{ path: string; query: Record<string, string>; hash?: string }> = []
+      mocks.router.replace.mockImplementation(
+        (location: { path: string; query: Record<string, string>; hash?: string }) => {
+          locations.push(location)
+          return navigations[locations.length - 1]!.promise
+        }
+      )
+      const { wrapper } = await renderPage(edition, path, data)
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      mocks.route.hash = '#section'
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+
+      expect(locations[1]).toEqual({
+        path,
+        query: { view: 'list', sort: 'popular' },
+        hash: '#section',
+      })
+      navigations[0]!.complete()
+      navigations[1]!.complete()
+      await flushPromises()
+    }
+  )
+
+  it.each(routes)(
+    'keeps an external query navigation when an earlier filter is still waiting on %s',
+    async (path) => {
+      const { router, wrapper } = await renderRoutedBrowse(edition, path)
+      const navigation = deferred()
+      const guardEntered = vi.fn()
+      router.beforeEach((to) => {
+        if (to.query['platform'] === 'official' && !guardEntered.mock.calls.length) {
+          guardEntered()
+          return navigation.promise
+        }
+        return undefined
+      })
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      try {
+        await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+        await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledOnce())
+        await router.push({ path, query: { view: 'list', q: 'external' } })
+        await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+        await vi.waitFor(() => expect(router.currentRoute.value.query['sort']).toBe('popular'))
+
+        expect(router.currentRoute.value.query).toEqual({
+          view: 'list',
+          q: 'external',
+          sort: 'popular',
+        })
+      } finally {
+        navigation.complete()
+        await flushPromises()
+      }
+    }
+  )
+
+  it.each(routes)(
+    'does not carry an aborted filter into the next navigation on %s',
+    async (path) => {
+      const { router, wrapper } = await renderRoutedBrowse(edition, path)
+      const aborted = vi.fn()
+      router.beforeEach((to) => to.query['platform'] !== 'official')
+      router.afterEach((_to, _from, failure) => {
+        if (isNavigationFailure(failure, NavigationFailureType.aborted)) aborted()
+      })
+      const sourceFilter =
+        edition === 'archive'
+          ? '.next-collection-filters .chips .chip'
+          : '.browse-filter-row .chips .chip'
+
+      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce())
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ view: 'list' })
+      await wrapper.get('select:has(option[value="popular"])').setValue('popular')
+      await vi.waitFor(() => expect(router.currentRoute.value.query['sort']).toBe('popular'))
+      expect(router.currentRoute.value.query).toEqual({ view: 'list', sort: 'popular' })
+    }
+  )
 
   it('sorts home records by popularity while retaining the recommendation collection', async () => {
-    mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
-      mocks.route.query = location.query
-      return Promise.resolve()
-    })
+    reflectQueryChanges()
     const data = controlledData()
     data.posts.value = [
       { ...post('first'), likes: 20 },
@@ -708,10 +2897,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   it.runIf(edition === 'archive')(
     'keeps an explicit list URL and returns to the photograph gallery',
     async () => {
-      mocks.router.replace.mockImplementation((location: { query: Record<string, string> }) => {
-        mocks.route.query = location.query
-        return Promise.resolve()
-      })
+      reflectQueryChanges()
       const data = controlledData()
       finishRequest(data, 'ready')
       const { wrapper } = await renderPage(edition, '/', data)
@@ -811,8 +2997,61 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     finishRequest(data, 'ready')
     request.complete()
     await flushPromises()
+    expect(wrapper.find('.load-more button').exists()).toBe(true)
+    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(
+      path === '/explore'
+    )
+    data.hasMore.value = false
+    await nextTick()
     expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('empty')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
     expectCount(wrapper, edition, i18n, 0)
+  })
+
+  it('retries a failed favorites refresh from the first page even with cached rows', async () => {
+    const data = controlledData()
+    data.posts.value = [post('cached')]
+    finishRequest(data, 'error')
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    expect(wrapper.text()).toContain('Original title cached')
+    expect(wrapper.text()).toContain(i18n.global.t('journal.browse.retryHint'))
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+    await wrapper.get('.browse-state-action').trigger('click')
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('keeps remaining favorites reachable after removing every loaded favorite', async () => {
+    const data = controlledData()
+    data.posts.value = [post('first')]
+    data.hasMore.value = true
+    finishRequest(data, 'ready')
+    const request = deferred()
+    mocks.load.mockImplementationOnce((more = false) => {
+      beginRequest(data, more)
+      return request.promise
+    })
+    const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noFavorites'))
+    await wrapper.get('.load-more button').trigger('click')
+    expect(mocks.load).toHaveBeenCalledExactlyOnceWith(true)
+    expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('loading')
+
+    data.posts.value = [post('remaining')]
+    data.hasMore.value = false
+    finishRequest(data, 'ready')
+    request.complete()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Original title remaining')
+    expect(wrapper.find('.load-more button').exists()).toBe(false)
+
+    data.posts.value = []
+    await nextTick()
+    expect(wrapper.get('.browse-state-copy h2').text()).toBe(
+      i18n.global.t('journal.states.noFavorites')
+    )
   })
 
   it('retries an activated continuation even when the first page has no rows', async () => {
@@ -1041,6 +3280,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
           ? wrapper.get(`${rows}[data-post="${firstNew}"] button[data-open="${firstNew}"]`).element
           : waitingFocus
       expect(document.activeElement).toBe(expectedFocus)
+      if (!moveFocus) expectFreshEnter(expectedFocus)
     }
   )
 
@@ -1080,6 +3320,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     const expectedFocus = addsResult ? wrapper.get(resultSelector) : status
     expect(status.text()).toBe(i18n.global.t('common.noMoreItems'))
     expect(document.activeElement).toBe(expectedFocus.element)
+    if (addsResult && edition === 'archive') await expectFreshArchiveOpen(wrapper)
   })
 
   it.each(routes)(

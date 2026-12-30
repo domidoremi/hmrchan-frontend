@@ -18,8 +18,9 @@
             :type="showPassword ? 'text' : 'password'"
             class="input-with-icon"
             autocomplete="current-password"
+            :aria-describedby="errorMessage ? errorId : undefined"
             :placeholder="$t('auth.passwordPlaceholder')"
-            @keyup.enter="submitVerification"
+            @keydown.enter="handlePasswordKeydown"
           />
           <button
             type="button"
@@ -33,7 +34,7 @@
         </div>
       </div>
 
-      <p v-if="errorMessage" class="field-error" role="alert">
+      <p v-if="errorMessage" :id="errorId" class="field-error" role="alert">
         {{ errorMessage }}
       </p>
     </div>
@@ -57,7 +58,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'VerificationDialog' })
 
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
@@ -71,14 +72,23 @@ import {
   resolveVerification,
 } from '@/api/verificationBridge'
 import { verificationDialogState } from '@/api/verificationState'
+import { captureAuthSessionSnapshot, subscribeAuthSessionScope } from '@/services/authSessionScope'
 
 const { t, te } = useI18n()
+const errorId = `verification-error-${useId()}`
 
 const password = ref('')
 const showPassword = ref(false)
 const submission = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submission.value !== null)
-const errorMessage = ref('')
+type VerificationErrorKey =
+  'auth.stepUp.invalidPassword' | 'auth.stepUp.sessionExpired' | 'common.error'
+
+const verificationError = ref<{ key: VerificationErrorKey } | { message: string } | null>(null)
+const errorMessage = computed(() => {
+  const error = verificationError.value
+  return error ? ('key' in error ? t(error.key) : error.message) : ''
+})
 
 const isOpen = computed(() => verificationDialogState.isOpen.value)
 const currentRequest = computed(() => verificationDialogState.currentRequest.value)
@@ -120,45 +130,60 @@ const dialogDescription = computed(() => {
   return t('auth.stepUp.defaultDescription')
 })
 
-function resetDialog() {
+function cancelSubmission() {
   submission.value?.abort()
   submission.value = null
-  password.value = ''
-  showPassword.value = false
-  errorMessage.value = ''
 }
 
-watch(currentRequest, resetDialog, { immediate: true, flush: 'sync' })
-onBeforeUnmount(resetDialog)
+function resetDialog() {
+  cancelSubmission()
+  password.value = ''
+  showPassword.value = false
+  verificationError.value = null
+}
+
+watch([isOpen, currentRequest], resetDialog, { immediate: true, flush: 'sync' })
+const unsubscribeAuthSession = subscribeAuthSessionScope(cancelSubmission)
+onBeforeUnmount(() => {
+  unsubscribeAuthSession()
+  resetDialog()
+})
+
+function handlePasswordKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  void submitVerification()
+}
 
 async function submitVerification() {
   const request = currentRequest.value
-  if (!request || isSubmitting.value || !password.value.trim()) return
+  if (!isOpen.value || !request || isSubmitting.value || !password.value.trim()) return
 
+  const sessionSnapshot = captureAuthSessionSnapshot()
   const controller = new AbortController()
   submission.value = controller
-  errorMessage.value = ''
+  verificationError.value = null
 
   try {
     const response = await authService.verifyIdentity(
-      password.value.trim(),
+      password.value,
       request.action,
       request.resourceId,
       { skipErrorToast: true, signal: controller.signal }
     )
     if (controller.signal.aborted || currentRequest.value !== request) return
-    resolveVerification(normalizeVerificationResponse(response, request))
+    resolveVerification(normalizeVerificationResponse(response, request), sessionSnapshot)
   } catch (error) {
     if (controller.signal.aborted || currentRequest.value !== request) return
     if (error instanceof ApiError && error.status === 401) {
       if (isUnauthenticatedVerificationError(error)) {
-        errorMessage.value = t('auth.stepUp.sessionExpired')
+        verificationError.value = { key: 'auth.stepUp.sessionExpired' }
         dispatchSessionRejected()
       } else {
-        errorMessage.value = t('auth.stepUp.invalidPassword')
+        verificationError.value = { key: 'auth.stepUp.invalidPassword' }
       }
     } else {
-      errorMessage.value = error instanceof ApiError ? error.message : t('common.error')
+      verificationError.value =
+        error instanceof ApiError ? { message: error.message } : { key: 'common.error' }
     }
   } finally {
     if (submission.value === controller) submission.value = null

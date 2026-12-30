@@ -125,6 +125,29 @@ describe('normalizeAvatarUrl', () => {
     )
   })
 
+  it('does not submit an account deletion if the page closes during verification', async () => {
+    const verification = Promise.withResolvers<string>()
+    vi.mocked(ensureVerificationToken).mockReturnValueOnce(verification.promise)
+    const controller = new AbortController()
+    const pending = userService.deleteAccount(undefined, { signal: controller.signal })
+    controller.abort()
+    verification.resolve('delete-token')
+
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    expect(apiClient.post).not.toHaveBeenCalled()
+  })
+
+  it('forwards cancellation and caller-owned feedback without adding an empty reason', async () => {
+    vi.mocked(ensureVerificationToken).mockResolvedValueOnce('delete-token')
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.deleteAccount(undefined, options)
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/account/delete',
+      { confirm: true },
+      expect.objectContaining(options)
+    )
+  })
+
   it('preserves default account-restoration request policies', async () => {
     const data = { identifier: 'fixture', password: 'fixture-password' }
 
@@ -140,6 +163,42 @@ describe('normalizeAvatarUrl', () => {
     await userService.restoreAccount(data, options)
 
     expect(apiClient.post).toHaveBeenCalledExactlyOnceWith('/account/restore', data, options)
+  })
+
+  it('forwards cancellation options for account status and data summary reads', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+
+    await userService.getDeletionStatus(options)
+    await userService.getDataSummary(options)
+
+    expect(apiClient.get).toHaveBeenNthCalledWith(1, '/account/deletion-status', options)
+    expect(apiClient.get).toHaveBeenNthCalledWith(2, '/account/data-summary', options)
+  })
+
+  it('keeps the avatar file and forwards cancellation and caller-owned feedback', async () => {
+    const file = new File(['avatar'], 'avatar.png', { type: 'image/png' })
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ url: '/avatar.png' })
+
+    await expect(userService.uploadAvatar(file, options)).resolves.toEqual({ url: '/avatar.png' })
+
+    expect(apiClient.post).toHaveBeenCalledExactlyOnceWith(
+      '/upload/avatar',
+      expect.any(FormData),
+      options
+    )
+    const data = vi.mocked(apiClient.post).mock.lastCall?.[1]
+    expect(data instanceof FormData && data.get('file')).toBe(file)
+  })
+
+  it('forwards profile clears and the caller cancellation signal to PATCH', async () => {
+    const options = { signal: new AbortController().signal, skipErrorToast: true }
+    await userService.updateProfile({ bio: '' }, options)
+    expect(apiClient.patch).toHaveBeenCalledExactlyOnceWith(
+      '/users/me/profile',
+      { bio: '' },
+      options
+    )
   })
 
   it('requests the account export as a file with a verification header', async () => {
@@ -167,6 +226,7 @@ describe('account data download', () => {
       createObjectURL: vi.fn().mockReturnValue('blob:account-export'),
       revokeObjectURL: vi.fn(),
     })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
     vi.mocked(ensureVerificationToken).mockResolvedValue('export-token')
   })
 
@@ -255,12 +315,11 @@ describe('account data download', () => {
 
   it('does not offer a file when the export request fails', async () => {
     vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('export unavailable'))
-    const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, 'click')
 
     await expect(userService.exportData()).rejects.toThrow('export unavailable')
 
     expect(URL.createObjectURL).not.toHaveBeenCalled()
-    expect(clickDownload).not.toHaveBeenCalled()
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
     expect(URL.revokeObjectURL).not.toHaveBeenCalled()
   })
 })

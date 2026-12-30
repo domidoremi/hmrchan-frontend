@@ -73,6 +73,8 @@
                 v-model="confirmPassword"
                 :type="showConfirm ? 'text' : 'password'"
                 class="password-input"
+                :error="hasPasswordMismatch"
+                :aria-describedby="hasPasswordMismatch ? 'reset-confirm-password-error' : undefined"
                 autocomplete="new-password"
                 required
               />
@@ -87,7 +89,12 @@
                 <Eye v-else :size="18" />
               </button>
             </div>
-            <p v-if="confirmPassword && !passwordsMatch" class="field-error">
+            <p
+              v-if="hasPasswordMismatch"
+              id="reset-confirm-password-error"
+              class="field-error"
+              role="alert"
+            >
               {{ $t('auth.passwordMismatch') }}
             </p>
           </div>
@@ -124,6 +131,7 @@ import { scrubSensitiveUrlParameters } from '@/utils/sensitiveUrl'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import { AuthEntryShell } from '@/components/auth/entry'
+import { backOrReplace } from '@/router/backEntry'
 
 const route = useRoute()
 const router = useRouter()
@@ -195,6 +203,7 @@ const pageSubtitle = computed(() => {
 })
 
 const passwordsMatch = computed(() => newPassword.value === confirmPassword.value)
+const hasPasswordMismatch = computed(() => Boolean(confirmPassword.value) && !passwordsMatch.value)
 
 const canSubmit = computed(() => {
   return (
@@ -206,12 +215,7 @@ const canSubmit = computed(() => {
 
 function handleBack() {
   cancelReset()
-  if (window.history.length > 1) {
-    router.back()
-    return
-  }
-
-  void router.replace('/login')
+  backOrReplace(router, '/login')
 }
 
 async function handleReset() {

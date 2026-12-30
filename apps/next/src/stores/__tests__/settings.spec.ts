@@ -58,6 +58,26 @@ describe('Settings Store', () => {
     expect(store.settings.appUpdateStrategy).toBe('aggressive-idle-refresh')
   })
 
+  it('applies partial local settings while preserving other settings and privacy invariants', () => {
+    const store = useSettingsStore()
+    store.setAppUpdateStrategy('prompt-only')
+
+    store.applySettings({
+      appearancePreset: 'fluent-workspace',
+      postsPerPage: 30,
+      cookieConsent: false,
+      analyticsEnabled: true,
+      performanceCookiesEnabled: true,
+    })
+
+    expect(store.settings.appearancePreset).toBe('fluent-workspace')
+    expect(store.settings.postsPerPage).toBe(30)
+    expect(store.settings.appUpdateStrategy).toBe('prompt-only')
+    expect(store.settings.cookieConsent).toBe(false)
+    expect(store.settings.analyticsEnabled).toBe(false)
+    expect(store.settings.performanceCookiesEnabled).toBe(false)
+  })
+
   it('exports stable preferences payload for API sync', () => {
     const store = useSettingsStore()
 

@@ -15,6 +15,22 @@ import { createWheelRegion } from './wheelRegion'
 import { chapterKey } from './chapterContext'
 import type { JournalPost } from '../models'
 
+export function isPlainCoverKey(event: KeyboardEvent) {
+  return !(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+}
+
+export function guardPauseRepeat(event: KeyboardEvent) {
+  if (event.repeat && isPlainCoverKey(event)) event.preventDefault()
+}
+
 export function useCoverPlayback(
   posts: Readonly<Ref<JournalPost[]>>,
   { wheel = true, interval = 6500 } = {}
@@ -38,7 +54,7 @@ export function useCoverPlayback(
   let timer: ReturnType<typeof setTimeout> | undefined
   let observer: IntersectionObserver | undefined
   let dialogObserver: MutationObserver | undefined
-  let touch: { x: number; y: number; at: number } | undefined
+  let touch: { identifier: number; x: number; y: number; at: number } | undefined
   let wheelElement: HTMLElement | null = null
   let wheelHandler: ((event: WheelEvent) => void) | undefined
 
@@ -72,6 +88,7 @@ export function useCoverPlayback(
     fullMotion.value = document.body.dataset['motion'] === 'full'
     blocked.value =
       document.body.classList.contains('journal-appearance-open') ||
+      document.body.classList.contains('journal-directory-open') ||
       document.body.classList.contains('app-dialog-open') ||
       Boolean(document.querySelector('dialog[open]'))
   }
@@ -79,6 +96,13 @@ export function useCoverPlayback(
     if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget))
       focused.value = false
   }
+  watch(
+    [root, items],
+    () => {
+      focused.value = Boolean(root.value?.contains(document.activeElement))
+    },
+    { flush: 'post' }
+  )
   function position(i: number) {
     const length = items.value.length
     if (!length) return 0
@@ -94,28 +118,45 @@ export function useCoverPlayback(
       pointerEvents: i === selection.index.value ? ('auto' as const) : ('none' as const),
     }
   }
-  function selectSheet(id: string) {
+  function selectSheet(id: string, smooth = true) {
     if (id === selection.selectedId.value) return
     selection.selectedId.value = id
     if (chapter?.enabled.value) {
-      if (paused.value) cursor.value = selection.index.value
-      chapter.seek(selection.index.value / Math.max(1, items.value.length - 1), true)
+      if (paused.value || !smooth) cursor.value = selection.index.value
+      chapter.seek(selection.index.value / Math.max(1, items.value.length - 1), smooth)
     }
   }
-  function step(direction: number) {
+  function step(direction: number, smooth = true) {
     const count = items.value.length
     const item = items.value[(selection.index.value + direction + count) % count]
-    if (item) selectSheet(item.id)
+    if (item) selectSheet(item.id, smooth)
   }
   function touchStart(event: TouchEvent) {
+    if (event.touches.length > 1) {
+      touch = undefined
+      return
+    }
     const point = event.changedTouches[0]
-    if (point) touch = { x: point.clientX, y: point.clientY, at: performance.now() }
+    if (point)
+      touch = {
+        identifier: point.identifier,
+        x: point.clientX,
+        y: point.clientY,
+        at: performance.now(),
+      }
   }
   function touchEnd(event: TouchEvent, move = step) {
     const point = event.changedTouches[0],
       start = touch
     touch = undefined
-    if (!point || !start || performance.now() - start.at > 1200) return
+    if (
+      !point ||
+      !start ||
+      point.identifier !== start.identifier ||
+      event.touches.length > 0 ||
+      performance.now() - start.at > 1200
+    )
+      return
     const dx = point.clientX - start.x,
       dy = point.clientY - start.y
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.3) move(dx < 0 ? 1 : -1)
@@ -151,9 +192,11 @@ export function useCoverPlayback(
     active.value = true
     syncEnvironment()
     observer = createVisibilityObserver(
-      ([entry]) => {
-        visible.value = Boolean(entry?.isIntersecting)
-        root.value?.classList.toggle('motion-offscreen', !visible.value)
+      (entries) => {
+        const entry = entries.findLast((item) => item.target === root.value)
+        if (!entry) return
+        visible.value = entry.isIntersecting
+        entry.target.classList.toggle('motion-offscreen', !visible.value)
         if (visible.value) hasEntered.value = true
       },
       { threshold: 0.2 }
@@ -186,7 +229,10 @@ export function useCoverPlayback(
     )
   })
   watch(root, (element, previous) => {
-    if (previous) observer?.unobserve(previous)
+    if (previous) {
+      observer?.unobserve(previous)
+      visible.value = false
+    }
     if (element) observer?.observe(element)
   })
   onActivated(() => {

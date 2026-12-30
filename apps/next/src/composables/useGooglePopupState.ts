@@ -16,7 +16,7 @@ export function useGooglePopupState(
   const googlePopupErrorKey = ref('')
   const pendingGoogleHandoffCode = ref('')
   const googleClientChallengeSiteKey = ref('')
-  const googleClientChallengeError = ref('')
+  const googleClientChallengeErrorKey = ref('')
   const googleClientChallengeDetail = ref('')
   const googleClientChallengeStatus = ref<TurnstileWidgetStatus>('idle')
   const isGoogleClientChallengeSubmitting = ref(false)
@@ -28,7 +28,7 @@ export function useGooglePopupState(
   function resetGoogleClientChallengeState() {
     pendingGoogleHandoffCode.value = ''
     googleClientChallengeSiteKey.value = ''
-    googleClientChallengeError.value = ''
+    googleClientChallengeErrorKey.value = ''
     googleClientChallengeDetail.value = ''
     isGoogleClientChallengeSubmitting.value = false
     googleClientChallengeStatus.value = 'idle'
@@ -65,7 +65,7 @@ export function useGooglePopupState(
     googlePopupErrorKey,
     pendingGoogleHandoffCode,
     googleClientChallengeSiteKey,
-    googleClientChallengeError,
+    googleClientChallengeErrorKey,
     googleClientChallengeDetail,
     googleClientChallengeStatus,
     googleBusy: requests.busy,
@@ -78,7 +78,7 @@ export function useGooglePopupState(
       if (!attempt?.isCurrent() || isGoogleClientChallengeSubmitting.value) return null
       attempt.setBusy(true)
       isGoogleClientChallengeSubmitting.value = true
-      googleClientChallengeError.value = ''
+      googleClientChallengeErrorKey.value = ''
       googleClientChallengeDetail.value = ''
       return attempt
     },

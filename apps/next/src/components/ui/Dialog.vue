@@ -1,11 +1,14 @@
 <template>
-  <Teleport to="body">
+  <Teleport to="body" :disabled="!isActive">
     <Transition name="dialog">
       <div
         v-if="isOpen"
         class="ui-dialog-overlay"
         :style="overlayStyle"
-        @click.self="handleOverlayClick"
+        @pointerdown.capture="onOverlayPointerDown"
+        @pointerup.capture="onOverlayPointerUp"
+        @pointercancel.capture="resetOverlayPointerGesture"
+        @click="handleOverlayClick"
       >
         <div
           ref="dialogRef"
@@ -13,12 +16,14 @@
           :style="dialogDragStyle"
           role="dialog"
           aria-modal="true"
+          data-lenis-prevent
           :aria-labelledby="labelledBy"
           :aria-describedby="describedBy"
           tabindex="-1"
           @touchstart.passive="onTouchStart"
           @touchmove.passive="onTouchMove"
           @touchend="onTouchEnd"
+          @touchcancel="resetTouchDrag"
         >
           <div v-if="showHeader" class="ui-dialog__header">
             <div class="ui-dialog__header-content">
@@ -38,6 +43,7 @@
               type="button"
               class="ui-dialog__close"
               :aria-label="closeLabel"
+              @keydown.enter="$event.repeat && $event.preventDefault()"
               @click="close"
             >
               <AnimatedIcon
@@ -63,7 +69,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch, onUnmounted, ref, useId, useSlots, useTemplateRef } from 'vue'
+import {
+  computed,
+  watch,
+  onActivated,
+  onDeactivated,
+  onUnmounted,
+  ref,
+  useId,
+  useSlots,
+  useTemplateRef,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
@@ -115,7 +131,8 @@ const hasTitle = computed(() => Boolean(props.title || slots['title']))
 const hasDescription = computed(() => Boolean(props.description || slots['description']))
 const labelledBy = computed(() => (hasTitle.value ? titleId : undefined))
 const describedBy = computed(() => (hasDescription.value ? descriptionId : undefined))
-const isDialogOpen = computed(() => props.isOpen)
+const isActive = ref(true)
+const isDialogOpen = computed(() => isActive.value && props.isOpen)
 
 const showHeader = computed(() => {
   return hasTitle.value || hasDescription.value || props.showClose
@@ -131,62 +148,60 @@ useFocusTrap(dialogRef, isDialogOpen, {
   autoFocus: true,
   restoreFocus: true,
   ...(props.showClose ? { initialFocus: '.ui-dialog__close' } : {}),
-  escapeDeactivates: props.closeOnEscape,
+  escapeDeactivates: () => props.closeOnEscape,
   onEscape: close,
 })
 
 /* ── touch drag-to-dismiss ── */
 const dragY = ref(0)
-const isDragging = ref(false)
-let touchStartY = 0
-let touchStartX = 0
-let directionLocked = false
-let isVertical = false
+let touchStart: Touch | null = null
 const DISMISS_THRESHOLD = 120
 
 function onTouchStart(e: TouchEvent) {
-  const touch = e.touches[0]
-  if (!touch) return
-  touchStartY = touch.clientY
-  touchStartX = touch.clientX
-  dragY.value = 0
-  isDragging.value = false
-  directionLocked = false
-  isVertical = false
+  resetTouchDrag()
+  if (e.touches.length !== 1 || !(e.target instanceof Element)) return
+  if (e.target.closest('input, textarea, select, button, a, [contenteditable]')) return
+
+  // A swipe that starts in scrolled content belongs to it, even after reaching the top.
+  let element: Element | null = e.target
+  while (element && element !== e.currentTarget) {
+    if (element.scrollTop > 0) return
+    element = element.parentElement
+  }
+  touchStart = e.touches[0] ?? null
 }
 
 function onTouchMove(e: TouchEvent) {
+  if (!touchStart) return
   const touch = e.touches[0]
-  if (!touch) return
-  const dy = touch.clientY - touchStartY
-  const dx = touch.clientX - touchStartX
-
-  if (!directionLocked) {
-    if (Math.abs(dy) > 8 || Math.abs(dx) > 8) {
-      directionLocked = true
-      isVertical = Math.abs(dy) > Math.abs(dx)
-    }
-    return
+  if (e.touches.length !== 1 || !touch || touch.identifier !== touchStart.identifier) {
+    return resetTouchDrag()
   }
 
-  if (!isVertical) return
-
-  // Only allow dragging downward
-  isDragging.value = true
+  const dy = touch.clientY - touchStart.clientY
+  if (dragY.value === 0) {
+    const dx = Math.abs(touch.clientX - touchStart.clientX)
+    if (Math.abs(dy) <= 8 && dx <= 8) return
+    if (dy <= dx) return resetTouchDrag()
+  }
   dragY.value = Math.max(0, dy)
 }
 
-function onTouchEnd() {
-  if (!isDragging.value) return
-  if (dragY.value > DISMISS_THRESHOLD) {
+function onTouchEnd(e: TouchEvent) {
+  if (e.touches.length === 0 && dragY.value > DISMISS_THRESHOLD) {
     close()
   }
+
+  resetTouchDrag()
+}
+
+function resetTouchDrag() {
+  touchStart = null
   dragY.value = 0
-  isDragging.value = false
 }
 
 const dialogDragStyle = computed(() => {
-  if (!isDragging.value || dragY.value === 0) return undefined
+  if (dragY.value === 0) return undefined
   return {
     transform: `translateY(${dragY.value}px)`,
     transition: 'none',
@@ -194,7 +209,7 @@ const dialogDragStyle = computed(() => {
 })
 
 const overlayStyle = computed(() => {
-  if (!isDragging.value || dragY.value === 0) return undefined
+  if (dragY.value === 0) return undefined
   const progress = Math.min(dragY.value / DISMISS_THRESHOLD, 1)
   const opacity = 1 - progress * 0.6
   return {
@@ -204,37 +219,81 @@ const overlayStyle = computed(() => {
 })
 
 function close() {
+  if (!isDialogOpen.value) return
   emit('close')
   emit('update:isOpen', false)
 }
 
-function handleOverlayClick() {
+let overlayPointerGesture: {
+  pointerId: number
+  startedOnOverlay: boolean
+  endedOnOverlay: boolean
+} | null = null
+
+function onOverlayPointerDown(event: PointerEvent) {
+  overlayPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnOverlay: event.target === event.currentTarget,
+    endedOnOverlay: false,
+  }
+}
+
+function onOverlayPointerUp(event: PointerEvent) {
+  if (overlayPointerGesture?.pointerId === event.pointerId) {
+    overlayPointerGesture.endedOnOverlay = event.target === event.currentTarget
+  }
+}
+
+function resetOverlayPointerGesture() {
+  overlayPointerGesture = null
+}
+
+function handleOverlayClick(event: MouseEvent) {
+  const gesture = overlayPointerGesture
+  resetOverlayPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // A cross-boundary pointer click can target the backdrop as its common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnOverlay || !gesture.endedOnOverlay)) return
   if (props.closeOnOverlay) {
     close()
   }
 }
 
+let ownsScrollLock = false
+
+function releaseScrollLock() {
+  if (!ownsScrollLock) return
+  ownsScrollLock = false
+  unlockBodyScroll()
+}
+
 watch(
-  () => props.isOpen,
-  (isOpen, wasOpen) => {
-    if (isOpen && !wasOpen) lockBodyScroll()
-    if (!isOpen && wasOpen) unlockBodyScroll()
+  isDialogOpen,
+  (isOpen) => {
+    resetOverlayPointerGesture()
+    if (isOpen) {
+      dialogRef.value?.removeAttribute('inert')
+      lockBodyScroll()
+      ownsScrollLock = true
+    } else {
+      // Keep the backdrop over the page while the slot content fades out.
+      dialogRef.value?.setAttribute('inert', '')
+      resetTouchDrag()
+      releaseScrollLock()
+    }
   },
   { immediate: true }
 )
-watch(
-  () => props.isOpen,
-  (isOpen) => {
-    if (!isOpen) return
-    if (!isDragging.value) {
-      dragY.value = 0
-    }
-  }
-)
 
-onUnmounted(() => {
-  if (props.isOpen) unlockBodyScroll()
+onActivated(() => {
+  isActive.value = true
 })
+
+onDeactivated(() => {
+  isActive.value = false
+})
+
+onUnmounted(releaseScrollLock)
 </script>
 
 <style scoped>

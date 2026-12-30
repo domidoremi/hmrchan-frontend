@@ -1,6 +1,7 @@
 import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue'
 
-const activeUpdateBlockers = new Set<string>()
+const activeUpdateBlockers = new Map<string, Set<symbol>>()
+const manualOwner = Symbol('manual')
 const blockerListeners = new Set<() => void>()
 
 function normalizeBlockerId(value: string): string {
@@ -11,20 +12,24 @@ function notifyBlockerListeners(): void {
   blockerListeners.forEach((listener) => listener())
 }
 
-export function setUpdateBlockerActive(id: string, active: boolean): void {
-  const normalizedId = normalizeBlockerId(id)
-  if (!normalizedId) return
-
-  if (active) {
-    const sizeBefore = activeUpdateBlockers.size
-    activeUpdateBlockers.add(normalizedId)
-    if (activeUpdateBlockers.size !== sizeBefore) {
-      notifyBlockerListeners()
-    }
-    return
+// Multiple reply forms can share a thread ID. Only notify when the visible IDs change.
+function setBlockerOwner(id: string, owner: symbol, active: boolean): boolean {
+  if (!id) return false
+  const owners = activeUpdateBlockers.get(id)
+  if (!active) {
+    if (!owners?.delete(owner) || owners.size > 0) return false
+    return activeUpdateBlockers.delete(id)
   }
+  if (owners) {
+    owners.add(owner)
+    return false
+  }
+  activeUpdateBlockers.set(id, new Set([owner]))
+  return true
+}
 
-  if (activeUpdateBlockers.delete(normalizedId)) {
+export function setUpdateBlockerActive(id: string, active: boolean): void {
+  if (setBlockerOwner(normalizeBlockerId(id), manualOwner, active)) {
     notifyBlockerListeners()
   }
 }
@@ -34,7 +39,7 @@ export function hasActiveUpdateBlockers(): boolean {
 }
 
 export function getActiveUpdateBlockerIds(): string[] {
-  return Array.from(activeUpdateBlockers).sort()
+  return Array.from(activeUpdateBlockers.keys()).sort()
 }
 
 export function subscribeToUpdateBlockers(listener: () => void): () => void {
@@ -53,26 +58,23 @@ export function useUpdateBlocker(
   id: MaybeRefOrGetter<string>,
   active: MaybeRefOrGetter<boolean>
 ): void {
+  const owner = Symbol()
   let currentId = ''
 
-  const stop = watch(
-    () => ({ id: normalizeBlockerId(toValue(id)), active: Boolean(toValue(active)) }),
-    (next, previous) => {
-      if (previous?.id && previous.id !== next.id) {
-        setUpdateBlockerActive(previous.id, false)
-      }
+  function syncBlocker(nextId: string) {
+    if (currentId === nextId) return
+    const removed = setBlockerOwner(currentId, owner, false)
+    const added = setBlockerOwner(nextId, owner, true)
+    currentId = nextId
+    if (removed || added) notifyBlockerListeners()
+  }
 
-      currentId = next.id
-      if (!currentId) return
-      setUpdateBlockerActive(currentId, next.active)
-    },
-    { immediate: true }
-  )
+  const stop = watch(() => (toValue(active) ? normalizeBlockerId(toValue(id)) : ''), syncBlocker, {
+    immediate: true,
+  })
 
   onScopeDispose(() => {
     stop()
-    if (currentId) {
-      setUpdateBlockerActive(currentId, false)
-    }
+    syncBlocker('')
   })
 }

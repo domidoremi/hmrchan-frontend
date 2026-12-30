@@ -28,11 +28,25 @@
             </div>
           </div>
 
-          <div class="profile-overview__summary">
+          <div class="profile-overview__summary" :aria-busy="summaryLoading">
             <article v-for="item in summaryItems" :key="item.key" class="summary-card">
               <span class="summary-card__label">{{ item.label }}</span>
               <strong class="summary-card__value">{{ item.value }}</strong>
             </article>
+          </div>
+
+          <div v-if="summaryFailed">
+            <p class="profile-overview__hint" role="status">
+              {{ $t(summaryLoading ? 'common.loading' : 'profile.dataSummaryUnavailable') }}
+            </p>
+            <ControlButton
+              class="profile-overview__retry"
+              size="compact"
+              :disabled="summaryLoading"
+              @click="loadProfileOverview"
+            >
+              {{ $t('common.retry') }}
+            </ControlButton>
           </div>
 
           <RouterLink
@@ -123,6 +137,8 @@ const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
   sessionEpoch.value = session.epoch
 })
+const summaryLoading = ref(false)
+const summaryFailed = ref(false)
 
 const username = computed(() => user.value?.username ?? '')
 const displayName = computed(() => {
@@ -221,26 +237,31 @@ async function loadProfileOverview() {
   const session = captureAuthSessionSnapshot()
   const isCurrent = () =>
     !disposed && requestToken === overviewRequestToken && isAuthSessionSnapshotCurrent(session)
-  const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-  if (!isCurrent()) return
-  if (!ready) {
-    void router.push('/login')
-    return
-  }
-
-  const controller = new AbortController()
-  overviewController = controller
-  const [summaryResult] = await Promise.allSettled([
-    userService.getDataSummary({ signal: controller.signal }),
-    notifStore.fetchSummary(),
-  ])
-  if (overviewController === controller) overviewController = null
-  if (!isCurrent() || controller.signal.aborted) return
-
-  if (summaryResult.status === 'fulfilled') {
-    dataSummary.value = summaryResult.value as AccountDataSummary
-  } else {
-    dataSummary.value = null
+  summaryLoading.value = true
+  try {
+    const ready = await ensureProtectedPageReady(authStore, 'authenticated')
+    if (!isCurrent()) return
+    if (!ready) {
+      void router.push('/login')
+      return
+    }
+    const controller = new AbortController()
+    overviewController = controller
+    void notifStore.fetchSummary()
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent() || controller.signal.aborted) return
+    dataSummary.value = summary
+    summaryFailed.value = false
+  } catch {
+    if (isCurrent()) summaryFailed.value = true
+  } finally {
+    if (isCurrent()) {
+      summaryLoading.value = false
+      overviewController = null
+    }
   }
 }
 
@@ -252,6 +273,7 @@ watch(
   sessionEpoch,
   () => {
     dataSummary.value = null
+    summaryFailed.value = false
     void loadProfileOverview()
   },
   { flush: 'sync' }

@@ -1,8 +1,10 @@
 import { onScopeDispose, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 
 export interface ToastAction {
   label: string
+  sessionScoped?: boolean
   onClick: () => void | Promise<void>
 }
 
@@ -153,8 +155,19 @@ export const useToastStore = defineStore('toast', () => {
     toasts.value = []
   }
 
-  onScopeDispose(clear)
-  if (import.meta.hot) import.meta.hot.dispose(clear)
+  const unregisterReset = registerPrivateSessionReset(() => {
+    for (const toast of toasts.value.filter((item) => item.action?.sessionScoped)) {
+      removeToast(toast.id)
+    }
+  })
+
+  function dispose() {
+    unregisterReset()
+    clear()
+  }
+
+  onScopeDispose(dispose)
+  if (import.meta.hot) import.meta.hot.dispose(dispose)
 
   return {
     toasts,

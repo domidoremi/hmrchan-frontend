@@ -17,8 +17,6 @@ export interface CommentImage {
 
 export class InvalidCommentImageUploadError extends Error {}
 
-type ImageUploadConfig = Pick<RequestConfig, 'signal' | 'skipErrorToast'>
-
 export interface CommentImageUploadResponse {
   id: string
   url: string
@@ -98,20 +96,28 @@ export const commentService = {
       : apiClient.post<Comment>(`/posts/${postId}/comments`, data, config)
   },
 
-  async deleteComment(commentId: string): Promise<void> {
+  async deleteComment(
+    commentId: string,
+    config: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
+  ): Promise<void> {
     return apiClient.delete(`/comments/${commentId}`, {
+      ...config,
       verificationAction: 'delete_content',
     })
   },
 
-  async uploadImage(file: File, config?: ImageUploadConfig): Promise<CommentImageUploadResponse> {
+  async uploadImage(file: File, config: RequestConfig = {}): Promise<CommentImageUploadResponse> {
     const images = await commentService.uploadImages([file], config)
-    return images[0]!
+    const image = images[0]
+    if (images.length !== 1 || !image) {
+      throw new InvalidCommentImageUploadError('Expected one uploaded image')
+    }
+    return image
   },
 
   async uploadImages(
     files: File[],
-    config: ImageUploadConfig = {}
+    config: RequestConfig = {}
   ): Promise<CommentImageUploadResponse[]> {
     const formData = new FormData()
     for (const file of files) {
@@ -120,7 +126,7 @@ export const commentService = {
     const response = await apiClient.post<{ images: CommentImageUploadResponse[] }>(
       '/comment-images',
       formData,
-      { ...config, headers: {} }
+      { ...config, headers: config.headers ?? {} }
     )
     if (
       !Array.isArray(response?.images) ||
@@ -136,7 +142,7 @@ export const commentService = {
 
   async getImage(
     imageId: string,
-    config?: Pick<RequestConfig, 'skipErrorToast'>
+    config?: Pick<RequestConfig, 'signal' | 'skipErrorToast'>
   ): Promise<CommentImage> {
     const image = await apiClient.get<CommentImage | null>(`/comment-images/${imageId}`, config)
     if (!image || typeof image.url !== 'string' || !image.url.trim()) {
@@ -151,7 +157,7 @@ export const commentService = {
 
   async deleteImage(
     imageId: string,
-    config: Pick<RequestConfig, 'skipErrorToast'> = {}
+    config: Pick<RequestConfig, 'signal' | 'skipErrorToast'> = {}
   ): Promise<void> {
     return apiClient.delete(`/comment-images/${imageId}`, {
       ...config,
@@ -209,8 +215,11 @@ export const commentService = {
     return apiClient.patch<Comment>(`/comments/${commentId}`, { content })
   },
 
-  async getCommentThread(commentId: string): Promise<CommentThreadResponse> {
-    return apiClient.get<CommentThreadResponse>(`/comments/${commentId}/thread`)
+  async getCommentThread(
+    commentId: string,
+    config?: RequestConfig
+  ): Promise<CommentThreadResponse> {
+    return apiClient.get<CommentThreadResponse>(`/comments/${commentId}/thread`, config)
   },
 
   validateImageFile(file: File): { valid: boolean; error?: string } {

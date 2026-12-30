@@ -8,11 +8,10 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { authorService } from '@/api/authorService'
-import { postService } from '@/api/postService'
+import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
-import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String } from '@/types/publicId'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
@@ -24,8 +23,8 @@ import {
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { postModel, platforms, type JournalPost } from './models'
-import { journalFavoriteFeedback } from './feedback'
-import { useJournalOperationScope } from './useJournalOperationScope'
+import { journalFavoriteFeedback, notifyFavoriteChange, notifyFavoriteStatus } from './feedback'
+import { useJournalAccount } from './useJournalAccount'
 import type { JournalRuntime } from './runtime'
 
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
@@ -35,41 +34,40 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
-    router = useRouter(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
   )
   const posts = new Map<string, JournalPost>()
+  // The feed can evict or replace posts while their dialog controls are still visible.
+  const dialogPosts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
-  const pending = new Set<string>(),
-    liked = new Map<string, { active: boolean; count: number | undefined }>()
+  const pendingSaves = new Set<string>()
+  const pendingLikes = new Set<string>()
+  const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, { saved: boolean }>()
-  const operations = useJournalOperationScope(
-    () => auth.user?.id,
-    () => {
-      for (const button of document.querySelectorAll<HTMLElement>(
-        '[data-dialog-save][aria-busy]'
-      )) {
-        if (pending.has(button.dataset['dialogSave'] ?? '')) button.removeAttribute('aria-busy')
-      }
-      pending.clear()
-      liked.clear()
-      confirmed.clear()
-      for (const post of posts.values()) delete post.liked
-      refreshSaves()
-      for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
-        button.setAttribute('aria-pressed', 'false')
-      }
+  const operations = useJournalAccount(runtime, 'dialog', () => {
+    pendingSaves.clear()
+    pendingLikes.clear()
+    liked.clear()
+    confirmed.clear()
+    for (const post of posts.values()) delete post.liked
+    for (const post of dialogPosts.values()) delete post.liked
+    refreshSaves()
+    for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-like]')) {
+      button.setAttribute('aria-pressed', 'false')
+      button.removeAttribute('aria-busy')
     }
-  )
+  })
   const lifetime = new AbortController()
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
-  let generation = 0,
+  let resumeSearch: (() => void) | undefined
+  let dialogRead: AbortController | undefined,
     galleryPost: JournalPost | undefined,
     galleryIndex = 0
   let galleryImages: { src: string; thumb: string }[] = []
+  let pendingDetail: { id: string; showGallery: boolean } | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
   const icon = (name: string) => ui().icon(name)
@@ -87,7 +85,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       ? t('journal.search.results', { count: searchState.count, more: searchState.more ? '+' : '' })
       : t('journal.search.recent')
   }
-  const config = () => ({ signal: lifetime.signal, skipErrorToast: true })
+  const config = (signal = lifetime.signal) => ({ signal, skipErrorToast: true })
   const lines = (value: string) => esc(value).replace(/\n/g, '<br>')
   function portrait(
     post: { avatar?: string | null | undefined; authorId?: string | null | undefined },
@@ -115,8 +113,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     for (const item of items) posts.set(item.id, item)
     while (posts.size > 120) posts.delete(posts.keys().next().value!)
   }
-  function detail(id: string) {
-    return postService.getPost(id, config())
+  function findPost(id: string) {
+    return dialogPosts.get(id) ?? posts.get(id)
+  }
+  function readConfig() {
+    dialogRead ??= new AbortController()
+    return config(dialogRead.signal)
   }
   function resultRows(items: JournalPost[], time = false) {
     return items
@@ -135,14 +137,23 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     const container = document.querySelector('#search-results')
     if (!container) return
     searchState = { kind: 'results', query, count: data.items.length, more: data.more }
+    const visible = data.items.slice(0, 6)
+    dialogPosts.clear()
+    for (const post of visible) dialogPosts.set(post.id, post)
     replaceSearchResults(
       container,
-      `<p class="results-count">${esc(searchSummary())}</p>${resultRows(data.items.slice(0, 6)) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
+      `<p class="results-count">${esc(searchSummary())}</p>${resultRows(visible) || `<p class="dialog-copy search-empty">${esc(t('common.noResults'))}</p>`}`
     )
     ui().hydrate(container)
   }
-  async function search(query: string) {
+  function cancelSearch() {
+    clearTimeout(timer)
+    timer = undefined
     searchRequest?.abort()
+    searchRequest = undefined
+  }
+  async function search(query: string) {
+    cancelSearch()
     const controller = new AbortController()
     searchRequest = controller
     const valid = () =>
@@ -155,6 +166,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       for (const item of items) posts.delete(item.id)
       remember(items)
       paintSearch(query, cached)
+      if (searchRequest === controller) searchRequest = undefined
       return
     }
     const container = document.querySelector('#search-results')
@@ -182,9 +194,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         const response = query.trim()
           ? await searchService.searchPosts(
               { q: query.trim(), limit: 6 },
-              { ...config(), signal: controller.signal }
+              config(controller.signal)
             )
-          : await postService.listPosts({ limit: 6 }, { ...config(), signal: controller.signal })
+          : await postService.listPosts({ limit: 6 }, config(controller.signal))
         items = response.items.map(postModel)
         more = response.has_more
       }
@@ -202,6 +214,8 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
           `<p class="dialog-copy search-error">${esc(searchSummary())}</p><button class="text-button" data-search-retry>${esc(t('common.retry'))}</button>`
         )
       }
+    } finally {
+      if (searchRequest === controller) searchRequest = undefined
     }
   }
   function openSearch(initial = '') {
@@ -212,31 +226,55 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    input.addEventListener('input', () => {
+    let composing = false
+    const scheduleSearch = (event: Event) => {
+      cancelSearch()
+      if (searchState.kind === 'results' && searchState.query !== input.value) {
+        dialogPosts.clear()
+        const results = document.querySelector('#search-results')
+        if (results) replaceSearchResults(results, '')
+      }
+      if (event instanceof InputEvent && event.isComposing) {
+        composing = true
+        return
+      }
+      if (event.type === 'compositionend') composing = false
       query = input.value
-      clearTimeout(timer)
-      timer = setTimeout(() => void search(query), 250)
-    })
+      timer = setTimeout(() => {
+        timer = undefined
+        void search(query)
+      }, 250)
+    }
+    input.addEventListener('input', scheduleSearch)
+    input.addEventListener('compositionend', scheduleSearch)
+    resumeSearch = () => {
+      if (composing) return
+      query = input.value
+      timer = setTimeout(() => {
+        timer = undefined
+        void search(query)
+      }, 250)
+    }
     void search(initial)
     input.focus({ preventScroll: true })
   }
   function saved(id: string) {
     return confirmed.get(id)?.saved ?? favorites.items.some((item) => item.post_id === id)
   }
-  function confirm(id: string, value: boolean) {
-    document.dispatchEvent(
-      new CustomEvent('journalfavoritechange', { detail: { id, saved: value } })
-    )
-  }
   function saveButton(post: JournalPost, dark = true) {
-    return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${saved(post.id) ? 'saved' : ''}" data-dialog-save="${esc(post.id)}" aria-pressed="${saved(post.id)}" aria-label="${esc(t(saved(post.id) ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(saved(post.id) ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
+    const value = saved(post.id)
+    const busy = pendingSaves.has(post.id) ? ' aria-busy="true"' : ''
+    return `<button class="button ${dark ? 'button-dark' : 'button-outline'} button-small detail-save ${value ? 'saved' : ''}" data-dialog-save="${esc(post.id)}"${busy} aria-pressed="${value}" aria-label="${esc(t(value ? 'journal.actions.removeFavorite' : 'journal.actions.addFavorite', { title: post.title }))}">${icon('bookmark')}<span class="dialog-save-label">${esc(t(value ? 'journal.actions.saved' : 'post.favorite'))}</span></button>`
   }
   function refreshSaves() {
     for (const button of document.querySelectorAll<HTMLElement>('[data-dialog-save]')) {
-      const value = saved(button.dataset['dialogSave']!)
+      const id = button.dataset['dialogSave']!
+      const value = saved(id)
+      if (pendingSaves.has(id)) button.setAttribute('aria-busy', 'true')
+      else button.removeAttribute('aria-busy')
       button.classList.toggle('saved', value)
       button.setAttribute('aria-pressed', String(value))
-      const title = posts.get(button.dataset['dialogSave']!)?.title
+      const title = findPost(id)?.title
       button.setAttribute(
         'aria-label',
         title === undefined
@@ -264,7 +302,13 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     else video.removeAttribute('poster')
     return video
   }
-  function renderPost(post: JournalPost) {
+  function likeButton(post: JournalPost) {
+    if (post.likes === null) return ''
+    const state = liked.get(post.id)
+    const busy = pendingLikes.has(post.id) ? ' aria-busy="true"' : ''
+    return `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}"${busy} aria-label="${esc(t('journal.actions.likePost'))}" aria-describedby="dialog-like-count" aria-pressed="${state?.active ?? post.liked ?? false}">${icon('heart')}<span id="dialog-like-count">${state?.count ?? post.communityLikes ?? post.likes}</span></button>`
+  }
+  function renderPost(post: JournalPost, restore?: () => void) {
     remember([post])
     const video = post.videoSrc ? detailVideo(post.videoSrc, post.image) : null
     const media =
@@ -276,26 +320,33 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${post.likes !== null ? `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}" aria-pressed="${liked.get(post.id)?.active ?? post.liked ?? false}">${icon('heart')}<span>${liked.get(post.id)?.count ?? post.communityLikes ?? post.likes}</span></button>` : ''}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="/post/${esc(post.id)}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
       video || media ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
         labelKey: 'nav.postDetail',
-        render: () => renderPost(posts.get(post.id) || post),
+        render: restore ?? (() => renderPost(post)),
       }
     )
     if (video) document.querySelector('#app-dialog .detail-media')?.append(video)
+    dialogPosts.set(post.id, post)
     hydratePortraits()
   }
   async function openPost(post: JournalPost) {
     const likeSnapshot = liked.get(post.id)
-    renderPost(post)
-    const request = generation
+    let full: JournalPost | undefined
+    renderPost(post, () => {
+      if (full) renderPost(full)
+      else void openPost(post)
+    })
     if (!isUuidV7String(post.id)) return
+    const request = readConfig()
+    const loading = { id: post.id, showGallery: false }
+    pendingDetail = loading
     try {
-      const response = await detail(post.id)
-      if (request !== generation || !active('detail-dialog')) return
-      const full = postModel(response)
+      const response = await postService.getPost(post.id, request)
+      if (request.signal.aborted || !active('detail-dialog')) return
+      full = postModel(response)
       // A read started before a confirmed mutation must not replace that result.
       const currentLike = liked.get(full.id)
       if (currentLike && currentLike !== likeSnapshot) {
@@ -304,18 +355,21 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       } else if (full.liked !== undefined) {
         liked.set(full.id, { active: full.liked, count: full.communityLikes })
       }
-      remember([full])
-      if (request === generation && active('detail-dialog')) renderPost(full)
+      if (loading.showGallery) showGallery(full, response.media_files)
+      else renderPost(full)
       if (auth.isAuthenticated) {
         const currentSession = operations.capture()
         const snapshot = confirmed.get(post.id)
-        const value = await favorites.checkFavorited(post.id, { preserveUnknown: true })
-        if (currentSession() && value !== null && confirmed.get(post.id) === snapshot) {
-          confirm(post.id, value)
+        const value = await favorites.readFavoriteStatus(post.id)
+        if (currentSession() && value !== undefined && confirmed.get(post.id) === snapshot) {
+          notifyFavoriteStatus(post.id, value)
         }
       }
     } catch {
-      if (request === generation) ui().toast(t('journal.toast.postFailed'))
+      if (request.signal.aborted) return
+      pendingDetail = undefined
+      ui().toast(t('journal.toast.postFailed'))
+      if (loading.showGallery) showGallery(post)
     }
   }
   function renderGallery(index: number, focus?: string) {
@@ -338,6 +392,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         },
       }
     )
+    dialogPosts.set(post.id, post)
     const img = document.querySelector<HTMLImageElement>('.gallery-image')
     img?.addEventListener(
       'error',
@@ -353,71 +408,76 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   async function openGallery(post: JournalPost) {
     if (!post.image) return
-    const request = ++generation
-    let current = post,
-      images = [{ src: post.originalImage || post.image, thumb: post.image }]
+    if (pendingDetail?.id === post.id) {
+      pendingDetail.showGallery = true
+      return
+    }
     if (isUuidV7String(post.id)) {
+      const request = readConfig()
+      pendingDetail = { id: post.id, showGallery: true }
       try {
-        const response = await detail(post.id)
-        if (request !== generation) return
-        current = postModel(response)
-        remember([current])
-        if (current.videoSrc) return renderPost(current)
-        const originals = (response.media_files || [])
-          .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
-          .map((file) => ({
-            src: getMediaStreamUrl(file.id),
-            thumb: getMediaThumbnailUrl(file.id, 'large'),
-          }))
-        images = originals.length
-          ? originals
-          : current.image
-            ? [{ src: current.originalImage || current.image, thumb: current.image }]
-            : []
+        const response = await postService.getPost(post.id, request)
+        if (request.signal.aborted) return
+        return showGallery(postModel(response), response.media_files)
       } catch {
-        if (request === generation) ui().toast(t('common.imageLoadFailed'))
+        if (request.signal.aborted) return
+        ui().toast(t('common.imageLoadFailed'))
       }
     }
-    if (request !== generation) return
+    showGallery(post)
+  }
+  function showGallery(current: JournalPost, media: PostDetailResponse['media_files'] = []) {
+    if (current.videoSrc) return renderPost(current)
+    const images = media
+      .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
+      .map((file) => ({
+        src: getMediaStreamUrl(file.id),
+        thumb: getMediaThumbnailUrl(file.id, 'large'),
+      }))
+    if (!images.length && current.image) {
+      images.push({ src: current.originalImage || current.image, thumb: current.image })
+    }
     if (!images.length) {
       ui().toast(t('journal.gallery.noImages'))
       if (active('detail-dialog')) renderPost(current)
       return
     }
+    remember([current])
     galleryPost = current
     galleryImages = images
     renderGallery(0)
   }
-  async function account() {
-    try {
-      await ensureAuthStoreLoaded({ initialize: true })
-    } catch {
-      ui().toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
-      return false
-    }
-    if (auth.isAuthenticated) return true
-    ui().closeDialog(true)
-    await router.push({ path: '/login', query: { redirect: route.fullPath } })
-    return false
+  // The full detail can replace the clicked button while the same post stays open.
+  const account = (id: string) =>
+    operations.requireAccount(
+      () =>
+        !lifetime.signal.aborted &&
+        dialogPosts.has(id) &&
+        (active('detail-dialog') || active('journal-real-gallery'))
+    )
+  function setSaving(id: string, saving: boolean) {
+    if (saving) pendingSaves.add(id)
+    else pendingSaves.delete(id)
+    refreshSaves()
   }
-  async function toggleSave(id: string, button: HTMLElement) {
-    const displayed = button.getAttribute('aria-pressed') === 'true'
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
-    pending.add(id)
-    const currentSession = operations.capture()
-    button.setAttribute('aria-busy', 'true')
+  async function toggleSave(id: string, requested: boolean) {
+    if (!isUuidV7String(id) || pendingSaves.has(id)) return
+    const currentSession = await account(id)
+    if (!currentSession?.() || pendingSaves.has(id)) return
+    setSaving(id, true)
     try {
-      const previous = await favorites.checkFavorited(id, { preserveUnknown: true })
+      const previous = await favorites.readFavoriteStatus(id)
       if (!currentSession()) return
-      if (previous === null) {
+      if (previous === undefined) {
         ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
         return
       }
-      if (previous !== displayed) {
-        confirm(id, previous)
+      if (previous === requested) {
+        notifyFavoriteChange(id, previous)
         return
       }
       const originalPosition = favorites.items.findIndex((item) => item.post_id === id)
+      const preview = favorites.items[originalPosition]?.post
       const result = previous
         ? await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
         : await favorites.addFavorite(id, undefined, journalFavoriteFeedback)
@@ -426,70 +486,78 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
         return
       }
-      confirm(id, !previous)
-      runtime.value?.Experience.savedFeedback(button, id, !previous)
-      const removed = previous ? result.data : undefined
-      const action = {
-        label: t('spatial.undo'),
-        favoritePostId: id,
-        run: async () => {
-          if (!currentSession()) return
-          if (pending.has(id)) throw new Error('journal-action-busy')
-          pending.add(id)
-          try {
-            const result = removed
-              ? await favorites.restoreFavorite(
-                  removed,
-                  Math.max(0, originalPosition),
-                  journalFavoriteFeedback
-                )
-              : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback)
-            if (!currentSession()) return
-            if (!result.success) throw new Error('journal-action-failed')
-            confirm(id, previous)
-          } finally {
-            if (currentSession()) pending.delete(id)
-          }
-        },
+      notifyFavoriteChange(id, requested)
+      const receipt = result.data
+      if (previous && !receipt) return
+      const button = document.querySelector(`[data-dialog-save="${id}"]`)
+      if (button) runtime.value?.Experience.savedFeedback(button, id, requested)
+      if (receipt?.post_id !== id || !isUuidV7String(receipt.id)) {
+        if (!previous) ui().toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
+        return
       }
       ui().toast(
         t(previous ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
-        previous && !removed ? undefined : action,
+        {
+          label: t('spatial.undo'),
+          favoritePostId: id,
+          run: async () => {
+            if (!currentSession()) return
+            if (pendingSaves.has(id)) throw new Error('journal-action-busy')
+            setSaving(id, true)
+            try {
+              const result = previous
+                ? await favorites.restoreFavorite(
+                    preview && !receipt.post ? { ...receipt, post: preview } : receipt,
+                    Math.max(0, originalPosition),
+                    journalFavoriteFeedback
+                  )
+                : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback, receipt.id)
+              if (!currentSession()) return
+              if (!result.success) throw new Error('journal-action-failed')
+              notifyFavoriteChange(id, previous)
+            } finally {
+              if (currentSession()) setSaving(id, false)
+            }
+          },
+        },
         { type: 'success' }
       )
     } finally {
-      if (currentSession()) {
-        pending.delete(id)
-        button.removeAttribute('aria-busy')
-      }
+      if (currentSession()) setSaving(id, false)
     }
   }
-  async function toggleLike(id: string) {
-    if (!isUuidV7String(id) || pending.has(id) || !(await account()) || pending.has(id)) return
-    pending.add(id)
-    const currentSession = operations.capture()
-    const wasLiked = liked.get(id)?.active ?? posts.get(id)?.liked ?? false
+  async function toggleLike(id: string, requested: boolean) {
+    if (!isUuidV7String(id) || pendingLikes.has(id)) return
+    const currentSession = await account(id)
+    if (!currentSession?.() || pendingLikes.has(id)) return
+    if ((liked.get(id)?.active ?? findPost(id)?.liked) === requested) return
+    pendingLikes.add(id)
+    const selector = `[data-dialog-like="${id}"]`
+    document.querySelector(selector)?.setAttribute('aria-busy', 'true')
     try {
-      const response = await (wasLiked
-        ? postService.unlikePost(id, config())
-        : postService.likePost(id, config()))
+      const response = await (requested
+        ? postService.likePost(id, config())
+        : postService.unlikePost(id, config()))
       if (!currentSession()) return
       liked.set(id, { active: response.is_liked, count: response.community_like_count })
-      const post = posts.get(id)
+      const post = findPost(id)
       if (post) {
         post.liked = response.is_liked
         post.communityLikes = response.community_like_count
       }
       // Content refresh can replace the control while the request is pending.
-      for (const control of document.querySelectorAll(`[data-dialog-like="${id}"]`)) {
+      for (const control of document.querySelectorAll(selector)) {
         control.setAttribute('aria-pressed', String(response.is_liked))
         const count = control.querySelector('span')
         if (count) count.textContent = String(response.community_like_count)
       }
     } catch {
-      if (currentSession()) ui().toast(t('journal.toast.saveFailed'), undefined, { type: 'error' })
+      if (currentSession()) ui().toast(t('journal.toast.likeFailed'), undefined, { type: 'error' })
     } finally {
-      if (currentSession()) pending.delete(id)
+      if (currentSession()) {
+        pendingLikes.delete(id)
+        document.querySelector(selector)?.removeAttribute('aria-busy')
+      }
     }
   }
   async function openAuthor(id: string, name: string) {
@@ -499,24 +567,29 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     )
     let avatar = id ? items.find((item) => item.avatar)?.avatar : undefined,
       count: number | null = null
-    const render = () => {
+    const render = (loaded = false) => {
       const visible = items.map((item) => posts.get(item.id) ?? item)
       for (const item of visible) posts.delete(item.id)
       remember(visible)
       ui().openDialog(
-        `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(items, true)}</div>`,
+        `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(visible, true)}</div>`,
         'author-dialog',
-        { key: viewKey, labelKey: 'search.type.author', render }
+        {
+          key: viewKey,
+          labelKey: 'search.type.author',
+          render: loaded ? () => render(true) : () => void openAuthor(id, name),
+        }
       )
+      for (const post of visible) dialogPosts.set(post.id, post)
       hydratePortraits(id ? new Set([id]) : undefined)
     }
     render()
-    const request = generation
+    const request = readConfig()
     try {
       if (!id) {
         if (fixture.value) return
-        const found = await searchService.searchAuthors({ q: name, limit: 6 }, config())
-        if (request !== generation) return
+        const found = await searchService.searchAuthors({ q: name, limit: 6 }, request)
+        if (request.signal.aborted) return
         const matches = found.items.filter((author) =>
           [author.display_name, author.username, author.name].includes(name)
         )
@@ -524,10 +597,10 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         id = matches[0].id
       }
       const [profile, recent] = await Promise.allSettled([
-        authorService.getAuthor(id, config()),
-        authorService.listAuthorPosts(id, { limit: 12 }, config()),
+        authorService.getAuthor(id, request),
+        authorService.listAuthorPosts(id, { limit: 12 }, request),
       ])
-      if (request !== generation || !active('author-dialog')) return
+      if (request.signal.aborted || !active('author-dialog')) return
       if (recent.status === 'fulfilled') {
         items = recent.value.items.map(postModel)
         remember(items)
@@ -538,12 +611,12 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
         name = author.display_name || author.name || author.username || name
         count = author.post_count ?? null
       } else avatar ??= AUTHOR_AVATAR_FALLBACK
-      render()
+      render(true)
       if (profile.status === 'rejected' && recent.status === 'rejected') {
         ui().toast(t('journal.toast.authorFailed'))
       }
     } catch {
-      if (request === generation) ui().toast(t('journal.toast.authorFailed'))
+      if (!request.signal.aborted) ui().toast(t('journal.toast.authorFailed'))
     }
   }
   function click(event: MouseEvent) {
@@ -552,15 +625,17 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     if (!button) return
     const data = button.dataset
     if (data['dialogPost']) {
-      const post = posts.get(data['dialogPost'])
+      const post = findPost(data['dialogPost'])
       if (post) void openPost(post)
     }
     if (data['dialogGallery']) {
-      const post = posts.get(data['dialogGallery'])
+      const post = findPost(data['dialogGallery'])
       if (post) void openGallery(post)
     }
-    if (data['dialogSave']) void toggleSave(data['dialogSave'], button)
-    if (data['dialogLike']) void toggleLike(data['dialogLike'])
+    if (data['dialogSave'])
+      void toggleSave(data['dialogSave'], button.getAttribute('aria-pressed') !== 'true')
+    if (data['dialogLike'])
+      void toggleLike(data['dialogLike'], button.getAttribute('aria-pressed') !== 'true')
     if (data['authorQuery'] || data['authorId'])
       void openAuthor(data['authorId'] || '', data['authorQuery'] || '')
     if (data['realGalleryStep'])
@@ -586,7 +661,7 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function refreshPostTimes(root: Element) {
     for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
-      const post = posts.get(node.dataset['postTime']!)
+      const post = findPost(node.dataset['postTime']!)
       if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
     }
   }
@@ -613,6 +688,9 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
     refreshSaves()
     if (active('detail-dialog')) {
       text('.detail-photo-label', t('journal.gallery.open'))
+      root
+        .querySelector('[data-dialog-like]')
+        ?.setAttribute('aria-label', t('journal.actions.likePost'))
       const photo = root.querySelector('[data-dialog-gallery]')
       if (photo) photo.setAttribute('aria-label', t('journal.gallery.open'))
       const platform = root.querySelector<HTMLElement>('.detail-platform-label')
@@ -654,13 +732,22 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   const changed = () => {
     const video = document.querySelector<HTMLVideoElement>('#app-dialog .detail-video')
     if (video && !video.paused) video.pause()
-    generation++
-    clearTimeout(timer)
-    searchRequest?.abort()
+    dialogRead?.abort()
+    dialogRead = undefined
+    pendingDetail = undefined
+    cancelSearch()
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
-    document.addEventListener('dialogwillchange', changed, { signal: lifetime.signal })
+    document.addEventListener(
+      'dialogwillchange',
+      () => {
+        dialogPosts.clear()
+        resumeSearch = undefined
+        changed()
+      },
+      { signal: lifetime.signal }
+    )
     document.addEventListener(
       'journalsearch',
       (event) => openSearch((event as CustomEvent<string>).detail || ''),
@@ -686,13 +773,16 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
       'keydown',
       (event) => {
         if (
-          !active('journal-real-gallery') ||
+          !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
+          galleryImages.length < 2 ||
           event.defaultPrevented ||
+          event.isComposing ||
+          event.keyCode === 229 ||
           event.altKey ||
           event.ctrlKey ||
           event.metaKey ||
           event.shiftKey ||
-          !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
+          !active('journal-real-gallery') ||
           (event.target instanceof Element && event.target.closest('input,textarea,select'))
         )
           return
@@ -711,10 +801,15 @@ export function useJournalDialogs(runtime: ShallowRef<JournalRuntime | null>) {
   watch(() => route.fullPath, changed)
   watch(
     () => auth.user?.id,
-    (_next, previous) => {
+    (next, previous) => {
+      const restoreSearch =
+        next && !previous && active('search-dialog') && (timer || searchRequest)
+          ? resumeSearch
+          : undefined
       changed()
       searches.clear()
       if (previous) runtime.value?.UI.closeDialog(true)
+      else restoreSearch?.()
     },
     { flush: 'sync' }
   )

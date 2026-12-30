@@ -1,5 +1,11 @@
 <template>
-  <div class="image-cropper-overlay" @click.self="cancel">
+  <div
+    class="image-cropper-overlay"
+    @pointerdown="onBackdropPointerDown"
+    @pointerup="onBackdropPointerUp"
+    @pointercancel="resetBackdropPointerGesture"
+    @click="handleBackdropClick"
+  >
     <div
       ref="dialogRef"
       class="image-cropper empty-surface"
@@ -23,30 +29,42 @@
         </ControlButton>
       </header>
 
-      <div class="cropper-body">
+      <div v-show="cropError !== 'load'" class="cropper-body">
         <div class="crop-container" ref="containerRef">
           <img
+            :key="imageSrc"
             ref="imageRef"
             :src="imageSrc"
             :alt="$t('common.cropPreview')"
             class="crop-image"
             :style="{ '--image-transform': imageTransform }"
             @load="onImageLoad"
+            @error="onImageError"
           />
           <div
+            v-if="isImageReady"
             class="crop-overlay"
+            role="group"
+            :tabindex="isCropping ? -1 : 0"
+            :aria-disabled="isCropping"
+            :aria-label="$t('profile.cropArea')"
+            :aria-describedby="cropHintId"
             :class="{ circular: shape === 'circle' }"
             :style="cropBoxStyle"
-            @mousedown="startDrag"
+            @keydown="adjustCropByKeyboard"
+            @mousedown.left="startDrag"
             @touchstart.prevent="startDrag"
           >
+            <span class="sr-only" role="status">{{
+              $t('profile.cropPosition', cropPosition)
+            }}</span>
             <div class="crop-border" />
             <div
               v-for="handle in resizeHandles"
               :key="handle"
               :class="['resize-handle', handle]"
-              @mousedown.stop="startResize($event, handle)"
-              @touchstart.prevent.stop="startResize($event, handle)"
+              @mousedown.left.stop="startDrag($event, handle)"
+              @touchstart.prevent.stop="startDrag($event, handle)"
             />
           </div>
           <div class="crop-grid" aria-hidden="true">
@@ -54,6 +72,9 @@
             <span v-for="line in 2" :key="`h-${line}`" class="grid-line horizontal" />
           </div>
         </div>
+        <p v-if="isImageReady" :id="cropHintId" class="crop-keyboard-hint">
+          {{ $t('profile.cropKeyboardHint') }}
+        </p>
 
         <div class="cropper-controls">
           <label class="control-label">
@@ -64,6 +85,7 @@
               max="3"
               step="0.05"
               :aria-label="$t('profile.zoom')"
+              :disabled="isCropping"
               :value="zoom"
               @input="updateZoom"
             />
@@ -76,12 +98,18 @@
               max="180"
               step="1"
               :aria-label="$t('profile.rotate')"
+              :disabled="isCropping"
               :value="rotation"
               @input="updateRotation"
             />
           </label>
           <div class="control-actions">
-            <ControlButton class="ghost-btn" size="compact" @click="resetAdjustments">
+            <ControlButton
+              class="ghost-btn"
+              size="compact"
+              :disabled="isCropping"
+              @click="resetAdjustments"
+            >
               {{ $t('common.reset') }}
             </ControlButton>
           </div>
@@ -92,6 +120,7 @@
             class="shape-btn"
             size="compact"
             :pressed="shape === 'circle'"
+            :disabled="isCropping"
             @click="shape = 'circle'"
           >
             <template #start>
@@ -103,6 +132,7 @@
             class="shape-btn"
             size="compact"
             :pressed="shape === 'square'"
+            :disabled="isCropping"
             @click="shape = 'square'"
           >
             <template #start>
@@ -113,12 +143,15 @@
         </div>
       </div>
 
+      <p v-if="cropError" class="cropper-error" role="alert">
+        {{ cropError === 'load' ? $t('profile.avatarLoadFailed') : $t('profile.avatarCropFailed') }}
+      </p>
       <footer class="cropper-footer">
         <Button variant="secondary" @click="cancel">
           {{ $t('common.cancel') }}
         </Button>
-        <Button @click="crop">
-          {{ $t('common.confirm') }}
+        <Button :disabled="!isImageReady" :loading="isCropping" @click="crop">
+          {{ cropError === 'export' ? $t('common.retry') : $t('common.confirm') }}
         </Button>
       </footer>
     </div>
@@ -126,13 +159,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, useId, useTemplateRef } from 'vue'
 import { X, Circle, Square } from '@lucide/vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
+import { createResizeObserver } from '@/utils/modernAPIs'
+import { findChangedTouch } from '@/utils/touch'
+import { createCropBounds } from './cropBounds'
 
 interface Props {
   imageSrc: string
@@ -152,6 +188,7 @@ const containerRef = useTemplateRef<HTMLDivElement>('containerRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const dialogRef = useTemplateRef<HTMLElement>('dialogRef')
 const titleId = `${useId()}-title`
+const cropHintId = `${useId()}-crop-hint`
 const shape = ref<'circle' | 'square'>('circle')
 
 const imageSize = ref({ width: 0, height: 0 })
@@ -159,13 +196,22 @@ const imageOffset = ref({ x: 0, y: 0 })
 const cropBox = ref({ x: 0, y: 0, size: 150 })
 const zoom = ref(1)
 const rotation = ref(0)
+const isImageReady = ref(false)
+const isCropping = ref(false)
+const cropError = ref<'load' | 'export' | null>(null)
+let imageLoaded = false
+let resizeObserver: ResizeObserver | null = null
+let cropAttempt = 0
 
-const isDragging = ref(false)
-const isResizing = ref(false)
-const resizeHandle = ref('')
-const dragStart = ref({ x: 0, y: 0, boxX: 0, boxY: 0, boxSize: 0 })
-
-const resizeHandles = ['nw', 'ne', 'sw', 'se']
+const resizeHandles = ['nw', 'ne', 'sw', 'se'] as const
+type ResizeHandle = (typeof resizeHandles)[number]
+let drag: {
+  x: number
+  y: number
+  box: typeof cropBox.value
+  handle: ResizeHandle | null
+  touchId: number | null
+} | null = null
 
 const cropBoxStyle = computed(() => ({
   left: `${imageOffset.value.x + cropBox.value.x}px`,
@@ -174,17 +220,100 @@ const cropBoxStyle = computed(() => ({
   height: `${cropBox.value.size}px`,
 }))
 
+const cropBounds = computed(() =>
+  createCropBounds(imageSize.value, imageOffset.value, zoom.value, rotation.value, shape.value)
+)
+const cropPosition = computed(() => cropBounds.value.position(cropBox.value))
+
+function refitCrop() {
+  stopDrag()
+  cropBox.value = cropBounds.value.place(cropBox.value)
+}
+
+watch([zoom, rotation, shape], () => {
+  if (isImageReady.value) refitCrop()
+})
+
+const minCropSize = computed(() =>
+  Math.min(50, Math.min(imageSize.value.width, imageSize.value.height) / 2)
+)
+
 const imageTransform = computed(
   () => `translate(-50%, -50%) scale(${zoom.value}) rotate(${rotation.value}deg)`
 )
 
-function onImageLoad() {
-  if (!imageRef.value || !containerRef.value) return
+function resetCropState() {
+  invalidateCrop()
+  stopDrag()
+  imageLoaded = false
+  cropError.value = null
+  isImageReady.value = false
+}
 
+function invalidateCrop() {
+  cropAttempt += 1
+  isCropping.value = false
+}
+
+watch(
+  [
+    zoom,
+    rotation,
+    shape,
+    () => cropBox.value.x,
+    () => cropBox.value.y,
+    () => cropBox.value.size,
+    () => props.outputSize,
+  ],
+  invalidateCrop,
+  { flush: 'sync' }
+)
+
+watch(
+  () => props.imageSrc,
+  () => {
+    resetCropState()
+    resetAdjustments()
+  },
+  { flush: 'sync' }
+)
+
+function getCurrentImage(event: Event) {
+  const image = imageRef.value
+  return image && event.currentTarget === image && image.getAttribute('src') === props.imageSrc
+    ? image
+    : null
+}
+
+function onImageError(event: Event) {
+  if (!getCurrentImage(event)) return
+  resetCropState()
+  cropError.value = 'load'
+}
+
+function onImageLoad(event: Event) {
+  const image = getCurrentImage(event)
+  if (!image) return
+  if (image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+    onImageError(event)
+    return
+  }
+  imageLoaded = true
+  updateCropLayout()
+}
+
+function updateCropLayout() {
   const img = imageRef.value
   const container = containerRef.value
+  if (!imageLoaded || !img || !container) return
 
   const containerRect = container.getBoundingClientRect()
+  if (!containerRect.width || !containerRect.height) {
+    isImageReady.value = false
+    invalidateCrop()
+    stopDrag()
+    return
+  }
   const scale = Math.min(
     containerRect.width / img.naturalWidth,
     containerRect.height / img.naturalHeight,
@@ -194,123 +323,135 @@ function onImageLoad() {
   const displayWidth = img.naturalWidth * scale
   const displayHeight = img.naturalHeight * scale
 
-  imageSize.value = {
-    width: displayWidth,
-    height: displayHeight,
-  }
-
-  imageOffset.value = {
+  const offset = {
     x: (containerRect.width - displayWidth) / 2,
     y: (containerRect.height - displayHeight) / 2,
   }
 
-  const minDim = Math.min(displayWidth, displayHeight)
-  const initialSize = Math.min(minDim * 0.8, 200)
-
-  cropBox.value = {
-    x: (displayWidth - initialSize) / 2,
-    y: (displayHeight - initialSize) / 2,
-    size: initialSize,
-  }
-}
-
-function getEventPosition(e: MouseEvent | TouchEvent) {
-  if ('touches' in e && e.touches.length > 0) {
-    return { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY }
-  }
-  return { x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY }
-}
-
-function startDrag(e: MouseEvent | TouchEvent) {
-  if (isResizing.value) return
-  isDragging.value = true
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
-  }
-}
-
-function startResize(e: MouseEvent | TouchEvent, handle: string) {
-  isResizing.value = true
-  resizeHandle.value = handle
-  const pos = getEventPosition(e)
-  dragStart.value = {
-    x: pos.x,
-    y: pos.y,
-    boxX: cropBox.value.x,
-    boxY: cropBox.value.y,
-    boxSize: cropBox.value.size,
-  }
-}
-
-function onMouseMove(e: MouseEvent | TouchEvent) {
-  if (!isDragging.value && !isResizing.value) return
-
-  const pos = getEventPosition(e)
-  const deltaX = pos.x - dragStart.value.x
-  const deltaY = pos.y - dragStart.value.y
-
-  if (isDragging.value) {
-    let newX = dragStart.value.boxX + deltaX
-    let newY = dragStart.value.boxY + deltaY
-
-    newX = Math.max(0, Math.min(newX, imageSize.value.width - cropBox.value.size))
-    newY = Math.max(0, Math.min(newY, imageSize.value.height - cropBox.value.size))
-
-    cropBox.value.x = newX
-    cropBox.value.y = newY
-  } else if (isResizing.value) {
-    const handle = resizeHandle.value
-    let newSize = dragStart.value.boxSize
-    let newX = dragStart.value.boxX
-    let newY = dragStart.value.boxY
-
-    const delta = Math.max(Math.abs(deltaX), Math.abs(deltaY))
-    const sign =
-      (handle.includes('e') ? deltaX : -deltaX) > 0 || (handle.includes('s') ? deltaY : -deltaY) > 0
-        ? 1
-        : -1
-
-    newSize = dragStart.value.boxSize + delta * sign
-
-    newSize = Math.max(
-      50,
-      Math.min(newSize, Math.min(imageSize.value.width, imageSize.value.height))
-    )
-
-    if (handle.includes('w')) {
-      newX = dragStart.value.boxX + dragStart.value.boxSize - newSize
+  if (isImageReady.value) {
+    const ratio = displayWidth / imageSize.value.width
+    if (ratio === 1 && offset.x === imageOffset.value.x && offset.y === imageOffset.value.y) return
+    const { x, y, size } = cropBox.value
+    cropBox.value = { x: x * ratio, y: y * ratio, size: size * ratio }
+  } else {
+    const size = Math.min(Math.min(displayWidth, displayHeight) * 0.8, 200)
+    cropBox.value = {
+      x: (displayWidth - size) / 2,
+      y: (displayHeight - size) / 2,
+      size,
     }
-    if (handle.includes('n')) {
-      newY = dragStart.value.boxY + dragStart.value.boxSize - newSize
+  }
+  imageSize.value = { width: displayWidth, height: displayHeight }
+  imageOffset.value = offset
+  refitCrop()
+  isImageReady.value = true
+}
+
+function startDrag(event: MouseEvent | TouchEvent, handle: ResizeHandle | null = null) {
+  if (drag || !isImageReady.value || isCropping.value) return
+  const point = 'changedTouches' in event ? event.changedTouches[0] : event
+  if (!point) return
+  drag = {
+    x: point.clientX,
+    y: point.clientY,
+    box: { ...cropBox.value },
+    handle,
+    touchId: 'identifier' in point ? point.identifier : null,
+  }
+  if (drag.touchId !== null) {
+    document.addEventListener('touchmove', moveDrag)
+    document.addEventListener('touchend', stopDrag)
+    document.addEventListener('touchcancel', stopDrag)
+  } else {
+    document.addEventListener('mousemove', moveDrag)
+    document.addEventListener('mouseup', stopDrag)
+  }
+  window.addEventListener('blur', stopDrag)
+}
+
+function placeCrop(x: number, y: number, size: number) {
+  cropBox.value = cropBounds.value.place({ x, y, size })
+}
+
+function adjustCropByKeyboard(event: KeyboardEvent) {
+  if (
+    isCropping.value ||
+    drag ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  )
+    return
+  const { x, y, size } = cropBox.value
+  const step = event.shiftKey ? 10 : 1
+  switch (event.key) {
+    case 'ArrowLeft':
+      placeCrop(x - step, y, size)
+      break
+    case 'ArrowRight':
+      placeCrop(x + step, y, size)
+      break
+    case 'ArrowUp':
+      placeCrop(x, y - step, size)
+      break
+    case 'ArrowDown':
+      placeCrop(x, y + step, size)
+      break
+    case '+':
+    case '-': {
+      const next =
+        event.key === '+' ? size + 2 : Math.max(size - 2, Math.min(minCropSize.value, size))
+      const offset = (size - next) / 2
+      placeCrop(x + offset, y + offset, next)
+      break
     }
+    default:
+      return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+}
 
-    newX = Math.max(0, Math.min(newX, imageSize.value.width - newSize))
-    newY = Math.max(0, Math.min(newY, imageSize.value.height - newSize))
+function moveDrag(event: MouseEvent | TouchEvent) {
+  if (!drag) return
+  const point = 'changedTouches' in event ? findChangedTouch(event, drag.touchId) : event
+  if (!point) return
+  const deltaX = point.clientX - drag.x
+  const deltaY = point.clientY - drag.y
+  const { x: boxX, y: boxY, size: boxSize } = drag.box
 
-    cropBox.value = { x: newX, y: newY, size: newSize }
+  if (!drag.handle) {
+    placeCrop(boxX + deltaX, boxY + deltaY, boxSize)
+  } else {
+    const west = drag.handle.includes('w')
+    const north = drag.handle.includes('n')
+    const delta = ((west ? -deltaX : deltaX) + (north ? -deltaY : deltaY)) / 2
+    const size = Math.max(Math.min(minCropSize.value, boxSize), boxSize + delta)
+    cropBox.value = cropBounds.value.resize(drag.box, size, west, north)
   }
 }
 
-function onMouseUp() {
-  isDragging.value = false
-  isResizing.value = false
+function stopDrag(event?: MouseEvent | TouchEvent | FocusEvent) {
+  if (!drag) return
+  if (event && 'button' in event && event.button !== 0) return
+  if (event && 'changedTouches' in event && !findChangedTouch(event, drag.touchId)) return
+  drag = null
+  document.removeEventListener('mousemove', moveDrag)
+  document.removeEventListener('mouseup', stopDrag)
+  document.removeEventListener('touchmove', moveDrag)
+  document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', stopDrag)
+  window.removeEventListener('blur', stopDrag)
 }
 
-function crop() {
-  if (!imageRef.value) return
-
+function drawCrop(img: HTMLImageElement) {
   const canvas = document.createElement('canvas')
   canvas.width = props.outputSize
   canvas.height = props.outputSize
   const ctx = canvas.getContext('2d')
-  if (!ctx) return
+  if (!ctx) return null
 
-  const img = imageRef.value
   const cropLeft = imageOffset.value.x + cropBox.value.x
   const cropTop = imageOffset.value.y + cropBox.value.y
   const scaleToOutput = props.outputSize / cropBox.value.size
@@ -338,20 +479,69 @@ function crop() {
     imageSize.value.height
   )
   ctx.restore()
+  return canvas
+}
 
-  canvas.toBlob(
-    (blob) => {
-      if (blob) {
-        emit('crop', blob)
-      }
-    },
-    'image/png',
-    0.95
-  )
+function crop() {
+  if (!imageRef.value || !isImageReady.value || isCropping.value) return
+
+  stopDrag()
+  const attempt = ++cropAttempt
+  cropError.value = null
+  isCropping.value = true
+  function finish(blob: Blob | null) {
+    if (attempt !== cropAttempt) return
+    isCropping.value = false
+    if (blob) emit('crop', blob)
+    else cropError.value = 'export'
+  }
+
+  try {
+    const canvas = drawCrop(imageRef.value)
+    if (!canvas) return finish(null)
+    canvas.toBlob(finish, 'image/png', 0.95)
+  } catch {
+    finish(null)
+  }
 }
 
 function cancel() {
+  resetCropState()
   emit('cancel')
+}
+
+let backdropPointerGesture: {
+  pointerId: number
+  startedOnBackdrop: boolean
+  endedOnBackdrop: boolean
+} | null = null
+
+function onBackdropPointerDown(event: PointerEvent) {
+  backdropPointerGesture = {
+    pointerId: event.pointerId,
+    startedOnBackdrop: event.target === event.currentTarget,
+    endedOnBackdrop: false,
+  }
+}
+
+function onBackdropPointerUp(event: PointerEvent) {
+  if (backdropPointerGesture?.pointerId === event.pointerId) {
+    backdropPointerGesture.endedOnBackdrop = event.target === event.currentTarget
+  }
+}
+
+function resetBackdropPointerGesture() {
+  backdropPointerGesture = null
+}
+
+function handleBackdropClick(event: MouseEvent) {
+  const gesture = backdropPointerGesture
+  resetBackdropPointerGesture()
+  if (event.target !== event.currentTarget) return
+  // Cross-boundary pointer clicks can target the backdrop as their common ancestor.
+  if (event.detail > 0 && gesture && (!gesture.startedOnBackdrop || !gesture.endedOnBackdrop))
+    return
+  cancel()
 }
 
 useFocusTrap(dialogRef, () => true, {
@@ -383,18 +573,17 @@ function resetAdjustments() {
 
 onMounted(() => {
   lockBodyScroll()
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseup', onMouseUp)
-  document.addEventListener('touchmove', onMouseMove)
-  document.addEventListener('touchend', onMouseUp)
+  if (!containerRef.value) return
+  resizeObserver = createResizeObserver(updateCropLayout)
+  if (resizeObserver) resizeObserver.observe(containerRef.value)
+  else window.addEventListener('resize', updateCropLayout)
 })
 
 onUnmounted(() => {
+  resizeObserver?.disconnect()
+  window.removeEventListener('resize', updateCropLayout)
+  resetCropState()
   unlockBodyScroll()
-  document.removeEventListener('mousemove', onMouseMove)
-  document.removeEventListener('mouseup', onMouseUp)
-  document.removeEventListener('touchmove', onMouseMove)
-  document.removeEventListener('touchend', onMouseUp)
 })
 </script>
 
@@ -406,7 +595,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: var(--z-modal);
+  z-index: var(--z-modal-backdrop);
   padding: var(--spacing-4);
 }
 
@@ -446,7 +635,13 @@ onUnmounted(() => {
 .cropper-body {
   flex: 1;
   padding: var(--spacing-4);
-  overflow: hidden;
+  overflow-y: auto;
+}
+
+.cropper-error {
+  margin: 0;
+  padding: var(--spacing-4);
+  color: var(--color-error);
 }
 
 .crop-container {
@@ -485,6 +680,17 @@ onUnmounted(() => {
 
 .crop-overlay.circular {
   border-radius: 50%;
+}
+
+.crop-overlay:focus-visible {
+  outline-offset: -4px;
+  outline: 2px solid var(--color-primary);
+}
+
+.crop-keyboard-hint {
+  margin-block: var(--spacing-2) 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
 }
 
 .crop-border {

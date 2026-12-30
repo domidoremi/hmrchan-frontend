@@ -119,30 +119,100 @@ describe('performance helpers', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps work scheduled by a debounced callback cancellable', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const debounced = debounce(callback, 100)
+    callback.mockImplementationOnce(() => debounced('second'))
+
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    debounced.cancel?.()
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels zero-valued timeout handles when rescheduling and cancelling', () => {
+    vi.spyOn(globalThis, 'setTimeout').mockReturnValue(
+      0 as unknown as ReturnType<typeof setTimeout>
+    )
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    const debounced = debounce(vi.fn(), 100)
+
+    debounced()
+    debounced()
+    expect(clear).toHaveBeenCalledWith(0)
+    clear.mockClear()
+    debounced.cancel?.()
+    expect(clear).toHaveBeenCalledExactlyOnceWith(0)
+  })
+
+  it('delays work scheduled by a debounced callback until the next timeout', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const debounced = debounce(callback, 100)
+    callback.mockImplementationOnce(() => debounced('second'))
+
+    debounced('first')
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    vi.advanceTimersByTime(99)
+    expect(callback).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1)
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('second')
+  })
+
   it('throttles callbacks to the next animation frame and clears pending work on cancel', () => {
     const callback = vi.fn()
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb: FrameRequestCallback) => {
-        cb(16)
-        return 11
-      })
-    const cancelAnimationFrameSpy = vi
-      .spyOn(window, 'cancelAnimationFrame')
-      .mockImplementation(() => {})
-
     const throttled = throttleRAF(callback)
     throttled('alpha')
     throttled('beta')
 
-    expect(callback).toHaveBeenCalledTimes(1)
-    expect(callback).toHaveBeenCalledWith('alpha')
+    expect(callback).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledExactlyOnceWith('beta')
 
     throttled('gamma')
     throttled.cancel?.()
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(1)
 
-    expect(cancelAnimationFrameSpy).toHaveBeenCalledWith(11)
-    expect(requestAnimationFrameSpy).toHaveBeenCalled()
+    throttled('delta')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('delta')
+  })
+
+  it('schedules work requested by a callback for the following animation frame', () => {
+    const callback = vi.fn<(value: string) => void>()
+    const throttled = throttleRAF(callback)
+    callback.mockImplementationOnce(() => throttled('next'))
+
+    throttled('first')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledExactlyOnceWith('first')
+
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('next')
+  })
+
+  it('allows later frames after a callback throws', () => {
+    const callback = vi.fn<(value: string) => void>().mockImplementationOnce(() => {
+      throw new Error('Failed frame')
+    })
+    const throttled = throttleRAF(callback)
+
+    throttled('first')
+    expect(() => vi.advanceTimersToNextFrame()).toThrow('Failed frame')
+
+    throttled('second')
+    vi.advanceTimersToNextFrame()
+    expect(callback).toHaveBeenCalledTimes(2)
+    expect(callback).toHaveBeenLastCalledWith('second')
   })
 
   it('caches layout reads and invalidates entries', () => {
@@ -239,7 +309,54 @@ describe('warmDecodedImage', () => {
 
   afterEach(() => {
     globalThis.Image = originalImage
+    vi.useRealTimers()
   })
+
+  it.each(['load', 'decode'] as const)(
+    'releases a stalled %s after ten seconds and allows a fresh request',
+    async (phase) => {
+      vi.useFakeTimers()
+      const pendingDecode = Promise.withResolvers<void>()
+      const images: MockImage[] = []
+      class MockImage {
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        decoding = ''
+        complete = false
+        src = ''
+        decode = vi.fn(() => pendingDecode.promise)
+        removeAttribute = vi.fn()
+        constructor() {
+          images.push(this)
+        }
+      }
+      globalThis.Image = MockImage as unknown as typeof Image
+      const first = warmDecodedImage('/img/stalled-' + phase + '.webp')
+      const settled = vi.fn()
+      void first.then(settled)
+      if (phase === 'decode') images[0]?.onload?.()
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(settled).not.toHaveBeenCalled()
+      expect(warmDecodedImage('/img/stalled-' + phase + '.webp')).toBe(first)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false)
+      expect(images[0]?.onload).toBeNull()
+      expect(images[0]?.onerror).toBeNull()
+      expect(images[0]?.removeAttribute).toHaveBeenCalledExactlyOnceWith('src')
+      expect(vi.getTimerCount()).toBe(0)
+
+      const retry = warmDecodedImage('/img/stalled-' + phase + '.webp')
+      expect(retry).not.toBe(first)
+      expect(images).toHaveLength(2)
+      pendingDecode.resolve()
+      await Promise.resolve()
+      expect(warmDecodedImage('/img/stalled-' + phase + '.webp')).toBe(retry)
+      images[1]?.onload?.()
+      await expect(retry).resolves.toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 
   it('decodes a loaded image when decode is supported', async () => {
     const decode = vi.fn(() => Promise.resolve())
@@ -262,6 +379,48 @@ describe('warmDecodedImage', () => {
     await warmDecodedImage('/img/post-detail.webp')
 
     expect(decode).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports failed image loads and allows another request for the same URL', async () => {
+    let attempts = 0
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      decoding = ''
+      complete = false
+      set src(_value: string) {
+        attempts += 1
+        if (attempts === 1) this.onerror?.()
+        else this.onload?.()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    expect(await warmDecodedImage('/img/retry.webp')).toBe(false)
+    expect(await warmDecodedImage('/img/retry.webp')).toBe(true)
+    expect(attempts).toBe(2)
+  })
+
+  it('reports decoding failure and releases the pending request', async () => {
+    const decode = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Decode failed'))
+      .mockResolvedValue(undefined)
+    class MockImage {
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      decoding = ''
+      complete = false
+      decode = decode
+      set src(_value: string) {
+        this.onload?.()
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image
+
+    expect(await warmDecodedImage('/img/decode-retry.webp')).toBe(false)
+    expect(await warmDecodedImage('/img/decode-retry.webp')).toBe(true)
+    expect(decode).toHaveBeenCalledTimes(2)
   })
 
   it('deduplicates in-flight warm requests for the same image url', async () => {

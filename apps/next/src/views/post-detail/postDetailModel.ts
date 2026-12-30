@@ -1,10 +1,25 @@
+import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
+import { matchesPublicId } from '@/types/publicId'
+import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
+import {
+  getMediaStreamUrl,
+  hasRenderableMedia,
+  isMediaThumbnailUrl,
+  normalizeMediaKind,
+  normalizeMediaUrl,
+  resolveMediaSources,
+} from '@/utils/mediaOptimizer'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
 export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
+  media_type?: string | null
+  stream_url?: string | null
+  thumbnail_url?: string | null
   file_path?: string | null
+  thumbnail_path?: string | null
   width?: number | null
   height?: number | null
   subtitles?: SubtitleTrack[] | null
@@ -14,20 +29,33 @@ export interface PostDetailLike {
   title?: string | null | undefined
   description?: string | null | undefined
   published_at?: string | null | undefined
+  media_id?: string | null
+  stream_url?: string | null
   thumbnail_url?: string | null
   media_type?: string | null
   media_count?: number | null
   media_files?: PostDetailMediaLike[] | null | undefined
 }
 
-function isImageOrVideoType(type: string | null | undefined): boolean {
-  const normalized = (type ?? '').trim().toLowerCase()
-  return (
-    normalized === 'image' ||
-    normalized === 'video' ||
-    normalized.startsWith('image/') ||
-    normalized.startsWith('video/')
-  )
+function resolveVisualType(type: string | null | undefined): 'image' | 'video' | null {
+  if (typeof type !== 'string') return null
+  const normalized = type.trim().toLowerCase()
+  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
+  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
+  return null
+}
+
+export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
+  if (!post.media_files?.length) return post
+
+  const mediaFiles = post.media_files.flatMap((file) => {
+    const id = typeof file?.id === 'string' ? file.id.trim() : ''
+    if (!id) return []
+    const type = resolveVisualType(file.media_type ?? file.file_type)
+    if (!type) return []
+    return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
+  })
+  return { ...post, media_files: mediaFiles }
 }
 
 export type PostDetailMediaUrlResolver = {
@@ -342,7 +370,7 @@ export function resolvePostDetailNavigationTarget({
   if (nextIndex < 0 || nextIndex >= context.ids.length) return null
 
   const nextId = context.ids[nextIndex]
-  if (!nextId || nextId === currentPostId) return null
+  if (!nextId || matchesPublicId(nextId, currentPostId)) return null
 
   return {
     index: nextIndex,
@@ -460,7 +488,8 @@ export function buildPublishedMeta(
 ): string {
   const publishedAt = post?.published_at
   if (!publishedAt) return ''
-  return options.translate('post.publishedAt', { date: options.formatDate(publishedAt) })
+  const date = options.formatDate(publishedAt)
+  return date ? options.translate('post.publishedAt', { date }) : ''
 }
 
 export function resolvePostDetailMediaState(
@@ -593,14 +622,8 @@ export function buildActiveMediaElementStyle(
 // media_count alone must never be treated as proof of renderable media.
 export function hasDetailRenderableMedia(post: PostDetailLike | null | undefined): boolean {
   if (!post) return false
-  if (
-    post.media_files?.some(
-      (media) => isImageOrVideoType(media.file_type) && Boolean((media.file_path ?? '').trim())
-    )
-  ) {
-    return true
-  }
-  return isImageOrVideoType(post.media_type) && Boolean((post.thumbnail_url ?? '').trim())
+  if (post.media_files?.some((media) => hasRenderableMedia(media))) return true
+  return hasRenderableMedia(post)
 }
 
 export function resolvePostDetailText(post: PostDetailLike | null | undefined): string {
@@ -638,11 +661,27 @@ export function getThumbnailPlaceholderCount(mediaCount?: number | null): number
   return Math.min(Math.max(mediaCount ?? 0, 2), 6)
 }
 
+export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
+  if (
+    !post?.media_count ||
+    post.media_files?.length ||
+    normalizeMediaKind(post.media_type) !== 'video'
+  )
+    return null
+  const stream = normalizeMediaUrl(post.stream_url)
+  if (stream && !isMediaThumbnailUrl(stream)) return stream
+  const mediaId = post.media_id?.trim()
+  return mediaId ? getMediaStreamUrl(mediaId) : null
+}
+
 export function resolveActiveImageSource(
   media: PostDetailMediaLike | null | undefined,
   resolver: Pick<PostDetailMediaUrlResolver, 'getMediaThumbnailUrl'>
 ): string {
   if (!media?.id || media.file_type !== 'image') return ''
+  if (media.stream_url || media.file_path) {
+    return resolveMediaSources({ media_id: media.id, ...media }).displayUrl || ''
+  }
   return resolver.getMediaThumbnailUrl(media.id, 'large')
 }
 
@@ -651,15 +690,23 @@ export function resolveActiveImageSrcset(
   resolver: Pick<PostDetailMediaUrlResolver, 'getMediaThumbnailSrcset'>
 ): string | null {
   if (!media?.id || media.file_type !== 'image') return null
+  if (media.stream_url || media.file_path) return null
   return resolver.getMediaThumbnailSrcset(media.id)
+}
+
+export function resolveFallbackThumbnailUrl(
+  post: PostDetailLike | null | undefined
+): string | null {
+  if (!post || (post.media_count ?? post.media_files?.length ?? 0) <= 0) return null
+  return post.thumbnail_url?.trim() || null
 }
 
 export function resolveFallbackMediaSource(
   post: PostDetailLike | null | undefined,
   resolver: Pick<PostDetailMediaUrlResolver, 'resolveThumbnailSrc'>
 ): string {
-  if (!post || (post.media_count ?? 0) === 0) return ''
-  return resolver.resolveThumbnailSrc(post?.thumbnail_url ?? null, 'large') || ''
+  const url = resolveFallbackThumbnailUrl(post)
+  return url ? resolver.resolveThumbnailSrc(url, 'large') || '' : ''
 }
 
 export function resolveFallbackMediaSrcset(
@@ -673,10 +720,17 @@ export function resolvePostDetailMediaHintSource(
   post: PostDetailLike | null | undefined,
   resolver: PostDetailMediaHintSourceResolver
 ): string | null {
-  const primaryImage = post?.media_files?.find((media) => media.file_type === 'image' && media.id)
-  if (primaryImage?.id) return resolver.getMediaThumbnailUrl(primaryImage.id, 'large')
+  const first = post?.media_files?.[0]
+  if (first?.id && first.file_type === 'video')
+    return resolver.getMediaThumbnailUrl(first.id, 'medium')
+  if (first?.file_type === 'image') return resolveActiveImageSource(first, resolver) || null
 
-  return resolver.resolveThumbnailSrc(post?.thumbnail_url ?? null, 'large') || null
+  return resolveFallbackMediaSource(post, resolver) || null
+}
+
+interface PreloadedImages {
+  has(thumbnailUrl: string): boolean
+  get?(thumbnailUrl: string): string | undefined
 }
 
 export function resolvePlaceholderSource({
@@ -689,24 +743,18 @@ export function resolvePlaceholderSource({
   activeMedia: PostDetailMediaLike | null | undefined
   activeMediaIndex: number
   cachedThumbnailUrl: string | null
-  preloadedImages: ReadonlySet<string>
+  preloadedImages: PreloadedImages
   getMediaThumbnailUrl: (mediaId: string, size: MediaThumbnailSize) => string
 }): string | null {
   if (!activeMedia?.id) return cachedThumbnailUrl
 
   const thumbUrl = getMediaThumbnailUrl(activeMedia.id, 'medium')
-  if (preloadedImages.has(thumbUrl)) return thumbUrl
+  if (preloadedImages.has(thumbUrl)) return preloadedImages.get?.(thumbUrl) ?? thumbUrl
   if (activeMediaIndex === 0 && cachedThumbnailUrl) return cachedThumbnailUrl
   return thumbUrl
 }
 
-export function getAdjacentMediaPreloadIndexes(
-  mediaCount: number,
-  activeMediaIndex: number
-): number[] {
-  if (mediaCount <= 1) return []
-  return [(activeMediaIndex + 1) % mediaCount, (activeMediaIndex - 1 + mediaCount) % mediaCount]
-}
+export { getAdjacentMediaPreloadIndexes }
 
 export function resolveAdjacentImagePreloadTargets({
   mediaFiles,
@@ -716,7 +764,7 @@ export function resolveAdjacentImagePreloadTargets({
 }: {
   mediaFiles: readonly PostDetailMediaLike[] | null | undefined
   activeMediaIndex: number
-  preloadedImages: ReadonlySet<string>
+  preloadedImages: PreloadedImages
   getMediaThumbnailUrl: (mediaId: string, size: MediaThumbnailSize) => string
 }): PostDetailAdjacentMediaPreloadTarget[] {
   if (!mediaFiles || mediaFiles.length <= 1) return []

@@ -1,12 +1,15 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import NextStage from '../editions/NextStage.vue'
 import type { JournalPost } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 
 vi.mock('@/utils/modernAPIs', () => ({
-  createVisibilityObserver: (notify: (entries: { isIntersecting: boolean }[]) => void) => ({
-    observe: vi.fn(() => notify([{ isIntersecting: true }])),
+  createVisibilityObserver: (
+    notify: (entries: { target: Element; isIntersecting: boolean }[]) => void
+  ) => ({
+    observe: vi.fn((target: Element) => notify([{ target, isIntersecting: true }])),
     unobserve: vi.fn(),
     disconnect: vi.fn(),
   }),
@@ -173,6 +176,96 @@ describe('Next photograph composition', () => {
     expect(stage.get('.idol-feature').attributes('data-paused')).toBe('')
   })
 
+  it.each([
+    ['new IDs', false],
+    ['retained IDs', true],
+  ] as const)(
+    'reconciles focused thumbnails when posts are replaced with %s',
+    async (_, keepIds) => {
+      vi.useFakeTimers()
+      const stage = render()
+      const root = stage.get('.idol-feature').element
+      const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+      frame.element.focus()
+      expect(document.activeElement).toBe(frame.element)
+      const replacements = posts.map((post) => ({
+        ...post,
+        id: keepIds ? post.id : `replacement-${post.id}`,
+      }))
+
+      await stage.setProps({ posts: replacements })
+
+      expect(frame.element.isConnected).toBe(keepIds)
+      expect(root.contains(document.activeElement)).toBe(keepIds)
+      expect(stage.get('.idol-story-open').attributes('data-open')).toBe(replacements[0]!.id)
+
+      await vi.advanceTimersByTimeAsync(8500)
+
+      expect(stage.get('.idol-story-open').attributes('data-open')).toBe(
+        replacements[keepIds ? 0 : 1]!.id
+      )
+    }
+  )
+
+  it('updates the selected thumbnail and count before announcing focus', async () => {
+    const stage = render()
+    const frames = stage.findAll<HTMLButtonElement>('.idol-feature-frame')
+    frames[0]!.element.focus()
+    const announcements: string[] = []
+    stage.get('.idol-feature-controls').element.addEventListener('focusin', ({ target }) => {
+      if (target instanceof HTMLButtonElement)
+        announcements.push(
+          [
+            target.getAttribute('aria-pressed'),
+            target.tabIndex,
+            stage.get('.idol-feature-count').text(),
+          ].join(':')
+        )
+    })
+    for (const key of ['ArrowRight', 'Home', 'End', 'ArrowLeft'])
+      await stage.get('.idol-feature-frame[aria-pressed="true"]').trigger('keydown', { key })
+    expect(announcements).toEqual([
+      'true:0:02 / 02',
+      'true:0:01 / 02',
+      'true:0:02 / 02',
+      'true:0:01 / 02',
+    ])
+  })
+
+  it('does not take focus back when another control receives it during navigation', async () => {
+    const stage = render()
+    const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+    const outside = stage.get<HTMLAnchorElement>('.idol-feature-index')
+    frame.element.focus()
+    const pending = frame.trigger('keydown', { key: 'ArrowRight' })
+    outside.element.focus()
+    await pending
+    expect(document.activeElement).toBe(outside.element)
+  })
+
+  it.each(['composition', 'IME key code', 'consumed', 'browser shortcut'])(
+    'leaves selection unchanged for %s events',
+    async (kind) => {
+      const stage = render()
+      const frame = stage.get<HTMLButtonElement>('.idol-feature-frame')
+      frame.element.focus()
+      const event = new KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        bubbles: true,
+        cancelable: true,
+        isComposing: kind === 'composition',
+        altKey: kind === 'browser shortcut',
+        keyCode: kind === 'IME key code' ? 229 : 39,
+      })
+      if (kind === 'consumed') event.preventDefault()
+      frame.element.dispatchEvent(event)
+      await nextTick()
+      expect(event.defaultPrevented).toBe(kind === 'consumed')
+      expect(frame.attributes('aria-pressed')).toBe('true')
+      expect(document.activeElement).toBe(frame.element)
+    }
+  )
+
   it('focuses the last and first photographs with End and Home', async () => {
     const stage = render()
     const frames = stage.findAll<HTMLButtonElement>('.idol-feature-frame')
@@ -190,12 +283,15 @@ describe('Next photograph composition', () => {
   it('uses the swipe direction for exposure and leaves vertical swipes alone', async () => {
     const stage = render()
     const media = stage.get('.idol-feature-media')
-    const point = (clientX: number, clientY: number) => ({ changedTouches: [{ clientX, clientY }] })
+    const point = (clientX: number, clientY: number, active = true) => ({
+      touches: active ? [{ clientX, clientY }] : [],
+      changedTouches: [{ clientX, clientY }],
+    })
     await media.trigger('touchstart', point(40, 200))
-    await media.trigger('touchend', point(50, 80))
+    await media.trigger('touchend', point(50, 80, false))
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
     await media.trigger('touchstart', point(40, 200))
-    await media.trigger('touchend', point(150, 195))
+    await media.trigger('touchend', point(150, 195, false))
     expect(stage.get('.idol-feature').attributes('data-idol-direction')).toBe('backward')
     expect(stage.get('.idol-photo-field').attributes('src')).toBe(posts[1]!.image)
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[1]!.id)
@@ -207,6 +303,38 @@ describe('Next photograph composition', () => {
     stage.get('.idol-feature-media').element.dispatchEvent(wheel)
     expect(wheel.defaultPrevented).toBe(false)
     expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
+  })
+
+  it('keeps autoplay paused after holding Enter and leaving the controls', async () => {
+    vi.useFakeTimers()
+    const stage = render()
+    await nextTick()
+    const pause = stage.get<HTMLButtonElement>('.idol-feature-pause').element
+    const enter = async (repeat: boolean) => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        repeat,
+        bubbles: true,
+        cancelable: true,
+      })
+      if (pause.dispatchEvent(event)) pause.click()
+      await nextTick()
+    }
+
+    pause.focus()
+    await enter(false)
+    expect(pause.getAttribute('aria-pressed')).toBe('true')
+    await enter(true)
+    pause.blur()
+    await vi.advanceTimersByTimeAsync(8500)
+    expect(pause.getAttribute('aria-pressed')).toBe('true')
+    expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[0]!.id)
+
+    pause.focus()
+    await enter(false)
+    pause.blur()
+    await vi.advanceTimersByTimeAsync(8500)
+    expect(stage.get('.idol-story-open').attributes('data-open')).toBe(posts[1]!.id)
   })
 
   it('keeps manual selection available with reduced motion and omits autoplay controls', async () => {

@@ -16,7 +16,8 @@ export function useAccountDeletion(isCurrent: () => boolean, refreshSummary: () 
   const showDeleteAccountDialog = ref(false)
   const deleteAccountReason = ref('')
   let statusRequest: AbortController | null = null
-  let deletionRequest: AbortController | null = null
+  let deletionRequest: object | null = null
+  let generation = 0
 
   const accountStatusLabel = computed(() => {
     if (receipt.value === 'accepted') return t('profile.deleteAccountSuccess')
@@ -92,30 +93,33 @@ export function useAccountDeletion(isCurrent: () => boolean, refreshSummary: () 
       isDeletingAccount.value
     )
       return
-    const controller = new AbortController()
-    deletionRequest = controller
+    const request = {}
+    const requestGeneration = generation
+    const isRequestCurrent = () =>
+      requestGeneration === generation && deletionRequest === request && isCurrent()
+    deletionRequest = request
     isDeletingAccount.value = true
     try {
       await userService.deleteAccount(deleteAccountReason.value.trim() || undefined, {
-        signal: controller.signal,
         skipErrorToast: true,
       })
-      if (controller.signal.aborted || !isCurrent()) return
+      if (!isRequestCurrent()) return
       receipt.value = 'accepted'
       toastStore.success(t('profile.deleteAccountSuccess'))
     } catch (err) {
-      if (controller.signal.aborted || !isCurrent() || isVerificationCancelledError(err)) return
+      if (!isRequestCurrent() || isVerificationCancelledError(err)) return
       if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
         toastStore.error(err.message || t('common.error'))
         return
       }
       receipt.value = 'unknown'
     } finally {
-      if (deletionRequest === controller) {
+      if (deletionRequest === request) {
         deletionRequest = null
         isDeletingAccount.value = false
       }
     }
+    if (requestGeneration !== generation || !isCurrent()) return
     closeDeleteAccountDialog()
     await Promise.allSettled([fetchDeletionStatus(true), refreshSummary()])
   }
@@ -123,7 +127,7 @@ export function useAccountDeletion(isCurrent: () => boolean, refreshSummary: () 
   function resetAccountDeletion() {
     statusRequest?.abort()
     statusRequest = null
-    deletionRequest?.abort()
+    generation += 1
     deletionRequest = null
     loading.value = false
     isDeletingAccount.value = false

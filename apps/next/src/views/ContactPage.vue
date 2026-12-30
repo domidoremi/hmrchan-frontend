@@ -90,7 +90,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { defaultWindow, useEventListener } from '@vueuse/core'
@@ -123,7 +123,21 @@ useEventListener(
   (event) => event.preventDefault()
 )
 let pendingFocusController: AbortController | null = null
-onBeforeUnmount(() => pendingFocusController?.abort())
+let submissionGeneration = 0
+let isActive = true
+function releasePageOwnership() {
+  isActive = false
+  submissionGeneration++
+  pendingFocusController?.abort()
+  pendingFocusController = null
+  isSubmitting.value = false
+  submissionResult.value = null
+}
+onActivated(() => {
+  isActive = true
+})
+onDeactivated(releasePageOwnership)
+onBeforeUnmount(releasePageOwnership)
 function revealMessageOnFocus(event: FocusEvent) {
   const textarea = event.target as HTMLTextAreaElement
   if (!textarea.matches(':focus-visible')) return
@@ -137,7 +151,9 @@ function revealMessageOnFocus(event: FocusEvent) {
   })
 }
 async function handleSubmit(event: Event) {
-  if (isSubmitting.value) return
+  if (!isActive || isSubmitting.value) return
+  const generation = ++submissionGeneration
+  const ownsSubmission = () => isActive && generation === submissionGeneration
   const activeElement = document.activeElement
   const focusedControl =
     activeElement instanceof HTMLElement &&
@@ -169,6 +185,7 @@ async function handleSubmit(event: Event) {
       ...form,
       subject: topic + '｜' + form.subject,
     })
+    if (!ownsSubmission()) return
     if (response?.success !== true) {
       submissionResult.value = response?.success === false ? 'error' : 'unconfirmed'
       return
@@ -176,22 +193,25 @@ async function handleSubmit(event: Event) {
     submissionResult.value = 'success'
     Object.assign(form, { name: '', email: '', subject: '', message: '' })
   } catch {
-    submissionResult.value = 'unconfirmed'
+    if (ownsSubmission()) submissionResult.value = 'unconfirmed'
   } finally {
-    isSubmitting.value = false
-    await nextTick()
-    if (
-      (submissionResult.value === 'error' || submissionResult.value === 'unconfirmed') &&
-      focusedControl?.isConnected &&
-      !focusController?.signal.aborted &&
-      !focusedControl.matches(':disabled') &&
-      document.activeElement === document.body &&
-      document.hasFocus()
-    ) {
-      focusedControl.focus()
+    if (ownsSubmission()) {
+      isSubmitting.value = false
+      await nextTick()
+      if (
+        ownsSubmission() &&
+        (submissionResult.value === 'error' || submissionResult.value === 'unconfirmed') &&
+        focusedControl?.isConnected &&
+        !focusController?.signal.aborted &&
+        !focusedControl.matches(':disabled') &&
+        document.activeElement === document.body &&
+        document.hasFocus()
+      ) {
+        focusedControl.focus()
+      }
     }
     focusController?.abort()
-    pendingFocusController = null
+    if (pendingFocusController === focusController) pendingFocusController = null
   }
 }
 </script>

@@ -1,6 +1,7 @@
 import { computed, watchEffect, onScopeDispose } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SupportedLocale } from '@/i18n'
+import { parseServerDate } from '@/utils/date'
 import {
   type LocaleConfig,
   type LocaleColorScheme,
@@ -25,59 +26,32 @@ interface IntlConfig {
   numberFormat: Intl.NumberFormatOptions
 }
 
+function createIntlConfig(bcp47: string): IntlConfig {
+  const english = bcp47 === 'en-US'
+  const dateShort: Intl.DateTimeFormatOptions = {
+    year: 'numeric',
+    month: english ? 'short' : '2-digit',
+    day: english ? 'numeric' : '2-digit',
+  }
+
+  return {
+    bcp47,
+    dateFormat: {
+      ...dateShort,
+      hour: english ? 'numeric' : '2-digit',
+      minute: '2-digit',
+      hour12: english,
+    },
+    dateShort,
+    numberFormat: { useGrouping: true },
+  }
+}
+
 const intlConfigs: Record<SupportedLocale, IntlConfig> = {
-  'zh-CN': {
-    bcp47: 'zh-CN',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
-  'zh-TW': {
-    bcp47: 'zh-TW',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
-  en: {
-    bcp47: 'en-US',
-    dateFormat: {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true,
-    },
-    dateShort: { year: 'numeric', month: 'short', day: 'numeric' },
-    numberFormat: { useGrouping: true },
-  },
-  ja: {
-    bcp47: 'ja-JP',
-    dateFormat: {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    },
-    dateShort: { year: 'numeric', month: '2-digit', day: '2-digit' },
-    numberFormat: { useGrouping: true },
-  },
+  'zh-CN': createIntlConfig('zh-CN'),
+  'zh-TW': createIntlConfig('zh-TW'),
+  en: createIntlConfig('en-US'),
+  ja: createIntlConfig('ja-JP'),
 }
 
 function applyLocaleCSSVariables(locale: string, config: LocaleConfig): void {
@@ -185,12 +159,14 @@ export function useLocaleConfig() {
   onScopeDispose(stop)
 
   function formatDate(dateStr: string): string {
-    const date = parseDate(dateStr)
+    const date = parseServerDate(dateStr)
+    if (!Number.isFinite(date.getTime())) return ''
     return dateFormatter.value.format(date)
   }
 
   function formatDateTime(dateStr: string): string {
-    const date = parseDate(dateStr)
+    const date = parseServerDate(dateStr)
+    if (!Number.isFinite(date.getTime())) return ''
     return dateTimeFormatter.value.format(date)
   }
 
@@ -206,7 +182,8 @@ export function useLocaleConfig() {
   }
 
   function formatRelativeTime(dateStr: string): string {
-    const date = parseDate(dateStr)
+    const date = parseServerDate(dateStr)
+    if (!Number.isFinite(date.getTime())) return ''
     const now = Date.now()
     const diff = now - date.getTime()
     const seconds = Math.floor(diff / 1000)
@@ -227,7 +204,8 @@ export function useLocaleConfig() {
     if (style === 'relative') return formatRelativeTime(dateStr)
     if (style === 'absolute') return formatDate(dateStr)
 
-    const date = parseDate(dateStr)
+    const date = parseServerDate(dateStr)
+    if (!Number.isFinite(date.getTime())) return ''
     const daysDiff = (Date.now() - date.getTime()) / (1000 * 60 * 60 * 24)
     return daysDiff < 7 ? formatRelativeTime(dateStr) : formatDate(dateStr)
   }
@@ -258,14 +236,4 @@ export function useLocaleConfig() {
     formatSmartDate,
     truncateText,
   }
-}
-
-/** Parse server date string (handles missing timezone) */
-function parseDate(dateStr: string): Date {
-  if (!dateStr) return new Date(NaN)
-  const trimmed = dateStr.trim()
-  if (/[Zz]$/.test(trimmed) || /[+-]\d{2}:\d{2}$/.test(trimmed)) {
-    return new Date(trimmed)
-  }
-  return new Date(trimmed + 'Z')
 }

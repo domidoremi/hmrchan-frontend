@@ -1,8 +1,5 @@
+import { isEditableElement } from './app-update/policy'
 import { hasActiveUpdateBlockers } from './app-update/updateBlockers'
-
-const CHUNK_ERROR_RE =
-  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
-const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
 
 export function createChunkReloadGuard(target: Window) {
   let leaving = false
@@ -61,7 +58,11 @@ export function createChunkReloadGuard(target: Window) {
   for (const name of resumeEvents) target.addEventListener(name, onResume, true)
 
   return {
-    canReload: () => !leaving && target.navigator.onLine !== false && !hasActiveUpdateBlockers(),
+    canReload: () =>
+      !leaving &&
+      target.navigator.onLine !== false &&
+      !hasActiveUpdateBlockers() &&
+      !isEditableElement(target.document.activeElement),
     dispose() {
       target.removeEventListener('click', onLinkClick)
       target.removeEventListener('submit', onSubmit)
@@ -71,47 +72,67 @@ export function createChunkReloadGuard(target: Window) {
   }
 }
 
-export function installChunkRecovery(target: Window, reload: (reason: string) => void) {
-  const guard = createChunkReloadGuard(target)
+const CHUNK_RELOAD_ONCE_KEY = '__chunk_reload_once__'
 
-  function recover(source: string, error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error ?? '')
-    if (!CHUNK_ERROR_RE.test(message) || !guard.canReload()) return false
+export function claimChunkReload(readStorage: () => Pick<Storage, 'getItem' | 'setItem'>): boolean {
+  try {
+    const storage = readStorage()
+    if (storage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') return false
+    storage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
+    return true
+  } catch {
+    // Automatic recovery needs a persisted marker to stay bounded across documents.
+    return false
+  }
+}
 
-    const reason = `${source}: ${message}`
-    // Recover stale chunk URLs once per session rather than creating a reload loop.
-    try {
-      if (target.sessionStorage.getItem(CHUNK_RELOAD_ONCE_KEY) === '1') {
-        if (import.meta.env.DEV) {
-          console.warn('[Chunk Recovery] Skip repeated reload:', reason)
-        }
-        return false
-      }
-      target.sessionStorage.setItem(CHUNK_RELOAD_ONCE_KEY, '1')
-    } catch {
-      // Keep existing recovery behavior when session storage is unavailable.
-    }
+const CHUNK_ERROR_RE =
+  /chunkloaderror|loading chunk [\w-]+ failed|failed to fetch dynamically imported module|importing a module script failed|dynamically imported module/i
 
-    reload(reason)
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error ?? '')
+}
+
+export function createChunkErrorRecovery(options: {
+  canReload: () => boolean
+  readStorage: () => Pick<Storage, 'getItem' | 'setItem'>
+  reload: (reason: string) => void
+}) {
+  function recover(error: unknown, source: string): boolean {
+    const message = toErrorMessage(error)
+    if (!CHUNK_ERROR_RE.test(message) || !options.canReload()) return false
+    if (!claimChunkReload(options.readStorage)) return false
+    options.reload(`${source}: ${message}`)
     return true
   }
 
-  function onPreloadError(event: Event): void {
-    const { payload } = event as Event & { payload?: unknown }
-    // Vite throws the original import error unless this event is canceled.
-    if (recover('vite:preloadError', payload)) event.preventDefault()
+  return {
+    recover,
+    onPreloadError(event: Event) {
+      const preloadEvent = event as Event & { payload?: unknown }
+      if (recover(preloadEvent.payload, 'vite:preloadError')) event.preventDefault()
+    },
   }
+}
 
-  function onUnhandledRejection(event: PromiseRejectionEvent): void {
+export function installChunkRecovery(target: Window, reload: (reason: string) => void) {
+  const guard = createChunkReloadGuard(target)
+  const recovery = createChunkErrorRecovery({
+    canReload: guard.canReload,
+    readStorage: () => target.sessionStorage,
+    reload,
+  })
+  const recover = (source: string, error: unknown) => recovery.recover(error, source)
+  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
     recover('unhandledrejection', event.reason)
   }
-
-  target.addEventListener('vite:preloadError', onPreloadError)
+  target.addEventListener('vite:preloadError', recovery.onPreloadError)
   target.addEventListener('unhandledrejection', onUnhandledRejection)
   return {
     recover,
     dispose() {
-      target.removeEventListener('vite:preloadError', onPreloadError)
+      target.removeEventListener('vite:preloadError', recovery.onPreloadError)
       target.removeEventListener('unhandledrejection', onUnhandledRejection)
       guard.dispose()
     },

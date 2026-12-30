@@ -1,11 +1,16 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
+import { defineComponent, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { getPendingGoogleAuthRequest } from '@/services/googleAuthService'
 import AuthCallbackPage from '../AuthCallbackPage.vue'
 
 enableAutoUnmount(afterEach)
+
+const testLocale = ref('default')
+function translate(key: string) {
+  return testLocale.value === 'default' ? key : `${testLocale.value}:${key}`
+}
 
 const testState = vi.hoisted(() => ({
   route: { query: {} as Record<string, unknown> },
@@ -47,7 +52,7 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: translate,
     }),
   }
 })
@@ -106,7 +111,7 @@ vi.mock('@/services/googleAuthService', async () => {
 
 const globalConfig = {
   mocks: {
-    $t: (key: string) => key,
+    $t: translate,
   },
   stubs: {
     AuthEntryShell: {
@@ -134,8 +139,31 @@ const globalConfig = {
   },
 }
 
+async function openClientChallenge() {
+  testState.route.query = { handoff_code: 'redirect-handoff' }
+  window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
+  testState.getPendingGoogleAuthRequest.mockReturnValue({
+    requestId: 'redirect-language',
+    mode: 'redirect',
+    intent: 'login',
+    redirectTo: '/profile',
+    createdAt: Date.now(),
+  })
+  testState.api.clientSecurityService.init.mockResolvedValueOnce({
+    trust_level: 'untrusted',
+    challenge_required: true,
+    client_token: 'challenge-token',
+    turnstile_site_key: 'site-key',
+  })
+  Object.defineProperty(window, 'opener', { configurable: true, value: undefined })
+  const wrapper = mount(AuthCallbackPage, { global: globalConfig })
+  await flushPromises()
+  return wrapper
+}
+
 describe('AuthCallbackPage', () => {
   beforeEach(() => {
+    testLocale.value = 'default'
     Object.defineProperty(window, 'name', {
       configurable: true,
       value: '',
@@ -318,6 +346,14 @@ describe('AuthCallbackPage', () => {
     expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
     expect(testState.api.clientSecurityService.init).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('auth.error.googleAccessDenied')
+
+    testLocale.value = 'translated'
+    await flushPromises()
+
+    expect(wrapper.get('.field-error').text()).toBe('translated:auth.error.googleAccessDenied')
+    expect(wrapper.get('.auth-helper').text()).toBe('access_denied')
+    expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
+    expect(testState.api.clientSecurityService.init).not.toHaveBeenCalled()
   })
 
   it('treats a callback without error or handoff code as invalid and does not start bootstrap', async () => {
@@ -346,6 +382,19 @@ describe('AuthCallbackPage', () => {
     expect(testState.api.clientSecurityService.init).not.toHaveBeenCalled()
     expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('auth.error.callbackMissingHandoffCode')
+
+    testLocale.value = 'translated'
+    await flushPromises()
+
+    expect(wrapper.get('.field-error').text()).toBe(
+      'translated:auth.error.callbackMissingHandoffCode'
+    )
+    expect(wrapper.get('.auth-helper').text()).toBe(
+      'Invalid Google callback: missing handoff_code and error.'
+    )
+    expect(testState.api.authService.getTurnstileConfig).not.toHaveBeenCalled()
+    expect(testState.api.clientSecurityService.init).not.toHaveBeenCalled()
+    expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
   })
 
   it('prioritizes callback error over handoff code and skips exchange', async () => {
@@ -499,6 +548,84 @@ describe('AuthCallbackPage', () => {
     })
   })
 
+  it.each([
+    { event: 'expire', errorKey: 'auth.error.turnstileRequired', detail: '' },
+    { event: 'error', errorKey: 'auth.error.turnstileFailed', detail: 'Widget could not finish.' },
+  ] as const)(
+    'retranslates a challenge widget $event without remounting or requesting again',
+    async ({ event, errorKey, detail }) => {
+      const wrapper = await openClientChallenge()
+      const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+      const widgetElement = widget.element
+      if (event === 'error') widget.vm.$emit(event, new Error(detail))
+      else widget.vm.$emit(event)
+      await flushPromises()
+      const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+      expect(status.get('.field-error').text()).toBe(errorKey)
+      expect(status.props('detail')).toBe(detail)
+
+      testLocale.value = 'translated'
+      await flushPromises()
+
+      expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(widgetElement)
+      expect(status.props('detail')).toBe(detail)
+      expect(testState.api.clientSecurityService.init).toHaveBeenCalledOnce()
+      expect(testState.api.clientSecurityService.verify).not.toHaveBeenCalled()
+      expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
+      expect(status.get('.field-error').text()).toBe('translated:' + errorKey)
+    }
+  )
+
+  it('retranslates a challenge exchange error while retaining the widget and raw detail', async () => {
+    const detail = 'Server verification detail remains unchanged.'
+    testState.authStore.completeGoogleAuth.mockResolvedValueOnce({
+      status: 'error',
+      error: 'auth.error.turnstileRequired',
+      code: 'TURNSTILE_REQUIRED',
+      detail,
+    })
+    const wrapper = await openClientChallenge()
+    wrapper.getComponent({ name: 'TurnstileWidget' }).vm.$emit('verify', 'turnstile-token')
+    await flushPromises()
+    const widgetElement = wrapper.getComponent({ name: 'TurnstileWidget' }).element
+    const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+    expect(status.get('.field-error').text()).toBe('auth.error.turnstileRequired')
+    expect(status.props('detail')).toBe(detail)
+
+    testLocale.value = 'translated'
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(widgetElement)
+    expect(status.props('detail')).toBe(detail)
+    expect(testState.api.clientSecurityService.init).toHaveBeenCalledOnce()
+    expect(testState.api.clientSecurityService.verify).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledOnce()
+    expect(status.get('.field-error').text()).toBe('translated:auth.error.turnstileRequired')
+  })
+
+  it('retranslates a challenge verification exception while keeping its raw detail', async () => {
+    const detail = 'Verification service could not finish.'
+    testState.api.clientSecurityService.verify.mockRejectedValueOnce(new Error(detail))
+    const wrapper = await openClientChallenge()
+    const widget = wrapper.getComponent({ name: 'TurnstileWidget' })
+    const widgetElement = widget.element
+    widget.vm.$emit('verify', 'turnstile-token')
+    await flushPromises()
+    const status = wrapper.getComponent({ name: 'AuthTurnstileStatus' })
+    expect(status.get('.field-error').text()).toBe('auth.error.turnstileFailed')
+    expect(status.props('detail')).toBe(detail)
+
+    testLocale.value = 'translated'
+    await flushPromises()
+
+    expect(wrapper.getComponent({ name: 'TurnstileWidget' }).element).toBe(widgetElement)
+    expect(status.props('detail')).toBe(detail)
+    expect(testState.api.clientSecurityService.init).toHaveBeenCalledOnce()
+    expect(testState.api.clientSecurityService.verify).toHaveBeenCalledOnce()
+    expect(testState.authStore.completeGoogleAuth).not.toHaveBeenCalled()
+    expect(status.get('.field-error').text()).toBe('translated:auth.error.turnstileFailed')
+  })
+
   it('exits the callback client challenge step when the Google handoff has expired', async () => {
     testState.route.query = { handoff_code: 'redirect-handoff' }
     window.history.replaceState({}, '', '/auth/callback?handoff_code=redirect-handoff')
@@ -535,18 +662,30 @@ describe('AuthCallbackPage', () => {
     await wrapper.findComponent({ name: 'TurnstileWidget' }).vm.$emit('verify', 'turnstile-token')
     await flushPromises()
 
-    expect(testState.api.clientSecurityService.verify).toHaveBeenCalledWith('turnstile-token', {
-      diagnosticsContext: 'google-auth',
-      signal: expect.any(AbortSignal),
-    })
     expect(wrapper.text()).toContain('auth.error.googleLoginExpired')
     expect(wrapper.text()).not.toContain('auth.clientChallengeHint')
     expect(wrapper.findComponent({ name: 'TurnstileWidget' }).exists()).toBe(false)
     expect(testState.routerReplace).not.toHaveBeenCalled()
 
+    testLocale.value = 'translated'
+    await flushPromises()
+
+    expect(wrapper.get('.field-error').text()).toBe('translated:auth.error.googleLoginExpired')
+    expect(wrapper.get('.auth-helper').text()).toBe('Invalid or expired Google handoff code')
+    expect(testState.api.clientSecurityService.init).toHaveBeenCalledOnce()
+    expect(testState.api.clientSecurityService.verify).toHaveBeenCalledExactlyOnceWith(
+      'turnstile-token',
+      {
+        diagnosticsContext: 'google-auth',
+        signal: expect.any(AbortSignal),
+      }
+    )
+    expect(testState.authStore.completeGoogleAuth).toHaveBeenCalledOnce()
+    expect(wrapper.findComponent({ name: 'TurnstileWidget' }).exists()).toBe(false)
+
     const backToLogin = wrapper
       .findAll('button')
-      .find((button) => button.text() === 'auth.backToLogin')
+      .find((button) => button.text() === 'translated:auth.backToLogin')
     expect(backToLogin?.isVisible()).toBe(true)
     await backToLogin?.trigger('click')
 

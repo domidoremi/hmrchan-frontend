@@ -368,7 +368,7 @@ describe('App route instance language changes', () => {
     expect(context.wrapper.getComponent(ContactPage).vm.$.uid).toBe(page)
     expectContactDraft(context.wrapper)
     expect(context.wrapper.get('[role="alert"]').text()).toBe(
-      context.i18n.global.t('contact.error')
+      context.i18n.global.t('contact.unconfirmed')
     )
     expect(submit.disabled).toBe(false)
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
