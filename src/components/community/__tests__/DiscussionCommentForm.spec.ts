@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, reactive, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
 enableAutoUnmount(afterEach)
 
@@ -481,6 +482,23 @@ describe('DiscussionCommentForm', () => {
     )
   })
 
+  it('blocks submission as soon as a thread closes, even before the editor re-renders', async () => {
+    const thread = reactive({ closed: false })
+    const wrapper = mount(DiscussionCommentForm, {
+      props: { discussionId: 'discussion-1' },
+      global: { provide: { [discussionCommentTreeContextKey]: thread } },
+    })
+    await wrapper.get('textarea').setValue('Pending draft')
+    const form = wrapper.get('form')
+    thread.closed = true
+    await form.trigger('submit')
+    expect(state.rateLimiter.canProceed).not.toHaveBeenCalled()
+    expect(state.addComment).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea[readonly]').element.value).toBe(
+      'Pending draft'
+    )
+  })
+
   it('preserves replacement content written while the submitted draft is pending', async () => {
     const pending = Promise.withResolvers<{ id: string; content: string }>()
     state.addComment.mockReturnValueOnce(pending.promise)
@@ -502,6 +520,7 @@ describe('DiscussionCommentForm', () => {
   describe.each([
     { label: 'discussion', props: { discussionId: 'discussion-new' } },
     { label: 'reply target', props: { parentId: 'parent-new' } },
+    { label: 'nested reply target', props: { replyToId: 'child-new' } },
   ])('when the $label changes', ({ props }) => {
     it.each(['resolve', 'reject'] as const)(
       'ignores an old %s without disturbing a new submission',
@@ -515,6 +534,7 @@ describe('DiscussionCommentForm', () => {
         const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal | undefined
 
         await wrapper.setProps(props)
+        expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
         expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
         wrapper.vm.setContent('new draft')
         await nextTick()
@@ -569,6 +589,23 @@ describe('DiscussionCommentForm', () => {
       expect(state.rateLimiter.record).not.toHaveBeenCalled()
       expect(wrapper.emitted('submitted')).toBeUndefined()
     })
+  })
+
+  it('cancels the old request but keeps text in the mounted editor on a same-user scope change', async () => {
+    const pending = Promise.withResolvers<{ id: string; content: string }>()
+    state.addComment.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentForm()
+    await wrapper.get('textarea').setValue('My comment')
+    await wrapper.get('form').trigger('submit')
+    const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
+    transitionAuthSessionScope('viewer-1')
+    pending.resolve({ id: 'old', content: 'My comment' })
+    await flushPromises()
+
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.emitted('submitted')).toBeUndefined()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('My comment')
+    expect(wrapper.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false)
   })
 
   it('keeps text on account refresh and clears it when the viewer changes', async () => {
