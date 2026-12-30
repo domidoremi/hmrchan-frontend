@@ -357,6 +357,31 @@ describe('useSearchPageState', () => {
     }
   })
 
+  it('keeps failed searches retryable after returning from another page', async () => {
+    mocks.searchPosts.mockRejectedValueOnce(new Error('posts failed'))
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('authors failed'))
+    const { state, wrapper, isVisible } = mountKeepAliveSearchState()
+    try {
+      await flushAsync()
+      routeState.name = 'other'
+      isVisible.value = false
+      await flushAsync()
+      routeState.name = 'search'
+      isVisible.value = true
+      await flushAsync()
+
+      expect(state.error.value).toBe('common.error')
+      expect(state.authorError.value).toBe('common.error')
+      expect(mocks.searchPosts).toHaveBeenCalledTimes(1)
+      expect(mocks.searchAuthors).toHaveBeenCalledTimes(1)
+      await Promise.all([state.search(), state.searchAuthors()])
+      expect(state.error.value).toBeNull()
+      expect(state.authorError.value).toBeNull()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('keeps a failed discovery retryable when returning to the same search', async () => {
     routeState.query = {}
     mocks.listPosts.mockRejectedValueOnce(new Error('discover failed'))

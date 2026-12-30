@@ -760,7 +760,7 @@ it('returns to the previous search then replaces the direct entry with home', as
   }
 })
 
-it('does not show previous-query results while the next search is pending', async () => {
+it.each(['stay', 'back'])('handles %s during a pending search', async (action) => {
   get.mockReset()
   let resolveNextPosts!: (value: unknown) => void
   let resolveNextAuthors!: (value: unknown) => void
@@ -778,8 +778,8 @@ it('does not show previous-query results while the next search is pending', asyn
       if (term === 'old') {
         return {
           items: [{ id: 'post-old', title: 'Old query post' }],
-          has_more: false,
-          next_cursor: null,
+          has_more: true,
+          next_cursor: 'more-posts',
         }
       }
       return nextPosts
@@ -788,8 +788,8 @@ it('does not show previous-query results while the next search is pending', asyn
       if (term === 'old') {
         return {
           items: [{ id: 'author-old', name: 'Old query author' }],
-          has_more: false,
-          next_cursor: null,
+          has_more: true,
+          next_cursor: 'more-authors',
         }
       }
       return nextAuthors
@@ -831,6 +831,13 @@ it('does not show previous-query results while the next search is pending', asyn
     expect(page.find('.search-results').text()).not.toContain('author-old')
     expect(page.find('.author-skeleton').exists()).toBe(true)
 
+    const back = action === 'back'
+    if (back) {
+      router.back()
+      await flushPromises()
+    }
+    expect(page.get('.search-query-info strong').text()).toBe(back ? '"old"' : '"new"')
+
     resolveNextAuthors({
       items: [{ id: 'author-new', name: 'New query author' }],
       has_more: false,
@@ -843,11 +850,13 @@ it('does not show previous-query results while the next search is pending', asyn
     })
     await flushPromises()
 
-    expect(page.find('.authors-grid').text()).toContain('author-new')
+    expect(page.get('.authors-grid').text()).toContain(back ? 'author-old' : 'author-new')
+    expect(page.find('.load-more-btn').exists()).toBe(back)
     const postsTab = page.findAll('.filter-tab').at(0)
     if (!postsTab) throw new Error('Posts tab was not rendered')
     await postsTab.trigger('click')
-    expect(page.find('.posts-masonry').text()).toContain('New query post')
+    expect(page.get('.posts-masonry').text()).toContain(back ? 'Old query post' : 'New query post')
+    expect(page.find('.load-more-btn').exists()).toBe(back)
   } finally {
     wrapper?.unmount()
   }

@@ -111,8 +111,9 @@ export function useSearchPageState() {
     tab: activeTab.value,
     recordedKey: '',
   }
-  let settledPostsContext: ReturnType<typeof readSearchContext> | null = null
-  let settledAuthorContext: ReturnType<typeof readSearchContext> | null = null
+  type SettledSearch = ReturnType<typeof readSearchContext> & { failed: boolean }
+  let settledPostsContext: SettledSearch | null = null
+  let settledAuthorContext: SettledSearch | null = null
   let lastSearchQuery = query.value
   let pendingPostsContext: ReturnType<typeof readSearchContext> | null = null
   let pendingAuthorContext: ReturnType<typeof readSearchContext> | null = null
@@ -212,9 +213,10 @@ export function useSearchPageState() {
         abortPostsSearchRequest()
         isLoading.value = false
       }
-      postsFailed.value = false
+      postsFailed.value = settledPostsContext?.failed ?? false
     } else if (!(isLoading.value && matchesSearchContext(pendingPostsContext, pageSize.value))) {
       if (!matchesLoadedQuery(settledPostsContext)) {
+        settledPostsContext = null
         results.value = []
         total.value = 0
         nextCursor.value = null
@@ -229,11 +231,12 @@ export function useSearchPageState() {
         abortAuthorsSearchRequest()
         isLoadingAuthors.value = false
       }
-      authorsFailed.value = false
+      authorsFailed.value = settledAuthorContext?.failed ?? false
     } else if (!(
       isLoadingAuthors.value && matchesSearchContext(pendingAuthorContext, authorPageSize.value)
     )) {
       if (!matchesLoadedQuery(settledAuthorContext)) {
+        settledAuthorContext = null
         authors.value = []
         authorTotal.value = 0
         authorNextCursor.value = null
@@ -335,7 +338,7 @@ export function useSearchPageState() {
       total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
-      settledPostsContext = context
+      settledPostsContext = { ...context, failed: false }
       recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
@@ -349,7 +352,7 @@ export function useSearchPageState() {
       seenCursors.clear()
       results.value = []
       total.value = 0
-      settledPostsContext = context
+      settledPostsContext = { ...context, failed: true }
     } finally {
       if (requestToken === postsRequestToken) {
         isLoading.value = false
@@ -459,7 +462,7 @@ export function useSearchPageState() {
       authorTotal.value = authors.value.length
       authorNextCursor.value = next
       if (next) seenAuthorCursors.add(next)
-      settledAuthorContext = context
+      settledAuthorContext = { ...context, failed: false }
       recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
@@ -472,7 +475,7 @@ export function useSearchPageState() {
       seenAuthorCursors.clear()
       authors.value = []
       authorTotal.value = 0
-      settledAuthorContext = context
+      settledAuthorContext = { ...context, failed: true }
       authorNextCursor.value = null
     } finally {
       if (requestToken === authorRequestToken) {
