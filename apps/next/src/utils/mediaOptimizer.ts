@@ -158,6 +158,14 @@ export function normalizeMediaKind(value?: string | null): MediaKind {
   return 'unknown'
 }
 
+export function normalizeMediaFileType(fileType?: string | null, mediaType?: string | null) {
+  // A cover is still a thumbnail even when its MIME type is image/jpeg.
+  const role = typeof fileType === 'string' ? fileType.trim().toLowerCase() : ''
+  if (role === 'thumbnail' || role === 'subtitle' || role === 'metadata') return role
+  const source = mediaType ?? role
+  return typeof source === 'string' ? normalizeMediaKind(source) : 'unknown'
+}
+
 export function normalizeMediaUrl(url?: string | null): string | null {
   if (!url) return null
   const proxied = normalizeToProxyPath(url)
@@ -191,17 +199,17 @@ export function resolveMediaSources(
   const legacyFileUrl = normalizeMediaUrl(media?.file_path)
   const explicitPosterUrl = normalizeMediaUrl(media?.thumbnail_url ?? media?.thumbnail_path)
   const fallbackUrl = explicitPosterUrl || legacyFileUrl
+  const explicitMediaId = typeof media?.media_id === 'string' && media.media_id.trim()
   const mediaId =
-    (typeof media?.media_id === 'string' && media.media_id.trim()) ||
+    explicitMediaId ||
     extractMediaIdFromUrl(explicitStreamUrl) ||
     extractMediaIdFromUrl(explicitPosterUrl) ||
     null
   const generatedStreamUrl = mediaId ? getMediaStreamUrl(mediaId) : null
   const generatedPosterUrl = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null
-  const streamUrl =
-    explicitStreamUrl || (kind !== 'unknown' ? legacyFileUrl : null) || generatedStreamUrl
 
   if (kind === 'image') {
+    const streamUrl = explicitStreamUrl || legacyFileUrl || generatedStreamUrl
     const imageStreamUrl =
       streamUrl && !isMediaThumbnailUrl(streamUrl) ? streamUrl : generatedStreamUrl
     return {
@@ -215,11 +223,14 @@ export function resolveMediaSources(
   }
 
   if (kind === 'video') {
-    const posterUrl = explicitPosterUrl || generatedPosterUrl
+    // Standalone covers can have their own ID, unrelated to the playable file.
+    const sources = [explicitStreamUrl, legacyFileUrl]
+    const posterUrl = explicitPosterUrl || sources.find(isMediaThumbnailUrl) || generatedPosterUrl
+    const videoUrl = sources.find((url) => url && !isMediaThumbnailUrl(url))
     return {
       kind,
       mediaId,
-      streamUrl,
+      streamUrl: videoUrl || (explicitMediaId ? generatedStreamUrl : null),
       posterUrl,
       displayUrl: posterUrl,
       imageCandidates: uniqueMediaUrls([posterUrl]),

@@ -148,6 +148,7 @@ vi.mock('@/composables/useCachedPosts', () => ({
 
 vi.mock('@/utils/performance', () => ({
   createLazyObserver: mocks.createLazyObserver,
+  prefersReducedMotion: () => false,
   preconnect: vi.fn(),
   preloadResource: vi.fn(),
   runWhenIdle: vi.fn(() => () => {}),
@@ -348,7 +349,7 @@ function mountDetailPage(options?: {
           ? false
           : {
               name: 'MediaLightbox',
-              props: ['isOpen'],
+              props: ['isOpen', 'mediaList', 'initialIndex'],
               template: '<div class="media-lightbox-stub" :data-open="String(isOpen)" />',
             },
       },
@@ -928,6 +929,76 @@ describe('PostDetailPage', () => {
       expect.objectContaining({ title: 'Updated gallery' })
     )
     wrapper.unmount()
+  })
+
+  it('keeps the selected video across a mixed gallery refresh and opens it in the lightbox', async () => {
+    const cover = { id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' }
+    const captions = { id: 'captions', file_type: 'subtitle' }
+    const image = { id: 'photo', file_type: 'image/jpeg' }
+    const video = {
+      id: ' clip ',
+      file_type: 'video/mp4',
+      stream_url: '/api/v1/media/cover/thumbnail?size=small',
+      subtitles: [{ language: 'en', url: '/en.vtt' }],
+    }
+    const cached = {
+      ...basePost,
+      media_count: 5,
+      media_files: [captions, image, { id: ' ', file_type: 'image' }, video, cover],
+    }
+    const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(cached)
+    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.thumbnail-btn')).toHaveLength(2)
+      expect(wrapper.get('img.media-viewer-item').attributes('src')).toContain('/media/photo/')
+      await wrapper.get('.media-nav.next').trigger('click')
+      const player = wrapper.getComponent({ name: 'VideoPlayer' })
+      expect(player.props('subtitles')).toEqual(video.subtitles)
+      expect(player.attributes('src')).toContain('/media/clip/stream')
+
+      refresh.resolve({
+        data: { ...cached, media_files: [cover, { ...video, id: 'clip' }, captions, image] },
+        fromCache: false,
+      })
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'VideoPlayer' }).element).toBe(player.element)
+      expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toContain('/media/clip/')
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      const lightbox = wrapper.getComponent({ name: 'MediaLightbox' })
+      expect(lightbox.props('initialIndex')).toBe(0)
+      expect(lightbox.props('mediaList')).toMatchObject([
+        { id: 'clip', file_type: 'video' },
+        { id: 'photo', file_type: 'image' },
+      ])
+      expect(cached.media_files).toHaveLength(5)
+      expect(video).toMatchObject({ id: ' clip ', file_type: 'video/mp4' })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('retains a direct image on refresh without requesting thumbnails for an empty id', async () => {
+    const direct = { id: '', file_type: 'image', stream_url: '/uploads/photo.jpg' }
+    const image = { id: 'second', file_type: 'image' }
+    const cached = { ...basePost, media_count: 2, media_files: [direct, image] }
+    const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(cached)
+    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.thumbnail-btn.active img').attributes('src')).toBe(direct.stream_url)
+      refresh.resolve({ data: { ...cached, media_files: [image, direct] }, fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('img.media-viewer-item').attributes('src')).toBe(direct.stream_url)
+      expect(wrapper.findAll('.thumbnail-btn')[1]!.attributes('aria-pressed')).toBe('true')
+      expect(mocks.getMediaThumbnailUrlMock).not.toHaveBeenCalledWith('', 'small')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each([401, 403])(
@@ -1710,12 +1781,48 @@ describe('PostDetailPage', () => {
     wrapper.unmount()
   })
 
+  it('shows the post text rather than a permanent skeleton for auxiliary files only', async () => {
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'captions', file_type: 'subtitle' },
+          { id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    try {
+      await flushPromises()
+      expect(wrapper.get('.post-media-text-only').text()).toContain(basePost.description)
+      expect(wrapper.find('.media-skeleton').exists()).toBe(false)
+      expect(wrapper.find('.media-thumbnails').exists()).toBe(false)
+      expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each([
     [{ stream_url: '/uploads/clip.mp4' }, '/uploads/clip.mp4'],
+    [
+      {
+        stream_url: '/uploads/clip.mp4',
+        media_count: undefined,
+        media_files: [{ id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' }],
+      },
+      '/uploads/clip.mp4',
+    ],
+    [
+      { stream_url: '/uploads/clip.mp4', media_files: [{ id: 'captions', file_type: 'subtitle' }] },
+      '/uploads/clip.mp4',
+    ],
     [{ media_id: 'clip' }, '/media/clip/stream'],
     [{ media_id: 'clip', stream_url: '/uploads/selected.mp4' }, '/uploads/selected.mp4'],
   ] as const)(
-    'plays the top-level video when there are no file rows: %o',
+    'plays the top-level video when there are no visual file rows: %o',
     async (source, expected) => {
       const subtitles = [{ language: 'en', url: '/en.vtt' }]
       mocks.loadCachedPostMock.mockResolvedValue({
@@ -1979,6 +2086,110 @@ describe('PostDetailPage', () => {
     await wrapper.get('.post-back-fab').trigger('click')
     expect(mocks.backSpy).toHaveBeenCalledTimes(1)
     expect(mocks.replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it('retries exhausted image sources in place and pauses the slideshow until recovery', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...galleryPost,
+        media_files: galleryPost.media_files.map((media) => ({
+          ...media,
+          thumbnail_url: '/images/poster.jpg',
+        })),
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage({ attachToBody: true, stubTransition: true })
+    try {
+      await flushPromises()
+      const original = wrapper.get('img.media-viewer-item')
+      const source = original.attributes('src')
+      await original.trigger('error')
+      expect(original.attributes('src')).toBe('/images/poster.jpg')
+      expect(wrapper.find('.media-image-error').exists()).toBe(false)
+      await original.trigger('error')
+      expect(wrapper.get('.media-viewer [role="alert"]').text()).toBe('error.mediaLoadFailed')
+      expect(wrapper.find('.media-placeholder').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(5000)
+      const retry = wrapper.get<HTMLButtonElement>('.media-image-error button')
+      retry.element.focus()
+      await retry.trigger('click')
+      expect(document.activeElement).toBe(wrapper.get('.media-viewer-expand').element)
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+      const image = wrapper.get('img.media-viewer-item')
+      expect(image.element).not.toBe(original.element)
+      expect(image.attributes('src')).toBe(source)
+      await original.trigger('load')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(wrapper.get('.media-viewer [role="status"]').text()).toBe('common.loading')
+      await image.trigger('load')
+      expect(image.classes()).toContain('is-loaded')
+      expect(wrapper.find('.media-viewer [role="status"]').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(4499)
+      expect(wrapper.get('.thumbnail-btn.active').attributes('aria-label')).toBe('1')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(wrapper.get('.thumbnail-btn.active').attributes('aria-label')).toBe('2')
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+      // Let jsdom finish the frame scheduled when the focused button was removed.
+      vi.runOnlyPendingTimers()
+      hidden.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the displayed image visible if a refresh only adds a fallback', async () => {
+    const refresh = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(galleryPost)
+    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      const image = wrapper.get('img.media-viewer-item')
+      await image.trigger('load')
+      expect(image.classes()).toContain('is-loaded')
+      const media_files = galleryPost.media_files.map((media) => ({
+        ...media,
+        thumbnail_url: '/images/new-poster.jpg',
+      }))
+      refresh.resolve({ data: { ...galleryPost, media_files }, fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('img.media-viewer-item').element).toBe(image.element)
+      expect(image.classes()).toContain('is-loaded')
+      await image.trigger('error')
+      expect(image.attributes('src')).toBe('/images/new-poster.jpg')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('loads a replacement image when a refresh changes the failed source', async () => {
+    const refresh = createDeferred<{ data: typeof galleryPost; fromCache: boolean }>()
+    mocks.getPostEntityMock.mockResolvedValueOnce(galleryPost)
+    mocks.loadCachedPostMock.mockReturnValueOnce(refresh.promise)
+    const wrapper = mountDetailPage({ stubTransition: true })
+    try {
+      await flushPromises()
+      await wrapper.get('img.media-viewer-item').trigger('error')
+      expect(wrapper.find('.media-image-error').exists()).toBe(true)
+      const media_files = galleryPost.media_files.map((media) => ({
+        ...media,
+        stream_url: '/uploads/updated.jpg',
+      }))
+      refresh.resolve({ data: { ...galleryPost, media_files }, fromCache: false })
+      await flushPromises()
+      expect(wrapper.find('.media-image-error').exists()).toBe(false)
+      expect(wrapper.get('img.media-viewer-item').attributes('src')).toBe('/uploads/updated.jpg')
+      await wrapper.get('img.media-viewer-item').trigger('error')
+      await wrapper.get('.media-nav.next').trigger('click')
+      expect(wrapper.find('.media-image-error').exists()).toBe(false)
+      expect(wrapper.get('.thumbnail-btn.active').attributes('aria-label')).toBe('2')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it.each(['load', 'error'] as const)(

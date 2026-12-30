@@ -5,6 +5,7 @@ import {
   getThumbnailSrcset,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  resolveMediaSources,
 } from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
@@ -41,6 +42,19 @@ describe('mediaOptimizer srcset helpers', () => {
     expect(isMediaThumbnailUrl('https://momichan.com/api/v1/media/media-123/stream')).toBe(false)
     expect(isMediaThumbnailUrl('/api/v1/posts')).toBe(false)
   })
+
+  it.each(['thumbnail_url', 'stream_url', 'file_path'])(
+    'does not play a standalone cover supplied as %s',
+    (field) => {
+      const poster = '/api/v1/media/cover/thumbnail?size=medium'
+      const video = { media_type: 'video', [field]: poster }
+      expect(resolveMediaSources(video)).toMatchObject({ streamUrl: null, posterUrl: poster })
+      expect(resolveMediaSources({ ...video, media_id: 'clip' })).toMatchObject({
+        streamUrl: '/api/v1/media/clip/stream',
+        posterUrl: poster,
+      })
+    }
+  )
 })
 
 describe('hasRenderableMedia', () => {

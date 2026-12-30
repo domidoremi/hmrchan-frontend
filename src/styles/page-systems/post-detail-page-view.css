@@ -618,6 +618,24 @@
   opacity: 1;
 }
 
+.media-image-error,
+.media-image-retry {
+  display: grid;
+  justify-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4);
+  border-radius: var(--radius-lg);
+  background: var(--post-panel-bg);
+  color: var(--post-text-primary);
+  cursor: auto;
+  text-align: center;
+}
+
+.media-image-retry {
+  position: absolute;
+  pointer-events: none;
+}
+
 .media-nav {
   position: absolute;
   top: 50%;

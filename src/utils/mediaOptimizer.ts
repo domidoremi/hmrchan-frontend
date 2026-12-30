@@ -39,9 +39,14 @@ export const THUMBNAIL_SIZES: Record<
   original: { width: 0, height: 0, usage: 'Lightbox 全屏、下载' },
 }
 
+function getMediaApiBaseUrl(): string {
+  const endpoint = import.meta.env.VITE_API_ENDPOINT?.trim()
+  const base = import.meta.env.VITE_API_URL?.trim() || '/api'
+  return (endpoint || `${base.replace(/\/+$/, '')}/v1`).replace(/\/+$/, '')
+}
+
 export function getMediaStreamUrl(mediaId: string): string {
-  const apiBaseUrl =
-    import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
+  const apiBaseUrl = getMediaApiBaseUrl()
   return `${apiBaseUrl}/media/${mediaId}/stream`
 }
 
@@ -70,8 +75,7 @@ export function supportsWebP(): boolean {
 }
 
 export function getMediaThumbnailUrl(mediaId: string, size: MediaThumbnailSize = 'medium'): string {
-  const apiBaseUrl =
-    import.meta.env.VITE_API_ENDPOINT || `${import.meta.env.VITE_API_URL || '/api'}/v1`
+  const apiBaseUrl = getMediaApiBaseUrl()
   const baseUrl = `${apiBaseUrl}/media/${mediaId}/thumbnail?size=${size}`
 
   // An explicit format avoids unstable upstream defaults while retaining JPEG fallback.
@@ -125,10 +129,20 @@ export function getMediaThumbnailSrcset(mediaId?: string | null): string | null 
   return `${small} ${THUMBNAIL_SIZES.small.width}w, ${medium} ${THUMBNAIL_SIZES.medium.width}w, ${large} ${THUMBNAIL_SIZES.large.width}w`
 }
 
+function getMediaResourcePath(url: string): string | null {
+  const resourceUrl = url.split(/[?#]/, 1)[0] ?? ''
+  const basePath = getMediaApiBaseUrl().replace(/^https?:\/\/[^/]+/i, '')
+  const normalized = resourceUrl.toLowerCase()
+  for (const prefix of [`${basePath}/media/`, '/api/v1/media/']) {
+    const start = normalized.indexOf(prefix.toLowerCase())
+    if (start >= 0) return resourceUrl.slice(start + prefix.length)
+  }
+  return null
+}
+
 export function extractMediaIdFromUrl(url?: string | null): string | null {
   if (!url) return null
-
-  const match = url.match(/\/api\/v1\/media\/([^/?#]+)\/(?:stream|thumbnail)(?:$|[/?#])/i)
+  const match = getMediaResourcePath(url)?.match(/^([^/]+)\/(?:stream|thumbnail)(?:$|\/)/i)
   if (!match?.[1]) return null
   try {
     return decodeURIComponent(match[1])
@@ -144,6 +158,14 @@ export function normalizeMediaKind(value?: string | null): MediaKind {
   return 'unknown'
 }
 
+export function normalizeMediaFileType(fileType?: string | null, mediaType?: string | null) {
+  // A cover is still a thumbnail even when its MIME type is image/jpeg.
+  const role = typeof fileType === 'string' ? fileType.trim().toLowerCase() : ''
+  if (role === 'thumbnail' || role === 'subtitle' || role === 'metadata') return role
+  const source = mediaType ?? role
+  return typeof source === 'string' ? normalizeMediaKind(source) : 'unknown'
+}
+
 export function normalizeMediaUrl(url?: string | null): string | null {
   if (!url) return null
   const proxied = normalizeToProxyPath(url)
@@ -153,7 +175,7 @@ export function normalizeMediaUrl(url?: string | null): string | null {
 
 export function isMediaStreamUrl(url?: string | null): boolean {
   const normalized = normalizeMediaUrl(url)
-  return Boolean(normalized && /\/api\/v1\/media\/[^/]+\/stream(?:$|[?#])/i.test(normalized))
+  return Boolean(normalized && /^[^/]+\/stream$/i.test(getMediaResourcePath(normalized) ?? ''))
 }
 
 // A post has renderable media only when its media type is genuinely image/video
@@ -177,17 +199,17 @@ export function resolveMediaSources(
   const legacyFileUrl = normalizeMediaUrl(media?.file_path)
   const explicitPosterUrl = normalizeMediaUrl(media?.thumbnail_url ?? media?.thumbnail_path)
   const fallbackUrl = explicitPosterUrl || legacyFileUrl
+  const explicitMediaId = typeof media?.media_id === 'string' && media.media_id.trim()
   const mediaId =
-    (typeof media?.media_id === 'string' && media.media_id.trim()) ||
+    explicitMediaId ||
     extractMediaIdFromUrl(explicitStreamUrl) ||
     extractMediaIdFromUrl(explicitPosterUrl) ||
     null
   const generatedStreamUrl = mediaId ? getMediaStreamUrl(mediaId) : null
   const generatedPosterUrl = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null
-  const streamUrl =
-    explicitStreamUrl || (kind !== 'unknown' ? legacyFileUrl : null) || generatedStreamUrl
 
   if (kind === 'image') {
+    const streamUrl = explicitStreamUrl || legacyFileUrl || generatedStreamUrl
     const imageStreamUrl =
       streamUrl && !isMediaThumbnailUrl(streamUrl) ? streamUrl : generatedStreamUrl
     return {
@@ -201,11 +223,14 @@ export function resolveMediaSources(
   }
 
   if (kind === 'video') {
-    const posterUrl = explicitPosterUrl || generatedPosterUrl
+    // Standalone covers can have their own ID, unrelated to the playable file.
+    const sources = [explicitStreamUrl, legacyFileUrl]
+    const posterUrl = explicitPosterUrl || sources.find(isMediaThumbnailUrl) || generatedPosterUrl
+    const videoUrl = sources.find((url) => url && !isMediaThumbnailUrl(url))
     return {
       kind,
       mediaId,
-      streamUrl,
+      streamUrl: videoUrl || (explicitMediaId ? generatedStreamUrl : null),
       posterUrl,
       displayUrl: posterUrl,
       imageCandidates: uniqueMediaUrls([posterUrl]),
@@ -281,7 +306,7 @@ export function getThumbnailSrcset(thumbnailUrl?: string | null): string | null 
 export function isMediaThumbnailUrl(url?: string | null): boolean {
   if (!url) return false
   const normalized = normalizeToProxyPath(url) ?? url
-  return /\/api\/v1\/media\/[^/]+\/thumbnail(?:$|[?#])/i.test(normalized)
+  return /^[^/]+\/thumbnail$/i.test(getMediaResourcePath(normalized) ?? '')
 }
 
 export function isImageStreamResponse(contentType: string, bytes: Uint8Array): boolean {

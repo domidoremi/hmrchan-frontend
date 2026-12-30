@@ -191,7 +191,7 @@ import {
 } from '@lucide/vue'
 import { resolveMediaSources } from '@/utils/mediaOptimizer'
 import { useFocusTrap } from '@/composables/useFocusTrap'
-import { resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
+import { mediaSelectionKey, resolveRefreshedMediaIndex } from '@/utils/mediaSelection'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
 import { shouldIgnoreMediaShortcut } from './mediaShortcuts'
@@ -301,7 +301,10 @@ const currentMediaKind = computed(() => currentMediaSources.value.kind)
 const isImageMedia = computed(() => currentMediaKind.value === 'image')
 const hasMultiple = computed(() => props.mediaList.length > 1)
 const showImageToolbar = computed(() => props.showToolbar && isImageMedia.value)
-const fullSizeUrl = computed(() => currentMediaSources.value.streamUrl || '')
+const fullSizeUrl = computed(() => {
+  const source = currentMediaSources.value
+  return source.streamUrl || (source.kind === 'image' && source.displayUrl) || ''
+})
 
 const currentMediaKey = computed(
   () => `${currentMedia.value?.id ?? 'unknown'}-${imageReloadToken.value}`
@@ -322,32 +325,30 @@ const mediaStyle = computed(() => {
   }
 })
 
-const openMediaIds = computed(() =>
-  props.isOpen ? props.mediaList.map((media) => media.id) : null
-)
+const openMediaKeys = computed(() => (props.isOpen ? props.mediaList.map(mediaSelectionKey) : null))
 
 watch(
-  [openMediaIds, () => props.initialIndex],
-  ([ids, initialIndex], [previousIds, previousInitialIndex]) => {
-    if (!ids) {
+  [openMediaKeys, () => props.initialIndex],
+  ([keys, initialIndex], [previousKeys, previousInitialIndex]) => {
+    if (!keys) {
       unbindGlobalEvents()
       releaseBodyScrollLock()
       clearControlsTimer()
       return
     }
-    if (!ids.length) {
+    if (!keys.length) {
       close()
       return
     }
     currentIndex.value =
-      previousIds && Object.is(previousInitialIndex, initialIndex)
+      previousKeys && Object.is(previousInitialIndex, initialIndex)
         ? resolveRefreshedMediaIndex(
             currentIndex.value,
-            previousIds[currentIndex.value],
+            previousKeys[currentIndex.value],
             props.mediaList
           )
         : normalizeMediaIndex(initialIndex)
-    if (previousIds) return
+    if (previousKeys) return
     bindGlobalEvents()
     lockBodyScroll()
     ownsBodyScrollLock = true

@@ -1367,7 +1367,7 @@ describe('PostDetailPage', () => {
 
   it('uses the same visual files in the viewer, thumbnails and lightbox after refreshing', async () => {
     vi.useFakeTimers()
-    const cover = { id: 'cover', file_type: 'thumbnail' }
+    const cover = { id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' }
     const captions = { id: 'captions', file_type: 'subtitle' }
     const image = { id: 'photo', file_type: 'image/jpeg' }
     const video = {
@@ -1412,6 +1412,29 @@ describe('PostDetailPage', () => {
     expect(cached.media_files).toHaveLength(5)
     expect(video.file_type).toBe('video/mp4')
   })
+
+  it.each([1, undefined])(
+    'plays the top-level video with only a thumbnail and count %s',
+    async (count) => {
+      const subtitles = [{ language: 'en', url: '/en.vtt' }]
+      const data: MockPost = {
+        ...basePost,
+        media_type: 'video',
+        stream_url: '/uploads/clip.mp4',
+        subtitles,
+        media_files: [{ id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' }],
+      }
+      if (count === undefined) delete data.media_count
+      else data.media_count = count
+      mocks.loadCachedPostMock.mockResolvedValueOnce({ data, fromCache: false })
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      const player = wrapper.getComponent(VideoPlayer)
+      expect(player.props('src')).toContain('/uploads/clip.mp4')
+      expect(player.props('subtitles')).toEqual(subtitles)
+      expect(wrapper.find('.media-lightbox-stub').exists()).toBe(false)
+    }
+  )
 
   it('keeps numbered thumbnails selectable when their previews fail', async () => {
     vi.useFakeTimers()

@@ -3,11 +3,13 @@ import {
   getMediaStreamUrl,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  normalizeMediaFileType,
   normalizeMediaKind,
   normalizeMediaUrl,
   resolveMediaSources,
 } from '@/utils/mediaOptimizer'
 
+import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
@@ -34,6 +36,24 @@ export interface PostDetailLike {
   thumbnail_url?: string | null
   media_count?: number | null
   media_files?: PostDetailMediaLike[] | null | undefined
+}
+
+export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
+  if (!post.media_files?.length) return post
+
+  const mediaFiles = post.media_files.flatMap((file) => {
+    if (!file) return []
+    const type = normalizeMediaFileType(file.file_type, file.media_type)
+    if (type !== 'image' && type !== 'video') return []
+    const id = typeof file.id === 'string' ? file.id.trim() : ''
+    if (!id) {
+      const source = resolveMediaSources(file)
+      const url = type === 'image' ? source.displayUrl : source.streamUrl
+      if (!url) return []
+    }
+    return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
+  })
+  return { ...post, media_files: mediaFiles }
 }
 
 export type PostDetailMediaUrlResolver = {
@@ -645,7 +665,8 @@ function resolveTopLevelStream(post: PostDetailLike): string | null {
 
 export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
   if (
-    !post?.media_count ||
+    !post ||
+    post.media_count === 0 ||
     post.media_files?.length ||
     normalizeMediaKind(post.media_type) !== 'video'
   )

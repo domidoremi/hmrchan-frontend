@@ -4,7 +4,9 @@ import {
   getMediaThumbnailSrcset,
   getThumbnailSrcset,
   hasRenderableMedia,
+  isMediaStreamUrl,
   isMediaThumbnailUrl,
+  resolveMediaSources,
 } from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
@@ -40,6 +42,47 @@ describe('mediaOptimizer srcset helpers', () => {
     expect(isMediaThumbnailUrl('/api/v1/media/media-123/thumbnail?size=medium')).toBe(true)
     expect(isMediaThumbnailUrl('https://momichan.com/api/v1/media/media-123/stream')).toBe(false)
     expect(isMediaThumbnailUrl('/api/v1/posts')).toBe(false)
+  })
+
+  it.each(['?poster=', '#preview='])(
+    'keeps playable URLs with a nested cover in %s intact',
+    (separator) => {
+      const url = '/uploads/clip.mp4' + separator + '/api/v1/media/cover/thumbnail'
+      const video = { file_type: 'video', stream_url: url }
+      expect(resolveMediaSources(video)).toMatchObject({ streamUrl: url, mediaId: null })
+      expect(resolveMediaSources({ ...video, media_id: 'clip' }).streamUrl).toBe(url)
+      expect(isMediaStreamUrl('/uploads/image.png' + separator + '/api/v1/media/clip/stream')).toBe(
+        false
+      )
+    }
+  )
+
+  it.each(['thumbnail_url', 'stream_url', 'file_path'])(
+    'does not play a standalone cover supplied as %s',
+    (field) => {
+      const poster = '/api/v1/media/cover/thumbnail?size=medium'
+      const video = { media_type: 'video', [field]: poster }
+      expect(resolveMediaSources(video)).toMatchObject({ streamUrl: null, posterUrl: poster })
+      expect(resolveMediaSources({ ...video, media_id: 'clip' })).toMatchObject({
+        streamUrl: '/api/v1/media/clip/stream',
+        posterUrl: poster,
+      })
+    }
+  )
+
+  it('uses the configured API path to distinguish the cover from the clip', () => {
+    vi.stubEnv('VITE_API_ENDPOINT', '/backend/v2/')
+    try {
+      const cover = '/backend/v2/media/cover/thumbnail?size=medium'
+      const video = { media_id: 'clip', media_type: 'video', stream_url: cover }
+      expect(resolveMediaSources(video)).toMatchObject({
+        streamUrl: '/backend/v2/media/clip/stream',
+        posterUrl: cover,
+      })
+      expect(isMediaThumbnailUrl('/uploads/clip.mp4?poster=' + cover)).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 
