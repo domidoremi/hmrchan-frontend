@@ -14,8 +14,10 @@
         ><span
           >标题 <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
         ><input
+          :key="titleInput.key.value"
           ref="journalTitle"
-          v-model="title"
+          :value="titleInput.read()"
+          v-on="titleInput.events.value"
           class="composer-title-input"
           name="title"
           :placeholder="t('community.discussionTitle')"
@@ -36,7 +38,10 @@
       <label class="field compose-body"
         ><span>正文</span
         ><textarea
-          v-model="content"
+          :key="bodyInput.key.value"
+          ref="journalBody"
+          :value="bodyInput.read()"
+          v-on="bodyInput.events.value"
           class="composer-textarea"
           name="body"
           :placeholder="t('community.discussionPlaceholder')"
@@ -247,6 +252,7 @@ import {
   useId,
   useTemplateRef,
   nextTick,
+  type Ref,
 } from 'vue'
 import { defaultWindow, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -263,6 +269,13 @@ import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { debounce } from '@/utils/performance'
 import { applyPlainTextSnippet, type PlainTextToolAction } from '@/utils/plainTextTools'
+import { createTextComposition } from '@/utils/textComposition'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
+import { matchesPublicId } from '@/types/publicId'
 import Button from '@/components/ui/Button.vue'
 import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
@@ -271,6 +284,7 @@ import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
 
 const props = defineProps<{ journal?: boolean }>()
 const journalTitle = useTemplateRef<HTMLInputElement>('journalTitle')
+const journalBody = useTemplateRef<HTMLTextAreaElement>('journalBody')
 onMounted(() => {
   if (props.journal) journalTitle.value?.focus({ preventScroll: true })
 })
@@ -291,14 +305,72 @@ const title = ref('')
 const category = ref<'general' | 'question' | 'sharing' | 'feedback'>('general')
 
 const authStore = useAuthStore()
-const draft = useDiscussionDraft(() => authStore.user?.id, {
-  title,
-  content,
-  tagInput,
-  tags,
-  selectedPosts,
-  category,
-})
+const genericComposing = ref(false)
+function journalInput(
+  field: Ref<string>,
+  editor: Readonly<Ref<HTMLInputElement | HTMLTextAreaElement | null>>
+) {
+  const key = ref(0)
+  const composing = ref(false)
+  let session: ReturnType<typeof captureAuthSessionSnapshot> | undefined
+  let owner = authStore.user?.id
+  const isCurrent = () =>
+    owner === authStore.user?.id && session !== undefined && isAuthSessionSnapshotCurrent(session)
+  function invalidate() {
+    owner = authStore.user?.id
+    composing.value = false
+    key.value++
+  }
+  const events = computed(() => {
+    const generation = key.value
+    const composition = createTextComposition(
+      () => {
+        session = captureAuthSessionSnapshot()
+        composing.value = true
+      },
+      (value) => {
+        composing.value = false
+        field.value = value
+      }
+    )
+    function handle(event: Event) {
+      if (generation !== key.value || event.currentTarget !== editor.value) return
+      if (composing.value && !isCurrent()) return invalidate()
+      composition.handle(event)
+    }
+    return { compositionstart: handle, input: handle, compositionend: handle, change: handle }
+  })
+  const read = () => (composing.value && editor.value ? editor.value.value : field.value)
+  return { key, composing, events, isCurrent, invalidate, read }
+}
+const titleInput = journalInput(title, journalTitle)
+const bodyInput = journalInput(content, journalBody)
+const isComposing = computed(
+  () => genericComposing.value || titleInput.composing.value || bodyInput.composing.value
+)
+function preserveComposingDraft() {
+  for (const [input, field] of [
+    [titleInput, title],
+    [bodyInput, content],
+  ] as const) {
+    if (!input.composing.value || !input.isCurrent()) continue
+    field.value = input.read()
+    input.composing.value = false
+  }
+}
+const draft = useDiscussionDraft(
+  () => authStore.user?.id,
+  {
+    title,
+    content,
+    tagInput,
+    tags,
+    selectedPosts,
+    category,
+  },
+  () => isComposing.value,
+  preserveComposingDraft
+)
 const { canUndo } = draft
 
 function toggleDraft() {
@@ -314,16 +386,14 @@ const mention = shallowRef<{ start: number; end: number } | null>(null)
 const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
-const submitController = shallowRef<AbortController | null>(null)
-const isSubmitting = computed(() => submitController.value !== null)
+const { isSubmitting } = draft
 // While the IME owns the text, v-model still contains the last confirmed value.
-const isComposing = ref(false)
 function endComposition() {
-  isComposing.value = false
+  genericComposing.value = false
 }
 const compositionEvents = {
   compositionstart() {
-    isComposing.value = true
+    if (!props.journal) genericComposing.value = true
   },
   compositionend: endComposition,
   focusout: endComposition,
@@ -442,8 +512,8 @@ function closeMentions() {
 }
 
 function cancelPendingRequests() {
-  submitController.value?.abort()
-  submitController.value = null
+  titleInput.invalidate()
+  bodyInput.invalidate()
   endComposition()
   closeMentions()
 }
@@ -451,8 +521,10 @@ function cancelPendingRequests() {
 watch(content, closeMentions, { flush: 'sync' })
 watch(() => authStore.user?.id, cancelPendingRequests, { flush: 'sync' })
 const unregisterSessionReset = registerPrivateSessionReset(cancelPendingRequests)
+const unsubscribeSessionScope = subscribeAuthSessionScope(cancelPendingRequests)
 onBeforeUnmount(() => {
   unregisterSessionReset()
+  unsubscribeSessionScope()
   cancelPendingRequests()
 })
 
@@ -528,13 +600,12 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 function selectMention(post: PostReference) {
   const range = checkMentionSelection()
   if (!range || !searchResults.value.includes(post)) return
-  if (!selectedPosts.value.some((p) => p.id === post.id)) {
-    selectedPosts.value.push(post)
-  }
-
   const before = `${content.value.slice(0, range.start)}@${post.title}`
   const after = content.value.slice(range.end)
   const separator = /^\s/.test(after) ? '' : ' '
+  if ((before + separator + after).length > CONTENT_MAX) return
+  if (!selectedPosts.value.some((p) => matchesPublicId(p.id, post.id)))
+    selectedPosts.value.push(post)
   const caret = before.length + (after.startsWith(' ') ? 1 : separator.length)
   closeMentions()
   content.value = before + separator + after
@@ -580,32 +651,7 @@ function removeTag(tag: string) {
   tags.value = tags.value.filter((t) => t !== tag)
 }
 
-function isValidationError(error: unknown): error is Error & { status: 422 } {
-  return error instanceof Error && 'status' in error && error.status === 422
-}
-
-async function publishDiscussion(payload: CreateDiscussionRequest, signal: AbortSignal) {
-  const config = { signal, skipErrorToast: true }
-  try {
-    return await discussionService.create(payload, config)
-  } catch (error) {
-    if (
-      signal.aborted ||
-      !isValidationError(error) ||
-      !(payload.tags?.length || payload.referenced_post_id)
-    ) {
-      throw error
-    }
-    const { title, content, category } = payload
-    return discussionService.create({ title, content, category }, config)
-  }
-}
-
-async function handleSubmit() {
-  if (!canSubmit.value || isSubmitting.value || !authStore.user?.id) return
-
-  const submittedRevision = draft.editRevision
-
+function buildPayload() {
   const payload: CreateDiscussionRequest = {
     title: title.value.trim(),
     content: content.value.trim(),
@@ -614,42 +660,67 @@ async function handleSubmit() {
 
   const normalizedTags = tags.value.map(normalizeTag).filter(Boolean)
   const contentTags = extractTagsFromContent(payload.content)
-  const combinedTags = Array.from(new Set([...normalizedTags, ...contentTags])).slice(0, TAG_LIMIT)
+  const combinedTags = Array.from(
+    new Set([...normalizedTags, normalizeTag(tagInput.value), ...contentTags].filter(Boolean))
+  ).slice(0, TAG_LIMIT)
   if (combinedTags.length > 0) {
     payload.tags = combinedTags
   }
 
-  const firstPost = selectedPosts.value[0]
-  if (firstPost) payload.referenced_post_id = firstPost.id
+  if (selectedPosts.value.length > 0) {
+    payload.referenced_post_id = selectedPosts.value[0]!.id
+  }
+  return payload
+}
 
-  const controller = new AbortController()
-  submitController.value = controller
+function isValidationError(err: unknown): err is Error & { status: 422; details?: unknown } {
+  return err instanceof Error && 'status' in err && err.status === 422
+}
+
+async function createDiscussion(payload: CreateDiscussionRequest, isActive: () => boolean) {
   try {
-    const discussion = await publishDiscussion(payload, controller.signal)
-
-    if (controller.signal.aborted) return
-    if (!isComposing.value && draft.editRevision === submittedRevision) draft.discard()
-    else if (props.journal) draft.flushBeforeClose()
-
-    toastStore.success(t('community.publishSuccess'))
-    if (props.journal && shouldKeepEditing()) {
-      // Opening the detail dialog would unmount the only copy of the new edits.
-      emit('created', discussion, 'keep-editing')
-    } else emit('created', discussion)
+    return await discussionService.create(payload, { skipErrorToast: true })
   } catch (err) {
-    if (controller.signal.aborted) return
+    if (
+      !isActive() ||
+      !isValidationError(err) ||
+      !(payload.tags?.length || payload.referenced_post_id)
+    )
+      throw err
+    const { title, content, category } = payload
+    return discussionService.create({ title, content, category }, { skipErrorToast: true })
+  }
+}
+
+async function handleSubmit() {
+  if (!canSubmit.value) return
+  const submittedRevision = draft.editRevision
+  const submission = draft.beginSubmission()
+  if (!submission) return
+
+  let discussion: Discussion
+  try {
+    discussion = await createDiscussion(buildPayload(), submission.isActive)
+  } catch (err) {
+    if (!submission.finish(false)) return
     if (isValidationError(err)) {
-      const details = 'details' in err ? err.details : null
+      const details = err.details
       const detail =
         details && typeof details === 'object' && 'detail' in details ? details.detail : null
-      const message = typeof detail === 'string' && detail ? detail : err.message
-      toastStore.error(message || t('error.validationError'))
-    } else {
-      toastStore.error(t('community.publishFailed'))
-    }
-  } finally {
-    if (submitController.value === controller) submitController.value = null
+      toastStore.error(
+        typeof detail === 'string' && detail ? detail : err.message || t('error.validationError')
+      )
+    } else toastStore.error(t('community.publishFailed'))
+    return
   }
+
+  const hasNewEdits = isComposing.value || draft.editRevision !== submittedRevision
+  if (submission.isActive() && props.journal && hasNewEdits && !isComposing.value)
+    draft.flushBeforeClose()
+  if (!submission.finish(true)) return
+  toastStore.success(t('community.publishSuccess'))
+  if (props.journal && hasNewEdits) emit('created', discussion, 'keep-editing')
+  else emit('created', discussion)
 }
 
 watch(searchResults, () => {

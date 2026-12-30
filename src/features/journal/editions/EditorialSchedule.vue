@@ -4,7 +4,7 @@
       <div>
         <h1>
           {{ t('nav.schedule')
-          }}<em>{{ countsKnown ? String(events.length).padStart(2, '0') : '—' }}</em>
+          }}<em v-if="countsKnown">{{ String(events.length).padStart(2, '0') }}</em>
         </h1>
         <button class="text-button" data-action="notifications">
           <JournalIcon name="bookmark" />{{ t('journal.nav.savedSchedule') }} {{ reminders.size }}
@@ -50,7 +50,7 @@
             @click="$emit('change', 'day', 'all')"
           >
             {{ allDatesLabel }}
-            <span>{{ countsKnown ? currentEvents.length : '—' }}</span></button
+            <span v-if="countsKnown">{{ currentEvents.length }}</span></button
           ><button
             class="text-button"
             :aria-pressed="savedOnly"
@@ -131,8 +131,8 @@
               {{ allDatesLabel }} <JournalIcon name="arrow" />
             </button>
           </div>
+          <slot name="state" />
         </div>
-        <slot name="state" />
       </section>
     </div>
   </div>

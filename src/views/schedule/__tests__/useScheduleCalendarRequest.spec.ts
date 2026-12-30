@@ -1,5 +1,5 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref, type Ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useScheduleCalendarRequest } from '../useScheduleCalendarRequest'
@@ -11,13 +11,17 @@ afterEach(() => {
   wrapper = undefined
 })
 
-async function mountCalendar(load: (signal: AbortSignal) => Promise<void>) {
+async function mountCalendar(
+  load: (signal: AbortSignal) => Promise<void>,
+  allowed?: Readonly<Ref<boolean>>,
+  initialPath = '/schedule'
+) {
   const visible = ref(true)
   const year = ref(2026)
   const month = ref(5)
   const Calendar = defineComponent({
     setup() {
-      useScheduleCalendarRequest(year, month, load)
+      useScheduleCalendarRequest(year, month, load, allowed)
       return () => h('div', 'calendar')
     },
   })
@@ -26,9 +30,10 @@ async function mountCalendar(load: (signal: AbortSignal) => Promise<void>) {
     routes: [
       { path: '/schedule', name: 'schedule', component: Calendar },
       { path: '/other', name: 'other', component: Calendar },
+      { path: '/schedule/:id', name: 'schedule-detail', component: Calendar },
     ],
   })
-  await router.push('/schedule')
+  await router.push(initialPath)
   wrapper = mount(
     defineComponent({
       setup: () => () =>
@@ -86,5 +91,25 @@ describe('useScheduleCalendarRequest', () => {
     await flushPromises()
     expect(load.mock.calls[1]?.[0].aborted).toBe(true)
     expect(load).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for detail readiness and loads only its settled calendar month', async () => {
+    const allowed = ref(false)
+    const load = vi.fn<(signal: AbortSignal) => Promise<void>>().mockResolvedValue(undefined)
+    const { year, month } = await mountCalendar(load, allowed, '/schedule/event-1')
+    expect(load).not.toHaveBeenCalled()
+
+    year.value = 2027
+    month.value = 2
+    allowed.value = true
+    await flushPromises()
+    expect(load).toHaveBeenCalledOnce()
+    expect(load.mock.calls[0]?.[0].aborted).toBe(false)
+
+    allowed.value = false
+    month.value = 3
+    await flushPromises()
+    expect(load.mock.calls[0]?.[0].aborted).toBe(true)
+    expect(load).toHaveBeenCalledOnce()
   })
 })

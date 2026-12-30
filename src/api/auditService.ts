@@ -42,7 +42,10 @@ export interface MyActivityParams {
 }
 
 export const auditService = {
-  async getMyActivity(params: MyActivityParams = {}): Promise<AuditActivityResponse> {
+  async getMyActivity(
+    params: MyActivityParams = {},
+    config?: RequestConfig
+  ): Promise<AuditActivityResponse> {
     const query = new URLSearchParams()
     if (params.days) query.set('days', String(params.days))
     if (params.limit) query.set('limit', String(params.limit))
@@ -51,6 +54,7 @@ export const auditService = {
     const response = await apiClient.get<AuditActivityResponse>(
       `/audit/my-activity${qs ? `?${qs}` : ''}`,
       {
+        ...config,
         skipErrorToast: true,
       }
     )

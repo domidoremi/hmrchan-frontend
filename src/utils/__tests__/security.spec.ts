@@ -4,6 +4,7 @@ import {
   escapeHtml,
   validateComment,
   sanitizeComment,
+  normalizeCommentText,
   isValidUrl,
   normalizeHttpUrl,
   RateLimiter,
@@ -89,6 +90,18 @@ describe('sanitizeComment', () => {
   it('should handle empty string', () => {
     const result = sanitizeComment('')
     expect(result).toBe('')
+  })
+})
+
+describe('normalizeCommentText', () => {
+  it('preserves punctuation and links while normalizing surrounding whitespace', () => {
+    expect(normalizeCommentText("  Tom & Jerry's page: https://example.com/a?x=1&y=2  ")).toBe(
+      "Tom & Jerry's page: https://example.com/a?x=1&y=2"
+    )
+  })
+
+  it('collapses excess whitespace without HTML entity encoding', () => {
+    expect(normalizeCommentText('  Tom & Jerry\n\n\nhello  ')).toBe('Tom & Jerry  hello')
   })
 })
 

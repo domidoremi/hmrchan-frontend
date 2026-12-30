@@ -237,9 +237,20 @@ export const useSettingsStore = defineStore(
       settings.value.homeQuickNavSide = side
     }
 
-    function applyPreferences(preferences: UserPreferences) {
+    function applySettings(overrides: Partial<Settings>) {
       const nextSettings = {
         ...settings.value,
+        ...overrides,
+      }
+
+      normalizePrivacySettings(nextSettings)
+      normalizeAppearanceSettings(nextSettings)
+      settings.value = nextSettings
+    }
+
+    function resolvePreferences(preferences: UserPreferences, baseline: Settings): Settings {
+      const nextSettings = {
+        ...baseline,
       }
 
       if (typeof preferences.show_hero_section === 'boolean') {
@@ -283,21 +294,33 @@ export const useSettingsStore = defineStore(
 
       normalizePrivacySettings(nextSettings)
       normalizeAppearanceSettings(nextSettings)
-      settings.value = nextSettings
+      return nextSettings
     }
 
-    function exportPreferences(): UserPreferences {
+    function applyPreferences(preferences: UserPreferences) {
+      settings.value = resolvePreferences(preferences, settings.value)
+    }
+
+    function previewPreferences(preferences: UserPreferences, baseline: Settings): UserPreferences {
+      return exportPreferences(resolvePreferences(preferences, baseline))
+    }
+
+    function exportPreferences(source: Settings = settings.value): UserPreferences {
       return {
-        show_hero_section: settings.value.showHeroSection,
-        enable_animations: settings.value.enableAnimations,
-        posts_per_page: settings.value.postsPerPage,
-        cookie_consent: settings.value.cookieConsent,
-        analytics_enabled: settings.value.analyticsEnabled,
-        functional_cookies_enabled: settings.value.functionalCookiesEnabled,
-        performance_cookies_enabled: settings.value.performanceCookiesEnabled,
-        data_collection: settings.value.dataCollection,
-        personalized_content: settings.value.personalizedContent,
+        show_hero_section: source.showHeroSection,
+        enable_animations: source.enableAnimations,
+        posts_per_page: source.postsPerPage,
+        cookie_consent: source.cookieConsent,
+        analytics_enabled: source.analyticsEnabled,
+        functional_cookies_enabled: source.functionalCookiesEnabled,
+        performance_cookies_enabled: source.performanceCookiesEnabled,
+        data_collection: source.dataCollection,
+        personalized_content: source.personalizedContent,
       }
+    }
+
+    function defaultPreferences(): UserPreferences {
+      return exportPreferences(defaultSettings)
     }
 
     function resetSettings() {
@@ -319,8 +342,11 @@ export const useSettingsStore = defineStore(
       setPerformanceCookiesEnabled,
       setAppUpdateStrategy,
       setHomeQuickNavSide,
+      applySettings,
       applyPreferences,
       exportPreferences,
+      previewPreferences,
+      defaultPreferences,
       resetSettings,
     }
   },

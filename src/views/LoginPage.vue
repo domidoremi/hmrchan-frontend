@@ -281,6 +281,7 @@
               <Input
                 id="risk-code"
                 v-model="riskVerificationCode"
+                :aria-describedby="riskError ? 'risk-code-error' : undefined"
                 type="text"
                 inputmode="numeric"
                 maxlength="8"
@@ -289,7 +290,9 @@
               />
             </div>
 
-            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+            <p v-if="riskError" id="risk-code-error" class="field-error" role="alert">
+              {{ riskError }}
+            </p>
 
             <AuthTurnstileStatus
               v-if="turnstileEnabled"
@@ -407,7 +410,11 @@
 
       <p v-if="step === 'credentials'" class="auth-footer auth-footer--entry">
         {{ $t('auth.noAccount') }}
-        <RouterLink to="/register">{{ $t('nav.register') }}</RouterLink>
+        <RouterLink
+          :to="{ path: '/register', query: redirectTo === '/' ? {} : { redirect: redirectTo } }"
+        >
+          {{ $t('nav.register') }}
+        </RouterLink>
       </p>
     </AuthEntryShell>
   </div>
@@ -898,7 +905,11 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       resetGooglePopupState()
       return
     }
-    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      attempt.observeSession()
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', result.error)
+    }
     await applyAuthFlowResult(result)
     return
   }

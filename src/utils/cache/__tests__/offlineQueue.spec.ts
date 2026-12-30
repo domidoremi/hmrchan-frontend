@@ -7,8 +7,11 @@ vi.mock('../idb', () => ({
   STORES: {
     OFFLINE_QUEUE: 'offline_queue',
   },
+  idbSet: vi.fn(async (_store: string, value: Record<string, unknown>) => {
+    queueStore.set(String(value['id']), structuredClone(value))
+  }),
   idbAddDurable: vi.fn(async (_store: string, value: Record<string, unknown>) => {
-    queueStore.set(String(value.id), structuredClone(value))
+    queueStore.set(String(value['id']), structuredClone(value))
   }),
   idbDelete: vi.fn(async (_store: string, id: string) => {
     queueStore.delete(id)
@@ -16,7 +19,7 @@ vi.mock('../idb', () => ({
   idbGetAll: vi.fn(async () =>
     Array.from(queueStore.values()).map((item) => structuredClone(item))
   ),
-  idbClear: vi.fn(async () => queueStore.clear()),
+  idbDeleteByField: vi.fn(),
   idbUpdateFirst: vi.fn(
     async (
       _store: string,
@@ -26,7 +29,7 @@ vi.mock('../idb', () => ({
     ) => {
       const entries = [...queueStore].sort(([leftId, left], [rightId, right]) => {
         if (indexName === 'timestamp') {
-          const difference = Number(left.timestamp) - Number(right.timestamp)
+          const difference = Number(left['timestamp']) - Number(right['timestamp'])
           if (difference !== 0) return difference
         }
         return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
@@ -93,6 +96,7 @@ describe('offlineQueue', () => {
       value: {
         serviceWorker: {
           controller: {},
+          getRegistration: vi.fn(async () => ({ active: {} })),
           ready: Promise.resolve({
             sync: { register: syncRegister },
           }),
@@ -129,7 +133,7 @@ describe('offlineQueue', () => {
     commit()
     await enqueue
     expect(success).toHaveBeenCalledWith(expect.stringContaining('favorite-post-1-'))
-    expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions')
+    await vi.waitFor(() => expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions'))
   })
 
   it('stores offline actions and requests background sync when supported', async () => {
@@ -146,7 +150,7 @@ describe('offlineQueue', () => {
       retryCount: 0,
       status: 'pending',
     })
-    expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions')
+    await vi.waitFor(() => expect(syncRegister).toHaveBeenCalledWith('sync-offline-actions'))
   })
 
   it('confirms committed enqueue even if a service worker never becomes ready', async () => {
@@ -154,6 +158,21 @@ describe('offlineQueue', () => {
       value: new Promise<ServiceWorkerRegistration>(() => {}),
       configurable: true,
     })
+    const id = await addOfflineAction('favorite', 'post-1', 'user-a')
+
+    expect(queueStore.has(id)).toBe(true)
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it('reports a committed action even if reading the service worker fails synchronously', async () => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      get() {
+        throw new DOMException('Service worker unavailable', 'SecurityError')
+      },
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
     const id = await addOfflineAction('favorite', 'post-1', 'user-a')
 
     expect(queueStore.has(id)).toBe(true)
@@ -332,7 +351,7 @@ describe('offlineQueue', () => {
       claimNextOfflineAction('user-a'),
     ])
     expect(claims.filter(Boolean)).toMatchObject([{ id: otherId }])
-    expect(queueStore.get(newerId)?.status).toBe('pending')
+    expect(queueStore.get(newerId)?.['status']).toBe('pending')
     await expect(completeClaimedAction(olderClaim!.id, olderClaim!.leaseId!)).resolves.toBe(true)
     await expect(claimNextOfflineAction('user-a')).resolves.toMatchObject({ id: newerId })
   })
@@ -352,7 +371,7 @@ describe('offlineQueue', () => {
       id: otherId,
     })
     await expect(claimNextOfflineAction('user-a', { excludeIds })).resolves.toBeUndefined()
-    expect(queueStore.get(newerId)?.status).toBe('pending')
+    expect(queueStore.get(newerId)?.['status']).toBe('pending')
     const retry = await claimNextOfflineAction('user-a')
     expect(retry).toMatchObject({ id: olderId, retryCount: 1 })
     await expect(completeClaimedAction(retry!.id, retry!.leaseId!)).resolves.toBe(true)

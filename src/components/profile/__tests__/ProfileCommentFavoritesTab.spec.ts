@@ -1,11 +1,12 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
+  authStore: { user: { id: 'alice' } as { id: string } | null },
   apiDelete: vi.fn(),
   getMyCommentFavorites: vi.fn(),
   getSummary: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => state.authStore,
   useToastStore: () => state.toastStore,
 }))
 
@@ -48,10 +50,9 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
-const pageSize = ref(20)
-
+const preferredPageSize = ref(20)
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => pageSize,
+  usePreferredPageSize: () => preferredPageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -83,9 +84,72 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 import ProfileCommentFavoritesTab from '../ProfileCommentFavoritesTab.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 
+const RemovalDialogStub = {
+  name: 'RemovalDialogStub',
+  props: ['isOpen'],
+  emits: ['confirm', 'update:isOpen'],
+  template:
+    '<div v-if="isOpen" role="alertdialog"><button type="button" class="refresh-confirm" @click="$emit(\'confirm\')">Confirm</button></div>',
+}
+
 describe('ProfileCommentFavoritesTab', () => {
+  it.each(['removed', 'empty', 'retained', 'failed'] as const)(
+    'keeps the removal confirmation consistent when a refresh is %s',
+    async (result) => {
+      const first = {
+        id: 'comment-1',
+        comment_id: 'comment-1',
+        content: 'First comment',
+        created_at: '2026-04-14T00:00:00Z',
+        favorited_at: '2026-04-14T00:00:00Z',
+        liked_at: '2026-04-14T00:00:00Z',
+        post_id: 'post-1',
+      }
+      const sibling = { ...first, id: 'comment-2', comment_id: 'comment-2', content: 'Sibling' }
+      const page = (items: (typeof first)[]) => ({ items, has_more: false, next_cursor: null })
+      state.getMyCommentFavorites.mockResolvedValueOnce(page([first, sibling]))
+      if (result === 'failed')
+        state.getMyCommentFavorites.mockRejectedValueOnce(new Error('offline'))
+      else
+        state.getMyCommentFavorites.mockResolvedValueOnce(
+          page(result === 'empty' ? [] : result === 'retained' ? [first, sibling] : [sibling])
+        )
+      state.getSummary.mockResolvedValue({ comments: 2, likes: 2, commentFavorites: 2 })
+      const wrapper = mount(ProfileCommentFavoritesTab, {
+        attachTo: document.body,
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            ConfirmDialog: RemovalDialogStub,
+            AsyncComponentWrapper: RemovalDialogStub,
+          },
+        },
+      })
+      await flushPromises()
+      await wrapper.get('.unfav-btn').trigger('click')
+      wrapper.get<HTMLButtonElement>('.refresh-confirm').element.focus()
+      preferredPageSize.value = 30
+      await flushPromises()
+
+      const removed = result === 'removed' || result === 'empty'
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(!removed)
+      const target = removed
+        ? result === 'empty'
+          ? wrapper.element
+          : wrapper.get('.unfav-btn').element
+        : wrapper.get('.refresh-confirm').element
+      expect(document.activeElement).toBe(target)
+      wrapper.getComponent(RemovalDialogStub).vm.$emit('confirm')
+      await flushPromises()
+      expect(state.apiDelete).toHaveBeenCalledTimes(removed ? 0 : 1)
+      wrapper.unmount()
+    }
+  )
+
   beforeEach(() => {
-    pageSize.value = 20
+    state.authStore = reactive({ user: { id: 'alice' } })
+    transitionAuthSessionScope('alice')
+    preferredPageSize.value = 20
     state.apiDelete.mockReset()
     state.getMyCommentFavorites.mockReset()
     state.getSummary.mockReset()
@@ -243,7 +307,7 @@ describe('ProfileCommentFavoritesTab', () => {
     const wrapper = mountFavorites()
     await flushPromises()
 
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(state.getMyCommentFavorites.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
     expect(wrapper.get('.card-text').text()).toBe('first-comment')
@@ -266,7 +330,7 @@ describe('ProfileCommentFavoritesTab', () => {
     const wrapper = mountFavorites()
     await flushPromises()
     expect(wrapper.get('.card-text').text()).toBe('original')
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-text').text()).toBe('edited')
   })
@@ -352,7 +416,7 @@ describe('ProfileCommentFavoritesTab', () => {
       const pending = await startRemovalAndLeave()
       const current = mountFavorites()
       await flushPromises()
-      pageSize.value = 30
+      preferredPageSize.value = 30
       await flushPromises()
       expect(current.find('.loading-skeleton').exists()).toBe(true)
       expect(current.find('.unfav-btn').exists()).toBe(false)
@@ -393,6 +457,7 @@ describe('ProfileCommentFavoritesTab', () => {
       const old = await startRemovalAndLeave()
       const abandoned = mountFavorites()
       await flushPromises()
+      abandoned.unmount()
       transitionAuthSessionScope('alice')
       const recent = await startRemovalAndLeave()
       old.resolve()
@@ -548,7 +613,7 @@ describe('ProfileCommentFavoritesTab', () => {
       await wrapper.get('.confirm-dialog-confirm').trigger('click')
       expect(state.apiDelete).toHaveBeenCalledExactlyOnceWith('removed', { skipErrorToast: true })
       if (previousTotal !== null) {
-        pageSize.value = 30
+        preferredPageSize.value = 30
         await flushPromises()
       }
       expect(state.getMyCommentFavorites.mock.lastCall?.[0]).toEqual({
@@ -656,6 +721,41 @@ describe('ProfileCommentFavoritesTab', () => {
     expect(wrapper.get('.card-text').text()).toBe('remaining')
     expect(state.apiDelete).toHaveBeenCalledOnce()
     expect(state.toastStore.error).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reloads private rows for a new session of the same account and ignores the old read', async () => {
+    const old = Promise.withResolvers<{ items: never[]; has_more: boolean; next_cursor: null }>()
+    state.getMyCommentFavorites.mockReturnValueOnce(old.promise).mockResolvedValue({
+      items: [
+        {
+          id: 'new-row',
+          comment_id: 'new-row',
+          content: 'New private row',
+          created_at: '2026-04-14T00:00:00Z',
+          liked_at: '2026-04-14T00:00:00Z',
+          favorited_at: '2026-04-14T00:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary.mockResolvedValue({ comments: 1, likes: 1, commentFavorites: 1 })
+    const wrapper = mount(ProfileCommentFavoritesTab, {
+      global: { mocks: { $t: (key: string) => key } },
+    })
+    await flushPromises()
+    transitionAuthSessionScope('alice')
+    await flushPromises()
+    expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('New private row')
+    old.resolve({ items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.text()).toContain('New private row')
+    state.authStore.user = null
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('New private row')
+    expect(state.getMyCommentFavorites).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
 })

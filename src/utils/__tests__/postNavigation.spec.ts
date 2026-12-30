@@ -48,7 +48,7 @@ describe('post navigation cache', () => {
     })
     updatePostNavigationIndex(1)
     expect(getPostNavigationContext()?.index).toBe(1)
-    expect(getPostNavigationSummary('second')).toMatchObject(posts[1])
+    expect(getPostNavigationSummary('second')).toMatchObject(posts[1]!)
 
     clearPostNavigationContext()
     expect(getPostNavigationContext()).toBeNull()
@@ -129,7 +129,7 @@ describe('post navigation cache', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     storePostNavigationContext(posts, 'first', 'author')
     const setItem = Storage.prototype.setItem
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
       if (key === 'post-navigation-summaries')
         throw new DOMException('Storage full', 'QuotaExceededError')
       setItem.call(this, key, value)
@@ -283,5 +283,59 @@ describe('post navigation cache', () => {
     storePostNavigationContext([{ post_id: 'first' }], 'first', 'favorites')
     expect(getPostNavigationSummary('first')?.title).toBe('First post')
     expect(getPostNavigationContext()?.source).toBe('favorites')
+  })
+})
+
+const targetPosts = [
+  { id: 'post-1', platform: 'twitter', title: 'First post' },
+  { id: 'post-2', platform: 'twitter', title: 'Second post' },
+]
+
+describe('post navigation hints', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    sessionStorage.clear()
+  })
+
+  it('permits opening and leaving details when the storage getter is denied', () => {
+    vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Storage denied', 'SecurityError')
+    })
+
+    expect(() => storePostNavigationContext(targetPosts, 'post-1', 'search')).not.toThrow()
+    expect(getPostNavigationContext()).toBeNull()
+    expect(getPostNavigationSummary('post-1')).toBeNull()
+    expect(() => updatePostNavigationIndex(1)).not.toThrow()
+    expect(() => clearPostNavigationContext()).not.toThrow()
+  })
+
+  it('preserves the adjacent-post context and normalized summaries with working storage', () => {
+    storePostNavigationContext(targetPosts, 'post-1', 'search')
+    updatePostNavigationIndex(1)
+
+    expect(getPostNavigationContext()).toMatchObject({
+      ids: ['post-1', 'post-2'],
+      index: 1,
+      source: 'search',
+    })
+    expect(getPostNavigationSummary('post-2')).toMatchObject({
+      id: 'post-2',
+      title: 'Second post',
+      platform: 'twitter',
+    })
+
+    clearPostNavigationContext()
+    expect(getPostNavigationContext()).toBeNull()
+    expect(getPostNavigationSummary('post-2')).toBeNull()
+  })
+
+  it('expires both the adjacent-post context and its summaries', () => {
+    vi.useFakeTimers()
+    storePostNavigationContext(targetPosts, 'post-1', 'search')
+    vi.advanceTimersByTime(30 * 60 * 1000 + 1)
+
+    expect(getPostNavigationContext()).toBeNull()
+    expect(getPostNavigationSummary('post-1')).toBeNull()
   })
 })

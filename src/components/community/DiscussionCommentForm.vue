@@ -53,6 +53,7 @@
 
       <div class="form-editor">
         <Textarea
+          :key="draftGeneration"
           ref="textareaRef"
           v-model="content"
           class="comment-textarea"
@@ -100,15 +101,17 @@ import {
   useTemplateRef,
   watch,
 } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { LogIn } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useToastStore } from '@/stores'
 import { discussionService, type DiscussionComment, ApiError } from '@/api'
-import { sanitizeComment, commentRateLimiter } from '@/utils/security'
+import { normalizeCommentText, commentRateLimiter } from '@/utils/security'
 import { useCommentValidation } from '@/components/comment/shared/useCommentValidation'
 import { useCommentDraft } from '@/components/comment/shared/useCommentDrafts'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { useUserAvatar } from '@/composables/useUserAvatar'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
@@ -135,6 +138,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const route = useRoute()
 const { t } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
@@ -142,6 +146,7 @@ const toastStore = useToastStore()
 const { user, isAuthenticated } = storeToRefs(authStore)
 
 const content = ref('')
+const draftGeneration = ref(0)
 const replyPrefill = ref('')
 const submitController = shallowRef<AbortController | null>(null)
 const isSubmitting = computed(() => submitController.value !== null)
@@ -186,6 +191,7 @@ function abortSubmission() {
 
 function resetDraft() {
   abortSubmission()
+  draftGeneration.value++
   replyPrefill.value = ''
   content.value = ''
   autoResize()
@@ -205,7 +211,13 @@ watch(
   resetDraft,
   { flush: 'sync' }
 )
-onBeforeUnmount(abortSubmission)
+const unregisterSessionReset = registerPrivateSessionReset(resetDraft)
+const stopSessionObservation = subscribeAuthSessionScope(resetDraft)
+onBeforeUnmount(() => {
+  abortSubmission()
+  unregisterSessionReset()
+  stopSessionObservation()
+})
 
 function autoResize() {
   nextTick(() => {
@@ -242,11 +254,11 @@ function handleToolbarAction(action: PlainTextToolAction | 'media') {
 }
 
 function goToLogin() {
-  router.push('/login')
+  router.push({ path: '/login', query: { redirect: route.fullPath } })
 }
 
 function goToRegister() {
-  router.push('/register')
+  router.push({ path: '/register', query: { redirect: route.fullPath } })
 }
 
 async function handleSubmit() {
@@ -259,6 +271,7 @@ async function handleSubmit() {
   }
 
   const controller = new AbortController()
+  const submittedContent = content.value
   submitController.value = controller
   replyPrefill.value = ''
 
@@ -266,20 +279,20 @@ async function handleSubmit() {
     const newComment = await discussionService.addComment(
       props.discussionId,
       {
-        content: sanitizeComment(content.value),
+        content: normalizeCommentText(submittedContent),
         ...(props.parentId ? { parent_id: props.parentId } : {}),
       },
-      { signal: controller.signal, skipErrorToast: true }
+      { skipErrorToast: true }
     )
-    if (controller.signal.aborted) return
+    if (submitController.value !== controller) return
 
     commentRateLimiter.record()
-    content.value = ''
+    if (content.value === submittedContent) content.value = ''
     toastStore.success(t('comment.submitSuccess'))
     emit('submitted', newComment)
     autoResize()
   } catch (err) {
-    if (controller.signal.aborted) return
+    if (submitController.value !== controller) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {

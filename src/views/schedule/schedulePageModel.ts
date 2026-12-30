@@ -1,3 +1,4 @@
+import { parseScheduleInstant } from '@/utils/scheduleSourceTime'
 import { normalizeHttpUrl } from '@/utils/security'
 import {
   isBrowseDateInRange,
@@ -77,6 +78,32 @@ export function formatCalendarDateKey(date: Date): string {
   const month = `${date.getMonth() + 1}`.padStart(2, '0')
   const day = `${date.getDate()}`.padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+const CIVIL_DAY = /^\d{4}-\d{2}-\d{2}$/
+
+function isCalendarDate(value: unknown, allDay: boolean): boolean {
+  const civil = allDay && typeof value === 'string' && CIVIL_DAY.test(value)
+  return parseScheduleInstant(civil ? `${value}T00:00:00Z` : value) !== null
+}
+
+export function isScheduleCalendar(events: unknown): events is ScheduleCalendarItem[] {
+  if (!Array.isArray(events)) return false
+  for (const event of events) {
+    if (
+      !event ||
+      ![event.id, event.title, event.category].every((v) => typeof v === 'string' && v.trim()) ||
+      typeof event.allDay !== 'boolean' ||
+      !isCalendarDate(event.start, event.allDay) ||
+      (event.end != null && !isCalendarDate(event.end, event.allDay)) ||
+      [event.venue, event.description, event.color, event.url].some(
+        (v) => v != null && typeof v !== 'string'
+      )
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 function parseScheduleEventStart({
@@ -484,6 +511,13 @@ export function resolveScheduleTodayTransition(
   return 'month-slide-left'
 }
 
+export function formatScheduleCalendarDateLabel(date: Date, locale: string): string {
+  return date.toLocaleDateString(locale, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
 export function formatEventDateLabel(
   event: Pick<ScheduleCalendarItem, 'start' | 'allDay'>,
   locale: string
@@ -653,9 +687,9 @@ export function isSameScheduleDate(a: string, b: string): boolean {
   const start = new Date(a)
   const end = new Date(b)
   return (
-    start.getFullYear() === end.getFullYear() &&
-    start.getMonth() === end.getMonth() &&
-    start.getDate() === end.getDate()
+    Number.isFinite(start.getTime()) &&
+    Number.isFinite(end.getTime()) &&
+    formatCalendarDateKey(start) === formatCalendarDateKey(end)
   )
 }
 

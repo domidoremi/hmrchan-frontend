@@ -1,4 +1,5 @@
 import { normalizePostExternalLinks, type PostListItem } from '@/api/postService'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 
 export interface PostNavigationContext {
   ids: string[]
@@ -66,6 +67,9 @@ function hasSummaryShape(candidate: Partial<PostListItem>): boolean {
     typeof candidate.title === 'string' ||
     typeof candidate.content === 'string' ||
     typeof candidate.description === 'string' ||
+    typeof candidate.media_id === 'string' ||
+    typeof candidate.media_type === 'string' ||
+    typeof candidate.stream_url === 'string' ||
     typeof candidate.thumbnail_url === 'string' ||
     typeof candidate.author_name === 'string'
   )
@@ -93,6 +97,9 @@ function normalizePostSummary({ id, item }: NavigationItem): PostListItem | null
     platform_post_id: normalizeOptionalString(candidate.platform_post_id),
     post_url: normalizeOptionalString(candidate.post_url),
     post_type: normalizeOptionalString(candidate.post_type),
+    media_id: normalizeNullableString(candidate.media_id),
+    media_type: normalizeNullableString(candidate.media_type),
+    stream_url: normalizeNullableString(candidate.stream_url),
     title: normalizeNullableString(candidate.title),
     content: normalizeNullableString(candidate.content),
     thumbnail_url: normalizeNullableString(candidate.thumbnail_url),
@@ -144,12 +151,14 @@ function readStoredPostNavigationSummaries(now: number): Map<string, CachedSumma
     return summaries
   }
 
-  for (const [id, summary] of Object.entries(parsed.items ?? {})) {
-    if (summary?.id !== id) continue
+  if (!parsed.items || typeof parsed.items !== 'object' || Array.isArray(parsed.items))
+    return summaries
+  for (const [id, summary] of Object.entries(parsed.items)) {
+    if (!matchesPublicId(summary?.id, id)) continue
     // Older sessions stored only a timestamp for the whole list.
     const cachedAt = summary.cachedAt ?? parsed.timestamp
     if (isFreshTimestamp(cachedAt, now)) {
-      summaries.set(id, { ...summary, cachedAt })
+      summaries.set(publicIdKey(id), { ...summary, cachedAt })
     }
   }
   return summaries
@@ -160,17 +169,17 @@ function storePostNavigationSummaries(items: NavigationItem[], timestamp: number
   const current = new Map<string, CachedSummary>()
   for (const entry of items) {
     const summary = normalizePostSummary(entry)
-    const cached = history.get(entry.id)
-    if (summary) current.set(entry.id, { ...summary, cachedAt: timestamp })
-    else if (cached) current.set(entry.id, cached)
-    history.delete(entry.id)
+    const cached = history.get(publicIdKey(entry.id))
+    if (summary) current.set(publicIdKey(entry.id), { ...summary, cachedAt: timestamp })
+    else if (cached) current.set(publicIdKey(entry.id), cached)
+    history.delete(publicIdKey(entry.id))
   }
   if (!current.size) return
 
   const recent = [...history.values()].sort((a, b) => b.cachedAt - a.cachedAt)
   for (const summary of recent) {
     if (current.size >= MAX_SUMMARIES) break
-    current.set(summary.id, summary)
+    current.set(publicIdKey(summary.id), summary)
   }
 
   sessionStorage.setItem(
@@ -188,7 +197,7 @@ export function storePostNavigationContext(
     if (typeof sessionStorage === 'undefined') return
 
     const entries = normalizeNavigationItems(items)
-    const currentIndex = entries.findIndex(({ id }) => id === currentId)
+    const currentIndex = entries.findIndex(({ id }) => matchesPublicId(id, currentId))
     if (currentIndex < 0) return
 
     let start = 0
@@ -239,6 +248,7 @@ export function getPostNavigationContext(): PostNavigationContext | null {
     if (
       !parsed ||
       !Array.isArray(parsed.ids) ||
+      parsed.ids.length > MAX_IDS ||
       !parsed.ids.every((id): id is string => typeof id === 'string' && !!id.trim()) ||
       typeof parsed.index !== 'number' ||
       !Number.isInteger(parsed.index)
@@ -271,7 +281,7 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
   try {
     if (!postId || typeof sessionStorage === 'undefined') return null
 
-    const item = readStoredPostNavigationSummaries(Date.now()).get(postId)
+    const item = readStoredPostNavigationSummaries(Date.now()).get(publicIdKey(postId))
     return item ? normalizePostSummary({ id: postId, item }) : null
   } catch (error) {
     console.warn('[postNavigation] Failed to load summary:', error)

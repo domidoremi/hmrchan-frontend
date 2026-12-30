@@ -36,7 +36,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 
 defineOptions({ name: 'UiAvatar' })
 
@@ -64,14 +64,32 @@ defineSlots<{
 }>()
 
 const hasError = ref(false)
+const isActive = ref(true)
 const imageElement = ref<HTMLImageElement | null>(null)
 
+function retryImage() {
+  hasError.value = false
+}
+
+watch(() => props.src, retryImage)
+
 watch(
-  () => props.src,
-  () => {
-    hasError.value = false
-  }
+  [hasError, isActive],
+  ([failed, active], _, onCleanup) => {
+    if (!failed || !active) return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { flush: 'sync' }
 )
+
+onActivated(() => {
+  retryImage()
+  isActive.value = true
+})
+onDeactivated(() => {
+  isActive.value = false
+})
 
 const avatarClass = computed(() => [
   'ui-avatar',

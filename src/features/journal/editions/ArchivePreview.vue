@@ -111,10 +111,11 @@ import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
 import { useFavoriteCard, useSaveButtonState } from '../context'
 import { journalSourceLabel } from '../controlLabels'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const vFavoriteCard = useFavoriteCard()
 const saveButtonState = useSaveButtonState()
 const props = defineProps<{

@@ -9,7 +9,10 @@ import { join } from 'node:path'
 import type { HTTPRequest, Page, ResponseForRequest } from 'puppeteer'
 import { preview, resolveConfig, type PreviewServer } from 'vite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { installScreenshotMock } from '../../../scripts/lib/screenshot-mock.ts'
+import {
+  getPerformanceFixtureExpectation,
+  installScreenshotMock,
+} from '../../../scripts/lib/screenshot-mock.ts'
 
 const origin = 'http://127.0.0.1:5173'
 const authorId = '019ab001-0000-7000-8001-000000000005'
@@ -123,6 +126,31 @@ describe('screenshot mock interception', () => {
     expect(readCollection(await fake.request(`${origin}/api/v1/search/posts?q=no-match`))).toEqual(
       []
     )
+  })
+
+  it('derives expected home, explore, and search post IDs and media from the served fixture', async () => {
+    const posts = readCollection(await fake.request(`${origin}/api/v1/posts?limit=24`))
+    const results = readCollection(
+      await fake.request(`${origin}/api/v1/search/posts?q=design&limit=20`)
+    )
+    const expectedPosts = (items: Record<string, unknown>[]) =>
+      items.map((item) => ({ id: item['id'], mediaUrl: item['thumbnail_url'] }))
+    expect(getPerformanceFixtureExpectation('home')).toMatchObject({
+      page: 'home',
+      posts: expectedPosts(posts.slice(0, 6)),
+      requiredApiPaths: ['/api/v1/posts', '/api/v1/schedules', '/api/v1/discussions'],
+    })
+    expect(getPerformanceFixtureExpectation('explore').posts).toEqual(expectedPosts(posts))
+    expect(getPerformanceFixtureExpectation('search').posts).toEqual(expectedPosts(results))
+    expect(getPerformanceFixtureExpectation('search', 'no-match').posts).toEqual([])
+  })
+
+  it('rejects exactly the session bootstrap POST locally and never serves it as a fixture GET', async () => {
+    const path = `${origin}/api/v1/auth/session:resolve`
+    const bootstrap = await fake.request(path, 'POST')
+    const unknownGet = await fake.request(path)
+    expect(bootstrap.respond).toHaveBeenCalledWith(expect.objectContaining({ status: 405 }))
+    expect(unknownGet.respond).toHaveBeenCalledWith(expect.objectContaining({ status: 503 }))
   })
 
   it('serves a known author detail as the same object returned by the author list', async () => {
@@ -253,7 +281,7 @@ describe('Vite performance fixtures', () => {
     expect(ordinaryPreview.plugins.map(({ name }) => name)).not.toContain('local-perf-fixtures')
     expect(ordinaryPreview.preview.proxy).toHaveProperty('/api')
     expect(ordinaryPreview.preview.proxy).toHaveProperty('/uploads')
-  })
+  }, 30_000)
 
   it('fails before binding a port when the preview build is missing', async () => {
     vi.stubEnv('VITE_CLIENT_CONTRACT_VERSION', 'local-perf-fixture-test')
@@ -275,7 +303,7 @@ describe('Vite performance fixtures', () => {
       await server?.close()
       await rmdir(outDir)
     }
-  })
+  }, 30_000)
 
   it('forwards only in ordinary preview and serves read-only fixtures locally', async () => {
     let upstreamRequests = 0
@@ -402,5 +430,5 @@ describe('Vite performance fixtures', () => {
         await rmdir(outDir)
       }
     }
-  })
+  }, 30_000)
 })

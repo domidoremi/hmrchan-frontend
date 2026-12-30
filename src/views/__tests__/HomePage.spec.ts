@@ -317,6 +317,7 @@ vi.mock('@/components/business/PostCard.vue', async () => {
 vi.mock('@/components/business/PostCardSkeleton.vue', async () => {
   const { defineComponent } = await import('vue')
   return {
+    __esModule: true,
     default: defineComponent({
       name: 'PostCardSkeleton',
       template: '<div data-stub="PostCardSkeleton"><slot /></div>',
@@ -853,7 +854,9 @@ describe('HomePage', () => {
     vi.stubGlobal('cancelAnimationFrame', (handle: number) => {
       window.clearTimeout(handle)
     })
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
       if (this.id === 'home-posts') {
         return createRect(0, 180, 1280, 760)
       }
@@ -1122,7 +1125,7 @@ describe('HomePage', () => {
       await settleHomeMotion(64)
       const sceneEvents = addListener.mock.calls
         .map(([event]) => event)
-        .filter((event) => event === 'scroll' || event === 'resize')
+        .filter((event) => String(event) === 'scroll' || String(event) === 'resize')
 
       expect([...new Set(sceneEvents)].sort()).toEqual(
         lifecycle === 'active' ? ['resize', 'scroll'] : []
@@ -1179,7 +1182,7 @@ describe('HomePage', () => {
     await settleHomeMotion(128)
 
     const stage = wrapper.find('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
 
     dispatchPointerEvent(stage.element, 'pointerenter', {
       clientX: 420,
@@ -1415,7 +1418,7 @@ describe('HomePage', () => {
     await settleHomeMotion(256)
 
     const stage = wrapper.get('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
     const bubbleOffsetX = () =>
       Number.parseFloat(firstBubble.element.style.getPropertyValue('--bubble-live-x'))
     const movePointer = () => {
@@ -1462,7 +1465,7 @@ describe('HomePage', () => {
 
     const hero = wrapper.getComponent({ name: 'HeroSection' })
     const stage = wrapper.get('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
     const bubbleOffsetX = () =>
       Number.parseFloat(firstBubble.element.style.getPropertyValue('--bubble-live-x'))
     const movePointer = () => {
@@ -1501,7 +1504,7 @@ describe('HomePage', () => {
     await settleHomeMotion(128)
 
     const stage = wrapper.find('.bubble-stage')
-    const firstBubble = wrapper.findAll('.latest-bubble')[0]!
+    const firstBubble = wrapper.findAll<HTMLElement>('.latest-bubble')[0]!
 
     dispatchPointerEvent(stage.element, 'pointerenter', {
       clientX: 420,
@@ -1530,12 +1533,15 @@ describe('HomePage', () => {
       observe: vi.fn(),
       disconnect: vi.fn(),
     }
-    let deferredCallback:
-      ((entries: Array<{ isIntersecting: boolean; target: Element }>) => void) | null = null
-    mocks.createVisibilityObserver.mockImplementation((callback) => {
-      deferredCallback = callback as typeof deferredCallback
-      return visibilityObserver
-    })
+    const deferredCallback: {
+      current?: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    } = {}
+    mocks.createVisibilityObserver.mockImplementation(
+      (callback: NonNullable<typeof deferredCallback.current>) => {
+        deferredCallback.current = callback
+        return visibilityObserver
+      }
+    )
 
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -1549,14 +1555,14 @@ describe('HomePage', () => {
     await flushPromises()
 
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
 
     const postsElement = wrapper.find('#home-posts').element
-    deferredCallback?.([{ isIntersecting: true, target: postsElement }])
+    deferredCallback.current?.([{ isIntersecting: true, target: postsElement }])
     await flushPromises()
 
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
   })
 
   it('allows mobile viewports to prime home scene motion once posts enter view', async () => {
@@ -1565,12 +1571,15 @@ describe('HomePage', () => {
       observe: vi.fn(),
       disconnect: vi.fn(),
     }
-    let deferredCallback:
-      ((entries: Array<{ isIntersecting: boolean; target: Element }>) => void) | null = null
-    mocks.createVisibilityObserver.mockImplementation((callback) => {
-      deferredCallback = callback as typeof deferredCallback
-      return visibilityObserver
-    })
+    const deferredCallback: {
+      current?: (entries: Array<{ isIntersecting: boolean; target: Element }>) => void
+    } = {}
+    mocks.createVisibilityObserver.mockImplementation(
+      (callback: NonNullable<typeof deferredCallback.current>) => {
+        deferredCallback.current = callback
+        return visibilityObserver
+      }
+    )
 
     const wrapper = await mountHomePage()
     await flushPromises()
@@ -1585,10 +1594,10 @@ describe('HomePage', () => {
     await flushPromises()
 
     const postsElement = wrapper.find('#home-posts').element
-    deferredCallback?.([{ isIntersecting: true, target: postsElement }])
+    deferredCallback.current?.([{ isIntersecting: true, target: postsElement }])
     await flushPromises()
 
-    expect(window.document.documentElement.dataset.homeRailNavLock).toBeUndefined()
+    expect(window.document.documentElement.dataset['homeRailNavLock']).toBeUndefined()
     expect(
       mocks.scheduleTask.mock.calls.some(
         ([, options]) => (options as { delay?: number } | undefined)?.delay === 140
@@ -1715,6 +1724,33 @@ describe('HomePage', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('Stale discussion')
     expect(mocks.loadHomepageBootstrap).toHaveBeenCalledOnce()
+  })
+
+  it('resumes an interrupted bootstrap without letting its old completion stop loading', async () => {
+    const old = Promise.withResolvers<never>()
+    const fresh = Promise.withResolvers<Awaited<ReturnType<typeof mocks.loadHomepageBootstrap>>>()
+    mocks.loadHomepageBootstrap.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const { wrapper, setActive } = await mountKeptAliveHomePage()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(true)
+    const signal = mocks.loadHomepageBootstrap.mock.calls[0]![0].signal as AbortSignal
+    await setActive(false)
+    expect(signal.aborted).toBe(true)
+    await setActive(true)
+    expect(mocks.loadHomepageBootstrap).toHaveBeenCalledTimes(2)
+    old.reject(new DOMException('aborted', 'AbortError'))
+    await flushPromises()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(true)
+    expect(mocks.buildHomepageBootstrapFallback).not.toHaveBeenCalled()
+    fresh.resolve({
+      payload: buildInteractiveAggregate(),
+      visibility: 'public',
+      etag: null,
+      source: 'aggregate',
+      reason: null,
+    })
+    await flushPromises()
+    expect(wrapper.find('.bubble-empty .spinner').exists()).toBe(false)
+    expect(wrapper.findAll('.latest-bubble').length).toBeGreaterThan(0)
   })
 
   it('retains a newer interrupted support request after an old request settles in KeepAlive', async () => {

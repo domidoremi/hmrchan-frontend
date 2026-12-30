@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, nextTick, ref } from 'vue'
+import { defineComponent, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testState = vi.hoisted(() => ({
@@ -23,6 +23,7 @@ const testState = vi.hoisted(() => ({
   },
 }))
 
+const authSessionState = reactive({ user: { id: 'user-a' }, isLoggingOut: false })
 const testLocale = ref('en')
 function translate(key: string) {
   return testState.messages[testLocale.value]?.[key] ?? key
@@ -41,6 +42,7 @@ vi.mock('@/api', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => authSessionState,
   useToastStore: () => testState.toastStore,
 }))
 

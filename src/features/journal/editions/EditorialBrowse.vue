@@ -92,7 +92,7 @@
         :post="post"
         :saved="savedPosts.has(post.id)"
         data-reveal
-        @save="(item, event) => $emit('save', item, event)"
+        @save="savePost"
       />
     </div>
     <template v-if="$slots['empty'] && $slots['state']">
@@ -117,6 +117,7 @@
     />
     <JournalBrowsePagination
       v-if="loadMore"
+      :key="query"
       :has-more="hasMore"
       :state="readState"
       :posts="posts"
@@ -134,14 +135,14 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, inject, ref, watch, nextTick } from 'vue'
 import { platforms, type JournalPost } from '../models'
 import JournalIcon from '../JournalIcon.vue'
 import JournalPostCard from '../JournalPostCard.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
 import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import type { JournalResourceState } from '../resourceState'
-import { useJournal } from '../context'
+import { favoriteCardKey, useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { sourceGroups } from '../presentation'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
@@ -181,6 +182,16 @@ const rememberFilterFocus = useBrowseFilterFocus(
   () => [props.query, props.platform, props.contentType, props.sort],
   searchInput
 )
+const rememberSaveFocus = useBrowseFilterFocus(
+  () => props.posts.map((post) => post.id),
+  searchInput
+)
+// The page's favorite-card directive owns focus when a result is removed.
+const pageManagesSaveFocus = Boolean(inject(favoriteCardKey, null))
+function savePost(post: JournalPost, event: MouseEvent) {
+  if (!pageManagesSaveFocus) rememberSaveFocus(event)
+  emit('save', post, event)
+}
 const readState = computed(() => props.state ?? (props.loading ? 'loading' : 'ready'))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(

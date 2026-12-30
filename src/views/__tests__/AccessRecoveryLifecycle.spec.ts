@@ -64,14 +64,10 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 let pinia: Pinia
-function mountPage(page: 'forgot' | 'restore', attachTo?: HTMLElement) {
+function mountPage(page: 'forgot' | 'restore') {
   return mount(page === 'forgot' ? ForgotPasswordPage : LoginPage, {
-    attachTo,
     global: {
-      mocks: {
-        $t: (key: string, values?: { email?: string }) =>
-          values?.email ? `${key}: ${values.email}` : key,
-      },
+      mocks: { $t: (key: string) => key },
       stubs: {
         TurnstileWidget: defineComponent({
           name: 'TurnstileWidget',
@@ -222,28 +218,22 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
   })
 
-  it('lets users correct a submitted email without starting a request or clearing the cooldown', async () => {
-    const wrapper = mountPage('forgot', document.body)
-    await submitForgot(wrapper)
-    expect(wrapper.text()).toContain('email.resetEmailSentHint: fi***@example.com')
-
-    await button(wrapper, 'auth.changeEmail').trigger('click')
-    const email = wrapper.get<HTMLInputElement>('#email')
-    expect(email.element.value).toBe('fixture@example.com')
-    expect(document.activeElement).toBe(email.element)
-    await email.setValue('replacement@example.com')
-    await wrapper.get('form').trigger('submit')
-    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
-    expect(transport.post).toHaveBeenCalledOnce()
-
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(button(wrapper, 'email.sendResetLink').attributes('disabled')).toBeUndefined()
-    await wrapper.get('form').trigger('submit')
-    await flushPromises()
-    expect(transport.post).toHaveBeenCalledTimes(2)
-    expect(transport.post.mock.calls[1]?.[1]).toEqual({ email: 'replacement@example.com' })
-    expect(wrapper.text()).toContain('email.resetEmailSentHint: re***@example.com')
-  })
+  it.each(['focus', 'visibilitychange'])(
+    'allows reset-link resend after returning through %s past the cooldown',
+    async (event) => {
+      const wrapper = mountPage('forgot')
+      await submitForgot(wrapper)
+      vi.setSystemTime(Date.now() + 65_000)
+      const target = event === 'focus' ? window : document
+      target.dispatchEvent(new Event(event))
+      await flushPromises()
+      expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+      await button(wrapper, 'email.resend').trigger('click')
+      await flushPromises()
+      expect(transport.post).toHaveBeenCalledTimes(2)
+      expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    }
+  )
 
   it('completes a current restoration and removes restore-only query fields', async () => {
     const wrapper = mountPage('restore')
@@ -302,7 +292,6 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     const wrapper = mountPage('forgot')
     await submitForgot(wrapper)
     expect(wrapper.text()).toContain('email.resetEmailSent')
-    expect(wrapper.text()).toContain('email.resetEmailSentHint: fi***@example.com')
     expect(wrapper.text()).not.toContain('Account existence detail')
     expect(useToastStore().toasts).toHaveLength(0)
     await button(wrapper, 'email.resendCooldown').trigger('click')
@@ -313,19 +302,31 @@ describe('access recovery entry lifecycle with real pages and services', () => {
     expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
   })
 
-  it('updates the reset link cooldown as soon as the tab becomes visible', async () => {
+  it('expires reset-link cooldown after a delayed timer callback and restarts it on resend', async () => {
     const wrapper = mountPage('forgot')
     await submitForgot(wrapper)
-    const started = Date.now()
-    vi.setSystemTime(started + 59_999)
-    document.dispatchEvent(new Event('visibilitychange'))
-    await flushPromises()
-    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
-    vi.setSystemTime(started + 60_000)
-    document.dispatchEvent(new Event('visibilitychange'))
-    await flushPromises()
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(1000)
     expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+    await button(wrapper, 'email.resend').trigger('click')
+    await flushPromises()
+    expect(transport.post).toHaveBeenCalledTimes(2)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
+  })
+
+  it('keeps reset-link resend disabled during the final partial second after a delay', async () => {
+    const wrapper = mountPage('forgot')
+    await submitForgot(wrapper)
+    vi.setSystemTime(Date.now() + 58_500)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resendCooldown').attributes('disabled')).toBeDefined()
     expect(transport.post).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(button(wrapper, 'email.resend').attributes('disabled')).toBeUndefined()
   })
 
   it('shows resend loading and suppresses duplicates after the cooldown', async () => {

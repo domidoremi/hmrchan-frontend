@@ -16,6 +16,7 @@
           :style="dialogDragStyle"
           role="dialog"
           aria-modal="true"
+          data-lenis-prevent
           :aria-labelledby="labelledBy"
           :aria-describedby="describedBy"
           tabindex="-1"

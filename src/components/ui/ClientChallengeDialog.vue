@@ -79,6 +79,7 @@ const errorMessage = computed(() => {
 const errorDetail = ref('')
 let statusController: AbortController | null = null
 let verificationController: AbortController | null = null
+let disposed = false
 
 function cancelChallengeRequests() {
   statusController?.abort()
@@ -109,10 +110,13 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 
-onBeforeUnmount(cancelChallengeRequests)
+onBeforeUnmount(() => {
+  disposed = true
+  cancelChallengeRequests()
+})
 
 async function ensureSiteKey() {
-  if (!isOpen.value || resolvedSiteKey.value || isPreparing.value) return
+  if (disposed || !isOpen.value || resolvedSiteKey.value || isPreparing.value) return
 
   const controller = new AbortController()
   statusController = controller
@@ -143,7 +147,7 @@ async function ensureSiteKey() {
 }
 
 async function handleTurnstileVerify(token: string) {
-  if (!isOpen.value || isSubmitting.value) return
+  if (disposed || !isOpen.value || isSubmitting.value) return
 
   const controller = new AbortController()
   verificationController = controller
@@ -169,17 +173,19 @@ async function handleTurnstileVerify(token: string) {
 }
 
 function handleTurnstileExpire() {
+  if (disposed || !isOpen.value) return
   challengeError.value = { key: 'auth.error.turnstileRequired' }
   errorDetail.value = ''
 }
 
 function handleTurnstileError(error?: Error) {
+  if (disposed || !isOpen.value) return
   challengeError.value = { key: getTurnstileErrorMessageKey(error) }
   errorDetail.value = extractTurnstileErrorCode(error) || ''
 }
 
 async function handleRetry() {
-  if (isSubmitting.value) return
+  if (disposed || !isOpen.value || isSubmitting.value) return
   challengeError.value = null
   errorDetail.value = ''
 
@@ -197,7 +203,7 @@ async function handleRetry() {
 }
 
 function handleCancel() {
-  if (isSubmitting.value) return
+  if (disposed || !isOpen.value || isSubmitting.value) return
   dismissClientChallenge()
 }
 

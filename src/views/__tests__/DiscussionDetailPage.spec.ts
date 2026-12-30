@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, reactive, ref, toRefs } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, discussionService } from '@/api'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import DiscussionDetailPage from '../DiscussionDetailPage.vue'
 
 enableAutoUnmount(afterEach)
@@ -18,6 +19,7 @@ const state = vi.hoisted(() => ({
   backSpy: vi.fn(),
   replaceSpy: vi.fn(),
   fetchDiscussion: vi.fn(),
+  deleteDiscussion: vi.fn(),
   invalidateDeletedDiscussion: vi.fn(),
   updateDiscussionLocally: vi.fn(),
   authStore: {
@@ -86,11 +88,15 @@ vi.mock('@/stores', () => {
 
 vi.mock('@/api', () => ({
   discussionService: {
-    delete: vi.fn(),
+    delete: state.deleteDiscussion,
     pin: vi.fn(),
     unpin: vi.fn(),
   },
   ApiError: class MockApiError extends Error {},
+}))
+
+vi.mock('@/api/verificationBridge', () => ({
+  isVerificationCancelledError: (error: unknown) => error === 'cancelled',
 }))
 
 vi.mock('@/utils/avatarPresentation', () => ({
@@ -362,7 +368,7 @@ describe('DiscussionDetailPage', () => {
         author: { id: 'author-2', username: 'bob' },
       }
     })
-    state.route.params.id = 'second-discussion-alias'
+    state.route.params.id = 'discussion-2'
     await flushPromises()
     expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
     expect(wrapper.find('.discussion-comment-list-stub').exists()).toBe(false)
@@ -448,7 +454,7 @@ describe('DiscussionDetailPage', () => {
       const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: translate } } })
       await flushPromises()
 
-      expect(wrapper.getComponent('.state-indicator-stub').props()).toMatchObject({
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
         variant,
         description: initialMessage,
       })
@@ -458,7 +464,7 @@ describe('DiscussionDetailPage', () => {
       i18nLocale.value = 'ja'
       await flushPromises()
 
-      expect(wrapper.getComponent('.state-indicator-stub').props()).toMatchObject({
+      expect(wrapper.getComponent({ name: 'StateIndicator' }).props()).toMatchObject({
         variant,
         description: localizedMessage,
       })
@@ -502,19 +508,22 @@ describe('DiscussionDetailPage', () => {
     state.discussionStore.source = 'fallback'
     await flushPromises()
 
-    const indicator = wrapper.getComponent('.state-indicator-stub')
+    const indicator = wrapper.getComponent({ name: 'StateIndicator' })
     expect(indicator.props()).toMatchObject({
       description: 'common.notFound',
       variant: 'not-found',
     })
   })
 
-  async function renderFailedDiscussion() {
+  async function renderFailedDiscussion(attach = false) {
     state.fetchDiscussion.mockImplementationOnce(async () => {
       state.discussionStore.error = 'community.error.loadFailed'
       state.discussionStore.discussionError = 'community.error.loadFailed'
     })
-    const wrapper = mount(DiscussionDetailPage, { global: { mocks: { $t: (key: string) => key } } })
+    const wrapper = mount(DiscussionDetailPage, {
+      ...(attach ? { attachTo: document.body } : {}),
+      global: { mocks: { $t: (key: string) => key } },
+    })
     await flushPromises()
     return wrapper
   }
@@ -533,6 +542,48 @@ describe('DiscussionDetailPage', () => {
     expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
     expect(wrapper.find('.discussion-skeleton').exists()).toBe(false)
   })
+
+  it.each(['success', 'failure', 'focus moved'] as const)(
+    'preserves retry focus ownership through loading: %s',
+    async (outcome) => {
+      const wrapper = await renderFailedDiscussion(true)
+      const pending = Promise.withResolvers<void>()
+      state.fetchDiscussion.mockReturnValueOnce(pending.promise)
+      wrapper.get<HTMLButtonElement>('.retry-discussion').element.focus()
+      await wrapper.get('.retry-discussion').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.discussion-skeleton').element)
+
+      const back = wrapper.get<HTMLButtonElement>('.back-btn')
+      if (outcome === 'focus moved') back.element.focus()
+      if (outcome === 'failure') pending.reject(new Error('Retry failed'))
+      else {
+        state.discussionStore.error = null
+        state.discussionStore.discussionError = null
+        state.discussionStore.currentDiscussion = {
+          id: 'discussion-1',
+          title: 'Recovered discussion',
+          content: 'Recovered content',
+          created_at: '2026-04-14T00:00:00Z',
+          comments_count: 0,
+          view_count: 1,
+          tags: [],
+          category: 'general',
+          author: { id: 'author-1', username: 'alice' },
+        }
+        pending.resolve()
+      }
+      await flushPromises()
+
+      const target =
+        outcome === 'failure'
+          ? wrapper.get('.retry-discussion').element
+          : outcome === 'focus moved'
+            ? back.element
+            : wrapper.get('.discussion-title').element
+      expect(document.activeElement).toBe(target)
+    }
+  )
 
   it.each(['route', 'user', 'unmount'] as const)(
     'cancels a pending manual retry on %s',
@@ -746,14 +797,16 @@ describe('DiscussionDetailPage', () => {
       expect(action.attributes('aria-busy')).toBe('true')
       expect(action.attributes('aria-disabled')).toBe('true')
       expect(discussionService.delete).toHaveBeenCalledExactlyOnceWith('discussion-1', {
-        signal: expect.any(AbortSignal),
         skipErrorToast: true,
       })
       expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
 
       pending.resolve()
       await flushPromises()
-      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
+      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+        'discussion-1',
+        'discussion-1'
+      )
       expect(state.toastStore.success).toHaveBeenCalledWith('community.deleteSuccess')
       expect(state.replaceSpy).toHaveBeenCalledWith('/community')
     } finally {
@@ -776,7 +829,7 @@ describe('DiscussionDetailPage', () => {
         if (change === 'route') state.route.params.id = 'discussion-2'
         else state.authStore.user.id = 'viewer-2'
         await flushPromises()
-        expect(requestSignal?.aborted).toBe(true)
+        expect(requestSignal).toBeUndefined()
         expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
 
         pending.resolve()
@@ -807,7 +860,7 @@ describe('DiscussionDetailPage', () => {
     pending.resolve()
     await flushPromises()
     expect(wrapper.find('.action-danger').exists()).toBe(false)
-    expect(wrapper.getComponent('.state-indicator-stub').props('variant')).toBe('not-found')
+    expect(wrapper.getComponent({ name: 'StateIndicator' }).props('variant')).toBe('not-found')
     expect(state.replaceSpy).not.toHaveBeenCalled()
   })
 
@@ -822,7 +875,7 @@ describe('DiscussionDetailPage', () => {
     try {
       await wrapper.get(confirmDelete).trigger('click')
       wrapper.unmount()
-      expect(requestSignal?.aborted).toBe(true)
+      expect(requestSignal).toBeUndefined()
       pending.resolve()
       await flushPromises()
       expect(state.toastStore.success).not.toHaveBeenCalled()
@@ -848,7 +901,10 @@ describe('DiscussionDetailPage', () => {
       await wrapper.get(confirmDelete).trigger('click')
       oldRequest.resolve()
       await flushPromises()
-      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1')
+      expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+        'discussion-1',
+        'discussion-1'
+      )
       expect(wrapper.get('.action-danger').attributes('aria-disabled')).toBe('true')
       expect(state.replaceSpy).not.toHaveBeenCalled()
       currentRequest.resolve()
@@ -894,5 +950,149 @@ describe('DiscussionDetailPage', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+
+  describe('deleting a discussion', () => {
+    async function mountOwnDiscussion() {
+      state.fetchDiscussion.mockImplementation(async (id: string) => {
+        state.discussionStore.currentDiscussion = {
+          id: id.toLowerCase(),
+          title: id,
+          content: 'Public topic',
+          tags: [],
+          category: 'general',
+          author: { id: 'viewer-1', username: 'viewer' },
+        }
+      })
+      const wrapper = mount(DiscussionDetailPage, {
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            ConfirmDialog: {
+              props: ['isOpen', 'loading'],
+              emits: ['confirm', 'update:isOpen'],
+              template:
+                '<button v-if="isOpen" class="confirm-dialog-stub" :disabled="loading" @click="$emit(\'confirm\'); $emit(\'update:isOpen\', false)">confirm</button>',
+            },
+          },
+        },
+      })
+      await flushPromises()
+      await wrapper.get('.action-danger').trigger('click')
+      return wrapper
+    }
+
+    it('invalidates the confirmed target and its route key only after success', async () => {
+      const id = '019b67af-19cf-7890-abcd-111111111111'
+      state.route.params.id = id.toUpperCase()
+      state.deleteDiscussion
+        .mockRejectedValueOnce(new Error('Failed'))
+        .mockResolvedValueOnce(undefined)
+      const wrapper = await mountOwnDiscussion()
+      try {
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        await flushPromises()
+        expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
+        expect(state.replaceSpy).not.toHaveBeenCalled()
+        expect(wrapper.get('.discussion-title').text()).toBe(id.toUpperCase())
+        await wrapper.get('.action-danger').trigger('click')
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        await flushPromises()
+        expect(state.deleteDiscussion).toHaveBeenLastCalledWith(id, { skipErrorToast: true })
+        expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+          id,
+          id.toUpperCase()
+        )
+        expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('community.deleteSuccess')
+        expect(state.replaceSpy).toHaveBeenCalledExactlyOnceWith('/community')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('closes the old confirmation when navigating to another discussion', async () => {
+      const wrapper = await mountOwnDiscussion()
+      try {
+        expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(true)
+        state.route.params.id = 'discussion-2'
+        await flushPromises()
+        expect(wrapper.get('.discussion-title').text()).toBe('discussion-2')
+        expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+        expect(state.deleteDiscussion).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('does not leave the previous comment form active while navigating', async () => {
+      const wrapper = await mountOwnDiscussion()
+      const next = Promise.withResolvers<void>()
+      state.fetchDiscussion.mockImplementationOnce(async () => {
+        await next.promise
+        state.discussionStore.currentDiscussion = null
+        state.discussionStore.discussionError = 'common.notFound'
+      })
+      state.route.params.id = 'discussion-2'
+      await flushPromises()
+      expect(wrapper.find('.discussion-comment-list-stub').exists()).toBe(false)
+      expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+      next.resolve()
+      await flushPromises()
+      expect(wrapper.find('.action-danger').exists()).toBe(false)
+      expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+    })
+
+    it('closes the old confirmation and reloads after the same account signs in again', async () => {
+      const wrapper = await mountOwnDiscussion()
+      state.discussionStore.currentDiscussion = null
+      resetPrivateSessionState()
+      await flushPromises()
+      expect(wrapper.find('.confirm-dialog-stub').exists()).toBe(false)
+      expect(state.fetchDiscussion).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.discussion-title').text()).toBe('discussion-1')
+      expect(state.deleteDiscussion).not.toHaveBeenCalled()
+    })
+
+    it('keeps the discussion and shows no failure when the user cancels verification', async () => {
+      state.deleteDiscussion.mockRejectedValueOnce('cancelled')
+      const wrapper = await mountOwnDiscussion()
+      await wrapper.get('.confirm-dialog-stub').trigger('click')
+      await flushPromises()
+      expect(state.toastStore.error).not.toHaveBeenCalled()
+      expect(state.invalidateDeletedDiscussion).not.toHaveBeenCalled()
+      expect(wrapper.get('.discussion-title').text()).toBe('discussion-1')
+    })
+
+    it.each(['navigation', 'unmount', 'another session'])(
+      'evicts the original detail without navigating after %s',
+      async (change) => {
+        const pending = Promise.withResolvers<void>()
+        state.deleteDiscussion.mockReturnValueOnce(pending.promise)
+        const wrapper = await mountOwnDiscussion()
+        await wrapper.get('.confirm-dialog-stub').trigger('click')
+        expect(state.deleteDiscussion).toHaveBeenCalledExactlyOnceWith('discussion-1', {
+          skipErrorToast: true,
+        })
+        if (change === 'unmount') wrapper.unmount()
+        else if (change === 'another session') resetPrivateSessionState()
+        else state.route.params.id = 'discussion-2'
+        await flushPromises()
+        pending.resolve()
+        await flushPromises()
+        try {
+          expect(state.replaceSpy).not.toHaveBeenCalled()
+          expect(state.toastStore.success).not.toHaveBeenCalled()
+          expect(state.invalidateDeletedDiscussion).toHaveBeenCalledExactlyOnceWith(
+            'discussion-1',
+            'discussion-1'
+          )
+          const title = wrapper.exists() ? wrapper.get('.discussion-title').text() : null
+          const expectedTitle = change === 'navigation' ? 'discussion-2' : 'discussion-1'
+          expect(title).toBe(change === 'unmount' ? null : expectedTitle)
+        } finally {
+          if (change === 'navigation') wrapper.unmount()
+        }
+      }
+    )
   })
 })

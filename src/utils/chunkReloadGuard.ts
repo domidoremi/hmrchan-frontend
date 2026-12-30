@@ -59,7 +59,10 @@ export function createChunkReloadGuard(target: Window) {
 
   return {
     canReload: () =>
-      !leaving && !hasActiveUpdateBlockers() && !isEditableElement(target.document.activeElement),
+      !leaving &&
+      target.navigator.onLine !== false &&
+      !hasActiveUpdateBlockers() &&
+      !isEditableElement(target.document.activeElement),
     dispose() {
       target.removeEventListener('click', onLinkClick)
       target.removeEventListener('submit', onSubmit)
@@ -109,6 +112,29 @@ export function createChunkErrorRecovery(options: {
     onPreloadError(event: Event) {
       const preloadEvent = event as Event & { payload?: unknown }
       if (recover(preloadEvent.payload, 'vite:preloadError')) event.preventDefault()
+    },
+  }
+}
+
+export function installChunkRecovery(target: Window, reload: (reason: string) => void) {
+  const guard = createChunkReloadGuard(target)
+  const recovery = createChunkErrorRecovery({
+    canReload: guard.canReload,
+    readStorage: () => target.sessionStorage,
+    reload,
+  })
+  const recover = (source: string, error: unknown) => recovery.recover(error, source)
+  const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+    recover('unhandledrejection', event.reason)
+  }
+  target.addEventListener('vite:preloadError', recovery.onPreloadError)
+  target.addEventListener('unhandledrejection', onUnhandledRejection)
+  return {
+    recover,
+    dispose() {
+      target.removeEventListener('vite:preloadError', recovery.onPreloadError)
+      target.removeEventListener('unhandledrejection', onUnhandledRejection)
+      guard.dispose()
     },
   }
 }

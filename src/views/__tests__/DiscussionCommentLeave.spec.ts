@@ -20,7 +20,10 @@ const discussions = reactive({
   },
 })
 
-vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
+  useI18n: () => ({ t: (key: string) => key }),
+}))
 vi.mock('pinia', () => ({ storeToRefs: (store: object) => toRefs(store) }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
@@ -39,7 +42,8 @@ vi.mock('@/composables/useUserAvatar', () => ({
   getUserAvatarUrl: () => '',
 }))
 vi.mock('@/utils/date', () => ({ formatRelativeTime: () => 'now' }))
-vi.mock('@/utils/security', () => ({
+vi.mock('@/utils/security', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/security')>()),
   validateComment: (value: string) => ({ valid: !!value.trim() }),
   sanitizeComment: (value: string) => value.trim(),
   commentRateLimiter: { canProceed: () => true, record: vi.fn() },

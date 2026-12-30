@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.app.json",
   "include": [
+    "vitest.setup.ts",
     "src/**/__tests__/*",
     "src/**/*.spec.ts",
     "src/**/*.test.ts",
@@ -10,14 +11,24 @@
     "build/vite/plugins/sri.ts",
     "build/vite/plugins/staticPrerender.ts",
     "build/vite/swCacheVersion.ts",
+    "build/vite/gitMetadata.ts",
     "functions/_middleware.ts",
+    "functions/_shared/telemetry.ts",
     "functions/api/[[path]].ts",
     "functions/api/mediaCachePolicy.ts",
+    "functions/client-report.ts",
+    "functions/csp-report.ts",
+    "functions/sitemap.xml.ts",
+    "functions/uploads/[[path]].ts",
+    "functions/**/__tests__/**/*.ts",
     "scripts/audit/*.ts",
     "scripts/generate-screenshots.ts",
     "scripts/lib/dev-proxy-safety.ts",
     "scripts/lib/frontend-health.ts",
     "scripts/lib/lighthouse-content.ts",
+    "scripts/lib/performance-baseline.ts",
+    "scripts/lib/performance-inputs.ts",
+    "scripts/lib/performance-runtime.ts",
     "scripts/lib/local-preview-csrf.ts",
     "scripts/lib/local-preview-upstream.ts",
     "scripts/lib/screenshot-mock.ts",
@@ -28,6 +39,7 @@
   "exclude": [],
   "compilerOptions": {
     "composite": true,
+    "assumeChangesOnlyAffectDirectDependencies": false,
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.vitest.tsbuildinfo",
     "types": ["node", "vitest/globals"]
   }

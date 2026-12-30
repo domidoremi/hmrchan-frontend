@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { inject, nextTick, ref } from 'vue'
+import { inject, nextTick, reactive, ref, type Plugin } from 'vue'
+import { createI18n } from 'vue-i18n'
+import { routeLocationKey } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import en from '@/i18n/locales/en.json'
+import ja from '@/i18n/locales/ja.json'
 import DiscussionCommentList from '../DiscussionCommentList.vue'
 import { discussionCommentTreeContextKey } from '../discussionCommentTreeContext'
 
@@ -10,27 +14,24 @@ const authState = ref(true)
 const state = vi.hoisted(() => {
   class MockApiError extends Error {
     status: number
+    messageKey: string | undefined
 
-    constructor(message: string, status = 500) {
+    constructor(message: string, status = 500, messageKey?: string) {
       super(message)
       this.status = status
+      this.messageKey = messageKey
     }
   }
 
   return {
     ApiError: MockApiError,
     getCommentsMock: vi.fn(),
+    getThread: vi.fn(),
   }
 })
 
 vi.mock('pinia', () => ({
   storeToRefs: (store: Record<string, unknown>) => store,
-}))
-
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-  }),
 }))
 
 vi.mock('@/stores', () => ({
@@ -42,6 +43,7 @@ vi.mock('@/stores', () => ({
 vi.mock('@/api', () => ({
   discussionService: {
     getComments: state.getCommentsMock,
+    getCommentThread: state.getThread,
   },
   ApiError: state.ApiError,
 }))
@@ -178,27 +180,6 @@ vi.mock('@/components/animation/AnimatedIcon.vue', () => ({
   },
 }))
 
-vi.mock('@/components/ui/StateIndicator.vue', () => ({
-  default: {
-    name: 'StateIndicator',
-    emits: ['action'],
-    template: `
-      <div class="state-indicator-stub">
-        <button type="button" class="retry-btn" @click="$emit('action')">retry</button>
-      </div>
-    `,
-  },
-}))
-
-vi.mock('@/components/comment/shared', () => ({
-  CommentThreadHeader: {
-    name: 'CommentThreadHeader',
-    props: ['title', 'count', 'subtitle'],
-    template:
-      '<header class="thread-header-stub"><span class="thread-count">{{ count }}</span></header>',
-  },
-}))
-
 function makeComment(overrides: Record<string, unknown> = {}) {
   return {
     id: 'discussion-comment-1',
@@ -236,14 +217,22 @@ async function flushUi() {
   await flushPromises()
 }
 
-function mountDiscussionCommentList(discussionId: string) {
+function mountDiscussionCommentList(
+  discussionId: string,
+  i18n: Plugin = createI18n({
+    legacy: false,
+    locale: 'en',
+    messages: { en: {} },
+    missingWarn: false,
+  }),
+  route = reactive({ name: 'discussion-detail', params: { id: discussionId }, hash: '' })
+) {
   return mount(DiscussionCommentList, {
     attachTo: document.body,
     props: { discussionId },
     global: {
-      mocks: {
-        $t: (key: string) => key,
-      },
+      plugins: [i18n],
+      provide: { [routeLocationKey as symbol]: route },
     },
   })
 }
@@ -258,11 +247,83 @@ describe('DiscussionCommentList', () => {
   beforeEach(() => {
     authState.value = true
     state.getCommentsMock.mockReset()
+    state.getThread.mockReset()
   })
 
   afterEach(() => {
     authState.value = true
     state.getCommentsMock.mockReset()
+    state.getThread.mockReset()
+  })
+
+  const discussionId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+  const linkedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a337'
+  const linked = makeComment({ id: linkedId, discussion_id: discussionId, replies: [] })
+
+  function linkedRoute() {
+    return reactive({
+      name: 'discussion-detail',
+      params: { id: discussionId },
+      hash: `#comment-${linkedId}`,
+    })
+  }
+
+  it('shows loading instead of an empty list while finding a shared comment', async () => {
+    state.getCommentsMock.mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+    const thread = Promise.withResolvers<unknown>()
+    state.getThread.mockReturnValueOnce(thread.promise)
+    const wrapper = mountDiscussionCommentList(discussionId, undefined, linkedRoute())
+    await flushUi()
+
+    expect(state.getThread).toHaveBeenCalledExactlyOnceWith(discussionId, linkedId, {
+      signal: expect.any(AbortSignal),
+      skipErrorToast: true,
+    })
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    expect(wrapper.find('.spinner').exists()).toBe(true)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    thread.resolve({ discussion_id: discussionId, thread: [linked] })
+    await flushUi()
+
+    expect(wrapper.get('.linked-comment-preview').attributes('data-id')).toBe(linkedId)
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+  })
+
+  it('announces an unavailable shared comment without an empty state until its link is cleared', async () => {
+    state.getCommentsMock.mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+    const thread = Promise.withResolvers<unknown>()
+    state.getThread.mockReturnValueOnce(thread.promise)
+    const route = linkedRoute()
+    const wrapper = mountDiscussionCommentList(discussionId, undefined, route)
+    await flushUi()
+    thread.reject(new Error('unavailable'))
+    await flushUi()
+
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1)
+    expect(wrapper.get('[role="status"]').text()).toBe('comment.sharedUnavailable')
+    expect(wrapper.get('[role="status"]').attributes('id')).toBe(`comment-${linkedId}`)
+    route.hash = ''
+    await flushUi()
+    expect(wrapper.get('.empty-state').text()).toBe('comment.empty')
+  })
+
+  it('keeps the normal discussion list usable during a shared comment lookup', async () => {
+    state.getCommentsMock.mockResolvedValueOnce(commentPage('first', 'next'))
+    const thread = Promise.withResolvers<unknown>()
+    state.getThread.mockReturnValueOnce(thread.promise)
+    const wrapper = mountDiscussionCommentList(discussionId, undefined, linkedRoute())
+    await flushUi()
+
+    expect(rootIds(wrapper)).toEqual(['first'])
+    expect(wrapper.find('.spinner').exists()).toBe(false)
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+    thread.resolve({ discussion_id: discussionId, thread: [linked] })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual([linkedId, 'first'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
   })
 
   it('renders the empty state after the initial fetch resolves with no comments', async () => {
@@ -273,7 +334,8 @@ describe('DiscussionCommentList', () => {
     })
 
     const wrapper = mountDiscussionCommentList('discussion-1')
-
+    expect(wrapper.get('.comment-thread-header__title').text()).toBe('comment.title')
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
     await flushUi()
 
     expect(state.getCommentsMock).toHaveBeenCalledWith(
@@ -286,9 +348,10 @@ describe('DiscussionCommentList', () => {
     )
     expect(wrapper.find('.empty-state').exists()).toBe(true)
     expect(wrapper.find('.comments-list').exists()).toBe(false)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
   })
 
-  it('renders an error state for fetch failures and retries via the state indicator action', async () => {
+  it('renders the server error and a retry action after a failed first read', async () => {
     state.getCommentsMock
       .mockRejectedValueOnce(new state.ApiError('load failed'))
       .mockResolvedValueOnce({
@@ -300,12 +363,323 @@ describe('DiscussionCommentList', () => {
     const wrapper = mountDiscussionCommentList('discussion-2')
 
     await flushUi()
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(true)
+    expect(wrapper.get('[role="status"]').text()).toBe('load failed')
+    expect(wrapper.get('.retry-btn').text()).toBe('common.retry')
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
 
     await wrapper.find('.retry-btn').trigger('click')
     await flushUi()
     expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(1)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
+  })
+
+  it.each([
+    {
+      kind: 'client fallback',
+      error: new Error('offline'),
+      english: en.comment.error.fetchFailed,
+      japanese: ja.comment.error.fetchFailed,
+    },
+    {
+      kind: 'translated API error',
+      error: new state.ApiError(en.error.serviceUnavailable, 503, 'error.serviceUnavailable'),
+      english: en.error.serviceUnavailable,
+      japanese: ja.error.serviceUnavailable,
+    },
+    {
+      kind: 'literal API error',
+      error: new state.ApiError('error.serviceUnavailable', 503),
+      english: 'error.serviceUnavailable',
+      japanese: 'error.serviceUnavailable',
+    },
+  ])(
+    'keeps retry focused across locale changes for a $kind',
+    async ({ error, english, japanese }) => {
+      state.getCommentsMock.mockRejectedValueOnce(error)
+      const i18n = createI18n({ legacy: false, locale: 'en', messages: { en, ja } })
+      const wrapper = mountDiscussionCommentList('discussion-2', i18n)
+      await flushUi()
+
+      const retry = wrapper.get<HTMLButtonElement>('.retry-btn')
+      const status = wrapper.get('[role="status"]')
+      expect(status.text()).toBe(english)
+      retry.element.focus()
+      i18n.global.locale.value = 'ja'
+      await nextTick()
+
+      expect(status.text()).toBe(japanese)
+      expect(retry.text()).toBe(ja.common.retry)
+      expect(wrapper.get('.retry-btn').element).toBe(retry.element)
+      expect(document.activeElement).toBe(retry.element)
+      expect(retry.attributes('aria-describedby')).toBe(status.attributes('id'))
+      expect(state.getCommentsMock).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('keeps the retry button focused until the first recovered comment is ready', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('unavailable'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('recovered', 'more'))
+    const wrapper = mountDiscussionCommentList('discussion-retry-focus')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+    button.element.focus()
+    button.element.click()
+    button.element.click()
+    await nextTick()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(wrapper.get('[role="status"]').text()).toBe('common.loading')
+    await button.trigger('click')
+    expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
+
+    pending.reject(new state.ApiError('still unavailable'))
+    await flushUi()
+    expect(wrapper.get('.retry-btn').element).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBeUndefined()
+    const status = wrapper.get('[role="status"]')
+    expect(status.text()).toBe('still unavailable')
+    expect(button.attributes('aria-describedby')).toBe(status.attributes('id'))
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    await flushUi()
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[data-id="recovered"]').element)
+  })
+
+  it.each([
+    { nextCursor: null, moved: false },
+    { nextCursor: null, moved: true },
+    { nextCursor: 'next', moved: false },
+    { nextCursor: 'next', moved: true },
+  ])(
+    'hands off focus after an empty retry (next: $nextCursor, moved: $moved)',
+    async ({ nextCursor, moved }) => {
+      const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockRejectedValueOnce(new state.ApiError(''))
+        .mockReturnValueOnce(pending.promise)
+      const wrapper = mountDiscussionCommentList('discussion-empty-retry')
+      await flushUi()
+      expect(wrapper.get('[role="status"]').text()).toBe('comment.error.fetchFailed')
+      const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+      const form = wrapper.get<HTMLButtonElement>('.discussion-comment-form-submit-stub')
+      button.element.focus()
+      await button.trigger('click')
+      if (moved) form.element.focus()
+      pending.resolve({ items: [], has_more: nextCursor !== null, next_cursor: nextCursor })
+      await flushUi()
+      const target = wrapper.get(nextCursor ? '.load-more-btn' : '.empty-title')
+      expect(document.activeElement).toBe(moved ? form.element : target.element)
+      expect(wrapper.find('.empty-state').exists()).toBe(nextCursor === null)
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(nextCursor === null)
+    }
+  )
+
+  it.each(['before', 'after'])(
+    'keeps a comment submitted %s the initial failure visible through retries',
+    async (timing) => {
+      const initial = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      const retry = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockReturnValueOnce(initial.promise)
+        .mockReturnValueOnce(retry.promise)
+        .mockResolvedValueOnce(commentPage('first-page', 'more'))
+        .mockResolvedValueOnce(commentPage('second-page'))
+      const wrapper = mountDiscussionCommentList('discussion-local-retry')
+      const submit = wrapper.get('.discussion-comment-form-submit-stub')
+      if (timing === 'before') await submit.trigger('click')
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+      initial.reject(new state.ApiError('unavailable'))
+      await flushUi()
+      if (timing === 'after') await submit.trigger('click')
+
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+      const card = wrapper.get('[data-id="discussion-comment-new"]')
+      await card.get('.like-btn').trigger('click')
+      await card.get('.reply-submit-btn').trigger('click')
+      await wrapper.get('.retry-btn').trigger('click')
+      expect(wrapper.find('.loading-state').exists()).toBe(true)
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+
+      retry.reject(new state.ApiError('still unavailable'))
+      await flushUi()
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+      const retryButton = wrapper.get<HTMLButtonElement>('.retry-btn')
+      retryButton.element.focus()
+      await retryButton.trigger('click')
+      await flushUi()
+      expect(wrapper.find('.retry-btn').exists()).toBe(false)
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page'])
+      expect(document.activeElement).toBe(wrapper.get('[data-id="first-page"]').element)
+      expect(wrapper.get('[data-id="discussion-comment-new"]').element).toBe(card.element)
+      expect(card.attributes('data-liked')).toBe('true')
+      expect(card.attributes('data-replies')).toBe('1')
+      expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+
+      await wrapper.get('.load-more-btn').trigger('click')
+      await flushUi()
+      expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'first-page', 'second-page'])
+    }
+  )
+
+  it('cancels the retry and lets the new discussion keep focus when the old page arrives', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('new'))
+    const wrapper = mountDiscussionCommentList('first')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('.retry-btn')
+    button.element.focus()
+    await button.trigger('click')
+    const signal: AbortSignal = state.getCommentsMock.mock.calls[1]?.[2].signal
+    await wrapper.setProps({ discussionId: 'second' })
+    await flushUi()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
+    const form = wrapper.get<HTMLButtonElement>('.discussion-comment-form-submit-stub')
+    form.element.focus()
+    pending.resolve(commentPage('old'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['new'])
+    expect(document.activeElement).toBe(form.element)
+  })
+
+  it('keeps deletions across first-page retries and clears them when switching discussions', async () => {
+    const page = commentPage('discussion-comment-new')
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('unavailable'))
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(page)
+    const wrapper = mountDiscussionCommentList('discussion-retry')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.retry-btn').trigger('click')
+    await flushUi()
+
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.setProps({ discussionId: 'another-discussion' })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+  })
+
+  it.each(
+    [null, 'initial-next-page'].flatMap((nextCursor) =>
+      [false, true].map((echoesSubmittedComment) => ({ nextCursor, echoesSubmittedComment }))
+    )
+  )(
+    'keeps comments submitted while the initial page is pending (next: $nextCursor, echoed: $echoesSubmittedComment)',
+    async ({ nextCursor, echoesSubmittedComment }) => {
+      const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+      state.getCommentsMock
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce(commentPage('continued-root'))
+
+      const wrapper = mountDiscussionCommentList('discussion-pending-initial')
+      expect(wrapper.find('.loading-state').exists()).toBe(true)
+      await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+      const items = [
+        makeComment({ id: 'initial-root', replies: [] }),
+        makeComment({ id: 'pinned-root', is_pinned: true, replies: [] }),
+      ]
+      if (echoesSubmittedComment) {
+        items.push(makeComment({ id: 'discussion-comment-new', replies: [] }))
+      }
+      pending.resolve({ ...commentPage('unused', nextCursor), items })
+      await flushUi()
+
+      expect(wrapper.find('.loading-state').exists()).toBe(false)
+      expect(rootIds(wrapper)).toEqual(['pinned-root', 'discussion-comment-new', 'initial-root'])
+      expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
+      expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+      expect(wrapper.find('.load-more-btn').exists()).toBe(nextCursor !== null)
+
+      if (nextCursor) {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushUi()
+      }
+      expect(state.getCommentsMock).toHaveBeenCalledTimes(nextCursor ? 2 : 1)
+      expect(state.getCommentsMock.mock.calls[1]?.[0]).toBe(
+        nextCursor ? 'discussion-pending-initial' : undefined
+      )
+      expect(state.getCommentsMock.mock.calls[1]?.[1]).toEqual(
+        nextCursor ? { limit: 20, cursor: nextCursor } : undefined
+      )
+      expect(rootIds(wrapper)).toEqual(
+        nextCursor
+          ? ['pinned-root', 'discussion-comment-new', 'initial-root', 'continued-root']
+          : ['pinned-root', 'discussion-comment-new', 'initial-root']
+      )
+    }
+  )
+
+  it('preserves the order, likes and replies when a late submission is already on the page', async () => {
+    const page = commentPage('first')
+    page.items.push(makeComment({ id: 'discussion-comment-new' }))
+    state.getCommentsMock.mockResolvedValueOnce(page)
+    const wrapper = mountDiscussionCommentList('discussion-late-submission')
+    await flushUi()
+
+    await wrapper.get('[data-id="discussion-comment-new"] .like-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual(['first', 'discussion-comment-new'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+    const retained = wrapper.get('[data-id="discussion-comment-new"]')
+    expect(retained.attributes('data-liked')).toBe('true')
+    expect(retained.attributes('data-replies')).toBe('1')
+  })
+
+  it('ignores a late submission for a root already deleted from the page', async () => {
+    state.getCommentsMock.mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-deleted-root')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual([])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+  })
+
+  it('waits for the last page before showing zero after the only visible root is deleted', async () => {
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('deleted', 'next-page'))
+      .mockResolvedValueOnce(commentPage('deleted', 'last-page'))
+      .mockResolvedValueOnce({ items: [], has_more: false, next_cursor: null })
+    const wrapper = mountDiscussionCommentList('discussion-deleted-root')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+
+    expect(rootIds(wrapper)).toEqual([])
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+    const more = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushUi()
+    expect(document.activeElement).toBe(more.element)
+    expect(wrapper.get('[role="status"]').text()).toBe('comment.pagination.unchanged')
+    expect(wrapper.find('.empty-state').exists()).toBe(false)
+    expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
+
+    await more.trigger('click')
+    await flushUi()
+    expect(wrapper.find('.load-more-btn').exists()).toBe(false)
+    expect(wrapper.find('.comment-pagination__status').exists()).toBe(false)
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('0')
+    expect(wrapper.get('.empty-title').text()).toBe('comment.empty')
+    expect(document.activeElement).toBe(wrapper.get('.empty-title').element)
   })
 
   it.each([false, true])(
@@ -326,7 +700,7 @@ describe('DiscussionCommentList', () => {
       await flushUi()
 
       expect(rootIds(wrapper)).toEqual(['pinned', 'discussion-comment-new', 'older'])
-      expect(wrapper.get('.thread-count').text()).toBe('3')
+      expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
       expect(wrapper.find('.load-more-btn').exists()).toBe(true)
     }
   )
@@ -342,7 +716,7 @@ describe('DiscussionCommentList', () => {
 
     expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
     expect(wrapper.get('.discussion-comment-card-stub').attributes('data-liked')).toBe('true')
-    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
   })
 
   it('keeps submitted roots visible during a first-page error and retry, then clears them on navigation', async () => {
@@ -439,6 +813,7 @@ describe('DiscussionCommentList', () => {
     expect(button.attributes('aria-disabled')).toBe('true')
     expect(button.attributes('disabled')).toBeUndefined()
     expect(button.text()).toBe('common.loading')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
     await button.trigger('click')
     expect(state.getCommentsMock).toHaveBeenCalledTimes(2)
 
@@ -448,9 +823,10 @@ describe('DiscussionCommentList', () => {
     expect(
       wrapper.findAll('.discussion-comment-card-stub').map((card) => card.attributes('data-id'))
     ).toEqual(['comment-a'])
-    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+    expect(wrapper.find('.retry-btn').exists()).toBe(false)
     expect(status.element).toBe(wrapper.get('[role="status"]').element)
     expect(status.text()).toBe('comment.pagination.failed')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
     expect(button.attributes('aria-describedby')).toBe(status.attributes('id'))
     expect(button.attributes('aria-disabled')).not.toBe('true')
     expect(button.text()).toBe('common.retry')
@@ -474,6 +850,7 @@ describe('DiscussionCommentList', () => {
     expect(
       wrapper.findAll('.discussion-comment-card-stub').map((card) => card.attributes('data-id'))
     ).toEqual(['comment-a', 'comment-b'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
     expect(status.text()).not.toBe('comment.pagination.failed')
     expect(button.attributes('aria-describedby')).toBeUndefined()
     expect(wrapper.get('button.load-more-btn').element).toBe(button.element)
@@ -596,6 +973,32 @@ describe('DiscussionCommentList', () => {
     }
   )
 
+  it('does not restore deleted UUIDs or refocus existing roots with a different spelling', async () => {
+    const removed = '019AB001-0000-7000-8000-000000000001'
+    const kept = '019AB001-0000-7000-8000-000000000002'
+    const page = (...ids: string[]) => ids.map((id) => makeComment({ id, replies: [] }))
+    state.getCommentsMock
+      .mockResolvedValueOnce({ items: page(removed, kept), has_more: true, next_cursor: 'more' })
+      .mockResolvedValueOnce({
+        items: page(removed.toLowerCase(), kept.toLowerCase(), 'next', 'NEXT'),
+        has_more: false,
+      })
+    const wrapper = mountDiscussionCommentList('discussion-overlap')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    const original = wrapper.get('.discussion-comment-card-stub')
+    await original.get('.like-btn').trigger('click')
+    const button = wrapper.get<HTMLButtonElement>('.load-more-btn')
+    button.element.focus()
+    await button.trigger('click')
+    await flushUi()
+
+    expect(rootIds(wrapper)).toEqual([kept, 'next', 'NEXT'])
+    expect(wrapper.get('.discussion-comment-card-stub').element).toBe(original.element)
+    expect(original.attributes('data-liked')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('[data-id="next"]').element)
+  })
+
   it('keeps local root additions and deletions when a pending page overlaps them', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
     state.getCommentsMock
@@ -621,7 +1024,31 @@ describe('DiscussionCommentList', () => {
 
     expect(rootIds(wrapper)).toEqual(['discussion-comment-new', 'comment-b'])
     expect(wrapper.get('[data-id="discussion-comment-new"]').attributes('data-replies')).toBe('0')
-    expect(wrapper.get('.thread-count').text()).toBe('2')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
+  })
+
+  it('skips a root submitted and deleted while the next page is pending', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('comment-a', 'last-page'))
+      .mockReturnValueOnce(pending.promise)
+
+    const wrapper = mountDiscussionCommentList('discussion-deleted-submission')
+    await flushUi()
+    const button = wrapper.get<HTMLButtonElement>('button.load-more-btn')
+    await button.trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.get('[data-id="discussion-comment-new"] .delete-root-btn').trigger('click')
+    button.element.focus()
+
+    const page = commentPage('comment-b')
+    page.items.unshift(makeComment({ id: 'discussion-comment-new' }))
+    pending.resolve(page)
+    await flushUi()
+
+    expect(rootIds(wrapper)).toEqual(['comment-a', 'comment-b'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
+    expect(document.activeElement).toBe(wrapper.get('[data-id="comment-b"]').element)
   })
 
   it.each([null, 'page-3'])(
@@ -749,7 +1176,9 @@ describe('DiscussionCommentList', () => {
       expect(signal.aborted).toBe(true)
       expect(wrapper.findAll('.discussion-comment-card-stub')).toHaveLength(0)
       expect(wrapper.find('.load-more-btn').exists()).toBe(false)
-      expect(wrapper.find('[role="status"]').exists()).toBe(false)
+      expect(wrapper.find('.comment-pagination__status').exists()).toBe(false)
+      expect(wrapper.get('[role="status"]').text()).toBe('new discussion unavailable')
+      expect(wrapper.find('.comment-thread-header__count').exists()).toBe(false)
       expect(document.activeElement).toBe(formButton.element)
       await wrapper.get('.retry-btn').trigger('click')
       await flushUi()
@@ -807,6 +1236,96 @@ describe('DiscussionCommentList', () => {
       'discussion-comment-1',
       'discussion-comment-2',
     ])
-    expect(wrapper.find('.thread-count').text()).toBe('5')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('5')
+  })
+
+  it('keeps a newly published comment when an older first page arrives later', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock.mockReturnValueOnce(pending.promise)
+    const wrapper = mountDiscussionCommentList('discussion-first-page')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+
+    pending.resolve({
+      ...commentPage('older', 'page-2'),
+      items: [
+        makeComment({ id: 'older', replies: [] }),
+        makeComment({ id: 'pin', is_pinned: true, replies: [] }),
+      ],
+    })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['pin', 'discussion-comment-new', 'older'])
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('3')
+    expect(wrapper.find('.load-more-btn').exists()).toBe(true)
+  })
+  it('keeps the server row and its interactions when the publish receipt arrives last', async () => {
+    state.getCommentsMock.mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-echo')
+    await flushUi()
+    await wrapper.get('.like-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.get('.discussion-comment-card-stub').attributes('data-liked')).toBe('true')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('1')
+  })
+  it('shows a confirmed comment through a first-page error and retry without duplicating it', async () => {
+    const retry = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockRejectedValueOnce(new state.ApiError('offline'))
+      .mockReturnValueOnce(retry.promise)
+    const wrapper = mountDiscussionCommentList('discussion-retry')
+    await flushUi()
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    await wrapper.get('.reply-submit-btn').trigger('click')
+    await wrapper.get('.retry-btn').trigger('click')
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.find('.loading-state').exists()).toBe(true)
+    retry.resolve(commentPage('discussion-comment-new'))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+    expect(wrapper.get('.discussion-comment-card-stub').attributes('data-replies')).toBe('1')
+    expect(wrapper.get('.comment-thread-header__count').text()).toBe('2')
+    expect(wrapper.find('.state-indicator-stub').exists()).toBe(false)
+  })
+  it('does not bring a deleted comment back from a late receipt or overlapping page', async () => {
+    state.getCommentsMock
+      .mockResolvedValueOnce(commentPage('discussion-comment-new', 'page-2'))
+      .mockResolvedValueOnce(commentPage('discussion-comment-new'))
+      .mockResolvedValueOnce(commentPage('discussion-comment-new'))
+    const wrapper = mountDiscussionCommentList('discussion-delete')
+    await flushUi()
+    await wrapper.get('.delete-root-btn').trigger('click')
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual([])
+    await wrapper.setProps({ discussionId: 'different-discussion' })
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['discussion-comment-new'])
+  })
+  it('isolates pending first pages and publish receipts when changing discussions', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof commentPage>>()
+    state.getCommentsMock
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(commentPage('current'))
+    const wrapper = mountDiscussionCommentList('old')
+    const oldForm = wrapper.getComponent({ name: 'DiscussionCommentForm' })
+    await wrapper.get('.discussion-comment-form-submit-stub').trigger('click')
+    await wrapper.setProps({ discussionId: 'current-discussion' })
+    pending.resolve(commentPage('old-page'))
+    oldForm.vm.$emit('submitted', makeComment({ id: 'late-receipt' }))
+    await flushUi()
+    expect(rootIds(wrapper)).toEqual(['current'])
+  })
+  it('matches UUIDv7 receipts regardless of casing without rewriting the displayed id', async () => {
+    const id = '019519db-587d-70ce-86d8-f3d85ceaef6d'
+    state.getCommentsMock.mockResolvedValueOnce(commentPage(id))
+    const wrapper = mountDiscussionCommentList('discussion-uuid')
+    await flushUi()
+    const form = wrapper.getComponent({ name: 'DiscussionCommentForm' })
+    form.vm.$emit('submitted', makeComment({ id: id.toUpperCase() }))
+    await nextTick()
+    expect(rootIds(wrapper)).toEqual([id])
   })
 })

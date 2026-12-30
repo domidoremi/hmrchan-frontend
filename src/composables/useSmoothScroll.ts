@@ -279,7 +279,7 @@ export function scrollWithSmoothScroll(
 
   lenis.scrollTo(target, {
     offset: options.offset ?? 0,
-    immediate: options.immediate ?? false,
+    immediate: options.immediate ?? getPreferredScrollBehavior() !== 'smooth',
     lock: options.lock ?? false,
   })
 }

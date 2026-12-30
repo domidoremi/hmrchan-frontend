@@ -128,14 +128,14 @@ import {
   ref,
   computed,
   watch,
+  onActivated,
+  onDeactivated,
   onUnmounted,
   onRenderTracked,
   onRenderTriggered,
-  type Component,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Calendar, Eye, Film, Globe, Heart, Play } from '@lucide/vue'
-import { IconYoutube, IconX, IconTiktok, IconInstagram } from '@/components/icons'
+import { Calendar, Eye, Film, Heart, Play } from '@lucide/vue'
 import type { PostListItem } from '@/api'
 import PublicAuthorAvatar from './PublicAuthorAvatar.vue'
 import { prefetchPostDetail, prefetchRoute } from '@/utils/prefetch'
@@ -156,15 +156,9 @@ import {
   formatCount,
   formatDuration,
   formatPublishedTime,
-  isTitleDerivedFromContent,
-  normalizeTag,
   normalizeText,
-  resolveDisplayAuthorName,
-  resolveDisplayExcerpt,
-  resolveDisplayTitle,
-  resolvePlatformAnimation,
-  resolvePlatformLabel,
 } from './post-card/postCardModel'
+import { usePostCardPresentation } from './post-card/usePostCardPresentation'
 import { isVideoPost, shouldUpgradeThumbnailToOriginal } from './post-card/postCardMediaQuality'
 import { usePostCardImageProbe } from './post-card/usePostCardImageProbe'
 
@@ -227,6 +221,8 @@ const thumbnailFailed = ref(false)
 const preferredOriginalSrc = ref<string | null>(null)
 const highQualitySrc = ref<string | null>(null)
 const qualityUpgradeAttempted = ref(false)
+const isActive = ref(true)
+const retryVersion = ref(0)
 const imageProbe = usePostCardImageProbe(() => props.preferOriginalImage || shouldPrefetch())
 
 const emit = defineEmits<{
@@ -251,53 +247,16 @@ if (renderDebugEnabled) {
   })
 }
 
-const displayAuthorName = computed(() =>
-  resolveDisplayAuthorName({
-    authorName: props.post.author_name,
-    authorUsername: props.post.author_username,
-  })
-)
-
-const titleFromContent = computed(() =>
-  isTitleDerivedFromContent({
-    title: props.post.title,
-    description: props.post.description,
-  })
-)
-
-const displayTitle = computed(() =>
-  resolveDisplayTitle({
-    title: props.post.title,
-    description: props.post.description,
-    titleFromContent: titleFromContent.value,
-  })
-)
-
-const displayExcerpt = computed(() =>
-  resolveDisplayExcerpt({
-    description: props.post.description,
-    titleFromContent: titleFromContent.value,
-  })
-)
-
-const cardExcerpt = computed(() => {
-  if (!props.showContent) return ''
-  if (!props.showExcerpt) return ''
-  return displayExcerpt.value
-})
-
-const cardTags = computed(() =>
-  (props.post.tags ?? [])
-    .map((tag) => normalizeTag(tag))
-    .filter(Boolean)
-    .slice(0, 2)
-)
-
-const srOnlyCardLabel = computed(() => {
-  const actionLabel = t('post.viewDetail')
-  const subject = displayTitle.value || platformLabel.value
-  return subject ? `${subject} · ${actionLabel}` : actionLabel
-})
+const {
+  displayAuthorName,
+  displayTitle,
+  cardExcerpt,
+  cardTags,
+  srOnlyCardLabel,
+  platformIcon,
+  platformAnimation,
+  platformLabel,
+} = usePostCardPresentation(props, t)
 
 const imageElement = ref<HTMLImageElement | null>(null)
 const isImageLoaded = ref(false)
@@ -309,29 +268,6 @@ let detailPrefetch: { postId: string } | null = null
 let isUnmounted = false
 let preloadedLargeImageUrl: string | null = null
 
-const platformIconMap: Record<string, Component> = {
-  youtube: IconYoutube,
-  twitter: IconX,
-  tiktok: IconTiktok,
-  instagram: IconInstagram,
-  bilibili: Globe,
-  pixiv: Globe,
-  weibo: Globe,
-}
-
-const platformIcon = computed(() => {
-  const platform = props.post.platform?.toLowerCase()
-  return platform ? (platformIconMap[platform] ?? Globe) : Globe
-})
-
-const platformAnimation = computed(() => {
-  return resolvePlatformAnimation(props.post.platform)
-})
-
-const platformLabel = computed(() => {
-  return resolvePlatformLabel(props.post.platform)
-})
-
 const effectiveThumbnailSize = computed(() => {
   if (props.thumbnailSize === 'responsive') {
     return 'large'
@@ -340,6 +276,7 @@ const effectiveThumbnailSize = computed(() => {
 })
 
 const thumbnailSrc = computed(() => {
+  void retryVersion.value
   if (!props.post.thumbnail_url || thumbnailFailed.value) return null
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
@@ -500,6 +437,45 @@ watch(thumbnailSrc, () => {
   isImageLoaded.value = false
 })
 
+function retryImage() {
+  if (!props.post.thumbnail_url) return
+  const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
+  const size = props.preferOriginalImage ? 'large' : effectiveThumbnailSize.value
+  if (!thumbnailFailed.value && !(mediaId && thumbnailCache.isFailed(mediaId, size))) return
+  if (mediaId) {
+    thumbnailCache.delete(mediaId, size)
+  }
+  imageProbe.cancel()
+  thumbnailFailed.value = false
+  preferredOriginalSrc.value = null
+  highQualitySrc.value = null
+  qualityUpgradeAttempted.value = false
+  shouldRenderImage.value = true
+  isImageLoaded.value = false
+  retryVersion.value++
+  if (props.preferOriginalImage) resolvePreferredOriginalSource()
+}
+
+watch(
+  [thumbnailSrc, thumbnailFailed, isActive],
+  ([source, failed, active], _, onCleanup) => {
+    if (!active || !props.post.thumbnail_url || (!failed && (source || props.preferOriginalImage)))
+      return
+    window.addEventListener('online', retryImage, { once: true })
+    onCleanup(() => window.removeEventListener('online', retryImage))
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+onActivated(() => {
+  if (isActive.value) return
+  isActive.value = true
+  retryImage()
+})
+onDeactivated(() => {
+  isActive.value = false
+})
+
 function resolvePreferredOriginalSource() {
   const thumbnailUrl = props.post.thumbnail_url
   if (!thumbnailUrl) return
@@ -522,7 +498,7 @@ function resolvePreferredOriginalSource() {
 }
 
 function preloadLargeImage() {
-  if (!shouldPreloadLargeImageOnHover.value || !shouldPrefetch()) return
+  if (!isActive.value || !shouldPreloadLargeImageOnHover.value || !shouldPrefetch()) return
 
   const mediaId = extractMediaIdFromUrl(props.post.thumbnail_url)
   if (!mediaId) return
@@ -539,7 +515,7 @@ function preloadLargeImage() {
 
 function onImageLoad(event: Event) {
   const img = imageElement.value
-  if (!img || event.currentTarget !== img) return
+  if (!isActive.value || !img || event.currentTarget !== img) return
 
   if (
     props.post.thumbnail_url &&
@@ -578,7 +554,7 @@ function onImageLoad(event: Event) {
 }
 
 function onImageError(event: Event) {
-  if (event.currentTarget !== imageElement.value) return
+  if (!isActive.value || event.currentTarget !== imageElement.value) return
   if (props.preferOriginalImage && preferredOriginalSrc.value?.includes('/stream')) {
     const mediaId = props.post.thumbnail_url
       ? extractMediaIdFromUrl(props.post.thumbnail_url)
@@ -629,7 +605,7 @@ async function prefetchPostDetailPage() {
   const attempt = { postId }
   detailPrefetch = attempt
   const canStart = () =>
-    !isUnmounted && props.post.id === postId && shouldPrefetchDetailOnHover.value
+    !isUnmounted && isActive.value && props.post.id === postId && shouldPrefetchDetailOnHover.value
   void prefetchRoute('post-detail', () => import('@/views/PostDetailPage.vue'), { canStart })
   const ready = await prefetchPostDetail(postId, { canStart })
   if (!ready && detailPrefetch === attempt) detailPrefetch = null

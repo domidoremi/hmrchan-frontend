@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, onActivated, onDeactivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -7,22 +7,30 @@ import {
   DEFAULT_PUBLIC_VISIBILITY_SCOPE,
   readPublicVisibilityHeaders,
 } from '@/api/publicVisibility'
+import { ApiError, type RequestConfig } from '@/api/client'
 import { searchService } from '@/api/searchService'
-import { ApiError } from '@/api/client'
 import type { AuthorListItem } from '@/api/authorService'
 import { postService, type PostListItem } from '@/api/postService'
 import { historyService, type HistoryStats, type SearchHistoryItem } from '@/api/historyService'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { backOrReplace } from '@/router/backEntry'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { useAuthStore, useToastStore } from '@/stores'
 import { formatRelativeTime } from '@/utils/date'
-import { mergeById, readFeedCursor } from '@/utils/feedPagination'
-import { storePostNavigationContext } from '@/utils/postNavigation'
+import { readFeedCursor } from '@/utils/feedPagination'
+import { mergeById } from '@/utils/mergeById'
+import { publicIdKey } from '@/types/publicId'
 import { readQueryText } from '@/utils/queryBuilder'
+import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
 import {
+  assertSearchInsights,
   buildSearchHistoryFilters,
   buildSearchRecordKey,
   buildTopSearchQueries,
@@ -33,8 +41,6 @@ import {
   type SearchTabId,
 } from './searchPageModel'
 
-const AUTHOR_PAGE_LIMIT = 20
-
 export function useSearchPageState() {
   const route = useRoute()
   const router = useRouter()
@@ -43,9 +49,13 @@ export function useSearchPageState() {
   const toastStore = useToastStore()
   const { isAuthenticated } = storeToRefs(authStore)
 
-  const query = computed(() => readQueryText(route.query['q']))
+  const routeQuery = computed(() => readQueryText(route.query['q']))
+  const query = ref(routeQuery.value)
   // An empty search shows discovery. Other routes can also have a q parameter while this page is cached.
-  const activeQuery = computed(() => (route.name === 'search' ? query.value : null))
+  const isActive = ref(true)
+  const activeQuery = computed(() =>
+    isActive.value && route.name === 'search' ? routeQuery.value : null
+  )
   const activeTab = ref<SearchTabId>('posts')
   const navigate = useNavigationFeedback(
     () => t('common.search'),
@@ -56,52 +66,65 @@ export function useSearchPageState() {
   const discoverPosts = ref<PostListItem[]>([])
   const authors = ref<AuthorListItem[]>([])
   const searchHistory = ref<SearchHistoryItem[]>([])
+  const accountHistoryTerms = computed(() => {
+    // Only a confirmed guest may read or update this browser's local search history.
+    if (!isAuthenticated.value) return authStore.isInitialized ? undefined : []
+    return [...new Set(searchHistory.value.map((item) => item.query))]
+  })
   const searchStats = ref<HistoryStats | null>(null)
   const total = ref(0)
   const authorTotal = ref(0)
   const nextCursor = ref<string | null>(null)
   const seenCursors = new Set<string>()
-  const nextAuthorCursor = ref<string | null>(null)
   const seenAuthorCursors = new Set<string>()
+  const authorNextCursor = ref<string | null>(null)
   const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50, mobileCap: 20 })
   const discoverPageSize = computed(() => Math.min(12, Math.max(6, pageSize.value)))
-  const authorPageSize = computed(() => Math.min(pageSize.value, AUTHOR_PAGE_LIMIT))
+  const authorPageSize = computed(() => Math.min(pageSize.value, 20))
 
   const isLoading = ref(false)
   const isLoadingMore = ref(false)
   const isLoadingAuthors = ref(false)
+  const isLoadingMoreAuthors = ref(false)
   const isDiscoverLoading = ref(false)
-  const isHistoryLoading = ref(false)
-  const isStatsLoading = ref(false)
-  const historyMutation = shallowRef<AbortController | null>(null)
-  const isHistoryMutating = computed(() => historyMutation.value !== null)
+  const isHistoryMutating = ref(false)
   const postsFailed = ref(false)
-  const loadMoreFailed = ref(false)
+  const error = computed(() => (postsFailed.value ? t('common.error') : null))
   const authorsFailed = ref(false)
-  const authorLoadMoreFailed = ref(false)
+  const authorError = computed(() => (authorsFailed.value ? t('common.error') : null))
+  const paginationFailed = ref(false)
+  const authorsPaginationFailed = ref(false)
   const discoverFailed = ref(false)
-  const historyFailed = ref(false)
+  const discoverError = computed(() => (discoverFailed.value ? t('common.error') : null))
   const searchVisibility = ref({ ...DEFAULT_PUBLIC_VISIBILITY_SCOPE })
+  let settledDiscoverLimit: number | null = null
   let discoverRequestToken = 0
   let postsRequestToken = 0
   let authorRequestToken = 0
-  let historyRequestToken = 0
-  let settledPostsContext: ReturnType<typeof readSearchContext> | null = null
-  let settledAuthorContext: ReturnType<typeof readSearchContext> | null = null
-  let lastSearchQuery = query.value
+  let historyMutationController: AbortController | null = null
   let discoverController: AbortController | null = null
   let postsSearchController: AbortController | null = null
   let postsLoadMoreController: AbortController | null = null
   let authorsSearchController: AbortController | null = null
-  let historyController: AbortController | null = null
+  let authorsLoadMoreController: AbortController | null = null
   let queryHistory: { tab: SearchTabId; recordedKey: string } | null = {
     tab: activeTab.value,
     recordedKey: '',
   }
-  let isDisposed = false
+  let settledPostsContext: ReturnType<typeof readSearchContext> | null = null
+  let settledAuthorContext: ReturnType<typeof readSearchContext> | null = null
+  let lastSearchQuery = query.value
+  let pendingPostsContext: ReturnType<typeof readSearchContext> | null = null
+  let pendingAuthorContext: ReturnType<typeof readSearchContext> | null = null
+  const historyRecordControllers = new Set<AbortController>()
+  let disposed = false
+  const historySessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+  const authScopeRevision = ref(0)
 
-  const hasMore = computed(() => nextCursor.value !== null)
-  const hasMoreAuthors = computed(() => nextAuthorCursor.value !== null)
+  const hasMore = computed(() => nextCursor.value !== null || paginationFailed.value)
+  const hasMoreAuthors = computed(
+    () => authorNextCursor.value !== null || authorsPaginationFailed.value
+  )
   const loadMoreTotal = computed(() =>
     hasMore.value ? results.value.length + Math.max(pageSize.value, 1) : results.value.length
   )
@@ -117,10 +140,6 @@ export function useSearchPageState() {
       searchVisibility: searchVisibility.value,
     })
   )
-
-  function commonError(failed: Ref<boolean>) {
-    return computed(() => (failed.value ? t('common.error') : null))
-  }
 
   function goBack() {
     backOrReplace(router, '/')
@@ -146,10 +165,9 @@ export function useSearchPageState() {
     authorsSearchController = null
   }
 
-  function resetAuthorPagination() {
-    nextAuthorCursor.value = null
-    seenAuthorCursors.clear()
-    authorLoadMoreFailed.value = false
+  function abortAuthorsLoadMoreRequest() {
+    authorsLoadMoreController?.abort()
+    authorsLoadMoreController = null
   }
 
   function readSearchContext(limit: number) {
@@ -168,41 +186,75 @@ export function useSearchPageState() {
     )
   }
 
+  function matchesLoadedQuery(context: ReturnType<typeof readSearchContext> | null) {
+    return (
+      context !== null && context.query === query.value && context.accountId === authStore.user?.id
+    )
+  }
+
+  function canRetainAfterResize(
+    context: ReturnType<typeof readSearchContext> | null,
+    limit: number,
+    error: unknown
+  ) {
+    return (
+      matchesLoadedQuery(context) &&
+      context?.limit !== limit &&
+      error instanceof ApiError &&
+      (error.status === 0 || error.status === 408 || (error.status >= 500 && error.status < 600))
+    )
+  }
+
   function resumeQuerySearch() {
-    if (!matchesSearchContext(settledPostsContext, pageSize.value)) {
-      results.value = []
-      total.value = 0
-      searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
+    if (matchesSearchContext(settledPostsContext, pageSize.value)) {
+      if (isLoading.value) {
+        postsRequestToken += 1
+        abortPostsSearchRequest()
+        isLoading.value = false
+      }
+      postsFailed.value = false
+    } else if (!(isLoading.value && matchesSearchContext(pendingPostsContext, pageSize.value))) {
+      if (!matchesLoadedQuery(settledPostsContext)) {
+        results.value = []
+        total.value = 0
+        nextCursor.value = null
+        seenCursors.clear()
+        searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
+      }
       void search()
     }
-    if (!matchesSearchContext(settledAuthorContext, authorPageSize.value)) {
-      authors.value = []
-      authorTotal.value = 0
+    if (matchesSearchContext(settledAuthorContext, authorPageSize.value)) {
+      if (isLoadingAuthors.value) {
+        authorRequestToken += 1
+        abortAuthorsSearchRequest()
+        isLoadingAuthors.value = false
+      }
+      authorsFailed.value = false
+    } else if (!(
+      isLoadingAuthors.value && matchesSearchContext(pendingAuthorContext, authorPageSize.value)
+    )) {
+      if (!matchesLoadedQuery(settledAuthorContext)) {
+        authors.value = []
+        authorTotal.value = 0
+        authorNextCursor.value = null
+        seenAuthorCursors.clear()
+      }
       void searchAuthors()
     }
   }
 
-  function abortHistoryRequest() {
-    historyController?.abort()
-    historyController = null
-    isStatsLoading.value = false
-  }
-
-  function invalidateHistoryContext() {
-    historyRequestToken += 1
-    abortHistoryRequest()
-    isHistoryLoading.value = false
-  }
-
   async function fetchDiscoverPosts(signal?: AbortSignal) {
+    const limit = discoverPageSize.value
+    settledDiscoverLimit = null
     const requestToken = ++discoverRequestToken
 
     abortDiscoverRequest()
-    const controller = signal ? null : new AbortController()
-    if (controller) {
-      discoverController = controller
-    }
-    const requestSignal = signal ?? controller?.signal
+    const controller = new AbortController()
+    discoverController = controller
+    const abortFromCaller = () => controller.abort(signal?.reason)
+    if (signal?.aborted) abortFromCaller()
+    else signal?.addEventListener('abort', abortFromCaller, { once: true })
+    const requestSignal = controller.signal
     isDiscoverLoading.value = true
     discoverFailed.value = false
 
@@ -211,19 +263,22 @@ export function useSearchPageState() {
         {
           limit: discoverPageSize.value,
         },
-        { ...(requestSignal ? { signal: requestSignal } : {}), skipErrorToast: true }
+        { signal: requestSignal, skipErrorToast: true }
       )
       if (requestSignal?.aborted || requestToken !== discoverRequestToken) return
-      discoverPosts.value = mergeById([], res.items)
+      discoverPosts.value = mergeById([], res.items, publicIdKey)
+      settledDiscoverLimit = limit
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== discoverRequestToken) {
         return
       }
       discoverFailed.value = true
+      settledDiscoverLimit = limit
       if (err instanceof ApiError && [401, 403].includes(err.status)) {
         discoverPosts.value = []
       }
     } finally {
+      signal?.removeEventListener('abort', abortFromCaller)
       if (requestToken === discoverRequestToken) {
         isDiscoverLoading.value = false
         if (controller && discoverController === controller) {
@@ -236,8 +291,10 @@ export function useSearchPageState() {
   async function search(signal?: AbortSignal) {
     const context = readSearchContext(pageSize.value)
     if (!context.query) return
+    const recoveringCursor =
+      paginationFailed.value && matchesSearchContext(settledPostsContext, context.limit)
+    pendingPostsContext = context
 
-    settledPostsContext = null
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     const controller = signal ? null : new AbortController()
@@ -249,10 +306,7 @@ export function useSearchPageState() {
     isLoading.value = true
     isLoadingMore.value = false
     postsFailed.value = false
-    loadMoreFailed.value = false
-    nextCursor.value = null
-    seenCursors.clear()
-
+    paginationFailed.value = false
     let visibility = DEFAULT_PUBLIC_VISIBILITY_SCOPE
     try {
       const res = await searchService.searchPosts(
@@ -263,15 +317,21 @@ export function useSearchPageState() {
         },
         {
           ...(requestSignal ? { signal: requestSignal } : undefined),
+          skipErrorToast: true,
           onResponseHeaders: (headers) => {
             visibility = readPublicVisibilityHeaders(headers)
           },
         }
       )
       if (requestSignal?.aborted || requestToken !== postsRequestToken) return
-      const next = readFeedCursor(res)
+      seenCursors.clear()
+      const next =
+        res.has_more && typeof res.next_cursor === 'string' && res.next_cursor.trim()
+          ? res.next_cursor
+          : null
+      paginationFailed.value = Boolean(res.has_more && !next)
       searchVisibility.value = visibility
-      results.value = mergeById([], res.items)
+      results.value = mergeById([], res.items, publicIdKey)
       total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
@@ -280,6 +340,13 @@ export function useSearchPageState() {
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
       postsFailed.value = true
+      if (recoveringCursor) {
+        paginationFailed.value = true
+        return
+      }
+      if (canRetainAfterResize(settledPostsContext, context.limit, err)) return
+      nextCursor.value = null
+      seenCursors.clear()
       results.value = []
       total.value = 0
       settledPostsContext = context
@@ -294,14 +361,14 @@ export function useSearchPageState() {
   }
 
   async function loadMore() {
-    if (isLoadingMore.value || !hasMore.value) return
+    if (isLoading.value || isLoadingMore.value || !hasMore.value || paginationFailed.value) return
 
     abortPostsLoadMoreRequest()
     const controller = new AbortController()
     postsLoadMoreController = controller
     const requestToken = postsRequestToken
     isLoadingMore.value = true
-    loadMoreFailed.value = false
+    paginationFailed.value = false
 
     let visibility = searchVisibility.value
     try {
@@ -313,6 +380,7 @@ export function useSearchPageState() {
         },
         {
           signal: controller.signal,
+          skipErrorToast: true,
           onResponseHeaders: (headers) => {
             visibility = readPublicVisibilityHeaders(headers)
           },
@@ -320,8 +388,12 @@ export function useSearchPageState() {
       )
       if (controller.signal.aborted || requestToken !== postsRequestToken) return
       const next = readFeedCursor(res, seenCursors)
+      if (res.has_more && !next) {
+        paginationFailed.value = true
+        return
+      }
       searchVisibility.value = visibility
-      results.value = mergeById(results.value, res.items)
+      results.value = mergeById(results.value, res.items, publicIdKey)
       total.value = results.value.length
       nextCursor.value = next
       if (next) seenCursors.add(next)
@@ -330,7 +402,7 @@ export function useSearchPageState() {
       if (controller.signal.aborted || isAbortError(err) || requestToken !== postsRequestToken) {
         return
       }
-      loadMoreFailed.value = true
+      paginationFailed.value = true
     } finally {
       if (requestToken === postsRequestToken) {
         isLoadingMore.value = false
@@ -341,24 +413,21 @@ export function useSearchPageState() {
     }
   }
 
-  function searchAuthors(signal?: AbortSignal) {
-    return fetchAuthorsPage(null, signal)
+  function loadMoreManually() {
+    if (paginationFailed.value && nextCursor.value === null) return search()
+    paginationFailed.value = false
+    return loadMore()
   }
 
-  async function loadMoreAuthors() {
-    if (isLoadingAuthors.value || !nextAuthorCursor.value) return
-    await fetchAuthorsPage(nextAuthorCursor.value)
-  }
-
-  async function fetchAuthorsPage(cursor: string | null, signal?: AbortSignal) {
+  async function searchAuthors(signal?: AbortSignal) {
     const context = readSearchContext(authorPageSize.value)
     if (!context.query) return
+    const recoveringCursor =
+      authorsPaginationFailed.value && matchesSearchContext(settledAuthorContext, context.limit)
+    pendingAuthorContext = context
 
-    if (!cursor) {
-      settledAuthorContext = null
-      abortAuthorsSearchRequest()
-      resetAuthorPagination()
-    }
+    abortAuthorsSearchRequest()
+    abortAuthorsLoadMoreRequest()
     const controller = signal ? null : new AbortController()
     if (controller) {
       authorsSearchController = controller
@@ -366,37 +435,45 @@ export function useSearchPageState() {
     const requestSignal = signal ?? controller?.signal
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
+    isLoadingMoreAuthors.value = false
     authorsFailed.value = false
-    authorLoadMoreFailed.value = false
+    authorsPaginationFailed.value = false
 
     try {
       const res = await searchService.searchAuthors(
         {
           q: context.query,
           limit: context.limit,
-          cursor,
+          cursor: null,
         },
-        requestSignal ? { signal: requestSignal } : undefined
+        { ...(requestSignal ? { signal: requestSignal } : undefined), skipErrorToast: true }
       )
       if (requestSignal?.aborted || requestToken !== authorRequestToken) return
-      const next = readFeedCursor(res, seenAuthorCursors)
-      authors.value = mergeById(cursor ? authors.value : [], res.items)
+      seenAuthorCursors.clear()
+      const next =
+        res.has_more && typeof res.next_cursor === 'string' && res.next_cursor.trim()
+          ? res.next_cursor
+          : null
+      authorsPaginationFailed.value = Boolean(res.has_more && !next)
+      authors.value = mergeById([], res.items, publicIdKey)
       authorTotal.value = authors.value.length
-      nextAuthorCursor.value = next
+      authorNextCursor.value = next
       if (next) seenAuthorCursors.add(next)
-      else seenAuthorCursors.clear()
       settledAuthorContext = context
-      if (!cursor) recordSearchHistory('authors', authorTotal.value)
+      recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
-      if (cursor) {
-        authorLoadMoreFailed.value = true
+      authorsFailed.value = true
+      if (recoveringCursor) {
+        authorsPaginationFailed.value = true
         return
       }
-      authorsFailed.value = true
+      if (canRetainAfterResize(settledAuthorContext, context.limit, err)) return
+      seenAuthorCursors.clear()
       authors.value = []
       authorTotal.value = 0
       settledAuthorContext = context
+      authorNextCursor.value = null
     } finally {
       if (requestToken === authorRequestToken) {
         isLoadingAuthors.value = false
@@ -405,6 +482,64 @@ export function useSearchPageState() {
         }
       }
     }
+  }
+
+  async function loadMoreAuthors() {
+    if (
+      isLoadingAuthors.value ||
+      isLoadingMoreAuthors.value ||
+      !hasMoreAuthors.value ||
+      authorsPaginationFailed.value
+    ) {
+      return
+    }
+
+    abortAuthorsLoadMoreRequest()
+    const controller = new AbortController()
+    authorsLoadMoreController = controller
+    const requestToken = authorRequestToken
+    isLoadingMoreAuthors.value = true
+
+    try {
+      const res = await searchService.searchAuthors(
+        {
+          q: query.value,
+          cursor: authorNextCursor.value,
+          limit: authorPageSize.value,
+        },
+        { signal: controller.signal, skipErrorToast: true }
+      )
+      if (controller.signal.aborted || requestToken !== authorRequestToken) return
+
+      const next = readFeedCursor(res, seenAuthorCursors)
+      if (res.has_more && !next) {
+        authorsPaginationFailed.value = true
+        return
+      }
+      authors.value = mergeById(authors.value, res.items, publicIdKey)
+      authorTotal.value = authors.value.length
+      authorNextCursor.value = next
+      if (next) seenAuthorCursors.add(next)
+      else seenAuthorCursors.clear()
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err) || requestToken !== authorRequestToken) {
+        return
+      }
+      authorsPaginationFailed.value = true
+    } finally {
+      if (requestToken === authorRequestToken) {
+        isLoadingMoreAuthors.value = false
+      }
+      if (authorsLoadMoreController === controller) {
+        authorsLoadMoreController = null
+      }
+    }
+  }
+
+  function loadMoreAuthorsManually() {
+    if (authorsPaginationFailed.value && authorNextCursor.value === null) return searchAuthors()
+    authorsPaginationFailed.value = false
+    return loadMoreAuthors()
   }
 
   function goToPost(postId: string, thumbnailSrc: string | null) {
@@ -440,95 +575,176 @@ export function useSearchPageState() {
     }
 
     record.recordedKey = normalizedQuery
+    const session = captureAuthSessionSnapshot()
+    const controller = new AbortController()
+    historyRecordControllers.add(controller)
     void historyService
-      .recordSearch(query.value, tab, resultCount, buildSearchHistoryFilters(tab))
+      .recordSearch(query.value, tab, resultCount, buildSearchHistoryFilters(tab), {
+        signal: controller.signal,
+      })
+      .then(() => {
+        if (
+          !disposed &&
+          !controller.signal.aborted &&
+          isAuthSessionSnapshotCurrent(session) &&
+          activeQuery.value === ''
+        ) {
+          void fetchSearchInsights()
+        }
+      })
       .catch(() => {
-        record.recordedKey = ''
+        if (queryHistory === record && isAuthSessionSnapshotCurrent(session)) {
+          record.recordedKey = ''
+        }
+      })
+      .finally(() => {
+        historyRecordControllers.delete(controller)
       })
   }
 
-  async function fetchSearchInsights() {
-    if (!isAuthenticated.value || activeQuery.value !== '') return
+  function createInsightRequest<T>(
+    load: (config: RequestConfig) => Promise<T>,
+    apply: (data: T) => void,
+    errorKey: string
+  ) {
+    const loading = ref(false)
+    const failed = ref(false)
+    const loadError = computed(() => (failed.value ? t(errorKey) : null))
+    let active: AbortController | null = null
 
-    abortHistoryRequest()
-    const controller = new AbortController()
-    historyController = controller
-    const requestToken = ++historyRequestToken
-    isHistoryLoading.value = true
-    isStatsLoading.value = true
-    historyFailed.value = false
+    function reset() {
+      active?.abort()
+      active = null
+      loading.value = false
+      failed.value = false
+    }
+
+    async function run() {
+      if (disposed || !isAuthenticated.value || activeQuery.value !== '') return
+
+      reset()
+      const controller = new AbortController()
+      active = controller
+      const session = captureAuthSessionSnapshot()
+      const isCurrent = () =>
+        active === controller &&
+        !disposed &&
+        isAuthenticated.value &&
+        activeQuery.value === '' &&
+        isAuthSessionSnapshotCurrent(session)
+      loading.value = true
+      try {
+        const data = await load({ signal: controller.signal, skipErrorToast: true })
+        if (isCurrent()) apply(data)
+      } catch {
+        if (isCurrent()) failed.value = true
+      } finally {
+        if (active === controller) {
+          active = null
+          loading.value = false
+        }
+      }
+    }
+
+    return { loading, loadError, run, reset }
+  }
+
+  const historyRequest = createInsightRequest(
+    (config) => historyService.getSearchHistory({ limit: pageSize.value }, config),
+    (data) => {
+      assertSearchInsights(data.items, null)
+      searchHistory.value = data.items
+    },
+    'search.historyLoadFailed'
+  )
+  const statsRequest = createInsightRequest(
+    (config) => historyService.getStats(config),
+    (data) => {
+      assertSearchInsights([], data)
+      searchStats.value = data
+    },
+    'common.loadingFailed'
+  )
+
+  function resetHistoryState() {
+    historyRequest.reset()
+    statsRequest.reset()
+    historyMutationController?.abort()
+    historyMutationController = null
+    isHistoryMutating.value = false
+    searchHistory.value = []
     searchStats.value = null
-
-    try {
-      const config = { signal: controller.signal, skipErrorToast: true }
-      const statsRequest = historyService.getStats(config).catch(() => null)
-      const historyResponse = await historyService.getSearchHistory(
-        { limit: pageSize.value },
-        config
-      )
-
-      if (controller.signal.aborted || requestToken !== historyRequestToken) return
-      searchHistory.value = historyResponse.items
-      isHistoryLoading.value = false
-
-      const statsResponse = await statsRequest
-      if (controller.signal.aborted || requestToken !== historyRequestToken) return
-      searchStats.value = statsResponse
-    } catch {
-      if (controller.signal.aborted || requestToken !== historyRequestToken) return
-      controller.abort()
-      historyFailed.value = true
-    } finally {
-      if (requestToken === historyRequestToken) {
-        isHistoryLoading.value = false
-        isStatsLoading.value = false
-        if (historyController === controller) historyController = null
-      }
-    }
   }
 
-  function abortHistoryMutation() {
-    historyMutation.value?.abort()
-    historyMutation.value = null
+  function fetchSearchInsights() {
+    // A slow stats request must not hold the history mutation lock.
+    void statsRequest.run()
+    return historyRequest.run()
   }
 
-  async function mutateSearchHistory(change: 'clear' | { id: string }) {
-    if (isDisposed || !isAuthenticated.value || isHistoryMutating.value) return
-
+  function beginHistoryMutation() {
+    if (disposed || !isAuthenticated.value || activeQuery.value !== '' || isHistoryMutating.value)
+      return null
     const controller = new AbortController()
-    historyMutation.value = controller
-    const config = { signal: controller.signal, skipErrorToast: true }
-    try {
-      if (change === 'clear') await historyService.clearSearchHistory(config)
-      else await historyService.deleteSearchHistory(change.id, config)
-      if (controller.signal.aborted) return
-      if (change === 'clear') {
-        searchHistory.value = []
-        toastStore.success(t('search.historyCleared'))
-      } else {
-        searchHistory.value = searchHistory.value.filter((item) => item.id !== change.id)
-      }
-      void fetchSearchInsights()
-    } catch {
-      if (!controller.signal.aborted) {
-        toastStore.error(t('common.error'))
-      }
-    } finally {
-      if (historyMutation.value === controller) historyMutation.value = null
+    const session = captureAuthSessionSnapshot()
+    historyMutationController = controller
+    isHistoryMutating.value = true
+    return {
+      config: { signal: controller.signal, skipErrorToast: true },
+      isCurrent: () =>
+        !disposed &&
+        !controller.signal.aborted &&
+        historyMutationController === controller &&
+        activeQuery.value === '' &&
+        isAuthenticated.value &&
+        isAuthSessionSnapshotCurrent(session),
+      dispose() {
+        if (historyMutationController === controller) {
+          historyMutationController = null
+          isHistoryMutating.value = false
+        }
+      },
     }
   }
 
-  function deleteSearchHistoryItem(historyId: string) {
-    return mutateSearchHistory({ id: historyId })
+  async function deleteSearchHistoryItem(historyId: string) {
+    const mutation = beginHistoryMutation()
+    if (!mutation) return
+
+    try {
+      await historyService.deleteSearchHistory(historyId, mutation.config)
+      if (!mutation.isCurrent()) return
+      searchHistory.value = searchHistory.value.filter((item) => item.id !== historyId)
+      searchStats.value = null
+      await fetchSearchInsights()
+    } catch {
+      if (mutation.isCurrent()) toastStore.error(t('common.error'))
+    } finally {
+      mutation.dispose()
+    }
   }
 
-  function clearSearchHistory() {
-    return mutateSearchHistory('clear')
+  async function clearSearchHistory() {
+    const mutation = beginHistoryMutation()
+    if (!mutation) return
+
+    try {
+      await historyService.clearSearchHistory(mutation.config)
+      if (!mutation.isCurrent()) return
+      searchHistory.value = []
+      searchStats.value = null
+      await fetchSearchInsights()
+      if (mutation.isCurrent()) toastStore.success(t('search.historyCleared'))
+    } catch {
+      if (mutation.isCurrent()) toastStore.error(t('common.error'))
+    } finally {
+      mutation.dispose()
+    }
   }
 
-  watch([activeQuery, pageSize], ([nextQuery], [previousQuery, previousSize]) => {
+  watch([activeQuery, pageSize], ([nextQuery], [previousQuery]) => {
     if (nextQuery === previousQuery) {
-      refreshForPageSize(previousSize)
+      refreshForPageSize()
       return
     }
     if (nextQuery === null) {
@@ -539,11 +755,12 @@ export function useSearchPageState() {
       queryHistory = { tab: activeTab.value, recordedKey: '' }
     }
     lastSearchQuery = nextQuery
+    query.value = nextQuery
 
     if (nextQuery) {
       discoverRequestToken += 1
       abortDiscoverRequest()
-      invalidateHistoryContext()
+      resetHistoryState()
       isDiscoverLoading.value = false
       discoverFailed.value = false
       resumeQuerySearch()
@@ -556,7 +773,11 @@ export function useSearchPageState() {
       abortPostsSearchRequest()
       abortPostsLoadMoreRequest()
       abortAuthorsSearchRequest()
-      resetAuthorPagination()
+      authorNextCursor.value = null
+      seenAuthorCursors.clear()
+      authorsPaginationFailed.value = false
+      abortAuthorsLoadMoreRequest()
+      isLoadingMoreAuthors.value = false
       isLoading.value = false
       isLoadingMore.value = false
       isLoadingAuthors.value = false
@@ -567,7 +788,7 @@ export function useSearchPageState() {
       nextCursor.value = null
       seenCursors.clear()
       activeTab.value = 'posts'
-      void fetchDiscoverPosts()
+      if (settledDiscoverLimit !== discoverPageSize.value) void fetchDiscoverPosts()
       void fetchSearchInsights()
     }
   })
@@ -584,56 +805,81 @@ export function useSearchPageState() {
     }
   })
 
-  function refreshForPageSize(previousSize: number) {
+  function refreshForPageSize() {
     if (activeQuery.value === null) return
     if (query.value) {
-      void search()
-      if (authorPageSize.value !== Math.min(previousSize, AUTHOR_PAGE_LIMIT)) {
-        void searchAuthors()
-      }
+      resumeQuerySearch()
       return
     }
 
-    void fetchDiscoverPosts()
+    if (settledDiscoverLimit !== discoverPageSize.value) void fetchDiscoverPosts()
     void fetchSearchInsights()
   }
 
+  function clearAccountResults() {
+    results.value = []
+    authors.value = []
+    total.value = 0
+    authorTotal.value = 0
+    nextCursor.value = null
+    authorNextCursor.value = null
+    paginationFailed.value = false
+    authorsPaginationFailed.value = false
+    seenCursors.clear()
+    seenAuthorCursors.clear()
+    searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
+  }
+
+  const stopSessionObservation = subscribeAuthSessionScope((session) => {
+    for (const controller of historyRecordControllers) controller.abort()
+    historyRecordControllers.clear()
+    clearAccountResults()
+    queryHistory = null
+    settledDiscoverLimit = null
+    resetHistoryState()
+    historySessionEpoch.value = session.epoch
+  })
+
   watch(
-    () => authStore.user?.id,
-    (accountId) => {
+    [() => authStore.user?.id, isAuthenticated],
+    () => {
+      // Invalidate synchronously, even when logout/login finishes within one render tick.
+      for (const controller of historyRecordControllers) controller.abort()
+      historyRecordControllers.clear()
+      clearAccountResults()
       queryHistory = null
-      settledPostsContext = null
-      settledAuthorContext = null
-      invalidateHistoryContext()
-      abortHistoryMutation()
-      searchHistory.value = []
-      searchStats.value = null
-      historyFailed.value = false
-      discoverRequestToken += 1
-      abortDiscoverRequest()
+      settledDiscoverLimit = null
+      cancelPageRequests()
       discoverPosts.value = []
       discoverFailed.value = false
-      isDiscoverLoading.value = false
-
-      if (activeQuery.value) {
-        resumeQuerySearch()
-      } else if (activeQuery.value === '') {
-        void fetchDiscoverPosts()
-        if (accountId) void fetchSearchInsights()
-      }
+      settledPostsContext = null
+      settledAuthorContext = null
+      authScopeRevision.value += 1
     },
     { flush: 'sync' }
   )
 
-  onMounted(() => {
-    if (query.value) {
-      void search()
-      void searchAuthors()
-    } else {
+  watch([authScopeRevision, historySessionEpoch], () => {
+    queryHistory = null
+    settledPostsContext = null
+    settledAuthorContext = null
+    cancelPageRequests()
+    discoverPosts.value = []
+    discoverFailed.value = false
+    if (activeQuery.value) {
+      resumeQuerySearch()
+    } else if (activeQuery.value === '') {
       void fetchDiscoverPosts()
-      if (isAuthenticated.value) {
-        void fetchSearchInsights()
-      }
+      if (isAuthenticated.value) void fetchSearchInsights()
+    }
+  })
+
+  onMounted(() => {
+    if (activeQuery.value) {
+      resumeQuerySearch()
+    } else if (activeQuery.value === '') {
+      void fetchDiscoverPosts()
+      if (isAuthenticated.value) void fetchSearchInsights()
     }
   })
 
@@ -644,20 +890,33 @@ export function useSearchPageState() {
     abortPostsSearchRequest()
     abortPostsLoadMoreRequest()
     abortAuthorsSearchRequest()
+    abortAuthorsLoadMoreRequest()
     abortDiscoverRequest()
-    invalidateHistoryContext()
-    abortHistoryMutation()
+    resetHistoryState()
     isLoading.value = false
     isLoadingMore.value = false
     isLoadingAuthors.value = false
+    isLoadingMoreAuthors.value = false
     isDiscoverLoading.value = false
   }
 
-  onBeforeUnmount(() => {
-    isDisposed = true
-    queryHistory = null
+  onActivated(() => {
+    isActive.value = true
+  })
+  onDeactivated(() => {
+    isActive.value = false
     cancelPageRequests()
-    resetAuthorPagination()
+  })
+
+  onBeforeUnmount(() => {
+    disposed = true
+    for (const controller of historyRecordControllers) controller.abort()
+    historyRecordControllers.clear()
+    queryHistory = null
+    stopSessionObservation()
+    cancelPageRequests()
+    nextCursor.value = null
+    authorNextCursor.value = null
   })
 
   return {
@@ -668,22 +927,27 @@ export function useSearchPageState() {
     discoverPosts,
     authors,
     searchHistory,
+    accountHistoryTerms,
     searchStats,
     total,
     authorTotal,
     isLoading,
     isLoadingMore,
     isLoadingAuthors,
+    isLoadingMoreAuthors,
     isDiscoverLoading,
-    isHistoryLoading,
-    isStatsLoading,
+    isHistoryLoading: historyRequest.loading,
+    isStatsLoading: statsRequest.loading,
     isHistoryMutating,
-    error: commonError(postsFailed),
-    loadMoreError: commonError(loadMoreFailed),
-    authorError: commonError(authorsFailed),
-    authorLoadMoreError: commonError(authorLoadMoreFailed),
-    discoverError: commonError(discoverFailed),
-    historyError: computed(() => (historyFailed.value ? t('search.historyLoadFailed') : null)),
+    error,
+    loadMoreError: computed(() => (paginationFailed.value ? t('common.error') : null)),
+    authorLoadMoreError: computed(() => (authorsPaginationFailed.value ? t('common.error') : null)),
+    authorError,
+    paginationFailed,
+    authorsPaginationFailed,
+    discoverError,
+    historyError: historyRequest.loadError,
+    statsError: statsRequest.loadError,
     hasMore,
     hasMoreAuthors,
     loadMoreTotal,
@@ -693,14 +957,18 @@ export function useSearchPageState() {
     fetchDiscoverPosts,
     search,
     searchAuthors,
-    loadMoreAuthors,
     loadMore,
+    loadMoreManually,
+    loadMoreAuthors,
+    loadMoreAuthorsManually,
     goToPost,
     goToAuthor,
     goToLogin,
     formatHistoryTime,
     runSearch,
     fetchSearchInsights,
+    fetchSearchHistory: historyRequest.run,
+    fetchSearchStats: statsRequest.run,
     deleteSearchHistoryItem,
     clearSearchHistory,
     getPostMemo,

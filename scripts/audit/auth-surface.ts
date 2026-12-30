@@ -96,7 +96,7 @@ function isRipgrepUnavailableError(error: unknown): boolean {
 
 function runRipgrep(projectRoot: string, terms: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const args = ['-n', '-I']
+    const args = ['-n', '-H']
     for (const glob of RG_EXCLUDE_GLOBS) {
       args.push('-g', `!${glob}`)
     }
@@ -210,6 +210,7 @@ function parseRipgrepOutput(stdout: string): AuditIssue[] {
     if (!match) continue
 
     const [, file, lineNumber, content] = match
+    if (file === undefined || content === undefined) continue
     const matchedTerm = BANNED_SURFACE_TERMS.find((item) => content.includes(item.term))
     if (!matchedTerm) continue
 

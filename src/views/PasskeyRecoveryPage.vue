@@ -87,7 +87,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'PasskeyRecoveryPage' })
 
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ApiError, authService } from '@/api'
@@ -142,8 +142,16 @@ function resetToStart() {
   verificationCode.value = ''
   password.value = ''
   recoveryError.value = null
-  showCodeSent.value = false
 }
+
+watch(
+  email,
+  () => {
+    resetToStart()
+    showCodeSent.value = false
+  },
+  { flush: 'sync' }
+)
 
 async function handleSubmit() {
   if (isSubmitting.value) return
@@ -163,9 +171,7 @@ async function handleSubmit() {
 
   try {
     if (submittedStep === 'start') {
-      await authService.startPasskeyRecovery({
-        identifier,
-      })
+      await authService.startPasskeyRecovery({ identifier }, { signal: attempt.signal })
       if (!attempt.isCurrent()) return
       step.value = 'verify'
       showCodeSent.value = true
@@ -177,11 +183,14 @@ async function handleSubmit() {
       return
     }
 
-    const result = await authService.verifyPasskeyRecovery({
-      identifier,
-      verification_code: verificationCode.value.trim(),
-      ...(password.value ? { password: password.value } : {}),
-    })
+    const result = await authService.verifyPasskeyRecovery(
+      {
+        identifier,
+        verification_code: verificationCode.value.trim(),
+        ...(password.value ? { password: password.value } : {}),
+      },
+      { signal: attempt.signal }
+    )
 
     if (!attempt.isCurrent()) return
     await router.push({

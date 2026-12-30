@@ -115,6 +115,10 @@ export function buildLoginRedirect(fullPath: string): RouteLoginRedirect {
   }
 }
 
+export function buildSessionUnavailableRedirect(fullPath: string): RouteSessionUnavailableRedirect {
+  return { name: 'session-unavailable', query: { redirect: fullPath } }
+}
+
 export function resolveUnauthenticatedRouteRedirect({
   route,
   isAuthenticated,
@@ -126,9 +130,7 @@ export function resolveUnauthenticatedRouteRedirect({
 }): RouteLoginRedirect | RouteSessionUnavailableRedirect | null {
   if (isAuthenticated || !requiresSignIn(route)) return null
 
-  if (isInitialized === false) {
-    return { name: 'session-unavailable', query: { redirect: route.fullPath } }
-  }
+  if (isInitialized === false) return buildSessionUnavailableRedirect(route.fullPath)
   return buildLoginRedirect(route.fullPath)
 }
 

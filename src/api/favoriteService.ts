@@ -1,6 +1,12 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
-import { assertUuidV7String, type PublicResourceId } from '@/types/publicId'
-import { readFeedCursor } from '@/utils/feedPagination'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
+import {
+  assertUuidV7String,
+  isUuidV7String,
+  matchesPublicId,
+  publicIdKey,
+  type PublicResourceId,
+} from '@/types/publicId'
 
 export interface FavoriteCheckResponse {
   is_favorited: boolean
@@ -63,6 +69,51 @@ export interface ListFavoritesParams {
   tags?: string[]
 }
 
+function normalizeFavoritePost(favorite: FavoriteResponse): FavoriteResponse {
+  if (favorite.post_id == null && isUuidV7String(favorite.post?.id)) {
+    return { ...favorite, post_id: favorite.post.id }
+  }
+  if (!favorite.post || !favorite.post_id || matchesPublicId(favorite.post.id, favorite.post_id)) {
+    return favorite
+  }
+  const row = { ...favorite }
+  delete row.post
+  return row
+}
+
+function matchFavoriteResponse(
+  favorite: FavoriteResponse,
+  expectedId: PublicResourceId
+): FavoriteResponse {
+  if (!favorite || !matchesPublicId(favorite.id, expectedId)) {
+    throw new Error('Invalid favorite response')
+  }
+  return normalizeFavoritePost(
+    favorite.id === expectedId ? favorite : { ...favorite, id: expectedId }
+  )
+}
+
+function nextLookupCursor(
+  page: CursorCollectionResponse<FavoriteResponse>,
+  seen: Set<string>
+): string | null {
+  if (
+    !Array.isArray(page?.items) ||
+    !page.items.every((item) => isUuidV7String(item?.post_id)) ||
+    typeof page.has_more !== 'boolean'
+  ) {
+    throw new Error('Invalid favorite lookup response')
+  }
+  if (!page.has_more) return null
+
+  const next = page.next_cursor
+  if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
+    throw new Error('Invalid favorite lookup cursor')
+  }
+  seen.add(next)
+  return next
+}
+
 export const favoriteService = {
   async check(postId: PublicResourceId, config?: RequestConfig): Promise<FavoriteCheckResponse> {
     const publicPostId = assertUuidV7String(postId, 'favorite post id')
@@ -79,13 +130,23 @@ export const favoriteService = {
     data: Omit<FavoriteCreateRequest, 'post_id'> = {},
     config?: RequestConfig
   ): Promise<FavoriteResponse> {
+    const publicPostId = assertUuidV7String(postId, 'favorite post id')
     const payload = {
-      post_id: assertUuidV7String(postId, 'favorite post id'),
+      post_id: publicPostId,
       ...data,
     }
-    return config === undefined
-      ? apiClient.post<FavoriteResponse>('/favorites', payload)
-      : apiClient.post<FavoriteResponse>('/favorites', payload, config)
+    const favorite =
+      config === undefined
+        ? await apiClient.post<FavoriteResponse>('/favorites', payload)
+        : await apiClient.post<FavoriteResponse>('/favorites', payload, config)
+    if (
+      !favorite ||
+      !isUuidV7String(favorite.id) ||
+      !matchesPublicId(favorite.post_id, publicPostId)
+    ) {
+      throw new Error('Invalid favorite creation response')
+    }
+    return normalizeFavoritePost(favorite)
   },
 
   async list(
@@ -110,17 +171,20 @@ export const favoriteService = {
       query.set('tag', params.tags[0]!)
     }
 
-    return apiClient.get<CursorCollectionResponse<FavoriteResponse>>(
+    const page = await apiClient.get<CursorCollectionResponse<FavoriteResponse>>(
       `/favorites?${query.toString()}`,
       config
     )
+    return { ...page, items: page.items.map(normalizeFavoritePost) }
   },
 
   async get(favoriteId: PublicResourceId, config?: RequestConfig): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return config === undefined
-      ? apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`)
-      : apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
+    const favorite =
+      config === undefined
+        ? await apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`)
+        : await apiClient.get<FavoriteResponse>(`/favorites/${publicFavoriteId}`, config)
+    return matchFavoriteResponse(favorite, publicFavoriteId)
   },
 
   async update(
@@ -128,7 +192,8 @@ export const favoriteService = {
     data: FavoriteUpdateRequest
   ): Promise<FavoriteResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    return apiClient.patch<FavoriteResponse>(`/favorites/${publicFavoriteId}`, data)
+    const favorite = await apiClient.patch<FavoriteResponse>(`/favorites/${publicFavoriteId}`, data)
+    return matchFavoriteResponse(favorite, publicFavoriteId)
   },
 
   async remove(favoriteId: PublicResourceId, config: RequestConfig = {}): Promise<void> {
@@ -139,32 +204,43 @@ export const favoriteService = {
     })
   },
 
+  /** Returns the deleted favorite, or undefined when a complete lookup confirms its absence. */
   async removeByPostId(
     postId: PublicResourceId,
     config: RequestConfig = {},
     expectedFavoriteId?: PublicResourceId
   ): Promise<FavoriteResponse | undefined> {
-    const publicPostId = assertUuidV7String(postId, 'favorite post id')
-    let cursor: string | null = null
-    const limit = 100
-    const seenCursors = new Set<string>()
+    const key = publicIdKey(assertUuidV7String(postId, 'favorite post id'))
+    config.signal?.throwIfAborted()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const unsubscribe = subscribeAuthSessionScope(cancel)
+    config.signal?.addEventListener('abort', cancel, { once: true })
 
-    while (true) {
-      const list = await this.list({ limit, cursor }, config)
-      const favorite = list.items.find((item) => item.post_id === publicPostId)
-
-      if (favorite) {
-        // Undo belongs to the original addition, not a later save of the same post.
-        if (expectedFavoriteId !== undefined && favorite.id !== expectedFavoriteId) {
-          throw new Error('Favorite changed before undo')
+    try {
+      const request = { ...config, signal: controller.signal }
+      const seen = new Set<string>()
+      let cursor: string | null = null
+      do {
+        const page = await this.list({ limit: 100, cursor }, request)
+        controller.signal.throwIfAborted()
+        cursor = nextLookupCursor(page, seen)
+        const favorite = page.items.find((item) => publicIdKey(item.post_id) === key)
+        if (favorite) {
+          if (
+            expectedFavoriteId !== undefined &&
+            publicIdKey(favorite.id) !== publicIdKey(expectedFavoriteId)
+          ) {
+            throw new Error('Favorite changed before undo')
+          }
+          await this.remove(favorite.id, request)
+          return favorite
         }
-        await this.remove(favorite.id, config)
-        return favorite
-      }
-
-      cursor = readFeedCursor(list, seenCursors)
-      if (!cursor) return
-      seenCursors.add(cursor)
+      } while (cursor !== null)
+      return undefined
+    } finally {
+      unsubscribe()
+      config.signal?.removeEventListener('abort', cancel)
     }
   },
 

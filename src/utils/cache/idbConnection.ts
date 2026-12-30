@@ -1,4 +1,10 @@
-import { CACHE_DB_NAME, CACHE_DB_VERSION, STORES, upgradeCacheDatabase } from './idbSchema'
+import {
+  CACHE_DB_NAME,
+  CACHE_DB_VERSION,
+  QUEUE_ORDER_INDEX,
+  STORES,
+  upgradeCacheDatabase,
+} from './idbSchema'
 
 const OPEN_TIMEOUT_MS = 5000
 const abandonedOpens = new Set<Error>()
@@ -11,22 +17,36 @@ function openVersion(version: number | undefined): Promise<IDBDatabase> {
     const request =
       version === undefined ? indexedDB.open(CACHE_DB_NAME) : indexedDB.open(CACHE_DB_NAME, version)
     let abandoned: Error | null = null
-    const abandon = (message: string) => {
+    const abortUpgrade = () => {
+      const transaction = request.transaction
+      if (!transaction) return
+      try {
+        transaction.abort()
+      } catch {
+        // A finishing upgrade may still succeed; its late connection is closed below.
+      }
+      transaction.db.close()
+    }
+    const abandon = (error: Error) => {
       if (abandoned) return
-      abandoned = new Error(message)
+      abandoned = error
       abandonedOpens.add(abandoned)
       clearTimeout(timer)
       reject(abandoned)
+      abortUpgrade()
     }
     const finish = () => {
       clearTimeout(timer)
       if (abandoned) abandonedOpens.delete(abandoned)
     }
     // Queued opens may not emit 'blocked' until an older request finishes.
-    const timer = setTimeout(() => abandon('IndexedDB open timed out'), OPEN_TIMEOUT_MS)
+    const timer = setTimeout(
+      () => abandon(new DOMException('IndexedDB open timed out', 'TimeoutError')),
+      OPEN_TIMEOUT_MS
+    )
     request.onupgradeneeded = (event) => {
       if (abandoned) {
-        request.transaction?.abort()
+        abortUpgrade()
         return
       }
       upgradeCacheDatabase(request.result, request.transaction, event.oldVersion)
@@ -47,7 +67,12 @@ function openVersion(version: number | undefined): Promise<IDBDatabase> {
       reject(request.error ?? new Error('IndexedDB open failed'))
     }
     request.onblocked = () => {
-      abandon('IndexedDB schema upgrade blocked; close older tabs to continue')
+      abandon(
+        new DOMException(
+          'IndexedDB schema upgrade blocked; close older tabs to continue',
+          'InvalidStateError'
+        )
+      )
     }
   })
 }
@@ -73,7 +98,10 @@ export async function openCacheDatabase(): Promise<IDBDatabase> {
       throw error
     }
     const complete = Object.values(STORES).every((store) => db.objectStoreNames.contains(store))
-    if (complete && db.version >= CACHE_DB_VERSION) return db
+    if (complete && db.version >= CACHE_DB_VERSION) {
+      const queue = db.transaction(STORES.OFFLINE_QUEUE).objectStore(STORES.OFFLINE_QUEUE)
+      if (queue.indexNames.contains(QUEUE_ORDER_INDEX)) return db
+    }
     version = Math.max(CACHE_DB_VERSION, db.version + 1)
     db.close()
   }

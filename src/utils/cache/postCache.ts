@@ -1,15 +1,9 @@
-import { matchesPublicId } from '@/types/publicId'
-import {
-  idbGet,
-  idbSet,
-  idbDelete,
-  idbClear,
-  idbDeleteExpired,
-  idbPruneByIndex,
-  STORES,
-} from './idb'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
+import { idbSet, idbDelete, idbClear, idbDeleteExpired, idbPruneByIndex, STORES } from './idb'
 import { isFreshRecord, memoryCache } from './memoryCache'
-import { CACHE_LIMITS, CACHE_TTL, generateCacheKey } from './config'
+import { enqueueCacheWrite, readMemoryRecord, readStoredRecord } from './readCacheRecord'
+import { invalidatePostEntityRefresh } from './postEntityRefresh'
+import { CACHE_LIMITS, CACHE_TTL, generateCacheKey, isCacheExpired } from './config'
 import { cacheStats } from './cacheStats'
 
 export interface CachedPostList {
@@ -27,6 +21,8 @@ let postListPruneTimer: ReturnType<typeof setTimeout> | null = null
 let listInvalidationVersion = 0
 let pendingListClears = 0
 const pendingEntityDeletes = new Map<string, number>()
+const pendingListWrites = new Set<Promise<void>>()
+let listClearWork: Promise<void> | null = null
 
 function schedulePostEntityPrune(): void {
   if (postEntityPruneTimer) return
@@ -52,10 +48,37 @@ export interface CachedPostEntity {
 
 type PostEntityScope = 'detail' | 'summary'
 
+function isPostKey(key: unknown): key is string {
+  return typeof key === 'string' && key.trim().length > 0
+}
+
+function isValidList(list: CachedPostList, key: string): boolean {
+  if (
+    list.cache_key !== key ||
+    isCacheExpired(list.cached_at, CACHE_TTL.POST_LIST) ||
+    !Number.isSafeInteger(list.total) ||
+    list.total < 0 ||
+    !Array.isArray(list.uuids)
+  )
+    return false
+  // Unlike Array.every, iteration also visits holes in a persisted sparse index.
+  for (const uuid of list.uuids) {
+    if (!isPostKey(uuid)) return false
+  }
+  return true
+}
+
+function postEntityKey(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return
+  const id = 'id' in data ? data.id : undefined
+  const key = 'uuid' in data && data.uuid ? data.uuid : id
+  if (!isPostKey(key)) return
+  if ('id' in data && !matchesPublicId(id, key)) return
+  return publicIdKey(key)
+}
+
 function matchesCachedPost(uuid: string, data: unknown): boolean {
-  if (!data || typeof data !== 'object') return false
-  if ('id' in data) return matchesPublicId(uuid, data.id)
-  return 'uuid' in data && matchesPublicId(uuid, data.uuid)
+  return matchesPublicId(postEntityKey(data), uuid)
 }
 
 export const postCache = {
@@ -63,6 +86,8 @@ export const postCache = {
     uuid: string,
     scope: PostEntityScope = 'detail'
   ): Promise<unknown | undefined> {
+    if (!isPostKey(uuid)) return undefined
+    uuid = publicIdKey(uuid)
     if (pendingEntityDeletes.has(uuid)) return undefined
     const startTime = performance.now()
     const prefixes =
@@ -77,14 +102,20 @@ export const postCache = {
         const invalidationVersion = memoryCache.getInvalidationVersion()
         // Start both reads together so invalidation also cancels the fallback read.
         const entries = await Promise.all(
-          prefixes.map((prefix) =>
-            memoryCache.getOrLoad(
-              `post_${prefix}:${uuid}`,
-              CACHE_TTL.POST_ENTITY,
-              CACHE_TTL.MEMORY,
-              () => idbGet<CachedPostEntity>(STORES.POSTS, `${prefix}:${uuid}`)
+          prefixes.map((prefix) => {
+            const memoryKey = `post_${prefix}:${uuid}`
+            const isValid = (entry: CachedPostEntity) =>
+              isFreshRecord(entry, CACHE_TTL.POST_ENTITY) && matchesCachedPost(uuid, entry.data)
+            const current = readMemoryRecord(memoryKey, isValid)
+            return (
+              current ??
+              memoryCache.getOrLoad(memoryKey, CACHE_TTL.POST_ENTITY, CACHE_TTL.MEMORY, () =>
+                readStoredRecord<CachedPostEntity>(STORES.POSTS, `${prefix}:${uuid}`, isValid, {
+                  memoryKey,
+                })
+              )
             )
-          )
+          })
         )
         const canUseReadResults = invalidationVersion === memoryCache.getInvalidationVersion()
         cached = prefixes
@@ -138,7 +169,8 @@ export const postCache = {
     data: unknown,
     scope: PostEntityScope = 'detail'
   ): Promise<void> {
-    if (!matchesCachedPost(uuid, data)) return
+    if (!isPostKey(uuid) || !matchesCachedPost(uuid, data)) return
+    uuid = publicIdKey(uuid)
     const prefix = scope === 'detail' ? 'entity' : 'summary'
     const cached: CachedPostEntity = {
       uuid,
@@ -148,7 +180,9 @@ export const postCache = {
 
     memoryCache.set(`post_${prefix}:${uuid}`, cached, CACHE_TTL.MEMORY)
 
-    await idbSet(STORES.POSTS, { ...cached, uuid: `${prefix}:${uuid}` })
+    await enqueueCacheWrite(`post_${prefix}:${uuid}`, () =>
+      idbSet(STORES.POSTS, { ...cached, uuid: `${prefix}:${uuid}` })
+    )
     schedulePostEntityPrune()
     cacheStats.recordSet('POST_ENTITY')
   },
@@ -169,13 +203,16 @@ export const postCache = {
   },
 
   async deletePostEntity(uuid: string): Promise<void> {
+    if (!isPostKey(uuid)) return
+    uuid = publicIdKey(uuid)
+    invalidatePostEntityRefresh(uuid)
     pendingEntityDeletes.set(uuid, (pendingEntityDeletes.get(uuid) ?? 0) + 1)
     memoryCache.delete(`post_entity:${uuid}`)
     memoryCache.delete(`post_summary:${uuid}`)
     try {
       await Promise.all([
-        idbDelete(STORES.POSTS, `entity:${uuid}`),
-        idbDelete(STORES.POSTS, `summary:${uuid}`),
+        enqueueCacheWrite(`post_entity:${uuid}`, () => idbDelete(STORES.POSTS, `entity:${uuid}`)),
+        enqueueCacheWrite(`post_summary:${uuid}`, () => idbDelete(STORES.POSTS, `summary:${uuid}`)),
       ])
       cacheStats.recordDelete('POST_ENTITY')
     } finally {
@@ -196,12 +233,12 @@ export const postCache = {
     const startTime = performance.now()
     const cacheKey = generateCacheKey('post_list', params)
 
-    const listCache = await memoryCache.getOrLoad(
-      cacheKey,
-      CACHE_TTL.POST_LIST,
-      CACHE_TTL.MEMORY,
-      () => idbGet<CachedPostList>(STORES.POST_LISTS, cacheKey)
-    )
+    const isValid = (list: CachedPostList) => isValidList(list, cacheKey)
+    const listCache =
+      readMemoryRecord(cacheKey, isValid) ??
+      (await memoryCache.getOrLoad(cacheKey, CACHE_TTL.POST_LIST, CACHE_TTL.MEMORY, () =>
+        readStoredRecord<CachedPostList>(STORES.POST_LISTS, cacheKey, isValid)
+      ))
 
     if (invalidationVersion !== listInvalidationVersion || !listCache) {
       cacheStats.recordMiss('POST_LIST')
@@ -242,9 +279,13 @@ export const postCache = {
   ): Promise<void> {
     const cacheKey = generateCacheKey('post_list', params)
 
-    const uuids = posts
-      .map((post) => post.uuid || post.id)
-      .filter((uuid): uuid is string => typeof uuid === 'string')
+    if (!Number.isSafeInteger(total) || total < 0) return
+    const uuids: string[] = []
+    for (const post of posts) {
+      const uuid = postEntityKey(post)
+      if (!uuid) return
+      uuids.push(uuid)
+    }
 
     const listCache: CachedPostList = {
       cache_key: cacheKey,
@@ -255,7 +296,17 @@ export const postCache = {
       etag,
     }
     memoryCache.set(cacheKey, listCache, CACHE_TTL.MEMORY)
-    await idbSet(STORES.POST_LISTS, listCache)
+    const clear = listClearWork
+    const write = (async () => {
+      if (clear) await clear
+      await enqueueCacheWrite(cacheKey, () => idbSet(STORES.POST_LISTS, listCache))
+    })()
+    pendingListWrites.add(write)
+    try {
+      await write
+    } finally {
+      pendingListWrites.delete(write)
+    }
     schedulePostListPrune()
     cacheStats.recordSet('POST_LIST')
 
@@ -267,7 +318,19 @@ export const postCache = {
     pendingListClears += 1
     memoryCache.deleteByPrefix('post_list:')
     try {
-      await idbClear(STORES.POST_LISTS)
+      const previous = listClearWork
+      const writes = [...pendingListWrites]
+      const clear = (async () => {
+        if (previous) await previous.catch(() => undefined)
+        await Promise.allSettled(writes)
+        await idbClear(STORES.POST_LISTS)
+      })()
+      listClearWork = clear
+      try {
+        await clear
+      } finally {
+        if (listClearWork === clear) listClearWork = null
+      }
     } finally {
       pendingListClears -= 1
     }

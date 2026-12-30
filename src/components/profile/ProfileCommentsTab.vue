@@ -1,5 +1,5 @@
 <template>
-  <div class="comments-tab" data-testid="profile-comments-tab">
+  <div ref="listRoot" tabindex="-1" class="comments-tab" data-testid="profile-comments-tab">
     <StateIndicator
       v-if="error && isEmpty"
       variant="error"
@@ -19,15 +19,28 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noComments')" />
+      <StateIndicator
+        v-if="isEmpty"
+        tabindex="-1"
+        variant="empty"
+        :description="$t('profile.noComments')"
+      />
 
       <div v-else-if="comments.length" class="timeline content-auto-xl">
         <article
           v-for="(comment, idx) in comments"
-          :key="comment.id"
-          v-memo="[comment, idx, deletingId, locale]"
+          :key="profileRowKey(comment.id)"
+          :data-pagination-id="profileRowKey(comment.id)"
+          tabindex="-1"
+          v-memo="[
+            ...getUserCommentMemo(comment),
+            idx,
+            anyRemovalPending,
+            isRemoving(comment.id),
+            locale,
+          ]"
           class="timeline-item"
-          :class="{ 'timeline-item--deleting': deletingId === comment.id }"
+          :class="{ 'timeline-item--deleting': isRemoving(comment.id) }"
           :style="{ '--i': idx }"
         >
           <div class="timeline-rail">
@@ -47,9 +60,9 @@
                 <button
                   type="button"
                   class="delete-btn"
-                  :disabled="deletingId !== null"
+                  :disabled="anyRemovalPending"
                   :aria-label="$t('common.delete')"
-                  @click.stop="handleDelete(comment.id)"
+                  @click.stop="handleDelete(comment.id, $event)"
                 >
                   <Trash2 :size="14" />
                 </button>
@@ -96,7 +109,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch, nextTick } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Heart, MessageCircle, Trash2, ExternalLink } from '@lucide/vue'
@@ -108,6 +121,9 @@ import { formatRelativeTime } from '@/utils/date'
 import { getCommentTarget } from './commentTarget'
 import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
 import { useHistoryPagination } from './useHistoryPagination'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { profileRowKey } from './profilePagination'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
@@ -138,8 +154,9 @@ const {
   clear,
 } = useHistoryPagination(normalizeUserComment)
 const showConfirmDialog = ref(false)
+const listRoot = ref<HTMLElement | null>(null)
 const pendingDeleteId = ref<string | null>(null)
-const deletingId = ref<string | null>(null)
+const deletingIds = ref(new Set<string>())
 const isLoading = ref(false)
 const isLoadingMore = ref(false)
 const loadError = ref<{ message?: string } | null>(null)
@@ -153,6 +170,15 @@ let commentsRequestToken = 0
 let commentsSummaryController: AbortController | null = null
 let commentsSummaryRequestToken = 0
 const removal = useCommentHistoryRemoval('comments')
+const removalFocus = useProfileRemovalFocus(listRoot, '.delete-btn')
+const paginationFocus = useProfilePaginationFocus(listRoot, '.timeline-item')
+const actions = new Map<string, symbol>()
+const anyRemovalPending = computed(() => deletingIds.value.size > 0)
+let pendingConfirmationScope: (() => boolean) | null = null
+let pendingReadRemovals: Set<string> | null = null
+function isRemoving(id: string) {
+  return deletingIds.value.has(profileRowKey(id))
+}
 
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
 
@@ -170,6 +196,8 @@ function normalizeUserComment(item: MyCommentHistoryItem): UserComment {
 }
 
 function abortCommentsRequest() {
+  commentsRequestToken += 1
+  pendingReadRemovals = null
   commentsController?.abort()
   commentsController = null
   isLoading.value = false
@@ -183,6 +211,8 @@ function abortCommentsSummary() {
 }
 
 async function fetchComments(reset = true): Promise<boolean> {
+  const isCurrent = removal.capture()
+  if (!isCurrent()) return false
   if (reset) {
     abortCommentsRequest()
     abortCommentsSummary()
@@ -195,10 +225,13 @@ async function fetchComments(reset = true): Promise<boolean> {
   const controller = new AbortController()
   commentsController = controller
   const requestToken = ++commentsRequestToken
+  const removedIds = new Set<string>()
+  pendingReadRemovals = removedIds
 
   try {
-    if (removal.ready) await removal.ready
-    if (controller.signal.aborted || !removal.isCurrent()) return false
+    const ready = removal.ready
+    if (ready) await ready
+    if (controller.signal.aborted || !isCurrent()) return false
     const res = await historyService.getMyComments(
       {
         limit: pageSize.value,
@@ -209,14 +242,33 @@ async function fetchComments(reset = true): Promise<boolean> {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
-    applyPage(res, reset)
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
+      return false
+    const restoreFocus = reset ? null : paginationFocus.prepareCompletion()
+    applyPage(
+      Array.isArray(res.items)
+        ? {
+            ...res,
+            items: res.items.filter((item) => !removedIds.has(profileRowKey(String(item.id)))),
+          }
+        : res,
+      reset
+    )
+    const seen = new Set<string>()
+    comments.value = comments.value.filter((row) => {
+      const key = profileRowKey(row.id)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (!hasMore.value) void restoreFocus?.(isCurrent)
     if (reset) {
       void refreshCommentsSummary()
     }
     return true
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== commentsRequestToken) return false
+    if (!isCurrent() || controller.signal.aborted || requestToken !== commentsRequestToken)
+      return false
     const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
       toastStore.error(message ?? t('common.error'))
@@ -225,11 +277,12 @@ async function fetchComments(reset = true): Promise<boolean> {
     }
     return false
   } finally {
-    if (requestToken === commentsRequestToken) {
+    if (isCurrent() && requestToken === commentsRequestToken) {
       isLoading.value = false
       isLoadingMore.value = false
       if (commentsController === controller) {
         commentsController = null
+        pendingReadRemovals = null
       }
     }
   }
@@ -241,40 +294,84 @@ async function loadMore() {
 }
 
 async function refreshCommentsSummary() {
+  const inScope = removal.capture()
+  if (!inScope()) return
   abortCommentsSummary()
   const requestToken = ++commentsSummaryRequestToken
   const controller = new AbortController()
   commentsSummaryController = controller
   const isCurrent = () =>
+    inScope() &&
     commentsSummaryController === controller &&
     requestToken === commentsSummaryRequestToken &&
     !controller.signal.aborted
-
+  const config = { signal: controller.signal, skipErrorToast: true }
   try {
-    const summary = await historyService.getSummary({
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
+    const summary = await historyService.getSummary(config)
     if (!isCurrent()) return
-    const counts = normalizeHistorySummaryCounts(summary)
-    total.value = counts.comments
-    if (total.value === null) {
-      const stats = await historyService.getStats({
-        signal: controller.signal,
-        skipErrorToast: true,
-      })
+    let count = normalizeHistorySummaryCounts(summary).comments
+    if (count === null) {
+      const stats = await historyService.getStats(config)
       if (!isCurrent()) return
-      total.value = normalizeHistorySummaryCounts(stats).comments
+      count = normalizeHistorySummaryCounts(stats).comments
     }
+    total.value = count ?? total.value
   } catch {
-    if (!isCurrent()) return
-    total.value = null
+    // A transient summary failure must not replace a known count.
   } finally {
-    if (commentsSummaryController === controller) {
-      commentsSummaryController = null
-    }
+    if (commentsSummaryController === controller) commentsSummaryController = null
   }
 }
+
+function getUserCommentMemo(comment: UserComment) {
+  return [
+    comment.id,
+    comment.content,
+    comment.target,
+    comment.created_at,
+    comment.likes_count ?? 0,
+    comment.replies_count ?? 0,
+    comment.post_title ?? '',
+  ]
+}
+
+watch(comments, (rows, previousRows) => {
+  const pendingId = pendingDeleteId.value
+  if (
+    !showConfirmDialog.value ||
+    pendingId === null ||
+    pendingId === undefined ||
+    rows.some((row) => profileRowKey(row.id) === profileRowKey(pendingId))
+  )
+    return
+  const pendingIndex = previousRows.findIndex(
+    (row) => profileRowKey(row.id) === profileRowKey(pendingId)
+  )
+  const previousRow = listRoot.value?.querySelectorAll('.timeline-item')[pendingIndex]
+  const active = document.activeElement
+  const restoreFocus =
+    active instanceof HTMLElement &&
+    Boolean(active.closest('[role="alertdialog"]') || previousRow?.contains(active))
+  const requestToken = commentsRequestToken
+  const controller = commentsController
+  pendingDeleteId.value = null
+  showConfirmDialog.value = false
+  void nextTick(() => {
+    const root = listRoot.value
+    if (
+      !restoreFocus ||
+      !root?.isConnected ||
+      showConfirmDialog.value ||
+      requestToken !== commentsRequestToken ||
+      controller?.signal.aborted ||
+      (document.activeElement !== active && document.activeElement !== document.body)
+    )
+      return
+    const buttons = root.querySelectorAll<HTMLButtonElement>('.delete-btn:not([disabled])')
+    const target = buttons[Math.min(Math.max(pendingIndex, 0), buttons.length - 1)] ?? root
+    target.focus({ preventScroll: true })
+  })
+})
 
 watch(pageSize, () => {
   if (isEmpty.value && !isLoading.value) return
@@ -285,47 +382,88 @@ function formatDate(dateStr: string): string {
   return formatRelativeTime(dateStr, t)
 }
 
-function handleDelete(commentId: string) {
+function handleDelete(commentId: string, event?: MouseEvent) {
+  const isCurrent = removal.capture()
+  if (!isCurrent() || anyRemovalPending.value) return
+  removalFocus.remember(event)
+  pendingConfirmationScope = isCurrent
   pendingDeleteId.value = commentId
   showConfirmDialog.value = true
 }
 
 async function confirmDelete() {
-  if (deletingId.value !== null || !pendingDeleteId.value || !removal.isCurrent()) return
+  const isCurrent = pendingConfirmationScope
+  if (!pendingDeleteId.value || !isCurrent?.()) return
   const commentId = pendingDeleteId.value
+  const key = profileRowKey(commentId)
+  if (anyRemovalPending.value) return
   const previousTotal = total.value
-  deletingId.value = commentId
-
+  const action = Symbol(key)
+  actions.set(key, action)
+  deletingIds.value.add(key)
+  const restoreFocus = removalFocus.prepareRemoval()
+  let removalFailed = false
   try {
     await removal.track(commentService.deleteComment(commentId, { skipErrorToast: true }))
-    if (!removal.isCurrent()) return
+    if (!isCurrent()) return
     abortCommentsRequest()
     abortCommentsSummary()
-    // A refresh during deletion may have already removed the reply and updated its parent.
-    const parentId = comments.value.find((comment) => comment.id === commentId)?.parent_id
-    comments.value = comments.value.flatMap((comment) => {
-      if (comment.id === commentId) return []
-      if (comment.id !== parentId || !comment.replies_count) return comment
-      return { ...comment, replies_count: Math.max(0, comment.replies_count - 1) }
+    const index = comments.value.findIndex((row) => profileRowKey(row.id) === key)
+    pendingReadRemovals?.add(key)
+    const parentId = comments.value[index]?.parent_id
+    comments.value = comments.value.flatMap((row) => {
+      if (profileRowKey(row.id) === key) return []
+      if (!parentId || profileRowKey(row.id) !== profileRowKey(parentId) || !row.replies_count)
+        return row
+      return { ...row, replies_count: Math.max(0, row.replies_count - 1) }
     })
-    total.value = typeof previousTotal === 'number' ? Math.max(0, previousTotal - 1) : null
+    total.value = previousTotal === null ? null : Math.max(0, previousTotal - 1)
+    void restoreFocus(index, isCurrent)
     if (comments.value.length === 0 && hasMore.value) {
       clear()
       void fetchComments(true)
     }
     toastStore.success(t('comment.deleteSuccess'))
   } catch (err) {
-    if (!removal.isCurrent()) return
+    if (!isCurrent()) return
+    removalFailed = true
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    pendingDeleteId.value = null
-    deletingId.value = null
+    if (!isCurrent()) restoreFocus.dispose()
+    if (isCurrent() && actions.get(key) === action) {
+      actions.delete(key)
+      deletingIds.value.delete(key)
+      if (pendingDeleteId.value && profileRowKey(pendingDeleteId.value) === key) {
+        pendingDeleteId.value = null
+        pendingConfirmationScope = null
+      }
+    }
+    if (removalFailed && isCurrent())
+      void restoreFocus(
+        comments.value.findIndex((row) => profileRowKey(row.id) === key),
+        isCurrent,
+        true
+      )
   }
 }
 
-onMounted(() => {
-  void fetchComments()
-})
+watch(
+  removal.version,
+  () => {
+    abortCommentsRequest()
+    abortCommentsSummary()
+    actions.clear()
+    deletingIds.value.clear()
+    clear()
+    total.value = null
+    loadError.value = null
+    showConfirmDialog.value = false
+    pendingDeleteId.value = null
+    pendingConfirmationScope = null
+    if (removal.isCurrent()) void fetchComments()
+  },
+  { immediate: true, flush: 'sync' }
+)
 
 onUnmounted(() => {
   abortCommentsRequest()

@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { START_LOCATION } from 'vue-router'
+import { START_LOCATION, type RouteLocationNormalized, type RouteLocationRaw } from 'vue-router'
 
 import router, { shouldPreserveScrollForNavigation } from '../index'
+
+function resolveRoute(location: RouteLocationRaw): RouteLocationNormalized {
+  const route = router.resolve(location)
+  return { ...route, name: route.name ?? undefined }
+}
 
 describe('router scroll motion preferences', () => {
   const scroll = router.options.scrollBehavior!
@@ -34,7 +39,7 @@ describe('router scroll motion preferences', () => {
 
   it.each(['none', 'reduced'])('jumps to the top when application motion is %s', async (motion) => {
     root.dataset['motion'] = motion
-    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toEqual({
+    expect(await scroll(resolveRoute('/about'), START_LOCATION, null)).toEqual({
       top: 0,
       behavior: 'instant',
     })
@@ -42,7 +47,7 @@ describe('router scroll motion preferences', () => {
 
   it('follows system reductions when journal motion has not been resolved', async () => {
     media.matches = true
-    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toMatchObject({
+    expect(await scroll(resolveRoute('/about'), START_LOCATION, null)).toMatchObject({
       behavior: 'instant',
     })
   })
@@ -50,14 +55,14 @@ describe('router scroll motion preferences', () => {
   it('preserves the journal full-motion choice when the system prefers reduced motion', async () => {
     media.matches = true
     document.body.dataset['motion'] = 'full'
-    expect(await scroll(router.resolve('/about'), START_LOCATION, null)).toMatchObject({
+    expect(await scroll(resolveRoute('/about'), START_LOCATION, null)).toMatchObject({
       behavior: 'smooth',
     })
   })
 
   it('applies the current journal reduction before delegating to smooth scrolling', async () => {
     root.dataset['smoothScroll'] = 'lenis'
-    const route = router.resolve('/about')
+    const route = resolveRoute('/about')
     expect(await scroll(route, START_LOCATION, null)).toMatchObject({ behavior: 'auto' })
     document.body.dataset['motion'] = 'reduced'
     expect(await scroll(route, START_LOCATION, null)).toMatchObject({ behavior: 'instant' })
@@ -68,7 +73,7 @@ describe('router scroll motion preferences', () => {
 
   it('jumps to an ordinary anchor when motion is reduced', async () => {
     document.body.dataset['motion'] = 'reduced'
-    expect(await scroll(router.resolve('/about#details'), START_LOCATION, null)).toEqual({
+    expect(await scroll(resolveRoute('/about#details'), START_LOCATION, null)).toEqual({
       el: '#details',
       behavior: 'instant',
     })
@@ -79,7 +84,7 @@ describe('router scroll motion preferences', () => {
     async (path) => {
       document.body.dataset['motion'] = 'reduced'
       const pending = scroll(
-        router.resolve(`${path}0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-motion-target`),
+        resolveRoute(`${path}0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-motion-target`),
         START_LOCATION,
         null
       )
@@ -94,8 +99,8 @@ describe('router scroll motion preferences', () => {
 describe('shared comment links', () => {
   const scroll = router.options.scrollBehavior!
   const id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
-  const post = router.resolve(`/post/${id}#comment-target`)
-  const discussion = router.resolve(`/community/discussions/${id}#comment-target`)
+  const post = resolveRoute(`/post/${id}#comment-target`)
+  const discussion = resolveRoute(`/community/discussions/${id}#comment-target`)
   const originalPadding = document.documentElement.style.scrollPaddingTop
 
   afterEach(() => {
@@ -146,7 +151,7 @@ describe('shared comment links', () => {
 
   it('stops waiting when navigating away and leaves other anchors alone', async () => {
     const pending = scroll(post, START_LOCATION, null)
-    const other = router.resolve('/about#details')
+    const other = resolveRoute('/about#details')
     expect(await scroll(other, START_LOCATION, null)).toMatchObject({ el: '#details' })
     expect(await pending).toBe(false)
   })
@@ -161,11 +166,11 @@ describe('shared comment links', () => {
   })
 
   it('returns to the top when a missing page retains a discussion anchor', async () => {
-    const missing = router.resolve('/missing-discussion?from=inbox#reply-1')
+    const missing = resolveRoute('/missing-discussion?from=inbox#reply-1')
     expect(missing.name).toBe('not-found')
     const position = await scroll(missing, discussion, null)
     expect(position).toMatchObject({ top: 0 })
-    expect(position).toEqual(await scroll(router.resolve('/missing-discussion'), discussion, null))
+    expect(position).toEqual(await scroll(resolveRoute('/missing-discussion'), discussion, null))
   })
 
   it.each(['wheel', 'touchmove'])('stops waiting on user input via %s', async (event) => {
@@ -213,7 +218,7 @@ describe('shared comment links', () => {
 
 describe.each(['comment', 'history'] as const)('pending %s scroll keyboard intent', (mode) => {
   const scroll = router.options.scrollBehavior!
-  const route = router.resolve('/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-keyboard')
+  const route = resolveRoute('/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336#comment-keyboard')
   const startPending = () =>
     scroll(route, START_LOCATION, mode === 'history' ? { left: 0, top: 120 } : null)
 
@@ -222,7 +227,7 @@ describe.each(['comment', 'history'] as const)('pending %s scroll keyboard inten
   })
 
   afterEach(async () => {
-    await scroll(router.resolve('/about'), START_LOCATION, null)
+    await scroll(resolveRoute('/about'), START_LOCATION, null)
     document.getElementById('keyboard-target')?.remove()
     document.getElementById('comment-keyboard')?.remove()
     vi.useRealTimers()
@@ -305,7 +310,7 @@ describe.each(['comment', 'history'] as const)('pending %s scroll keyboard inten
         completion === 'success' && mode === 'history'
           ? scroll(route, START_LOCATION, { left: 0, top: 0 })
           : startPending()
-      const listener = add.mock.calls.find(([type]) => type === 'keydown')?.[1]
+      const listener = add.mock.calls.find(([type]) => String(type) === 'keydown')?.[1]
       expect(listener).toBeTypeOf('function')
 
       if (completion === 'input') {
@@ -313,7 +318,7 @@ describe.each(['comment', 'history'] as const)('pending %s scroll keyboard inten
       } else if (completion === 'timeout') {
         await vi.runAllTimersAsync()
       } else if (completion === 'navigation') {
-        await scroll(router.resolve('/about'), START_LOCATION, null)
+        await scroll(resolveRoute('/about'), START_LOCATION, null)
       } else if (mode === 'comment') {
         const target = document.createElement('div')
         target.id = 'comment-keyboard'

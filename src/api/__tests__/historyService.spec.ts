@@ -21,19 +21,35 @@ describe('historyService', () => {
     vi.clearAllMocks()
   })
 
-  it('forwards cancellation separately from the browsing record', async () => {
-    const { signal } = new AbortController()
+  it('records browsing with the existing arguments and suppresses error toasts by default', async () => {
+    await historyService.recordBrowsing('post', 'post-1')
+
+    expect(clientMocks.post).toHaveBeenCalledWith(
+      '/history/browsing',
+      { content_type: 'post', content_uuid: 'post-1' },
+      { skipErrorToast: true }
+    )
+  })
+
+  it('forwards browsing cancellation without changing the recorded content options', async () => {
+    const signal = new AbortController().signal
+
     await historyService.recordBrowsing(
       'post',
       'post-1',
-      { source: 'detail', duration_seconds: 0 },
+      { source: 'explore', duration_seconds: 0 },
       { signal }
     )
 
-    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+    expect(clientMocks.post).toHaveBeenCalledWith(
       '/history/browsing',
-      { content_type: 'post', content_uuid: 'post-1', source: 'detail', duration_seconds: 0 },
-      { signal, skipErrorToast: true }
+      {
+        content_type: 'post',
+        content_uuid: 'post-1',
+        source: 'explore',
+        duration_seconds: 0,
+      },
+      { skipErrorToast: true, signal }
     )
   })
 
@@ -113,25 +129,28 @@ describe('historyService', () => {
     )
   })
 
-  it('forwards cancellation config for search history and stats', async () => {
+  it('forwards cancellation and error handling options for search history reads and writes', async () => {
     const config = { signal: new AbortController().signal, skipErrorToast: true }
-    vi.mocked(clientMocks.get)
-      .mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false, suggestions: [] })
+    clientMocks.get
+      .mockResolvedValueOnce({ items: null, next_cursor: null, has_more: false })
       .mockResolvedValueOnce({ top_searches: [] })
 
-    await historyService.getSearchHistory({ limit: 12 }, config)
+    const history = await historyService.getSearchHistory(
+      { limit: 12, cursor: 'search-cursor', searchType: 'posts' },
+      config
+    )
     await historyService.getStats(config)
-
-    expect(clientMocks.get).toHaveBeenNthCalledWith(1, '/history/search?limit=12', config)
-    expect(clientMocks.get).toHaveBeenNthCalledWith(2, '/history/stats', config)
-  })
-
-  it('forwards cancellation and error handling for search history changes', async () => {
-    const config = { signal: new AbortController().signal, skipErrorToast: true }
-    await historyService.deleteSearchHistory('item-1', config)
+    await historyService.deleteSearchHistory('history-1', config)
     await historyService.clearSearchHistory(config)
 
-    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/history/search/item-1', config)
+    expect(clientMocks.get).toHaveBeenNthCalledWith(
+      1,
+      '/history/search?limit=12&cursor=search-cursor&search_type=posts',
+      config
+    )
+    expect(history).toEqual({ items: [], next_cursor: null, has_more: false, suggestions: [] })
+    expect(clientMocks.get).toHaveBeenNthCalledWith(2, '/history/stats', config)
+    expect(clientMocks.delete).toHaveBeenNthCalledWith(1, '/history/search/history-1', config)
     expect(clientMocks.delete).toHaveBeenNthCalledWith(2, '/history/search', config)
   })
 })

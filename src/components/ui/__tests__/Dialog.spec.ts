@@ -133,6 +133,7 @@ describe('Dialog', () => {
 
     expect(wrapper.find('.ui-dialog__header').exists()).toBe(true)
     expect(wrapper.find('.ui-dialog__description').text()).toBe('Dialog description')
+    expect(wrapper.find('.ui-dialog').attributes('data-lenis-prevent')).toBeDefined()
     expect(wrapper.find('.ui-dialog').attributes('aria-labelledby')).toBeUndefined()
     expect(wrapper.find('.ui-dialog').attributes('aria-describedby')).toContain('description')
   })
@@ -606,7 +607,7 @@ describe('Dialog', () => {
   })
 
   it.each([false, true])(
-    'uses the current closeOnEscape value after it changes from %s',
+    'uses the current closeOnEscape value after it changes from %s while retaining Escape ownership',
     async (initialValue) => {
       const wrapper = createWrapper({
         isOpen: true,
@@ -622,7 +623,7 @@ describe('Dialog', () => {
       })
       document.dispatchEvent(event)
 
-      expect(event.defaultPrevented).toBe(!initialValue)
+      expect(event.defaultPrevented).toBe(true)
       expect(wrapper.emitted('close')?.length ?? 0).toBe(initialValue ? 0 : 1)
       expect(wrapper.emitted('update:isOpen') ?? []).toEqual(initialValue ? [] : [[false]])
     }

@@ -102,7 +102,7 @@
 <script setup lang="ts">
 defineOptions({ name: 'ProfilePage' })
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Pencil, Shield } from '@lucide/vue'
@@ -113,6 +113,11 @@ import { ensureProtectedPageReady } from '@/composables/useProtectedPageBootstra
 import { profileSections, type ProfileSectionDefinition } from '@/config/profileSections'
 import { userService } from '@/api/userService'
 import { withProfileReturnTo } from '@/utils/profileReturnTo'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import Avatar from '@/components/ui/Avatar.vue'
 import { ControlButton } from '@/components/appearance'
 
@@ -128,9 +133,12 @@ const notifStore = useNotificationsStore()
 const { user } = storeToRefs(authStore)
 
 const dataSummary = ref<AccountDataSummary | null>(null)
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
 const summaryLoading = ref(false)
 const summaryFailed = ref(false)
-const pageController = new AbortController()
 
 const username = computed(() => user.value?.username ?? '')
 const displayName = computed(() => {
@@ -218,32 +226,66 @@ function editProfile() {
   )
 }
 
+let overviewRequestToken = 0
+let overviewController: AbortController | null = null
+let disposed = false
+
 async function loadProfileOverview() {
-  const { signal } = pageController
-  if (summaryLoading.value || signal.aborted) return
+  const requestToken = ++overviewRequestToken
+  overviewController?.abort()
+  overviewController = null
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !disposed && requestToken === overviewRequestToken && isAuthSessionSnapshotCurrent(session)
   summaryLoading.value = true
   try {
     const ready = await ensureProtectedPageReady(authStore, 'authenticated')
-    if (signal.aborted) return
+    if (!isCurrent()) return
     if (!ready) {
       void router.push('/login')
       return
     }
-
+    const controller = new AbortController()
+    overviewController = controller
     void notifStore.fetchSummary()
-    const summary = await userService.getDataSummary({ signal, skipErrorToast: true })
-    if (signal.aborted) return
+    const summary = await userService.getDataSummary({
+      signal: controller.signal,
+      skipErrorToast: true,
+    })
+    if (!isCurrent() || controller.signal.aborted) return
     dataSummary.value = summary
     summaryFailed.value = false
   } catch {
-    if (!signal.aborted) summaryFailed.value = true
+    if (isCurrent()) summaryFailed.value = true
   } finally {
-    if (!signal.aborted) summaryLoading.value = false
+    if (isCurrent()) {
+      summaryLoading.value = false
+      overviewController = null
+    }
   }
 }
 
-onMounted(loadProfileOverview)
-onBeforeUnmount(() => pageController.abort())
+onMounted(() => {
+  void loadProfileOverview()
+})
+
+watch(
+  sessionEpoch,
+  () => {
+    dataSummary.value = null
+    summaryFailed.value = false
+    void loadProfileOverview()
+  },
+  { flush: 'sync' }
+)
+
+onBeforeUnmount(() => {
+  disposed = true
+  overviewRequestToken += 1
+  overviewController?.abort()
+  overviewController = null
+  unsubscribeSession()
+})
 </script>
 
 <style scoped>

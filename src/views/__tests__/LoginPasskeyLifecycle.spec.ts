@@ -1,6 +1,6 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import LoginPage from '../LoginPage.vue'
 import { useAuthStore, useToastStore } from '@/stores'
 import { clearAuthRuntimeSession, getAuthRuntimeSession } from '@/api/client/auth-runtime'
@@ -51,7 +51,7 @@ const summary = { authenticated: true, user, permission_version: 1 }
 const options = { ceremony_id: 'ceremony', options: { challenge: 'fixture' } }
 type Flow = 'manual' | 'conditional' | 'risk'
 let pinia: Pinia
-let capability: ReturnType<typeof vi.fn>
+let capability: Mock<() => Promise<boolean>>
 let credentialsGet: ReturnType<typeof vi.fn>
 let previousCredentials: PropertyDescriptor | undefined
 

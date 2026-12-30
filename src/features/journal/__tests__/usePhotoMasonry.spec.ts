@@ -1,6 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createResizeObserver } from '@/utils/modernAPIs'
 import { usePhotoMasonry } from '../editions/usePhotoMasonry'
 
 const observer = vi.hoisted(() => ({
@@ -11,16 +12,17 @@ const observer = vi.hoisted(() => ({
 }))
 
 vi.mock('@/utils/modernAPIs', () => ({
-  createResizeObserver: (notify: () => void) => {
+  createResizeObserver: vi.fn((notify: () => void) => {
     observer.resize = notify
     return {
       observe: observer.observe,
       unobserve: observer.unobserve,
       disconnect: observer.disconnect,
     }
-  },
+  }),
 }))
 
+const fontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts')
 let wrapper: VueWrapper | undefined
 let firstHeight = 200
 let nextFrame = 0
@@ -28,6 +30,7 @@ const frames = new Map<number, FrameRequestCallback>()
 
 beforeEach(() => {
   vi.clearAllMocks()
+  observer.resize = undefined
   firstHeight = 200
   nextFrame = 0
   frames.clear()
@@ -57,6 +60,8 @@ afterEach(() => {
   document.documentElement.style.removeProperty('font-size')
   document.documentElement.removeAttribute('data-preset')
   delete document.body.dataset['textSize']
+  if (fontsDescriptor) Object.defineProperty(document, 'fonts', fontsDescriptor)
+  else Reflect.deleteProperty(document, 'fonts')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -68,28 +73,34 @@ async function drawFrame() {
   await nextTick()
 }
 
-async function render() {
+async function render(items = ref(['first', 'second']), galleryVisible = ref(true)) {
   wrapper = mount(
     defineComponent({
       setup() {
         const gallery = ref<HTMLElement | null>(null)
-        usePhotoMasonry(gallery, () => [1, 2])
+        usePhotoMasonry(gallery, () => items.value)
         return () =>
-          h(
-            'div',
-            {
-              ref: gallery,
-              style: {
-                gridTemplateColumns: '100px 100px',
-                columnGap: '16px',
-                '--gallery-unit': '0.5',
-              },
-            },
-            [
-              h('article', { class: 'next-gallery-card', 'data-card': 'first' }, [h('img')]),
-              h('article', { class: 'next-gallery-card', 'data-card': 'second' }),
-            ]
-          )
+          galleryVisible.value
+            ? h(
+                'div',
+                {
+                  key: 'gallery',
+                  ref: gallery,
+                  style: {
+                    gridTemplateColumns: '100px 100px',
+                    columnGap: '16px',
+                    '--gallery-unit': '0.5',
+                  },
+                },
+                items.value.map((id) =>
+                  h(
+                    'article',
+                    { key: id, class: 'next-gallery-card', 'data-card': id },
+                    id === 'first' ? [h('img')] : []
+                  )
+                )
+              )
+            : h('div', { key: 'list' })
       },
     }),
     { attachTo: document.body }
@@ -99,7 +110,92 @@ async function render() {
 }
 
 describe('photograph masonry convergence', () => {
-  it('coalesces resize notifications and packs after the observer delivery frame', async () => {
+  it('waits for asynchronous cards before measuring and cleans up late notifications', async () => {
+    const fonts = new EventTarget()
+    const fontsReady = Promise.withResolvers<EventTarget>()
+    const ready = vi.fn(() => fontsReady.promise)
+    Object.defineProperty(fonts, 'ready', { get: ready })
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    const items = ref<string[]>([])
+    const grid = await render(items)
+    expect(ready).not.toHaveBeenCalled()
+    expect(createResizeObserver).not.toHaveBeenCalled()
+
+    await Promise.resolve(['first', 'second']).then((posts) => {
+      items.value = posts
+    })
+    await nextTick()
+    const card = grid.get<HTMLElement>('[data-card="first"]').element
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('27')
+    expect(grid.attributes('data-packed')).toBe('')
+    expect(ready).toHaveBeenCalledOnce()
+    expect(createResizeObserver).toHaveBeenCalledOnce()
+
+    firstHeight = 280
+    grid.get('img').element.dispatchEvent(new Event('load'))
+    await nextTick()
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('37')
+    firstHeight = 360
+    const notify = observer.resize
+    notify?.()
+    await drawFrame()
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('47')
+
+    const write = vi.spyOn(card.style, 'setProperty')
+    firstHeight = 440
+    notify?.()
+    grid.unmount()
+    wrapper = undefined
+    fontsReady.resolve(fonts)
+    fonts.dispatchEvent(new Event('loadingdone'))
+    window.dispatchEvent(new Event('resize'))
+    card.querySelector('img')?.dispatchEvent(new Event('load'))
+    notify?.()
+    await nextTick()
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+    expect(write).not.toHaveBeenCalled()
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('47')
+  })
+
+  it('initializes cards that arrive while the gallery is hidden and handles its recreation', async () => {
+    const items = ref<string[]>([])
+    const galleryVisible = ref(true)
+    const grid = await render(items, galleryVisible)
+    galleryVisible.value = false
+    await nextTick()
+    await Promise.resolve(['first', 'second']).then((posts) => {
+      items.value = posts
+    })
+    await nextTick()
+    expect(createResizeObserver).not.toHaveBeenCalled()
+
+    galleryVisible.value = true
+    await nextTick()
+    const oldCard = grid.get<HTMLElement>('[data-card="first"]').element
+    const oldNotify = observer.resize
+    expect(oldCard.style.getPropertyValue('--gallery-rows')).toBe('27')
+    expect(createResizeObserver).toHaveBeenCalledOnce()
+    galleryVisible.value = false
+    await nextTick()
+    expect(observer.disconnect).toHaveBeenCalledOnce()
+    firstHeight = 280
+    galleryVisible.value = true
+    await nextTick()
+    const card = grid.get<HTMLElement>('[data-card="first"]').element
+    expect(card).not.toBe(oldCard)
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('37')
+    expect(createResizeObserver).toHaveBeenCalledTimes(2)
+    firstHeight = 360
+    oldNotify?.()
+    await nextTick()
+    expect(oldCard.style.getPropertyValue('--gallery-rows')).toBe('27')
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('37')
+    observer.resize?.()
+    await drawFrame()
+    expect(card.style.getPropertyValue('--gallery-rows')).toBe('47')
+  })
+
+  it('keeps the first layout synchronous and batches resized image heights', async () => {
     const grid = await render()
     const card = grid.get<HTMLElement>('[data-card="first"]')
     expect(card.element.style.getPropertyValue('--gallery-rows')).toBe('27')
@@ -191,5 +287,19 @@ describe('photograph masonry convergence', () => {
     expect(card.style.getPropertyValue('--gallery-rows')).toBe('27')
     expect(frames.size).toBe(0)
     expect(observer.observe).toHaveBeenCalledTimes(3)
+  })
+  it('coalesces resize notifications and packs after the observer delivery frame', async () => {
+    const grid = await render()
+    const card = grid.get<HTMLElement>('[data-card="first"]')
+    expect(card.element.style.getPropertyValue('--gallery-rows')).toBe('27')
+    firstHeight = 280
+    observer.resize?.()
+    observer.resize?.()
+    await nextTick()
+    expect(card.element.style.getPropertyValue('--gallery-rows')).toBe('27')
+    expect(frames.size).toBe(1)
+    await drawFrame()
+    expect(card.element.style.getPropertyValue('--gallery-rows')).toBe('37')
+    expect(grid.attributes('data-packed')).toBe('')
   })
 })

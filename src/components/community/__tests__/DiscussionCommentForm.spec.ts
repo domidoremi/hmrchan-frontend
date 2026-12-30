@@ -10,6 +10,7 @@ const state = vi.hoisted(() => {
   return {
     ApiError: MockApiError,
     routerPush: vi.fn(),
+    route: { fullPath: '' },
     addComment: vi.fn(),
     updateBlocker: vi.fn(),
     applyPlainTextSnippet: vi.fn((value: string) => ({
@@ -20,7 +21,7 @@ const state = vi.hoisted(() => {
     validateComment: vi.fn((value: string) => ({
       valid: value.trim().length > 0,
     })),
-    sanitizeComment: vi.fn((value: string) => value.trim()),
+    normalizeCommentText: vi.fn((value: string) => value.trim()),
     rateLimiter: {
       canProceed: vi.fn(() => true),
       getRemainingTime: vi.fn(() => 0),
@@ -54,11 +55,15 @@ vi.mock('vue-i18n', () => ({
   }),
 }))
 
-vi.mock('vue-router', () => ({
-  useRouter: () => ({
-    push: state.routerPush,
-  }),
-}))
+vi.mock('vue-router', () => {
+  state.route = reactive(state.route)
+  return {
+    useRoute: () => state.route,
+    useRouter: () => ({
+      push: state.routerPush,
+    }),
+  }
+})
 
 vi.mock('pinia', () => ({
   storeToRefs: <T extends object>(store: T) => toRefs(store),
@@ -97,7 +102,7 @@ vi.mock('@/utils/plainTextTools', () => ({
 
 vi.mock('@/utils/security', () => ({
   validateComment: state.validateComment,
-  sanitizeComment: state.sanitizeComment,
+  normalizeCommentText: state.normalizeCommentText,
   commentRateLimiter: state.rateLimiter,
 }))
 
@@ -181,11 +186,12 @@ function mountDiscussionCommentForm(props: Record<string, unknown> = {}) {
 describe('DiscussionCommentForm', () => {
   beforeEach(() => {
     state.routerPush.mockReset()
+    state.route.fullPath = '/community/discussions/discussion-1'
     state.addComment.mockReset()
     state.updateBlocker.mockReset()
     state.applyPlainTextSnippet.mockClear()
     state.validateComment.mockClear()
-    state.sanitizeComment.mockClear()
+    state.normalizeCommentText.mockClear()
     state.rateLimiter.canProceed.mockReset().mockReturnValue(true)
     state.rateLimiter.getRemainingTime.mockReset().mockReturnValue(0)
     state.rateLimiter.record.mockReset()
@@ -219,14 +225,14 @@ describe('DiscussionCommentForm', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
-    expect(state.sanitizeComment).toHaveBeenCalledWith('hello')
+    expect(state.normalizeCommentText).toHaveBeenCalledWith('hello')
     expect(state.addComment).toHaveBeenCalledWith(
       'discussion-1',
       {
         content: 'hello',
         parent_id: 'comment-root',
       },
-      { signal: expect.any(AbortSignal), skipErrorToast: true }
+      { skipErrorToast: true }
     )
     expect(state.rateLimiter.record).toHaveBeenCalled()
     expect(state.toastStore.success).toHaveBeenCalledWith('comment.submitSuccess')
@@ -245,8 +251,14 @@ describe('DiscussionCommentForm', () => {
 
     await buttons[0]!.trigger('click')
     await buttons[1]!.trigger('click')
-    expect(state.routerPush).toHaveBeenNthCalledWith(1, '/login')
-    expect(state.routerPush).toHaveBeenNthCalledWith(2, '/register')
+    expect(state.routerPush).toHaveBeenNthCalledWith(1, {
+      path: '/login',
+      query: { redirect: state.route.fullPath },
+    })
+    expect(state.routerPush).toHaveBeenNthCalledWith(2, {
+      path: '/register',
+      query: { redirect: state.route.fullPath },
+    })
     wrapper.vm.setContent('guest draft')
     await wrapper.get('form').trigger('submit')
     expect(state.addComment).not.toHaveBeenCalled()
@@ -284,22 +296,24 @@ describe('DiscussionCommentForm', () => {
     await wrapper.get('form').trigger('submit')
     const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
     await wrapper.setProps({ discussionId: 'discussion-2' })
-    expect(signal.aborted).toBe(true)
-    expect(editor.element.disabled).toBe(false)
-    await editor.setValue('new draft')
+    expect(signal).toBeUndefined()
+    const currentEditor = wrapper.get<HTMLTextAreaElement>('textarea')
+    expect(currentEditor.element).not.toBe(editor.element)
+    expect(currentEditor.element.disabled).toBe(false)
+    await currentEditor.setValue('new draft')
     await wrapper.get('form').trigger('submit')
     previous.resolve({ id: 'old' })
     await flushPromises()
-    expect(editor.element.disabled).toBe(true)
-    expect(editor.element.value).toBe('new draft')
+    expect(currentEditor.element.disabled).toBe(true)
+    expect(currentEditor.element.value).toBe('new draft')
     expect(state.rateLimiter.record).not.toHaveBeenCalled()
     expect(state.toastStore.success).not.toHaveBeenCalled()
     expect(wrapper.emitted('submitted')).toBeUndefined()
 
     current.resolve({ id: 'new' })
     await flushPromises()
-    expect(editor.element.disabled).toBe(false)
-    expect(editor.element.value).toBe('')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.disabled).toBe(false)
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
     expect(state.rateLimiter.record).toHaveBeenCalledOnce()
     expect(wrapper.emitted('submitted')).toEqual([[{ id: 'new' }]])
   })
@@ -317,7 +331,7 @@ describe('DiscussionCommentForm', () => {
       else state.authStore.user = { id: 'viewer-2', username: 'bob' }
       pending.reject(new state.ApiError('old error'))
       await flushPromises()
-      expect(signal.aborted).toBe(true)
+      expect(signal).toBeUndefined()
       expect(state.toastStore.error).not.toHaveBeenCalled()
       expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
     }
@@ -422,17 +436,16 @@ describe('DiscussionCommentForm', () => {
     expect(state.addComment).toHaveBeenCalledWith(
       'discussion-root',
       { content: 'clean' },
-      { signal: expect.any(AbortSignal), skipErrorToast: true }
+      { skipErrorToast: true }
     )
   })
 
-  it('aborts a pending submission when the form unmounts', async () => {
+  it('lets the pending submission finish after unmount without emitting stale feedback', async () => {
     let finish!: (value: unknown) => void
     state.addComment.mockImplementationOnce(
-      (_id: string, _data: unknown, config: { signal: AbortSignal }) =>
+      () =>
         new Promise((resolve) => {
           finish = resolve
-          config.signal.addEventListener('abort', () => resolve(undefined), { once: true })
         })
     )
     const wrapper = mountDiscussionCommentForm()
@@ -441,11 +454,42 @@ describe('DiscussionCommentForm', () => {
     await flushPromises()
 
     const signal = state.addComment.mock.calls[0]?.[2]?.signal as AbortSignal
-    expect(signal.aborted).toBe(false)
+    expect(signal).toBeUndefined()
     wrapper.unmount()
-    expect(signal.aborted).toBe(true)
+    expect(signal).toBeUndefined()
     finish({ id: 'late-reply', content: 'pending reply' })
     await flushPromises()
     expect(state.toastStore.error).not.toHaveBeenCalled()
   })
+
+  it.each([
+    { path: '/login', buttonIndex: 0 },
+    { path: '/register', buttonIndex: 1 },
+  ])(
+    'routes guests to $path with the complete path at each click',
+    async ({ path, buttonIndex }) => {
+      state.authStore.isAuthenticated = false
+      const initialPath = state.route.fullPath
+      const updatedPath =
+        '/community/discussions/0195fe30-6f9d-7f31-9e6f-c9a5c478a336?from=search&returnTo=%2Fauthors#comment-latest'
+
+      const wrapper = mountDiscussionCommentForm()
+      try {
+        const buttons = wrapper.findAll('.button-stub')
+        expect(buttons).toHaveLength(3)
+
+        await buttons[buttonIndex]!.trigger('click')
+        state.route.fullPath = updatedPath
+        await nextTick()
+        await buttons[buttonIndex]!.trigger('click')
+
+        expect(state.routerPush.mock.calls).toEqual([
+          [{ path, query: { redirect: initialPath } }],
+          [{ path, query: { redirect: updatedPath } }],
+        ])
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
 })

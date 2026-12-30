@@ -147,7 +147,15 @@ const showRightIcon = computed(() => !!props.icon && props.iconPosition === 'rig
 function createRipple(event: MouseEvent) {
   if (!shouldUseRipple.value || !buttonRef.value) return
   const mode = document.documentElement.getAttribute('data-motion')
-  if (mode === 'none' || mode === 'reduced' || prefersReducedMotion()) return
+  const bodyMode = document.body.dataset['motion']
+  if (
+    mode === 'none' ||
+    mode === 'reduced' ||
+    bodyMode === 'none' ||
+    bodyMode === 'reduced' ||
+    prefersReducedMotion()
+  )
+    return
 
   const rect = buttonRef.value.getBoundingClientRect()
   activeRipple.value = {

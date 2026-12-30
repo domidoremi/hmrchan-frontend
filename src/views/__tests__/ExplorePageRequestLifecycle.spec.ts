@@ -394,13 +394,12 @@ describe('explore popular masonry pagination', () => {
       const sortedPosts = [incoming, ...initialPosts]
       expect(visibleIds(wrapper).toSorted()).toEqual(
         sortedPosts
-          .slice(0, 18)
           .slice(7)
           .map((item) => item.id)
           .toSorted()
       )
       expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
-      expect(more.props('hasMore')).toBe(count === 18)
+      expect(more.props('hasMore')).toBe(false)
       if (count === 18) {
         more.vm.$emit('load-more')
         await flushPromises()
@@ -802,12 +801,12 @@ describe('explore KeepAlive requests', () => {
   )
 
   it.each([
-    { count: 1, cursor: 'old-cursor' },
-    { count: 1, cursor: null },
-    { count: 24, cursor: 'old-cursor' },
+    { count: 1, cursor: 'old-cursor', hasBufferedCards: false },
+    { count: 1, cursor: null, hasBufferedCards: false },
+    { count: 24, cursor: 'old-cursor', hasBufferedCards: true },
   ])(
     'retries a failed page-size refresh without losing $count loaded cards (cursor: $cursor)',
-    async ({ count, cursor }) => {
+    async ({ count, cursor, hasBufferedCards }) => {
       holdFallbackModule('classifier').resolve()
       mocks.isUnavailable.mockReturnValue(false)
       const ids = Array.from({ length: count }, (_, index) => `existing-${index}`)
@@ -818,7 +817,7 @@ describe('explore KeepAlive requests', () => {
         .mockReturnValueOnce(retried.promise)
       const { wrapper } = await renderKeptAlive()
       await flushPromises()
-      const previousIds = visibleIds(wrapper)
+      let previousIds = visibleIds(wrapper)
 
       pageSize.value = 12
       await vi.dynamicImportSettled()
@@ -827,6 +826,15 @@ describe('explore KeepAlive requests', () => {
       expect(visibleIds(wrapper)).toEqual(previousIds)
       const more = wrapper.getComponent({ name: 'LoadMoreSection' })
       expect(more.props('hasMore')).toBe(true)
+      expect(count > previousIds.length).toBe(hasBufferedCards)
+      expect(Boolean(more.props('errorMessage'))).toBe(!hasBufferedCards)
+      if (hasBufferedCards) {
+        await wrapper.get('.load-more-btn').trigger('click')
+        await flushPromises()
+      }
+      expect(mocks.getPublicPostList).toHaveBeenCalledTimes(2)
+      previousIds = visibleIds(wrapper)
+      expect(previousIds).toEqual(ids)
       expect(more.props('errorMessage')).toEqual(expect.stringMatching(/\S/))
       expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
       MockIntersectionObserver.instances.at(-1)?.notify(wrapper.get('.scroll-sentinel').element)

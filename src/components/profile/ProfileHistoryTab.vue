@@ -1,5 +1,5 @@
 <template>
-  <div class="history-tab" data-testid="profile-history-tab">
+  <div ref="listRoot" tabindex="-1" class="history-tab" data-testid="profile-history-tab">
     <ProfileTabHeader
       v-if="showHeader || !isEmpty"
       :title="$t('profile.tabs.history')"
@@ -9,10 +9,11 @@
       <template #actions>
         <Button
           v-if="!isEmpty"
+          class="clear-history-btn"
           variant="ghost"
           size="sm"
           :loading="isClearing"
-          @click="showClearDialog = true"
+          @click="openClearHistory"
         >
           <Trash2 class="clear-history-icon" aria-hidden="true" />
           {{ $t('profile.clearHistory') }}
@@ -38,7 +39,12 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noHistory')" />
+      <StateIndicator
+        v-if="isEmpty"
+        tabindex="-1"
+        variant="empty"
+        :description="$t('profile.noHistory')"
+      />
 
       <div v-else-if="history.length" class="history-groups">
         <section v-for="group in groupedHistory" :key="group.labelKey" class="history-group">
@@ -52,6 +58,7 @@
             <ProfilePostPreviewCard
               v-for="(item, idx) in group.items"
               :key="item.id"
+              :data-pagination-id="item.id"
               class="history-card glass-surface--elevated"
               :style="{ '--stagger': idx }"
               :preview="item.preview"
@@ -100,11 +107,11 @@ let pendingHistoryClear: { session: AuthSessionSnapshot; request: Promise<void> 
 </script>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { defaultDocument, defaultWindow, useEventListener } from '@vueuse/core'
 import { Trash2 } from '@lucide/vue'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
 import { ApiError, historyService, type BrowsingHistoryItem } from '@/api'
 import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
@@ -113,6 +120,7 @@ import { clearViewRecords } from '@/composables/useViewTracking'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
 } from '@/services/authSessionScope'
 import { parseServerDate } from '@/utils/date'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
@@ -133,6 +141,8 @@ import {
   takeHistoryReturnState,
 } from './historyReturnState'
 import { useHistoryPagination } from './useHistoryPagination'
+import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 
 withDefaults(
   defineProps<{
@@ -150,6 +160,30 @@ interface HistoryGroup {
 
 const { t, locale } = useI18n()
 const toastStore = useToastStore()
+const authStore = useAuthStore()
+const listRoot = ref<HTMLElement | null>(null)
+const paginationFocus = useProfilePaginationFocus(listRoot, '.history-card')
+const removalFocus = useProfileRemovalFocus(listRoot, '.clear-history-btn')
+let pendingClearScope: (() => boolean) | null = null
+let pendingClearOpener: HTMLElement | null = null
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+let scopeVersion = 0
+let disposed = false
+function captureHistoryScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    Boolean(ownerId) &&
+    currentUserId.value === ownerId &&
+    scopeVersion === version &&
+    isAuthSessionSnapshotCurrent(session)
+}
 const currentDay = ref(new Date().setHours(0, 0, 0, 0))
 let dayRolloverTimer: ReturnType<typeof setTimeout> | undefined
 const timeFormatter = computed(
@@ -184,12 +218,11 @@ const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
 const showClearDialog = ref(false)
 const isClearing = ref(false)
-const tabSession = captureAuthSessionSnapshot()
+let initializedSession = false
 let historyController: AbortController | null = null
 let historyRequestToken = 0
 let historySummaryController: AbortController | null = null
 let historySummaryRequestToken = 0
-let isUnmounted = false
 let loadedPageSize: number | undefined
 
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
@@ -243,8 +276,11 @@ const groupedHistory = computed<HistoryGroup[]>(() => {
 })
 
 async function fetchHistory(reset = true) {
+  const isCurrent = captureHistoryScope()
+  if (!isCurrent()) return
   if (reset) {
     abortHistoryRequest()
+    abortHistorySummary()
   } else if (isLoading.value || !hasMore.value) {
     return
   }
@@ -261,6 +297,7 @@ async function fetchHistory(reset = true) {
       await Promise.allSettled([clearing.request])
       if (controller.signal.aborted || !isAuthSessionSnapshotCurrent(clearing.session)) return
     }
+    if (controller.signal.aborted || !isCurrent()) return
     const limit = pageSize.value
     const res = await historyService.getBrowsingHistory(
       {
@@ -273,15 +310,17 @@ async function fetchHistory(reset = true) {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== historyRequestToken) return
+    if (controller.signal.aborted || requestToken !== historyRequestToken || !isCurrent()) return
 
+    const restoreFocus = reset ? null : paginationFocus.prepareCompletion()
     applyPage(res, reset)
+    if (!hasMore.value) void restoreFocus?.(isCurrent)
     if (reset) {
       loadedPageSize = limit
       void refreshHistorySummary()
     }
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== historyRequestToken) return
+    if (controller.signal.aborted || requestToken !== historyRequestToken || !isCurrent()) return
     const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
       toastStore.error(message ?? t('common.error'))
@@ -289,7 +328,7 @@ async function fetchHistory(reset = true) {
       loadError.value = message === undefined ? {} : { message }
     }
   } finally {
-    if (requestToken === historyRequestToken) {
+    if (isCurrent() && requestToken === historyRequestToken) {
       isLoading.value = false
       if (historyController === controller) {
         historyController = null
@@ -299,42 +338,52 @@ async function fetchHistory(reset = true) {
 }
 
 async function refreshHistorySummary() {
+  const inScope = captureHistoryScope()
+  if (!inScope()) return
   abortHistorySummary()
   const requestToken = ++historySummaryRequestToken
   const controller = new AbortController()
   historySummaryController = controller
   const isCurrent = () =>
+    inScope() &&
     historySummaryController === controller &&
     requestToken === historySummaryRequestToken &&
     !controller.signal.aborted
-
+  const config = { signal: controller.signal, skipErrorToast: true }
   try {
-    const stats = await historyService.getStats({
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
+    const stats = await historyService.getStats(config)
     if (!isCurrent()) return
-    total.value = normalizeHistorySummaryCounts(stats).history
-    if (total.value === null) {
-      const summary = await historyService.getSummary({
-        signal: controller.signal,
-        skipErrorToast: true,
-      })
+    let count = normalizeHistorySummaryCounts(stats).history
+    if (count === null) {
+      const summary = await historyService.getSummary(config)
       if (!isCurrent()) return
-      total.value = normalizeHistorySummaryCounts(summary).history
+      count = normalizeHistorySummaryCounts(summary).history
     }
+    total.value = count ?? total.value
   } catch {
-    if (!isCurrent()) return
-    total.value = null
+    // Keep the last known total through transient summary failures.
   } finally {
-    if (historySummaryController === controller) {
-      historySummaryController = null
-    }
+    if (historySummaryController === controller) historySummaryController = null
   }
 }
 
+function openClearHistory(event?: MouseEvent) {
+  const isCurrent = captureHistoryScope()
+  if (!isCurrent() || isClearing.value) return
+  pendingClearScope = isCurrent
+  const opener = event?.currentTarget
+  pendingClearOpener =
+    opener instanceof HTMLElement && opener === document.activeElement ? opener : null
+  removalFocus.remember(event)
+  showClearDialog.value = true
+}
+
 async function confirmClearHistory() {
-  if (isClearing.value || isEmpty.value) return
+  const isCurrent = pendingClearScope
+  if (isClearing.value || isEmpty.value || !isCurrent?.()) return
+  const restoreFocus = removalFocus.prepareRemoval()
+  const opener = pendingClearOpener
+  let cleared = false
   clearHistoryReturnState()
   const session = captureAuthSessionSnapshot()
   isClearing.value = true
@@ -343,31 +392,41 @@ async function confirmClearHistory() {
     pendingHistoryClear = { session, request }
     await request
     if (session.principalId) void clearViewRecords(session.principalId)
-    if (isUnmounted || !isAuthSessionSnapshotCurrent(session)) return
+    if (!isCurrent()) return
 
     abortHistoryRequest()
     abortHistorySummary()
     isLoading.value = false
     loadError.value = null
     clearHistory()
+    cleared = true
     total.value = 0
+    showClearDialog.value = false
+    pendingClearScope = null
+    void restoreFocus(0, isCurrent)
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
-    if (isUnmounted || !isAuthSessionSnapshotCurrent(session)) return
+    if (!isCurrent()) return
 
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
     if (pendingHistoryClear?.session === session) pendingHistoryClear = undefined
-    isClearing.value = false
+    if (isCurrent()) {
+      isClearing.value = false
+      await nextTick()
+      if (
+        !cleared &&
+        opener?.isConnected &&
+        document.activeElement === document.body &&
+        isCurrent()
+      )
+        opener.focus()
+    }
   }
 }
 
 function goToPreview(preview: HistoryPreviewRecord['preview']) {
-  if (
-    !isClearing.value &&
-    loadedPageSize === pageSize.value &&
-    isAuthSessionSnapshotCurrent(tabSession)
-  ) {
+  if (!isClearing.value && loadedPageSize === pageSize.value && captureHistoryScope()()) {
     saveHistoryReturnState(preview.target, loadedPageSize, {
       pagination: captureHistory(),
       total: total.value,
@@ -389,26 +448,43 @@ function scheduleDayRollover() {
 useEventListener(defaultDocument, 'visibilitychange', scheduleDayRollover)
 useEventListener(defaultWindow, ['focus', 'pageshow'], scheduleDayRollover)
 
-onMounted(() => {
-  scheduleDayRollover()
-  const snapshot = takeHistoryReturnState(pageSize.value)
-  if (snapshot) {
-    restoreHistory(snapshot.pagination)
-    total.value = snapshot.total
-    loadedPageSize = snapshot.pageSize
-    void refreshHistorySummary()
-  } else {
-    void fetchHistory()
-  }
-})
+onMounted(scheduleDayRollover)
 
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    scopeVersion += 1
+    abortHistoryRequest()
+    abortHistorySummary()
+    clearHistory()
+    total.value = null
+    loadError.value = null
+    isLoading.value = false
+    isClearing.value = false
+    showClearDialog.value = false
+    pendingClearScope = null
+    loadedPageSize = undefined
+    if (initializedSession) clearHistoryReturnState()
+    initializedSession = true
+    if (!currentUserId.value) return
+    const snapshot = takeHistoryReturnState(pageSize.value)
+    if (snapshot) {
+      restoreHistory(snapshot.pagination)
+      total.value = snapshot.total
+      loadedPageSize = snapshot.pageSize
+      void refreshHistorySummary()
+    } else void fetchHistory()
+  },
+  { immediate: true }
+)
 watch(pageSize, () => {
   if (isEmpty.value && !isLoading.value) return
   void fetchHistory(true)
 })
 
 onUnmounted(() => {
-  isUnmounted = true
+  disposed = true
+  unsubscribeSession()
   clearTimeout(dayRolloverTimer)
   abortHistoryRequest()
   abortHistorySummary()

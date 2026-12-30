@@ -23,6 +23,14 @@ describe('discussionService', () => {
     vi.clearAllMocks()
   })
 
+  it('leaves deletion feedback to the current page without dropping verification', async () => {
+    await discussionService.delete('discussion-1')
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/discussions/discussion-1', {
+      verificationAction: 'delete_content',
+      skipErrorToast: true,
+    })
+  })
+
   it.each([{}, { id: 'other' }, { uuid: 'other', id: 'target' }, { id: ['target'] }])(
     'rejects a discussion detail without the requested identity (%j)',
     async (data) => {
@@ -58,6 +66,55 @@ describe('discussionService', () => {
       '/discussions?limit=24&cursor=discussion-cursor-1',
       { skipErrorToast: true }
     )
+  })
+
+  it.each([
+    ['missing items', { has_more: false }],
+    ['missing has_more', { items: [] }],
+    ['non-array items', { items: {}, has_more: false }],
+    ['null item', { items: [null], has_more: false }],
+    ['missing id', { items: [{ title: 'Missing ID' }], has_more: false }],
+    ['blank uuid', { items: [{ uuid: '  ' }], has_more: false }],
+    ['non-boolean has_more', { items: [], has_more: 'false' }],
+    ['invalid next_cursor', { items: [], has_more: false, next_cursor: 1 }],
+    ['non-object response', null],
+  ])('rejects discussion pages with %s', async (_failure, page) => {
+    vi.mocked(clientMocks.get).mockResolvedValueOnce(page)
+
+    await expect(discussionService.list()).rejects.toThrow('Invalid discussion page')
+  })
+
+  it.each([
+    ['search', () => discussionService.search('query')],
+    ['my discussions', () => discussionService.getMyDiscussions()],
+    ['my comments', () => discussionService.getMyComments()],
+    ['comments', () => discussionService.getComments('discussion-1')],
+    ['replies', () => discussionService.getCommentReplies('comment-1')],
+  ] as const)('rejects incomplete pages from %s', async (_name, load) => {
+    vi.mocked(clientMocks.get).mockResolvedValueOnce({ items: [] })
+
+    await expect(load()).rejects.toThrow('Invalid discussion page')
+  })
+
+  it('accepts empty discussion pages and normalizes legacy aliases', async () => {
+    vi.mocked(clientMocks.get).mockResolvedValueOnce({ items: [], has_more: false })
+
+    await expect(discussionService.list()).resolves.toEqual({
+      items: [],
+      next_cursor: null,
+      has_more: false,
+    })
+
+    vi.mocked(clientMocks.get).mockResolvedValueOnce({
+      items: [{ uuid: 'discussion-1', author: { user_id: 'user-1', username: 'reader' } }],
+      has_more: false,
+    })
+
+    await expect(discussionService.list()).resolves.toMatchObject({
+      items: [{ id: 'discussion-1', author: { id: 'user-1', username: 'reader' } }],
+      next_cursor: null,
+      has_more: false,
+    })
   })
 
   it('builds cursor-based discussion search queries', async () => {
@@ -157,6 +214,19 @@ describe('discussionService', () => {
     expect(clientMocks.get).toHaveBeenCalledWith(
       '/discussions/discussion-2/comments?limit=20',
       undefined
+    )
+  })
+
+  it('leaves reply error feedback to the submitting form and propagates the failure', async () => {
+    const error = new Error('offline')
+    clientMocks.post.mockRejectedValueOnce(error)
+    const data = { content: 'Message', parent_id: 'parent' }
+
+    await expect(discussionService.addComment('discussion-1', data)).rejects.toBe(error)
+    expect(clientMocks.post).toHaveBeenCalledExactlyOnceWith(
+      '/discussions/discussion-1/comments',
+      data,
+      { skipErrorToast: true }
     )
   })
 

@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { inboxService, type InboxBulkActionResponse } from '@/api/inboxService'
+import { consumeInboxStream, inboxService, type InboxBulkActionResponse } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { useToastStore } from '@/stores/toast'
 import ProfileNotificationsPage from '@/views/ProfileNotificationsPage.vue'
@@ -27,13 +28,16 @@ vi.mock('@/api/inboxService', () => ({
 enableAutoUnmount(afterEach)
 
 function changeSession(id: string | null) {
+  transitionAuthSessionScope(id)
   resetPrivateSessionState()
   auth.user = id ? { id } : null
 }
 
+afterEach(() => changeSession(null))
+
 async function openNotifications() {
   vi.clearAllMocks()
-  auth.user = { id: 'alice' }
+  changeSession('alice')
   const pinia = createPinia()
   onTestFinished(() => disposePinia(pinia))
   const router = createRouter({
@@ -57,12 +61,11 @@ async function openNotifications() {
     const empty = { count: 0, is_capped: false }
     return { total: unread, categories: { interaction: unread, system: empty, security: empty } }
   })
-  vi.mocked(inboxService.openInboxStreamResponse).mockImplementation(
-    (config) =>
-      new Promise<Response>((_, reject) => {
-        config?.signal?.addEventListener('abort', () => reject(new Error('Cancelled')), {
-          once: true,
-        })
+  vi.mocked(inboxService.openInboxStreamResponse).mockResolvedValue(new Response())
+  vi.mocked(consumeInboxStream).mockImplementation(
+    (_, { signal }) =>
+      new Promise<void>((resolve) => {
+        signal?.addEventListener('abort', () => resolve(), { once: true })
       })
   )
   const wrapper = mount(RouterView, {

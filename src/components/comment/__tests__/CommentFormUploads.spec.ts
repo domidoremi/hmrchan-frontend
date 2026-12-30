@@ -11,7 +11,7 @@ const { addComment, error } = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({}) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({}), useRouter: () => ({}) }))
 vi.mock('@/composables/useUserAvatar', () => ({ useUserAvatar: () => ({ avatarUrl: null }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 vi.mock('@/stores', () => ({
@@ -49,7 +49,7 @@ async function mountComposer() {
       plugins: [
         createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false }),
       ],
-      stubs: { AnimatedIcon: true, Avatar: true },
+      stubs: { AnimatedIcon: true, Avatar: true, DraftLeaveGuard: true },
     },
   })
   await wrapper.get('textarea').setValue('My comment')
@@ -84,11 +84,10 @@ it('counts queued and newly accepted images toward the 50 MB limit', async () =>
   const accepted = ['existing.png', 'a.png', 'b.png', 'c.png', 'd.png', 'fits.png']
   expect(upload.mock.calls.map(([file]) => file.name)).toEqual(accepted)
   await wrapper.get('form').trigger('submit')
-  expect(addComment).toHaveBeenCalledExactlyOnceWith(
-    'post',
-    { content: 'My comment', image_ids: accepted.map((name) => `remote-${name}`) },
-    { signal: expect.any(AbortSignal) }
-  )
+  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+    content: 'My comment',
+    image_ids: accepted.map((name) => `remote-${name}`),
+  })
 })
 
 it('fills the last attachment slot with the next valid file after rejecting an oversized one', async () => {
@@ -105,11 +104,10 @@ it('fills the last attachment slot with the next valid file after rejecting an o
   expect(error.mock.calls).toEqual([['comment.image.fileTooLarge'], ['uploader.errors.queueLimit']])
   expect(upload).toHaveBeenCalledTimes(9)
   await wrapper.get('form').trigger('submit')
-  expect(addComment).toHaveBeenCalledExactlyOnceWith(
-    'post',
-    { content: 'My comment', image_ids: accepted.map((file) => `remote-${file.name}`) },
-    { signal: expect.any(AbortSignal) }
-  )
+  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+    content: 'My comment',
+    image_ids: accepted.map((file) => `remote-${file.name}`),
+  })
 })
 
 it.each(['failure', 'success'])(
@@ -119,6 +117,7 @@ it.each(['failure', 'success'])(
     const second = Promise.withResolvers<void>()
     const deleteImage = vi
       .spyOn(commentService, 'deleteImage')
+      .mockResolvedValue(undefined)
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
     const { wrapper, select } = await mountComposer()
@@ -146,13 +145,26 @@ it.each(['failure', 'success'])(
     else second.resolve()
     await flushPromises()
     expect(error.mock.calls).toEqual(outcome === 'failure' ? [['Removal failed']] : [])
+    expect(submit.element.disabled).toBe(outcome === 'failure')
+    expect(
+      wrapper.findAll('.is-remove-error').map((row) => row.get('.sketch-uploader__name').text())
+    ).toEqual(outcome === 'failure' ? ['b.png'] : [])
+    expect(wrapper.get('textarea').element.value).toBe('My comment')
+    if (outcome === 'failure') {
+      await wrapper.get('form').trigger('submit')
+    }
+    expect(addComment).not.toHaveBeenCalled()
+    if (outcome === 'failure') {
+      await wrapper.get('.is-remove-error [aria-label="common.retry"]').trigger('click')
+      await flushPromises()
+    }
     expect(submit.element.disabled).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect(addComment).toHaveBeenCalledExactlyOnceWith(
-      'post',
-      { content: 'My comment', image_ids: outcome === 'failure' ? ['remote-b.png'] : [] },
-      { signal: expect.any(AbortSignal) }
-    )
+    expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+      content: 'My comment',
+      image_ids: [],
+    })
+    expect(deleteImage).toHaveBeenCalledTimes(outcome === 'failure' ? 3 : 2)
   }
 )
 
@@ -170,11 +182,10 @@ it('keeps an upload without an image ID out of the submitted comment until recov
   await wrapper.get('.is-error [aria-label="common.retry"]').trigger('click')
   await flushPromises()
   await wrapper.get('form').trigger('submit')
-  expect(addComment).toHaveBeenCalledExactlyOnceWith(
-    'post',
-    { content: 'My comment', image_ids: ['recovered'] },
-    { signal: expect.any(AbortSignal) }
-  )
+  expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+    content: 'My comment',
+    image_ids: ['recovered'],
+  })
 })
 
 it.each([
@@ -218,10 +229,9 @@ it.each([
     expect(submit.element.disabled).toBe(false)
     const imageIds = action === 'retry' ? ['remote-a.png', 'remote-b.png'] : ['remote-a.png']
     await wrapper.get('form').trigger('submit')
-    expect(addComment).toHaveBeenCalledExactlyOnceWith(
-      'post',
-      { content: 'My comment', image_ids: imageIds },
-      { signal: expect.any(AbortSignal) }
-    )
+    expect(addComment).toHaveBeenCalledExactlyOnceWith('post', {
+      content: 'My comment',
+      image_ids: imageIds,
+    })
   }
 )

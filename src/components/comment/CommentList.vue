@@ -4,7 +4,7 @@
     class="comment-section surface-paper-sketch analog-dot-grid"
     :class="{ 'comment-section--guest': !isAuthenticated }"
   >
-    <CommentThreadHeader :title="t('comment.title')" :count="isReady ? commentsCount : null">
+    <CommentThreadHeader :title="t('comment.title')" :count="commentsCount">
       <template #actions>
         <ControlGroup v-if="showSort" class="comment-sort">
           <ControlButton
@@ -32,7 +32,7 @@
       class="comment-read-feedback"
       :class="{
         'empty-state': showEmptyState,
-        'sr-only': isReady && !showEmptyState,
+        'sr-only': isReady && !isLoading && !showEmptyState && !unavailableId,
       }"
     >
       <div v-if="isLoading" class="spinner" aria-hidden="true" />
@@ -45,7 +45,7 @@
         aria-hidden="true"
       />
       <p
-        :id="readStatusId"
+        :id="isReady && unavailableId ? `comment-${unavailableId}` : readStatusId"
         ref="readStatus"
         class="comment-read-status"
         role="status"
@@ -75,10 +75,6 @@
       :post-id="postId"
       shared-preview
     />
-    <p v-else-if="isReady && unavailableId" :id="`comment-${unavailableId}`" role="status">
-      {{ t('comment.sharedUnavailable') }}
-    </p>
-
     <TransitionGroup
       v-if="(isReady || keepSortControls) && comments.length"
       :key="commentScope"
@@ -100,7 +96,7 @@
       />
     </TransitionGroup>
 
-    <div v-if="hasMore || pageState" class="comment-page-footer">
+    <div v-if="hasMore || isLoadingMore || (pageState && hasComments)" class="comment-page-footer">
       <ControlButton
         v-if="hasMore || isLoadingMore"
         ref="loadMoreControl"
@@ -212,13 +208,17 @@ const commentScope = computed(() =>
   JSON.stringify([props.postId, commentsStore.commentReadVersion])
 )
 
-const commentsCount = computed(() => {
-  return commentsStore.getCommentsCount(props.postId)
-})
-
-const isLoading = computed(() => readState.value === 'loading' || readState.value === 'retrying')
 const isReady = computed(() => readState.value === 'ready')
-const { linkedId, inList, preview, unavailableId } = useLinkedCommentPreview({
+const hasComments = computed(() => isReady.value && comments.value.length > 0)
+const hasMore = computed(
+  () =>
+    isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
+)
+const isEmpty = computed(() => isReady.value && !hasComments.value && !hasMore.value)
+const commentsCount = computed(() =>
+  hasComments.value || isEmpty.value ? commentsStore.getCommentsCount(props.postId) : null
+)
+const { linkedId, inList, preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
   routeName: 'post-detail',
   resourceId: () => props.postId,
   viewerId: () => authStore.user?.id,
@@ -229,13 +229,16 @@ const { linkedId, inList, preview, unavailableId } = useLinkedCommentPreview({
     return response.post_id === postId ? response : null
   },
 })
-const isEmpty = computed(() => isReady.value && comments.value.length === 0)
-const showEmptyState = computed(() => isEmpty.value && !preview.value)
-const showSort = computed(() => keepSortControls.value || (isReady.value && !isEmpty.value))
-const hasMore = computed(
+const isLoading = computed(
   () =>
-    isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
+    readState.value === 'loading' ||
+    readState.value === 'retrying' ||
+    (isEmpty.value && loadingPreview.value)
 )
+const showEmptyState = computed(
+  () => isEmpty.value && !loadingPreview.value && !preview.value && !unavailableId.value
+)
+const showSort = computed(() => keepSortControls.value || hasComments.value || hasMore.value)
 const isLoadingMore = computed(() => pageState.value === 'loading')
 const showPageStatus = computed(
   () =>
@@ -266,6 +269,7 @@ const pageStatusKey = computed(() => {
 const readStatusKey = computed(() => {
   if (isLoading.value) return 'common.loading'
   if (readState.value === 'failed') return 'comment.error.fetchFailed'
+  if (unavailableId.value) return 'comment.sharedUnavailable'
   return showEmptyState.value ? 'comment.empty' : 'comment.loaded'
 })
 
@@ -328,7 +332,7 @@ async function loadMore() {
   // The final page removes the button; earlier pages leave it in place.
   if (signal.aborted || doc.activeElement !== (hasNextPage ? button : doc.body)) return
   const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-page-anchor')
-  const target = anchor ?? (hasNextPage ? null : pageStatus.value)
+  const target = anchor ?? (isEmpty.value ? readStatus.value : pageStatus.value)
   target?.focus()
 }
 
@@ -392,7 +396,8 @@ watch(
     }
     if (!hadRetryFocus) return
     const anchor = commentSection.value?.querySelector<HTMLElement>('.comment-read-anchor')
-    const target = anchor ?? readStatus.value
+    const more = loadMoreControl.value?.$el as HTMLButtonElement | undefined
+    const target = anchor ?? more ?? readStatus.value
     target?.focus()
   },
   { immediate: true }

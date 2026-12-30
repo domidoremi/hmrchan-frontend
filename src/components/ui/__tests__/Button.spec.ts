@@ -83,6 +83,21 @@ describe('Button', () => {
     }
   })
 
+  it.each(['none', 'reduced'])('respects the body %s motion override', async (mode) => {
+    const wrapper = mount(Button)
+    const previous = document.body.getAttribute('data-motion')
+    try {
+      document.body.dataset['motion'] = mode
+      await wrapper.trigger('click')
+      expect(wrapper.find('.btn-ripple').exists()).toBe(false)
+      expect(wrapper.emitted('click')).toHaveLength(1)
+    } finally {
+      if (previous === null) document.body.removeAttribute('data-motion')
+      else document.body.setAttribute('data-motion', previous)
+    }
+    wrapper.unmount()
+  })
+
   it('preserves the visual content subtree while showing the loader', () => {
     const wrapper = mount(Button, {
       props: {

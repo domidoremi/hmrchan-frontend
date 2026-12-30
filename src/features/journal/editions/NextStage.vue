@@ -65,6 +65,7 @@
           :aria-label="t('journal.selection.open')"
           :title="t('journal.selection.open')"
           aria-haspopup="dialog"
+          @click.stop="$emit('open', selected)"
         >
           <JournalIcon name="arrow-up-right" />
         </button>
@@ -170,6 +171,7 @@
               type="button"
               :data-open="selected.id"
               aria-haspopup="dialog"
+              @click.stop="$emit('open', selected)"
             >
               <span class="idol-feature-title" :class="{ 'is-long': selected.title.length > 64 }">{{
                 selected.title
@@ -190,7 +192,7 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { platforms, type JournalPost } from '../models'
 import { journalSourceLabel } from '../controlLabels'
 import JournalIcon from '../JournalIcon.vue'
@@ -199,7 +201,9 @@ import { guardPauseRepeat, isPlainCoverKey, useCoverPlayback } from './useCoverP
 import '../styles/idol-stage.css'
 
 const props = defineProps<{ posts: JournalPost[] }>()
+defineEmits<{ open: [post: JournalPost] }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const playbackInterval = 8500
 const {
   setRoot: bindRoot,

@@ -117,7 +117,9 @@ function wrapProcessWrite(originalWrite: typeof process.stdout.write): typeof pr
       typeof chunk === 'string'
         ? chunk
         : Buffer.isBuffer(chunk)
-          ? chunk.toString(typeof encoding === 'string' ? encoding : undefined)
+          ? chunk.toString(
+              typeof encoding === 'string' && Buffer.isEncoding(encoding) ? encoding : undefined
+            )
           : String(chunk)
     const filteredText = stripKnownProcessNoise(rawText)
 

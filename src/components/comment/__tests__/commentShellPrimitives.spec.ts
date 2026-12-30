@@ -89,7 +89,7 @@ describe('comment shell primitives', () => {
       },
     })
 
-    expect(wrapper.get('[data-testid="comment-thread-header"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="comment-thread-header"]').exists()).toBe(true)
     expect(wrapper.get('.comment-thread-header__title').text()).toContain('Comments')
     expect(wrapper.get('.comment-thread-header__count').text()).toBe('12')
     expect(wrapper.get('.comment-thread-header__subtitle').text()).toBe('Latest first')

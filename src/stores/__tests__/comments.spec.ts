@@ -19,8 +19,8 @@ const commentServiceMocks = vi.hoisted(() => ({
   unlikeComment: vi.fn(),
 }))
 
-vi.mock('@/utils/security', () => ({
-  sanitizeComment: (value: string) => value.trim(),
+vi.mock('@/utils/security', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/security')>()),
   validateComment: () => ({ valid: true }),
   commentRateLimiter: {
     canProceed: () => true,
@@ -88,6 +88,52 @@ describe('comments store', () => {
     commentServiceMocks.reportComment.mockReset()
     commentServiceMocks.unfavoriteComment.mockReset()
     commentServiceMocks.unlikeComment.mockReset()
+  })
+
+  it('preserves punctuation and URL text when creating a post comment', async () => {
+    const store = useCommentsStore()
+    const content = "Tom & Jerry's page: https://example.com/a?x=1&y=2"
+    apiMocks.post.mockResolvedValueOnce(commentFixture('plain-text-comment', content))
+
+    const result = await store.addComment('post-1', { content })
+
+    expect(result.success).toBe(true)
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      '/posts/post-1/comments',
+      { content, parent_id: null, image_ids: undefined },
+      { skipErrorToast: true }
+    )
+    expect(store.getCommentsByPostId('post-1')[0]?.content).toBe(content)
+  })
+
+  it('keeps a confirmed comment when optional image lookups have invalid or missing data', async () => {
+    const store = useCommentsStore()
+    const comment = commentFixture('new', 'Photos')
+    const image = { id: '0195fe30-6f9d-7f31-9e6f-c9a5c478a001', url: '/photos/available.jpg' }
+    const imageIds = ['empty', 'missing', 'failed', 'mismatch', 'blank-url', image.id.toUpperCase()]
+    apiMocks.post.mockResolvedValueOnce(comment)
+    apiMocks.get
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('Image unavailable'))
+      .mockResolvedValueOnce({ id: 'unrelated', url: '/photos/unrelated.jpg' })
+      .mockResolvedValueOnce({ id: 'blank-url', url: ' ' })
+      .mockResolvedValueOnce(image)
+
+    const result = await store.addComment('post-1', {
+      content: comment.content,
+      image_ids: imageIds,
+    })
+
+    const expected = { id: comment.id, image_ids: imageIds, images: [image] }
+    expect(result).toMatchObject({ success: true, data: expected })
+    expect(apiMocks.get.mock.calls).toEqual(
+      imageIds.map((id) => [`/comment-images/${id}`, { skipErrorToast: true }])
+    )
+    expect(apiMocks.post).toHaveBeenCalledTimes(1)
+    expect(store.getCommentsByPostId('post-1')).toMatchObject([expected])
+    expect(store.getCommentsCount('post-1')).toBe(1)
+    expect(store.error).toBeNull()
   })
 
   it('preserves the first page order and normalizes nested comments', async () => {
@@ -1074,6 +1120,54 @@ describe('comments store', () => {
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.is_liked).toBe(false)
     expect(store.getCommentsByPostId('post-1')[0]?.replies?.[0]?.like_count).toBe(0)
   })
+
+  it.each([
+    {
+      action: 'likeComment',
+      service: commentServiceMocks.likeComment,
+      currentState: { is_liked: false, like_count: 4, likes_count: 4 },
+    },
+    {
+      action: 'unlikeComment',
+      service: commentServiceMocks.unlikeComment,
+      currentState: { is_liked: true, like_count: 4, likes_count: 4 },
+    },
+    {
+      action: 'favoriteComment',
+      service: commentServiceMocks.favoriteComment,
+      currentState: { is_favorited: false },
+    },
+    {
+      action: 'unfavoriteComment',
+      service: commentServiceMocks.unfavoriteComment,
+      currentState: { is_favorited: true },
+    },
+  ] as const)(
+    'does not apply a stale $action result after comments are reset',
+    async ({ action, service, currentState }) => {
+      const store = useCommentsStore()
+      const mutation = Promise.withResolvers<void>()
+      const oldSessionComment = commentFixture('comment-1', 'Old session')
+      const replacementComment = commentFixture('comment-1', 'New session', currentState)
+      apiMocks.get
+        .mockResolvedValueOnce({ items: [oldSessionComment], has_more: false })
+        .mockResolvedValueOnce({ items: [replacementComment], has_more: false })
+      service.mockReturnValueOnce(mutation.promise)
+
+      await store.fetchComments('post-1')
+      const pendingMutation = store[action]('comment-1')
+
+      store.clearAllComments()
+      await store.fetchComments('post-1')
+      const currentSessionComment = structuredClone(store.getCommentsByPostId('post-1')[0])
+      expect(currentSessionComment).toMatchObject(currentState)
+
+      mutation.resolve()
+      await expect(pendingMutation).resolves.toEqual({ success: false, error: 'aborted' })
+
+      expect(store.getCommentsByPostId('post-1')[0]).toEqual(currentSessionComment)
+    }
+  )
 
   it.each(['likeComment', 'unlikeComment'] as const)(
     'does not count %s twice when a sorted page already includes it',

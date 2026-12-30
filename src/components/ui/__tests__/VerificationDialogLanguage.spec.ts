@@ -17,18 +17,12 @@ const mocks = vi.hoisted(() => ({
   sessionExpired: false,
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api')>()),
   authService: { verifyIdentity: mocks.verifyIdentity },
-  ApiError: class extends Error {
-    constructor(
-      message: string,
-      public status: number
-    ) {
-      super(message)
-    }
-  },
 }))
-vi.mock('@/api/verificationBridge', () => ({
+vi.mock('@/api/verificationBridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/verificationBridge')>()),
   resolveVerification: mocks.resolveVerification,
   dismissVerification: mocks.dismissVerification,
   isUnauthenticatedVerificationError: () => mocks.sessionExpired,

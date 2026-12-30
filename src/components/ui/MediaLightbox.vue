@@ -52,7 +52,7 @@
               <div
                 class="media-stage"
                 :style="mediaStyle"
-                @mousedown="startDrag"
+                @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"
                 @touchmove="handleStageTouchMove"
                 @touchend="handleStageTouchEnd"
@@ -92,9 +92,11 @@
                 />
 
                 <VideoPlayer
-                  v-else-if="currentMedia.file_type === 'video'"
+                  ref="videoPlayer"
+                  v-else-if="currentMediaSources.kind === 'video'"
                   class="lightbox-media is-loaded"
                   :src="fullSizeUrl"
+                  :poster="currentMediaSources.posterUrl || undefined"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
                 />
@@ -187,7 +189,7 @@ import {
   RefreshCw,
 } from '@lucide/vue'
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
-import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
+import { resolveMediaSources } from '@/utils/mediaOptimizer'
 import { shouldPrefetch } from '@/utils/modernAPIs'
 import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
@@ -199,6 +201,11 @@ import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
 export interface MediaItem {
   id: string
   file_type: string
+  media_type?: string | null
+  stream_url?: string | null
+  thumbnail_url?: string | null
+  file_path?: string | null
+  thumbnail_path?: string | null
   width?: number | null
   height?: number | null
   duration?: number | null
@@ -241,21 +248,23 @@ const containerRef = useTemplateRef<HTMLElement>('containerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
 const imageRef = useTemplateRef<HTMLImageElement>('imageRef')
 const toolbarRef = useTemplateRef<HTMLElement>('toolbarRef')
+const videoPlayer = useTemplateRef<InstanceType<typeof VideoPlayer>>('videoPlayer')
 
 const isLightboxOpen = computed(() => props.isOpen)
 useFocusTrap(containerRef, isLightboxOpen, {
   autoFocus: true,
   restoreFocus: true,
-  escapeDeactivates: false,
+  onEscape: handleEscape,
   initialFocus: '.lightbox-shell',
 })
 
 function clampMediaIndex(index: number) {
-  return Math.max(0, Math.min(index, props.mediaList.length - 1))
+  const integer = Number.isFinite(index) ? Math.trunc(index) : 0
+  return Math.max(0, Math.min(integer, props.mediaList.length - 1))
 }
 
 const currentIndex = ref(clampMediaIndex(props.initialIndex))
-let selectedMedia: Pick<MediaItem, 'id' | 'file_type'> | null = null
+let selectedMedia: { id: string; file_type: string; source: string } | null = null
 const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
@@ -286,15 +295,18 @@ function releaseScrollLock() {
 }
 
 const currentMedia = computed(() => props.mediaList[currentIndex.value] ?? null)
-const isImageMedia = computed(() => currentMedia.value?.file_type === 'image')
+const currentMediaSources = computed(() => {
+  const media = currentMedia.value
+  return resolveMediaSources(media ? { media_id: media.id, ...media } : null)
+})
+const isImageMedia = computed(() => currentMediaSources.value.kind === 'image')
 const canZoomImage = computed(
   () => props.isOpen && isImageMedia.value && loadState.value !== 'error'
 )
 const hasMultiple = computed(() => props.mediaList.length > 1)
 const showImageToolbar = computed(() => props.showToolbar && canZoomImage.value)
 const fullSizeUrl = computed(() => {
-  if (!currentMedia.value) return ''
-  return getMediaStreamUrl(currentMedia.value.id)
+  return currentMediaSources.value.streamUrl || ''
 })
 
 const currentMediaKey = computed(
@@ -302,7 +314,7 @@ const currentMediaKey = computed(
 )
 
 function warmCurrentImage() {
-  if (currentMedia.value?.file_type !== 'image' || !fullSizeUrl.value) return
+  if (!isImageMedia.value || !fullSizeUrl.value) return
   void warmDecodedImage(fullSizeUrl.value)
 }
 
@@ -320,9 +332,13 @@ const mediaStyle = computed(() => {
 function selectMedia(index: number) {
   currentIndex.value = clampMediaIndex(index)
   const media = currentMedia.value
-  if (media?.id !== selectedMedia?.id || media?.file_type !== selectedMedia?.file_type) {
+  if (
+    media?.id !== selectedMedia?.id ||
+    media?.file_type !== selectedMedia?.file_type ||
+    fullSizeUrl.value !== selectedMedia?.source
+  ) {
     // Keep an identity snapshot even if the parent mutates the list in place.
-    selectedMedia = media && { id: media.id, file_type: media.file_type }
+    selectedMedia = media && { id: media.id, file_type: media.file_type, source: fullSizeUrl.value }
     resetZoom()
     resetMediaLoad()
     warmCurrentImage()
@@ -352,7 +368,12 @@ watch(
 )
 
 watch(
-  [() => props.initialIndex, () => currentMedia.value?.id, () => currentMedia.value?.file_type],
+  [
+    () => props.initialIndex,
+    () => currentMedia.value?.id,
+    () => currentMedia.value?.file_type,
+    fullSizeUrl,
+  ],
   ([initialIndex, id, type], [previousInitialIndex]) => {
     if (!props.isOpen) return
     if (initialIndex !== previousInitialIndex) {
@@ -361,7 +382,13 @@ watch(
     }
 
     const selected = selectedMedia
-    if (selected?.id === id && selected?.file_type === type) return
+    if (
+      selected &&
+      selected.id === id &&
+      selected.file_type === type &&
+      selected.source === fullSizeUrl.value
+    )
+      return
     const retainedIndex = selected?.id
       ? props.mediaList.findIndex(
           (item) => item.id === selected.id && item.file_type === selected.file_type
@@ -375,6 +402,10 @@ function close() {
   if (!props.isOpen) return
   emit('update:isOpen', false)
   emit('close')
+}
+
+function handleEscape() {
+  if (!videoPlayer.value?.dismissPanel()) close()
 }
 
 function prev() {
@@ -481,6 +512,7 @@ function startDrag(point: MouseEvent | Touch) {
   document.addEventListener('mouseup', stopDrag)
   document.addEventListener('touchmove', onDrag, { passive: false })
   document.addEventListener('touchend', stopDrag)
+  document.addEventListener('touchcancel', stopDrag)
 }
 
 function handleStageTouchStart(e: TouchEvent) {
@@ -580,6 +612,7 @@ function stopDrag() {
   document.removeEventListener('mouseup', stopDrag)
   document.removeEventListener('touchmove', onDrag)
   document.removeEventListener('touchend', stopDrag)
+  document.removeEventListener('touchcancel', stopDrag)
   swipeStart.value = null
   isSwiping.value = false
   swipeOffsetX.value = 0
@@ -595,10 +628,18 @@ function handleKeydown(e: KeyboardEvent) {
     e.target.matches('input, select, textarea')
   )
     return
+  if (
+    (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+    e.target instanceof Element &&
+    e.target.closest('.vp')
+  ) {
+    return
+  }
+
   switch (e.key) {
     case 'Escape':
       e.stopPropagation()
-      close()
+      handleEscape()
       break
     case 'ArrowLeft':
       prev()
@@ -661,7 +702,8 @@ function prefetchAround(index: number) {
   if (!shouldPrefetch()) return
   for (const adjacentIndex of getAdjacentMediaPreloadIndexes(props.mediaList.length, index)) {
     const item = props.mediaList[adjacentIndex]
-    if (item?.file_type === 'image') void warmDecodedImage(getMediaStreamUrl(item.id))
+    const sources = item ? resolveMediaSources({ media_id: item.id, ...item }) : null
+    if (sources?.kind === 'image' && sources.streamUrl) void warmDecodedImage(sources.streamUrl)
   }
 }
 

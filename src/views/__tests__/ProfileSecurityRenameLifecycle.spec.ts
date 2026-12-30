@@ -1,4 +1,5 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { Device, DeviceListResponse } from '@/api/deviceService'
@@ -46,7 +47,12 @@ vi.mock('@/api/verificationBridge', () => ({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    user: { username: 'reader', email: 'reader@example.com', identity_provider: 'local' },
+    user: {
+      id: 'reader',
+      username: 'reader',
+      email: 'reader@example.com',
+      identity_provider: 'local',
+    },
   }),
 }))
 
@@ -55,7 +61,7 @@ vi.mock('@/stores/toast', () => ({
 }))
 
 vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({ t: (key: string) => key, locale: ref('en') }),
 }))
 
 vi.mock('@/components/profile/ProfileSubPageHeader.vue', () => ({

@@ -1,5 +1,7 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
 import { buildQuery } from '@/utils/queryBuilder'
+import { normalizeAuthorPage } from '@/utils/authorList'
+import { normalizePostPage } from '@/utils/postList'
 import type { PostListItem } from './postService'
 import type { AuthorListItem } from './authorService'
 
@@ -51,12 +53,7 @@ export const searchService = {
       `/search/posts${query}`,
       config
     )
-    return {
-      ...response,
-      items: response.items ?? [],
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    }
+    return normalizePostPage(response, params.cursor)
   },
 
   async searchAuthors(
@@ -73,12 +70,7 @@ export const searchService = {
       `/search/authors${query}`,
       config
     )
-    return {
-      ...response,
-      items: response.items ?? [],
-      next_cursor: response.next_cursor ?? null,
-      has_more: Boolean(response.has_more),
-    }
+    return normalizeAuthorPage(response, params.cursor, 'search')
   },
 
   async getSuggestions(q: string, config?: SearchSuggestionsConfig): Promise<SearchSuggestion[]> {
@@ -98,14 +90,20 @@ export const searchService = {
     if (!Array.isArray(suggestions)) return []
 
     const seen = new Set<string>()
-    return suggestions.filter((item) => {
-      if (typeof item?.label !== 'string' || !item.label.trim()) return false
-      if (typeof item.id !== 'string' || !item.id.trim()) return false
-      if (item.type !== 'post' && item.type !== 'author') return false
-      const key = `${item.type}:${item.id}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
+    return suggestions
+      .filter((item) => {
+        if (typeof item?.label !== 'string' || !item.label.trim()) return false
+        if (typeof item.id !== 'string' || !item.id.trim()) return false
+        if (item.type !== 'post' && item.type !== 'author') return false
+        const key = `${item.type}:${item.id}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      .map((item) =>
+        item.text === undefined || (typeof item.text === 'string' && item.text.trim())
+          ? item
+          : { ...item, text: item.label }
+      )
   },
 }

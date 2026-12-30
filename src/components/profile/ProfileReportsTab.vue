@@ -1,5 +1,5 @@
 <template>
-  <div class="reports-tab" data-testid="profile-reports-tab">
+  <div ref="listRoot" tabindex="-1" class="reports-tab" data-testid="profile-reports-tab">
     <div v-if="showHeader" class="tab-header">
       <h2 class="tab-title">{{ $t('profile.tabs.reports') }}</h2>
       <span v-if="displayTotal" class="item-count profile-item-count">{{ displayTotal }}</span>
@@ -21,12 +21,19 @@
     </div>
 
     <template v-else>
-      <StateIndicator v-if="isEmpty" variant="empty" :description="$t('profile.noReports')" />
+      <StateIndicator
+        v-if="isEmpty"
+        tabindex="-1"
+        variant="empty"
+        :description="$t('profile.noReports')"
+      />
 
       <div v-else class="reports-list">
         <article
           v-for="(report, index) in reports"
-          :key="report.id"
+          :key="profileRowKey(report.id)"
+          :data-pagination-id="profileRowKey(report.id)"
+          tabindex="-1"
           class="report-card glass-surface--elevated"
           :style="{ '--stagger': index }"
         >
@@ -78,16 +85,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ApiError, reportService, type ReportItem, type ReportTargetType } from '@/api'
 import { normalizeReportsSummaryCount } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
-import { useToastStore } from '@/stores'
+import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import StateIndicator from '@/components/ui/StateIndicator.vue'
 import { useHistoryPagination } from './useHistoryPagination'
+import { useProfilePaginationFocus } from './useProfilePaginationFocus'
+import { profileRowKey } from './profilePagination'
 
 withDefaults(
   defineProps<{
@@ -101,6 +115,27 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 
 const { t, te } = useI18n()
 const toastStore = useToastStore()
+const authStore = useAuthStore()
+const listRoot = ref<HTMLElement | null>(null)
+const paginationFocus = useProfilePaginationFocus(listRoot, '.report-card')
+const currentUserId = computed(() => authStore.user?.id ?? '')
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+let scopeVersion = 0
+let disposed = false
+function captureReportsScope() {
+  const ownerId = currentUserId.value
+  const version = scopeVersion
+  const session = captureAuthSessionSnapshot()
+  return () =>
+    !disposed &&
+    Boolean(ownerId) &&
+    currentUserId.value === ownerId &&
+    scopeVersion === version &&
+    isAuthSessionSnapshotCurrent(session)
+}
 
 const {
   items: reports,
@@ -108,6 +143,7 @@ const {
   hasMore,
   isEmpty,
   applyPage,
+  clear,
 } = useHistoryPagination((report: ReportItem) => report)
 const isLoading = ref(false)
 const loadError = ref<{ message?: string } | null>(null)
@@ -123,6 +159,7 @@ let reportsRequestToken = 0
 const displayTotal = computed(() => total.value ?? (reports.value.length || undefined))
 
 function abortReportsRequest() {
+  reportsRequestToken += 1
   reportsController?.abort()
   reportsController = null
 }
@@ -133,6 +170,8 @@ function abortReportsSummary() {
 }
 
 async function fetchReports(reset = true) {
+  const isCurrent = captureReportsScope()
+  if (!isCurrent()) return
   if (reset) {
     abortReportsRequest()
   } else if (isLoading.value || !hasMore.value) {
@@ -156,14 +195,23 @@ async function fetchReports(reset = true) {
         skipErrorToast: true,
       }
     )
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken) return
 
+    const restoreFocus = reset ? null : paginationFocus.prepareCompletion()
     applyPage(response, reset)
+    const seen = new Set<string>()
+    reports.value = reports.value.filter((row) => {
+      const key = profileRowKey(row.id)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    if (!hasMore.value) void restoreFocus?.(isCurrent)
     if (reset) {
       void refreshReportsSummary()
     }
   } catch (err) {
-    if (controller.signal.aborted || requestToken !== reportsRequestToken) return
+    if (!isCurrent() || controller.signal.aborted || requestToken !== reportsRequestToken) return
     const message = err instanceof ApiError ? err.message : undefined
     if (reset && !isEmpty.value) {
       toastStore.error(message ?? t('common.error'))
@@ -171,7 +219,7 @@ async function fetchReports(reset = true) {
       loadError.value = message === undefined ? {} : { message }
     }
   } finally {
-    if (requestToken === reportsRequestToken) {
+    if (isCurrent() && requestToken === reportsRequestToken) {
       isLoading.value = false
       if (reportsController === controller) {
         reportsController = null
@@ -181,24 +229,25 @@ async function fetchReports(reset = true) {
 }
 
 async function refreshReportsSummary() {
+  const inScope = captureReportsScope()
+  if (!inScope()) return
   abortReportsSummary()
   total.value = null
   const controller = new AbortController()
   summaryController = controller
+  const isCurrent = () =>
+    inScope() && !controller.signal.aborted && summaryController === controller
   try {
     const summary = await reportService.getSummary({
       signal: controller.signal,
       skipErrorToast: true,
     })
-    if (controller.signal.aborted) return
-    total.value = normalizeReportsSummaryCount(summary)
+    if (!isCurrent()) return
+    total.value = normalizeReportsSummaryCount(summary) ?? total.value
   } catch {
-    if (controller.signal.aborted) return
-    total.value = null
+    // Keep the last known total through transient summary failures.
   } finally {
-    if (summaryController === controller) {
-      summaryController = null
-    }
+    if (summaryController === controller) summaryController = null
   }
 }
 
@@ -226,9 +275,20 @@ function formatDate(dateString?: string | null) {
   return dateString ? formatRelativeTime(dateString, t) : ''
 }
 
-onMounted(() => {
-  void fetchReports()
-})
+watch(
+  [currentUserId, sessionEpoch],
+  () => {
+    scopeVersion += 1
+    abortReportsRequest()
+    abortReportsSummary()
+    clear()
+    total.value = null
+    loadError.value = null
+    isLoading.value = false
+    if (currentUserId.value) void fetchReports()
+  },
+  { immediate: true }
+)
 
 watch(pageSize, () => {
   if (isEmpty.value && !isLoading.value) return
@@ -236,6 +296,8 @@ watch(pageSize, () => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  unsubscribeSession()
   abortReportsRequest()
   abortReportsSummary()
 })

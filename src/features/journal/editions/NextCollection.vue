@@ -140,7 +140,7 @@
       :aria-busy="readState === 'loading'"
     >
       <article
-        v-for="post in posts"
+        v-for="(post, index) in posts"
         :key="post.id"
         v-favorite-card="post.id"
         class="post-card next-gallery-card"
@@ -162,7 +162,7 @@
             alt=""
             width="640"
             height="760"
-            loading="lazy"
+            :loading="eagerFirstImage && index === 0 ? 'eager' : 'lazy'"
           />
           <span v-else class="next-gallery-quote"
             ><span>{{ post.title }}</span></span
@@ -299,6 +299,7 @@
     />
     <JournalBrowsePagination
       v-if="loadMore"
+      :key="query"
       :has-more="hasMore"
       :state="readState"
       :posts="posts"
@@ -339,11 +340,11 @@ import {
 import { useI18n } from 'vue-i18n'
 import { journalKey, useFavoriteCard, useSaveButtonState } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
-import { journalPostTimeLabel } from '../localizedPostTime'
+import { useJournalPostTime } from '../useJournalPostTime'
 import { sourceGroups } from '../presentation'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
-import { readDisplayPreference } from '../displayPreferences'
+import { currentArchiveDensity } from '../displayPreferences'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
@@ -368,6 +369,7 @@ const props = withDefaults(
     showType?: boolean
     heading?: string
     favorites?: boolean
+    eagerFirstImage?: boolean
     loading?: boolean
     hasMore?: boolean
     state?: JournalResourceState | undefined
@@ -380,6 +382,7 @@ const props = withDefaults(
     contentType: '全部',
     showType: false,
     favorites: false,
+    eagerFirstImage: false,
     loading: false,
     hasMore: false,
     state: 'ready',
@@ -396,6 +399,7 @@ const emit = defineEmits<{
   save: [post: JournalPost, event: MouseEvent]
 }>()
 const { locale, t } = useI18n({ useScope: 'global' })
+const { timeLabel: journalPostTimeLabel } = useJournalPostTime()
 const headingId = useId()
 const runtime = inject(journalKey, shallowRef(null))
 const vFavoriteCard = useFavoriteCard()
@@ -403,9 +407,7 @@ const saveButtonState = useSaveButtonState()
 const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
-const compact = ref(
-  (document.body.dataset['archiveDensity'] ?? readDisplayPreference('density')) === 'compact'
-)
+const compact = ref(currentArchiveDensity() === 'compact')
 const sources = computed(() => {
   const values = sourceGroups(props.allPosts)
   if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))
@@ -553,7 +555,7 @@ watch(
   { flush: 'pre' }
 )
 function syncDensity() {
-  compact.value = document.body.dataset['archiveDensity'] === 'compact'
+  compact.value = currentArchiveDensity() === 'compact'
 }
 async function focusResults(trigger: HTMLButtonElement) {
   await nextTick()

@@ -7,7 +7,7 @@ import CommentForm from '../CommentForm.vue'
 
 const { addComment } = vi.hoisted(() => ({ addComment: vi.fn() }))
 
-vi.mock('vue-router', () => ({ useRouter: () => ({}) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({}), useRouter: () => ({}) }))
 vi.mock('@/composables/useUserAvatar', () => ({ useUserAvatar: () => ({ avatarUrl: null }) }))
 vi.mock('@/utils/app-update/updateBlockers', () => ({ useUpdateBlocker: vi.fn() }))
 vi.mock('@/stores', () => ({
@@ -27,7 +27,7 @@ afterEach(() => vi.clearAllMocks())
 function mountComposer(kind: string) {
   const global = {
     plugins: [createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })],
-    stubs: { AnimatedIcon: true, Avatar: true, SketchDropUploader: true },
+    stubs: { AnimatedIcon: true, Avatar: true, SketchDropUploader: true, DraftLeaveGuard: true },
   }
   return kind === 'post'
     ? mount(CommentForm, { props: { postId: 'post' }, global })

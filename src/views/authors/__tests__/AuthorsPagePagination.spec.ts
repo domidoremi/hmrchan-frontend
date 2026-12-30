@@ -152,7 +152,7 @@ describe('Author directory pagination', () => {
       en: { 'common.error': 'Unable to load authors' },
       ja: { 'common.error': '作者を読み込めませんでした' },
     }
-    listAuthors.mockRejectedValueOnce(new ApiError('Author directory is unavailable'))
+    listAuthors.mockRejectedValueOnce(new ApiError('Author directory is unavailable', 503))
     const wrapper = render()
     await flushPromises()
 
@@ -248,7 +248,7 @@ describe('Author directory pagination', () => {
   it('retains the slow cached directory and retry if the live request fails first', async () => {
     const read = Promise.withResolvers<unknown>()
     getAuthorsCache.mockReturnValueOnce(read.promise)
-    listAuthors.mockRejectedValueOnce(new ApiError('Offline'))
+    listAuthors.mockRejectedValueOnce(new ApiError('Offline', 503))
     isUnavailable.mockReturnValueOnce(true)
     const wrapper = render()
     await flushPromises()
@@ -454,7 +454,7 @@ describe('Author directory pagination', () => {
       meta: { next_cursor: 'cached-cursor', has_more: true },
     })
     listAuthors
-      .mockRejectedValueOnce(new ApiError('First page unavailable'))
+      .mockRejectedValueOnce(new ApiError('First page unavailable', 503))
       .mockResolvedValueOnce(page([author('second')], 'next-cursor'))
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValueOnce(page([author('fresh')]))

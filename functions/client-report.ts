@@ -8,28 +8,28 @@ import {
   sanitizeTelemetryValue,
 } from './_shared/telemetry'
 
-interface ClientReportPayload {
-  kind?: 'error' | 'event' | 'performance'
-  name?: string
-  severity?: 'info' | 'warn' | 'error'
-  category?: 'app' | 'security'
-  timestamp?: string
-  path?: string
-  buildHash?: string
-  buildTime?: string
-  requestId?: string
-  securityLevel?: 'public' | 'authenticated' | 'sensitive'
-  riskMode?: 'normal' | 'degraded'
-  data?: Record<string, unknown>
-  message?: string
-  stack?: string
+interface NormalizedClientReportPayload {
+  kind: 'error' | 'event' | 'performance'
+  name: string
+  severity: 'info' | 'warn' | 'error'
+  category: 'app' | 'security'
+  timestamp: string | undefined
+  path: string | undefined
+  buildHash: string | undefined
+  buildTime: string | undefined
+  requestId: string | undefined
+  securityLevel: 'public' | 'authenticated' | 'sensitive'
+  riskMode: 'normal' | 'degraded'
+  data: Record<string, unknown> | undefined
+  message: string | undefined
+  stack: string | undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function normalizePayload(payload: unknown): ClientReportPayload | null {
+function normalizePayload(payload: unknown): NormalizedClientReportPayload | null {
   if (!isRecord(payload)) return null
 
   const kind = payload['kind']
@@ -78,9 +78,7 @@ function normalizePayload(payload: unknown): ClientReportPayload | null {
   }
 }
 
-export async function onRequest(
-  context: EventContext<unknown, string, unknown>
-): Promise<Response> {
+export async function onRequest(context: { request: Request }): Promise<Response> {
   const { request } = context
 
   if (request.method !== 'POST') {

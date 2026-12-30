@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import ThumbnailImage from '../ThumbnailImage.vue'
+
+enableAutoUnmount(afterEach)
 
 describe('ThumbnailImage', () => {
   afterEach(() => vi.unstubAllEnvs())
@@ -145,5 +147,50 @@ describe('ThumbnailImage', () => {
     expect(wrapper.get('img').attributes('src')).toContain('/second/thumbnail?size=medium')
     expect(wrapper.find('.thumb-fallback').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('restores responsive candidates after a terminal failure when the network returns', async () => {
+    const wrapper = mount(ThumbnailImage, {
+      props: { src: '/api/v1/media/aaaa/stream', responsive: true },
+    })
+    await wrapper.get('img').trigger('error')
+    expect(wrapper.find('img').exists()).toBe(false)
+
+    window.dispatchEvent(new Event('online'))
+    await nextTick()
+    expect(wrapper.get('img').attributes('srcset')).toContain('size=large')
+  })
+
+  it('retries a cached failed thumbnail on reactivation without replacing a pending candidate retry', async () => {
+    const active = ref(true)
+    const wrapper = mount(
+      defineComponent({
+        setup: () => () =>
+          h(KeepAlive, null, {
+            default: () =>
+              active.value
+                ? h(ThumbnailImage, { src: '/api/v1/media/aaaa/stream', responsive: true })
+                : null,
+          }),
+      })
+    )
+    const image = wrapper.get('img')
+    Object.defineProperty(image.element, 'currentSrc', {
+      value: image.element.src.replace('size=medium', 'size=large'),
+    })
+    await image.trigger('error')
+    expect(wrapper.get('img').attributes('srcset')).toBeUndefined()
+    active.value = false
+    await nextTick()
+    active.value = true
+    await nextTick()
+    expect(wrapper.get('img').attributes('srcset')).toBeUndefined()
+    await wrapper.get('img').trigger('error')
+    active.value = false
+    await nextTick()
+    window.dispatchEvent(new Event('online'))
+    active.value = true
+    await nextTick()
+    expect(wrapper.get('img').attributes('srcset')).toContain('size=large')
   })
 })

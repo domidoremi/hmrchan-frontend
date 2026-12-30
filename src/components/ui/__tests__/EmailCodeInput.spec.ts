@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import EmailCodeInput from '../EmailCodeInput.vue'
 
-let wrapper: VueWrapper | undefined
+let wrapper: VueWrapper<InstanceType<typeof EmailCodeInput>> | undefined
 
 function render(code = '', length = 6) {
   wrapper = mount(EmailCodeInput, {
@@ -112,6 +112,22 @@ describe('EmailCodeInput', () => {
     expect(digit.element.value).toBe('')
     expect(input.emitted('update:modelValue')?.at(-1)).toEqual(['12456'])
     expect(input.emitted('complete')).toBeUndefined()
+  })
+
+  it.each([
+    { inserted: '9', expected: ['1', '2', '9', '4', '5', '6'], code: '129456' },
+    { inserted: 'x', expected: ['1', '2', '', '4', '5', '6'], code: '12456' },
+  ])('replaces only the current digit for a single inserted $inserted', async (options) => {
+    const input = render('123456')
+    const digits = input.findAll('input')
+    const current = digits[2]!.element
+    current.value = '3' + options.inserted
+    current.dispatchEvent(
+      new InputEvent('input', { bubbles: true, data: options.inserted, inputType: 'insertText' })
+    )
+    await input.vm.$nextTick()
+    expect(digits.map((digit) => digit.element.value)).toEqual(options.expected)
+    expect(input.emitted('update:modelValue')?.at(-1)).toEqual([options.code])
   })
 
   it.each([true, false])(
@@ -353,6 +369,22 @@ describe('EmailCodeInput', () => {
         .map((digit) => digit.element.value)
         .join('')
     ).toBe('123456')
+    expect(input.emitted('update:modelValue')).toBeUndefined()
+  })
+
+  it('does not erase a replacement received from the parent during an error reset', async () => {
+    vi.useFakeTimers()
+    const input = render('123456')
+    await input.setProps({ error: true })
+    await vi.advanceTimersByTimeAsync(200)
+    await input.setProps({ modelValue: '987654' })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(
+      input
+        .findAll('input')
+        .map((digit) => digit.element.value)
+        .join('')
+    ).toBe('987654')
     expect(input.emitted('update:modelValue')).toBeUndefined()
   })
 

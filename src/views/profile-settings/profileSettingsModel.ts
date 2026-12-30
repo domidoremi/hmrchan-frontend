@@ -3,6 +3,27 @@ import { parseServerDate } from '@/utils/date'
 
 export type PasswordStrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
 
+export const SETTINGS_DASHBOARD_GROUPS = [
+  {
+    id: 'account',
+    title: 'profile.basicInfo',
+    description: 'profile.basicInfoHint',
+    iconName: 'user',
+  },
+  {
+    id: 'appearance',
+    title: 'settings.categoryAppearance',
+    description: 'settings.display',
+    iconName: 'sparkle',
+  },
+  {
+    id: 'privacy',
+    title: 'settings.categoryPrivacy',
+    description: 'profile.accountToolsHint',
+    iconName: 'explore',
+  },
+] as const
+
 export type PasswordStrengthTextKey =
   | 'profile.passwordWeak'
   | 'profile.passwordFair'
@@ -214,10 +235,14 @@ export function buildRestoreAccountRouteQuery(options: {
   }
 }
 
-export function formatOptionalDateTime(value?: string | null, fallback = ''): string {
+export function formatOptionalDateTime(
+  value?: string | null,
+  fallback = '',
+  locale?: string | string[]
+): string {
   if (!value) return fallback
   const date = parseServerDate(value)
-  return Number.isFinite(date.getTime()) ? date.toLocaleString() : fallback
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(locale) : fallback
 }
 
 export function formatOptionalIntlDateTime(

@@ -41,6 +41,36 @@ describe('useMasonryColumns', () => {
   })
 
   describe('distributePosts', () => {
+    it.each([
+      [0, 400],
+      [-300, 400],
+      [300, 0],
+      [300, -400],
+    ])('falls back for invalid thumbnail dimensions %s x %s', (width, height) => {
+      const { columns, distributePosts } = useMasonryColumns({ initialColumnCount: 2 })
+
+      distributePosts([createMockPost(1, width, height), createMockPost(2)], 300)
+
+      expect(columns.value.map((column) => column.map((post) => post.id))).toEqual([
+        ['post-1'],
+        ['post-2'],
+      ])
+    })
+
+    it('balances columns using positive thumbnail dimensions', () => {
+      const { columns, distributePosts } = useMasonryColumns({ initialColumnCount: 2 })
+
+      distributePosts(
+        [createMockPost(1, 300, 400), createMockPost(2, 300, 100), createMockPost(3, 300, 100)],
+        300
+      )
+
+      expect(columns.value.map((column) => column.map((post) => post.id))).toEqual([
+        ['post-1'],
+        ['post-2', 'post-3'],
+      ])
+    })
+
     it('should distribute posts to columns', () => {
       const { columns, distributePosts } = useMasonryColumns({ initialColumnCount: 3 })
 

@@ -162,6 +162,7 @@ function cancelOperations() {
 }
 
 function handleBack() {
+  cancelOperations()
   backOrReplace(router, '/auth/passkeys/recovery')
 }
 

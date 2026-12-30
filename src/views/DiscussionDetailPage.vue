@@ -7,14 +7,24 @@
       </Button>
 
       <StateIndicator
+        ref="readState"
         v-if="error"
+        tabindex="-1"
         :variant="'key' in error && error.key === 'common.notFound' ? 'not-found' : 'error'"
-        :description="'key' in error ? t(error.key) : error.message"
-        @action="fetchDiscussion"
+        :description="errorDescription"
+        @action="retryDiscussion"
       />
 
       <div v-else>
-        <div v-if="isLoading" class="discussion-skeleton empty-surface">
+        <div
+          v-if="isLoading"
+          ref="discussionSkeleton"
+          class="discussion-skeleton empty-surface"
+          tabindex="-1"
+          role="status"
+          :aria-label="t('common.loading')"
+          aria-busy="true"
+        >
           <Skeleton variant="title" width="60%" />
           <Skeleton width="40%" height="1rem" />
           <Skeleton width="100%" height="7.5rem" />
@@ -26,7 +36,9 @@
         >
           <header class="discussion-header">
             <div class="title-row">
-              <h1 class="discussion-title">{{ discussion.title }}</h1>
+              <h1 ref="discussionTitle" class="discussion-title" tabindex="-1">
+                {{ discussion.title }}
+              </h1>
               <span v-if="discussion.is_pinned" class="discussion-pin">
                 {{ $t('community.pinned') }}
               </span>
@@ -71,7 +83,7 @@
                 class="action-danger"
                 :aria-busy="isDeleting || undefined"
                 :aria-disabled="isDeleting || undefined"
-                @click="openDeleteDialog"
+                @click="requestDeletion"
               >
                 <span v-if="isDeleting" class="spinner spinner-sm" aria-hidden="true" />
                 <AnimatedIcon v-else name="loading" :fallback-icon="Trash2" size="sm" />
@@ -102,7 +114,8 @@
     </div>
 
     <ConfirmDialog
-      v-model:is-open="showDeleteDialog"
+      :is-open="!!deleteTarget"
+      @update:is-open="deleteTarget = null"
       :title="$t('community.confirmDeleteTitle')"
       :message="$t('community.confirmDeleteMessage')"
       :confirm-text="$t('common.delete')"
@@ -123,13 +136,24 @@
 <script setup lang="ts">
 defineOptions({ name: 'DiscussionDetailPage' })
 
-import { ref, computed, watch, onWatcherCleanup, onBeforeUnmount } from 'vue'
+import {
+  ref,
+  computed,
+  watch,
+  nextTick,
+  useTemplateRef,
+  onScopeDispose,
+  onWatcherCleanup,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, Eye, MessageSquare, Trash2 } from '@lucide/vue'
 import { useAuthStore, useToastStore, useDiscussionsStore } from '@/stores'
 import { discussionService, ApiError } from '@/api'
+import { isVerificationCancelledError } from '@/api/verificationBridge'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { isUuidV7String } from '@/types/publicId'
 import { hasKnownRouterBackEntry } from '@/router/backEntry'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
@@ -154,7 +178,13 @@ const { user } = storeToRefs(authStore)
 const { hasCommentDrafts } = provideCommentDrafts()
 
 const discussionId = computed(() => route.params['id'] as string)
-const discussion = computed(() => discStore.currentDiscussion)
+const discussion = computed(() => {
+  const current = discStore.currentDiscussion
+  const id = discussionId.value
+  if (!current || !id) return null
+  if (current.id === id) return current
+  return isUuidV7String(id) && current.id.toLowerCase() === id.toLowerCase() ? current : null
+})
 const isLoading = ref(false)
 const requestError = ref<{ key: string } | { message: string } | null>(null)
 const error = computed(() => {
@@ -163,11 +193,31 @@ const error = computed(() => {
     requestError.value ?? (discStore.discussionError ? { key: discStore.discussionError } : null)
   )
 })
-const showDeleteDialog = ref(false)
+const errorDescription = computed(() => {
+  const failure = error.value
+  if (!failure) return ''
+  if ('key' in failure) return failure.key === 'common.notFound' ? '' : t(failure.key)
+  return failure.message || t('common.error')
+})
+const deleteTarget = ref<{ id: string; routeId: string } | null>(null)
 const isDeleting = ref(false)
-let fetchDiscussionToken = 0
-let fetchDiscussionController: AbortController | null = null
-let deleteDiscussionController: AbortController | null = null
+let deletionVersion = 0
+const reloadVersion = ref(0)
+const readState = useTemplateRef<InstanceType<typeof StateIndicator>>('readState')
+const discussionSkeleton = useTemplateRef<HTMLElement>('discussionSkeleton')
+const discussionTitle = useTemplateRef<HTMLHeadingElement>('discussionTitle')
+let retryOwnsFocus = false
+
+function getRetryButton() {
+  return (readState.value?.$el as HTMLElement | undefined)?.querySelector<HTMLButtonElement>(
+    'button'
+  )
+}
+
+function retryDiscussion() {
+  retryOwnsFocus = getRetryButton()?.matches(':focus') ?? false
+  reloadVersion.value += 1
+}
 const resolvedDiscussionAuthorAvatarSrc = computed(() =>
   resolveAvatarSrc(discussion.value?.author.avatar_url)
 )
@@ -204,93 +254,102 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError'
 }
 
-function cancelDiscussionFetch() {
-  fetchDiscussionController?.abort()
-  fetchDiscussionController = null
-}
-
-async function fetchDiscussion(targetDiscussionId = discussionId.value) {
-  cancelDiscussionFetch()
+async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) {
   if (!targetDiscussionId) return
-  const controller = new AbortController()
-  fetchDiscussionController = controller
-  const { signal } = controller
-  const requestToken = ++fetchDiscussionToken
-
+  const ownsFocus = retryOwnsFocus
+  retryOwnsFocus = false
   isLoading.value = true
   requestError.value = null
 
+  if (ownsFocus) {
+    await nextTick()
+    if (signal.aborted) return
+    if (document.activeElement === document.body) discussionSkeleton.value?.focus()
+  }
+
   try {
     await authStore.ensureAuthInitialized()
-    if (signal.aborted || requestToken !== fetchDiscussionToken) return
+    if (signal.aborted) return
     await discStore.fetchDiscussion(targetDiscussionId, { signal })
   } catch (err) {
-    if (signal.aborted || isAbortError(err) || requestToken !== fetchDiscussionToken) return
-    if (err instanceof ApiError) {
-      requestError.value = { message: err.message }
-    } else {
-      requestError.value = { key: 'common.error' }
-    }
+    if (signal.aborted || isAbortError(err)) return
+    requestError.value =
+      err instanceof ApiError ? { message: err.message } : { key: 'common.error' }
   } finally {
-    if (fetchDiscussionController === controller) {
-      fetchDiscussionController = null
+    if (!signal.aborted) {
+      const restoreFocus = ownsFocus && discussionSkeleton.value?.matches(':focus')
       isLoading.value = false
+      if (restoreFocus) {
+        await nextTick()
+        if (!signal.aborted && document.activeElement === document.body) {
+          if (error.value) getRetryButton()?.focus()
+          else discussionTitle.value?.focus()
+        }
+      }
     }
   }
 }
 
-function openDeleteDialog() {
-  // Keep the trigger focusable when the confirmation dialog returns focus.
-  if (!isDeleting.value) showDeleteDialog.value = true
+function requestDeletion() {
+  if (!discussion.value || !canDelete.value || isDeleting.value) return
+  deleteTarget.value = { id: discussion.value.id, routeId: discussionId.value }
 }
 
 async function handleDeleteDiscussion() {
-  if (!discussion.value || isDeleting.value) return
-  const id = discussion.value.id
-  const controller = new AbortController()
-  deleteDiscussionController = controller
+  const target = deleteTarget.value
+  if (
+    !target ||
+    isDeleting.value ||
+    !canDelete.value ||
+    target.id !== discussion.value?.id ||
+    target.routeId !== discussionId.value
+  ) {
+    return
+  }
+  const version = ++deletionVersion
+  const isCurrent = () => version === deletionVersion && discussionId.value === target.routeId
   isDeleting.value = true
   try {
-    await discussionService.delete(id, {
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
-    // A confirmed delete still applies if the user has since opened another route.
-    void discStore.invalidateDeletedDiscussion(id)
-    if (controller.signal.aborted) return
+    await discussionService.delete(target.id, { skipErrorToast: true })
+    void discStore.invalidateDeletedDiscussion(target.id, target.routeId)
+    if (!isCurrent()) return
     toastStore.success(t('community.deleteSuccess'))
     router.replace('/community')
   } catch (err) {
-    if (controller.signal.aborted) return
+    if (!isCurrent() || isVerificationCancelledError(err)) return
     if (err instanceof ApiError) {
       toastStore.error(err.message)
     } else {
       toastStore.error(t('common.error'))
     }
   } finally {
-    if (deleteDiscussionController === controller) {
-      deleteDiscussionController = null
-      isDeleting.value = false
-    }
+    if (isCurrent()) isDeleting.value = false
   }
 }
 
-function cancelDiscussionDeletion() {
-  deleteDiscussionController?.abort()
-  deleteDiscussionController = null
+function resetDeletion() {
+  deletionVersion += 1
+  deleteTarget.value = null
   isDeleting.value = false
-  showDeleteDialog.value = false
 }
 
-watch([discussionId, () => user.value?.id], cancelDiscussionDeletion, { flush: 'sync' })
-onBeforeUnmount(cancelDiscussionDeletion)
-onBeforeUnmount(cancelDiscussionFetch)
+onScopeDispose(
+  registerPrivateSessionReset(() => {
+    retryOwnsFocus = false
+    resetDeletion()
+    reloadVersion.value += 1
+  })
+)
 
 watch(
-  [discussionId, () => user.value?.id],
+  [discussionId, () => user.value?.id, reloadVersion],
   ([nextDiscussionId]) => {
-    void fetchDiscussion(nextDiscussionId)
-    onWatcherCleanup(cancelDiscussionFetch)
+    const controller = new AbortController()
+    void fetchDiscussion(nextDiscussionId, controller.signal)
+    onWatcherCleanup(() => {
+      controller.abort()
+      resetDeletion()
+    })
   },
   { immediate: true }
 )

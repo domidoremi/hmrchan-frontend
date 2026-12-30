@@ -18,18 +18,40 @@ const FOCUSABLE_SELECTORS = [
   '[contenteditable="true"]',
 ].join(', ')
 
-interface FocusTrapEntry {
-  container: HTMLElement | null
-  returnFocus: HTMLElement | null
+interface ActiveFocusTrap {
+  container: HTMLElement
+  returnFocusTarget: HTMLElement | null
   focusFirst: () => void
 }
 
-const activeTraps: FocusTrapEntry[] = []
+const activeFocusTraps: ActiveFocusTrap[] = []
+let focusOwnerVersion = 0
+let pendingRestoreTrap: ActiveFocusTrap | null = null
 
-// Global shortcuts also run for events outside the component that registered them.
 export function isFocusTrapCovered(container: HTMLElement | null) {
-  const top = activeTraps.at(-1)
+  const top = activeFocusTraps.at(-1)
   return !!top && top.container !== container
+}
+
+export function getTopFocusTrap(): Readonly<
+  Pick<ActiveFocusTrap, 'container' | 'focusFirst'>
+> | null {
+  const trap = activeFocusTraps.at(-1)
+  return trap?.container.isConnected
+    ? { container: trap.container, focusFirst: trap.focusFirst }
+    : null
+}
+
+function findFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) => {
+    return (
+      (!el.hasAttribute('tabindex') || el.tabIndex >= 0) &&
+      !el.matches(':disabled') &&
+      !el.closest('[inert]') &&
+      el.offsetParent !== null &&
+      getComputedStyle(el).visibility !== 'hidden'
+    )
+  })
 }
 
 export interface UseFocusTrapOptions {
@@ -57,10 +79,9 @@ export function useFocusTrap(
     onEscape: options.onEscape,
   })
 
-  const trap: FocusTrapEntry = { container: null, returnFocus: null, focusFirst }
-  const isTopTrap = () => activeTraps.at(-1) === trap
+  let activeTrap: ActiveFocusTrap | null = null
   let focusOutRaf: number | null = null
-  let activationRaf: number | null = null
+  let autoFocusRaf: number | null = null
   let restoreFocusRaf: number | null = null
   const getContainer = () => toValue(containerRef)
   const getActive = () => toValue(isActive)
@@ -71,30 +92,60 @@ export function useFocusTrap(
     }
   }
 
-  function clearActiveFrames() {
+  function clearAllRafs(preserveRestoreFocus = false) {
     clearRaf(focusOutRaf)
-    clearRaf(activationRaf)
+    clearRaf(autoFocusRaf)
+    if (!preserveRestoreFocus) {
+      clearRaf(restoreFocusRaf)
+      restoreFocusRaf = null
+    }
     focusOutRaf = null
-    activationRaf = null
+    autoFocusRaf = null
+  }
+
+  function isTopMost() {
+    return activeTrap !== null && activeFocusTraps.at(-1) === activeTrap
+  }
+
+  function getToastBranch() {
+    const container = getContainer()
+    const branch = document.querySelector<HTMLElement>('[data-toast-focus-branch]')
+    if (
+      !container ||
+      !isTopMost() ||
+      branch?.closest('dialog[open]') !== container.closest('dialog[open]')
+    )
+      return null
+    return branch
+  }
+
+  function belongsToAnotherNativeDialog(target: EventTarget | null) {
+    const dialog = target instanceof Element ? target.closest('dialog[open]') : null
+    return dialog !== null && dialog !== getContainer()?.closest('dialog[open]')
+  }
+
+  function containsFocusTarget(target: EventTarget | null) {
+    return (
+      target instanceof Node &&
+      (getContainer()?.contains(target) || getToastBranch()?.contains(target))
+    )
   }
 
   function getFocusableElements(): HTMLElement[] {
     const container = getContainer()
     if (!container) return []
-    return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)).filter((el) => {
-      return (
-        (!el.hasAttribute('tabindex') || el.tabIndex >= 0) &&
-        !el.matches(':disabled') &&
-        !el.closest('[inert]') &&
-        el.offsetParent !== null &&
-        getComputedStyle(el).visibility !== 'hidden'
-      )
-    })
+    const elements = findFocusableElements(container)
+    const branch = getToastBranch()
+    return branch && !container.contains(branch)
+      ? [...elements, ...findFocusableElements(branch)]
+      : elements
   }
 
   function focusFirst() {
     const container = getContainer()
-    if (!container || !isTopTrap()) return
+    if (!container || !isTopMost()) return
+
+    const elements = getFocusableElements()
 
     if (trapOptions.initialFocus) {
       const initial = container.matches(trapOptions.initialFocus)
@@ -106,7 +157,7 @@ export function useFocusTrap(
       }
     }
 
-    const first = getFocusableElements()[0]
+    const first = elements[0]
     if (first) {
       first.focus()
     } else {
@@ -115,7 +166,7 @@ export function useFocusTrap(
   }
 
   function focusLast() {
-    if (!isTopTrap()) return
+    if (!isTopMost()) return
     const elements = getFocusableElements()
     const last = elements[elements.length - 1]
     if (last) {
@@ -124,8 +175,6 @@ export function useFocusTrap(
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    const container = getContainer()
-    if (!isTopTrap() || !container) return
     if (
       event.defaultPrevented ||
       event.isComposing ||
@@ -135,11 +184,15 @@ export function useFocusTrap(
       event.metaKey
     )
       return
+    const container = getContainer()
+    if (!isTopMost() || !container || belongsToAnotherNativeDialog(event.target)) return
+    const branch = getToastBranch()
 
-    if (event.key === 'Escape' && !event.shiftKey && toValue(trapOptions.escapeDeactivates)) {
+    if (event.key === 'Escape' && !event.shiftKey) {
+      if (event.target instanceof Node && branch?.contains(event.target)) return
       event.preventDefault()
-      event.stopPropagation()
-      if (!event.repeat) trapOptions.onEscape?.()
+      event.stopImmediatePropagation()
+      if (toValue(trapOptions.escapeDeactivates) && !event.repeat) trapOptions.onEscape?.()
       return
     }
 
@@ -157,6 +210,19 @@ export function useFocusTrap(
 
     if (!firstElement || !lastElement) return
 
+    if (branch) {
+      event.preventDefault()
+      const index = elements.indexOf(activeElement)
+      const nextIndex =
+        index < 0
+          ? event.shiftKey
+            ? elements.length - 1
+            : 0
+          : (index + (event.shiftKey ? -1 : 1) + elements.length) % elements.length
+      elements[nextIndex]?.focus()
+      return
+    }
+
     if (event.shiftKey && activeElement === firstElement) {
       event.preventDefault()
       lastElement.focus()
@@ -171,118 +237,142 @@ export function useFocusTrap(
 
     if (!elements.includes(activeElement)) {
       event.preventDefault()
-      const target = event.shiftKey ? lastElement : firstElement
-      target.focus()
+      ;(event.shiftKey ? lastElement : firstElement).focus()
     }
   }
 
   function handleFocusOut(event: FocusEvent) {
-    const container = getContainer()
-    if (!isTopTrap() || !container) return
+    if (!isTopMost() || !containsFocusTarget(event.target)) return
 
     const relatedTarget = event.relatedTarget as HTMLElement | null
 
-    if (relatedTarget && !container.contains(relatedTarget)) {
+    if (
+      relatedTarget &&
+      !containsFocusTarget(relatedTarget) &&
+      !belongsToAnotherNativeDialog(relatedTarget)
+    ) {
       if (focusOutRaf !== null) {
         cancelAnimationFrame(focusOutRaf)
       }
       focusOutRaf = requestAnimationFrame(() => {
         focusOutRaf = null
 
-        if (!container.contains(document.activeElement)) focusFirst()
+        if (
+          isTopMost() &&
+          !containsFocusTarget(document.activeElement) &&
+          !belongsToAnotherNativeDialog(document.activeElement)
+        ) {
+          focusFirst()
+        }
       })
     }
   }
 
   function activate() {
     const container = getContainer()
-    if (trap.container || !container) return
+    if (activeTrap || !container) return
 
-    trap.container = container
-    activeTraps.push(trap)
+    const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const returnFocusTarget =
+      pendingRestoreTrap &&
+      (focused === document.body || pendingRestoreTrap.container.contains(focused))
+        ? pendingRestoreTrap.returnFocusTarget
+        : focused
+    pendingRestoreTrap = null
+    clearAllRafs()
+    activeTrap = { container, returnFocusTarget, focusFirst }
+    activeFocusTraps.push(activeTrap)
+    focusOwnerVersion += 1
 
-    clearRaf(restoreFocusRaf)
-    restoreFocusRaf = null
-    const active = document.activeElement
-    if (
-      trapOptions.restoreFocus &&
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      !container.contains(active)
-    ) {
-      trap.returnFocus = active
-    }
+    document.addEventListener('keydown', handleKeyDown, true)
+    document.addEventListener('focusout', handleFocusOut, true)
 
-    activationRaf = requestAnimationFrame(() => {
-      activationRaf = null
-      document.addEventListener('keydown', handleKeyDown, true)
-      container.addEventListener('focusout', handleFocusOut)
-      if (trapOptions.autoFocus && !container.contains(document.activeElement)) {
-        focusFirst()
-      }
-    })
-  }
-
-  function deactivate() {
-    const closingContainer = trap.container
-    if (!closingContainer) return
-
-    trap.container = null
-    clearActiveFrames()
-
-    document.removeEventListener('keydown', handleKeyDown, true)
-    closingContainer.removeEventListener('focusout', handleFocusOut)
-
-    const index = activeTraps.indexOf(trap)
-    activeTraps.splice(index, 1)
-    const above = activeTraps[index]
-    if (above) {
-      // A covered dialog may unmount before the one opened from it.
-      if (closingContainer.contains(above.returnFocus)) above.returnFocus = trap.returnFocus
-      trap.returnFocus = null
-      return
-    }
-
-    const below = activeTraps.at(-1)
-    if (trapOptions.restoreFocus && (trap.returnFocus || below)) {
-      restoreFocusRaf = requestAnimationFrame(() => {
-        restoreFocusRaf = null
-        const active = document.activeElement
-        const target = trap.returnFocus
-        trap.returnFocus = null
-        if (active !== document.body && !closingContainer.contains(active)) return
-        if (below !== activeTraps.at(-1)) return
-        if (target?.isConnected && (!below || below.container?.contains(target))) {
-          target.focus({ preventScroll: true })
-          // A still-mounted opener can be disabled or hidden while its dialog is covered.
-          if (document.activeElement !== active) return
-        }
-        below?.focusFirst()
+    if (trapOptions.autoFocus) {
+      autoFocusRaf = requestAnimationFrame(() => {
+        autoFocusRaf = null
+        if (!containsFocusTarget(document.activeElement)) focusFirst()
       })
     }
   }
 
+  function deactivate() {
+    if (!activeTrap) return
+
+    const trap = activeTrap
+    const wasTopMost = isTopMost()
+    activeTrap = null
+    clearAllRafs()
+
+    document.removeEventListener('keydown', handleKeyDown, true)
+    document.removeEventListener('focusout', handleFocusOut, true)
+    activeFocusTraps.splice(activeFocusTraps.indexOf(trap), 1)
+    for (const remainingTrap of activeFocusTraps) {
+      if (trap.container.contains(remainingTrap.returnFocusTarget)) {
+        remainingTrap.returnFocusTarget = trap.returnFocusTarget
+      }
+    }
+
+    if (!wasTopMost) return
+    focusOwnerVersion += 1
+    if (!trapOptions.restoreFocus) return
+
+    pendingRestoreTrap = trap
+    const restoreVersion = focusOwnerVersion
+    restoreFocusRaf = requestAnimationFrame(() => {
+      restoreFocusRaf = null
+      if (pendingRestoreTrap === trap) pendingRestoreTrap = null
+      if (restoreVersion !== focusOwnerVersion || activeTrap) return
+      const focused = document.activeElement
+      if (focused !== document.body && !trap.container.contains(focused)) return
+
+      const currentTrap = activeFocusTraps.at(-1)
+      const target = trap.returnFocusTarget
+      if (currentTrap) {
+        if (target?.isConnected && currentTrap.container.contains(target)) {
+          target.focus({ preventScroll: true })
+        }
+        if (!currentTrap.container.contains(document.activeElement)) {
+          currentTrap.focusFirst()
+        }
+      } else if (target?.isConnected) {
+        target.focus({ preventScroll: true })
+      }
+    })
+  }
+
   watch(
-    getActive,
+    () => getActive(),
     (active) => {
-      if (active) activate()
-      else deactivate()
+      if (active) {
+        activate()
+      } else {
+        deactivate()
+      }
     },
     { flush: 'post' }
   )
 
   onMounted(() => {
-    if (getActive()) activate()
+    if (getActive() && getContainer()) {
+      activate()
+    }
   })
 
+  const dispose = () => {
+    deactivate()
+    // Focus restoration intentionally runs on the next frame after the trap DOM is removed.
+    clearAllRafs(true)
+  }
+
   if (getCurrentScope()) {
-    onScopeDispose(deactivate)
+    onScopeDispose(dispose)
   }
 
   return {
+    isTopMost,
     focusFirst,
     focusLast,
     getFocusableElements,
-    dispose: deactivate,
+    dispose,
   }
 }

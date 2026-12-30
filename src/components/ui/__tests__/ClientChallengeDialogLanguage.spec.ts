@@ -145,7 +145,7 @@ describe('ClientChallengeDialog error language', () => {
     'preserves the %s API error message when language changes',
     async (source) => {
       const request = source === 'status' ? mocks.getStatus : mocks.verify
-      request.mockRejectedValueOnce(new ApiError('Service unavailable'))
+      request.mockRejectedValueOnce(new ApiError('Service unavailable', 503))
       const { wrapper, i18n } = renderChallenge(source === 'status' ? '' : 'site-key')
       if (source === 'verification') {
         wrapper.getComponent({ name: 'TurnstileWidget' }).vm.$emit('verify', 'fixture-token')

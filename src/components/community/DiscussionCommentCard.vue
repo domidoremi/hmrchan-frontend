@@ -61,6 +61,9 @@
 
       <div class="comment-content">
         <p class="comment-copy">{{ comment.content }}</p>
+        <div class="comment-delete-status" :class="{ 'sr-only': !isDeleting }" role="status">
+          {{ isDeleting ? $t('common.loading') : '' }}
+        </div>
       </div>
 
       <template v-if="!sharedPreview" #actions>
@@ -233,7 +236,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, onUnmounted, shallowReactive, useId, watch } from 'vue'
+import {
+  ref,
+  computed,
+  inject,
+  onDeactivated,
+  onUnmounted,
+  shallowReactive,
+  useId,
+  watch,
+} from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import {
@@ -251,6 +263,7 @@ import { getAvatarFallbackLabel } from '@/utils/avatarPresentation'
 import { getUserAvatarUrl } from '@/composables/useUserAvatar'
 import { formatRelativeTime } from '@/utils/date'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import DiscussionCommentForm from './DiscussionCommentForm.vue'
 import { discussionCommentTreeContextKey } from './discussionCommentTreeContext'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
@@ -317,6 +330,7 @@ const replyListId = `discussion-replies-${useId()}`
 const repliesStatusId = `${replyListId}-status`
 const seenReplyCursors = new Set<string>()
 const showDeleteDialog = ref(false)
+const isDeleting = computed(() => pendingActions.has('delete'))
 const showReportDialog = ref(false)
 const reportFormId = `discussion-comment-report-${useId()}`
 const isSubmittingReport = ref(false)
@@ -346,15 +360,21 @@ watch(
   { flush: 'sync' }
 )
 
+function resetPendingActions() {
+  cancelPendingActions()
+  abortFetchReplies()
+  isLoadingReplies.value = false
+  showDeleteDialog.value = false
+  resetReportDialog()
+}
+
 watch(
   [() => props.comment.id, () => props.discussionId, () => user.value?.id, isAuthenticated],
-  () => {
-    cancelPendingActions()
-    showDeleteDialog.value = false
-    resetReportDialog()
-  },
+  resetPendingActions,
   { flush: 'sync' }
 )
+const stopSessionObservation = subscribeAuthSessionScope(resetPendingActions)
+onDeactivated(resetPendingActions)
 
 const likeCount = computed(() => props.comment.like_count ?? props.comment.likes_count ?? 0)
 const replyCount = computed(() => props.comment.reply_count ?? props.comment.replies_count ?? 0)
@@ -431,12 +451,17 @@ async function handleLike() {
   const controller = new AbortController()
   pendingActions.set('like', controller)
   try {
-    await discussionService[action](commentId, { signal: controller.signal, skipErrorToast: true })
+    await discussionService[action](commentId, { skipErrorToast: true })
     if (controller.signal.aborted) return
     discussionCommentTreeContext?.onLikeUpdated({
       commentId,
       isLiked,
-      likeCount: isLiked ? likeCount.value + 1 : Math.max(0, likeCount.value - 1),
+      likeCount:
+        props.comment.is_liked === isLiked
+          ? likeCount.value
+          : isLiked
+            ? likeCount.value + 1
+            : Math.max(0, likeCount.value - 1),
     })
   } catch (err) {
     if (controller.signal.aborted) return
@@ -540,7 +565,6 @@ async function confirmDelete() {
   pendingActions.set('delete', controller)
   try {
     await discussionService.deleteComment(commentId, {
-      signal: controller.signal,
       skipErrorToast: true,
     })
     if (controller.signal.aborted) return
@@ -550,7 +574,10 @@ async function confirmDelete() {
     if (controller.signal.aborted) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
-    if (pendingActions.get('delete') === controller) pendingActions.delete('delete')
+    if (pendingActions.get('delete') === controller) {
+      pendingActions.delete('delete')
+      showDeleteDialog.value = false
+    }
   }
 }
 
@@ -571,6 +598,7 @@ function openReportDialog() {
 }
 
 function resetReportDialog() {
+  cancelReportSubmission()
   showReportDialog.value = false
   reportReason.value = 'spam'
   reportDescription.value = ''
@@ -586,7 +614,7 @@ async function submitReport() {
       String(props.comment.id),
       reportReason.value,
       reportDescription.value,
-      { signal: controller.signal }
+      { skipErrorToast: true }
     )
     if (controller.signal.aborted) return
     toastStore.success(t('comment.reportSubmitted'))
@@ -607,9 +635,8 @@ async function submitReport() {
 }
 
 onUnmounted(() => {
-  cancelPendingActions()
-  abortFetchReplies()
-  cancelReportSubmission()
+  stopSessionObservation()
+  resetPendingActions()
 })
 </script>
 
@@ -662,8 +689,13 @@ onUnmounted(() => {
   transition: background var(--transition-fast);
 }
 
-.menu-item:hover {
+.menu-item:not(:disabled):hover {
   background: color-mix(in srgb, var(--surface-paper-bg) 82%, rgba(255, 255, 255, 0.44));
+}
+
+.menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .menu-item.danger {
@@ -673,6 +705,11 @@ onUnmounted(() => {
 .comment-content {
   display: grid;
   gap: var(--spacing-2);
+}
+
+.comment-delete-status {
+  font-size: var(--text-sm);
+  color: var(--surface-paper-ink-soft);
 }
 
 .comment-copy {

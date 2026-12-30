@@ -268,8 +268,10 @@
   border-radius: var(--theme-photo-radius);
 }
 
-:root[data-preset='fluent-workspace'] #app .edition-archive .authors-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (min-width: 561px) {
+  :root[data-preset='fluent-workspace'] #app .edition-archive .authors-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 :root[data-preset='fluent-workspace'] #app .edition-archive #app-dialog .detail-media {

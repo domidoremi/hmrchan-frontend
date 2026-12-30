@@ -1,4 +1,4 @@
-import { defineComponent, nextTick, ref } from 'vue'
+import { defineComponent, h, KeepAlive, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -10,7 +10,7 @@ import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const mounted: Array<ReturnType<typeof mount>> = []
-function setup(owner = ref<string | undefined>('alice')) {
+function setup(owner = ref<string | undefined>('alice'), keepAlive = false) {
   const fields = {
     title: ref(''),
     content: ref(''),
@@ -20,19 +20,27 @@ function setup(owner = ref<string | undefined>('alice')) {
     category: ref<DiscussionDraft['category']>('general'),
   }
   let draft!: ReturnType<typeof useDiscussionDraft>
-  mounted.push(
-    mount(
-      defineComponent({
-        setup() {
-          draft = useDiscussionDraft(() => owner.value, fields)
-          return () => null
-        },
-      })
-    )
+  const active = ref(true)
+  const component = defineComponent({
+    setup() {
+      draft = useDiscussionDraft(() => owner.value, fields)
+      return () => null
+    },
+  })
+  const wrapper = mount(
+    keepAlive
+      ? defineComponent({
+          setup: () => () =>
+            h(KeepAlive, null, { default: () => (active.value ? h(component) : null) }),
+        })
+      : component
   )
+  mounted.push(wrapper)
   return {
     fields,
     owner,
+    wrapper,
+    active,
     get draft() {
       return draft
     },
@@ -456,5 +464,134 @@ describe('discussion drafts', () => {
         JSON.stringify({ version: 1, savedAt: 1, title: 'old', content: 'old' })
       )
     ).toBeNull()
+  })
+
+  it.each(['empty', 'saved'] as const)(
+    'preserves a newer saved draft when an unchanged %s instance unmounts',
+    (initialState) => {
+      const previous = setup()
+      if (initialState === 'saved') {
+        previous.fields.title.value = 'Previous saved draft'
+        vi.advanceTimersByTime(350)
+      }
+      const current = setup()
+      current.fields.title.value = 'Newer draft from another instance'
+      vi.advanceTimersByTime(350)
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+      expect(decodeDiscussionDraft(saved)?.title).toBe('Newer draft from another instance')
+
+      previous.wrapper.unmount()
+
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+    }
+  )
+  it('saves the final unsaved edit when the instance unmounts before the debounce', () => {
+    const state = setup()
+    state.fields.title.value = 'Last edit'
+    state.fields.content.value = 'Written immediately before closing.'
+
+    state.wrapper.unmount()
+
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))
+    ).toMatchObject({
+      title: 'Last edit',
+      content: 'Written immediately before closing.',
+    })
+  })
+  it.each(['pagehide', 'account change', 'session reset'] as const)(
+    'preserves a newer saved draft during %s after the old instance restores its owner',
+    (event) => {
+      const previous = setup()
+      previous.fields.title.value = 'Previous saved draft'
+      previous.fields.tags.value.push('old')
+      vi.advanceTimersByTime(350)
+      previous.owner.value = 'bob'
+      previous.owner.value = 'alice'
+      expect(previous.fields.title.value).toBe('Previous saved draft')
+
+      const current = setup()
+      current.fields.title.value = 'Newer saved draft'
+      vi.advanceTimersByTime(350)
+      current.wrapper.unmount()
+      const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+
+      if (event === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+      else if (event === 'account change') previous.owner.value = 'bob'
+      else resetPrivateSessionState()
+      vi.advanceTimersByTime(400)
+
+      expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+    }
+  )
+  it('does not overwrite a newer saved draft when a cached instance deactivates', async () => {
+    const previous = setup(ref<string | undefined>('alice'), true)
+    previous.fields.title.value = 'Previous saved draft'
+    vi.advanceTimersByTime(350)
+    const current = setup()
+    current.fields.title.value = 'Newer saved draft'
+    vi.advanceTimersByTime(350)
+    current.wrapper.unmount()
+    const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+
+    previous.active.value = false
+    await nextTick()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+  })
+  it('saves a pending edit when a cached instance deactivates', async () => {
+    const state = setup(ref<string | undefined>('alice'), true)
+    state.fields.content.value = 'Written immediately before leaving.'
+
+    state.active.value = false
+    await nextTick()
+
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.content
+    ).toBe('Written immediately before leaving.')
+  })
+  it('preserves another editor’s saved draft when an unchanged instance discards', () => {
+    const previous = setup()
+    const current = setup()
+    current.fields.title.value = 'Saved in another instance'
+    vi.advanceTimersByTime(350)
+
+    const saved = localStorage.getItem('momichan:discussion-draft:v1:alice')
+    previous.draft.discard()
+
+    expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toBe(saved)
+  })
+  it('reports storage failure while retaining the unsaved text for a later retry', () => {
+    const state = setup()
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    state.fields.content.value = 'Still here'
+    vi.advanceTimersByTime(400)
+    expect(state.draft.status.value).toBe('failed')
+    expect(state.fields.content.value).toBe('Still here')
+
+    write.mockRestore()
+    window.dispatchEvent(new Event('pagehide'))
+
+    expect(state.draft.status.value).toBe('saved')
+    expect(
+      decodeDiscussionDraft(localStorage.getItem('momichan:discussion-draft:v1:alice'))?.content
+    ).toBe('Still here')
+  })
+  it('restores all selected post references after saving more than five', () => {
+    const state = setup()
+    const references = Array.from({ length: 6 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      title: `Referenced post ${index + 1}`,
+    }))
+    state.fields.selectedPosts.value = references
+    vi.advanceTimersByTime(350)
+    expect(state.draft.status.value).toBe('saved')
+    mounted.pop()?.unmount()
+
+    const reopened = setup()
+    expect(reopened.fields.selectedPosts.value).toEqual(references)
+    expect(reopened.draft.status.value).toBe('saved')
   })
 })

@@ -4,7 +4,7 @@ import { createWheelRegion } from '../editions/wheelRegion'
 let region: HTMLElement
 let position: number
 let maximum: number
-let move: ReturnType<typeof vi.fn>
+let move: ReturnType<typeof vi.fn<(value: number) => void>>
 beforeEach(() => {
   region = document.createElement('div')
   document.body.append(region)

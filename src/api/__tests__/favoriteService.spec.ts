@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { assertUuidV7String } from '@/types/publicId'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  patch: vi.fn(),
   delete: vi.fn(),
 }))
 
@@ -10,11 +13,23 @@ vi.mock('../client', () => ({
   apiClient: {
     get: clientMocks.get,
     post: clientMocks.post,
+    patch: clientMocks.patch,
     delete: clientMocks.delete,
   },
 }))
 
-import { favoriteService } from '../favoriteService'
+import { favoriteService, type FavoriteResponse } from '../favoriteService'
+
+const postId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10')
+const favorite: FavoriteResponse = {
+  id: assertUuidV7String('018F7D9F-7A22-7C8D-9B11-2D8C0E8C7A11'),
+  post_id: postId,
+  created_at: '2026-11-11',
+  folder_name: 'Watch later',
+  tags: ['live'],
+  notes: 'Resume at 12:30',
+}
+const other = { id: '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12', post_id: favorite.id }
 
 describe('favoriteService', () => {
   beforeEach(() => {
@@ -22,8 +37,6 @@ describe('favoriteService', () => {
   })
 
   describe('check', () => {
-    const postId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
-
     it.each([true, false])('accepts the confirmed favorite status %s', async (saved) => {
       const signal = new AbortController().signal
       clientMocks.get.mockResolvedValueOnce({ is_favorited: saved })
@@ -48,6 +61,14 @@ describe('favoriteService', () => {
     })
   })
 
+  it.each([{ is_favorited: 'false' }, { is_favorited: 1 }, {}, null])(
+    'rejects an unconfirmed favorite status %j',
+    async (response) => {
+      clientMocks.get.mockResolvedValueOnce(response)
+      await expect(favoriteService.check(postId)).rejects.toThrow()
+    }
+  )
+
   it('builds cursor-based favorite list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],
@@ -71,11 +92,85 @@ describe('favoriteService', () => {
     )
   })
 
+  it('continues past an empty page and removes the matching favorite by its original ID', async () => {
+    clientMocks.get
+      .mockResolvedValueOnce({ items: [other], has_more: true, next_cursor: 'first' })
+      .mockResolvedValueOnce({ items: [], has_more: true, next_cursor: 'next+page' })
+      .mockResolvedValueOnce({ items: [favorite], has_more: false })
+
+    await expect(
+      favoriteService.removeByPostId(assertUuidV7String(postId.toUpperCase()), { timeout: 4200 })
+    ).resolves.toBe(favorite)
+    expect(clientMocks.get.mock.calls.map(([url]) => url)).toEqual([
+      '/favorites?limit=100',
+      '/favorites?limit=100&cursor=first',
+      '/favorites?limit=100&cursor=next%2Bpage',
+    ])
+    expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+      '/favorites/' + favorite.id,
+      expect.objectContaining({ skipErrorToast: true, timeout: 4200 })
+    )
+  })
+
+  it('does not return a removal receipt when the delete fails', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [favorite], has_more: false })
+    const error = new Error('Expected delete failure')
+    clientMocks.delete.mockRejectedValueOnce(error)
+    await expect(favoriteService.removeByPostId(postId)).rejects.toBe(error)
+  })
+
+  it('reports an already absent favorite only after a complete lookup', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [other], has_more: false })
+    await expect(favoriteService.removeByPostId(postId)).resolves.toBeUndefined()
+    expect(clientMocks.delete).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { items: [other], has_more: true },
+    { items: [other], has_more: true, next_cursor: '  ' },
+    { items: [other], has_more: true, next_cursor: 1 },
+    { items: [], has_more: 'false' },
+    { items: [{ id: favorite.id }], has_more: false },
+    { items: [favorite] },
+  ])('does not confirm removal from an incomplete page %j', async (page) => {
+    clientMocks.get
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ items: [favorite], has_more: false })
+    await expect(favoriteService.removeByPostId(postId)).rejects.toThrow()
+    expect(clientMocks.get).toHaveBeenCalledOnce()
+    expect(clientMocks.delete).not.toHaveBeenCalled()
+  })
+
+  it('stops before requesting a cursor for a second time', async () => {
+    for (const next_cursor of ['a', 'b', 'a']) {
+      clientMocks.get.mockResolvedValueOnce({ items: [other], has_more: true, next_cursor })
+    }
+    clientMocks.get.mockResolvedValueOnce({ items: [favorite], has_more: false })
+    await expect(favoriteService.removeByPostId(postId)).rejects.toThrow()
+    expect(clientMocks.get).toHaveBeenCalledTimes(3)
+    expect(clientMocks.delete).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'session'])(
+    'does not dispatch a delete after a delayed lookup and %s change',
+    async (reason) => {
+      const controller = new AbortController()
+      const response = Promise.withResolvers<unknown>()
+      clientMocks.get.mockReturnValueOnce(response.promise)
+      const removal = favoriteService.removeByPostId(postId, { signal: controller.signal })
+      if (reason === 'cancel') controller.abort()
+      else transitionAuthSessionScope(null)
+      response.resolve({ items: [favorite], has_more: false })
+      await expect(removal).rejects.toMatchObject({ name: 'AbortError' })
+      expect(clientMocks.delete).not.toHaveBeenCalled()
+    }
+  )
+
   it('forwards a stable idempotency key for offline favorite creation', async () => {
-    vi.mocked(clientMocks.post).mockResolvedValueOnce({})
+    vi.mocked(clientMocks.post).mockResolvedValueOnce(favorite)
 
     await favoriteService.create(
-      '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
+      assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'),
       {},
       { idempotencyKey: 'offline-favorite-1' }
     )
@@ -89,9 +184,9 @@ describe('favoriteService', () => {
 
   it('forwards cancellation to favorite detail reads', async () => {
     const signal = new AbortController().signal
-    vi.mocked(clientMocks.get).mockResolvedValueOnce({})
+    vi.mocked(clientMocks.get).mockResolvedValueOnce({ ...favorite, id: postId })
 
-    await favoriteService.get('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10', { signal })
+    await favoriteService.get(postId, { signal })
 
     expect(clientMocks.get).toHaveBeenCalledWith(
       '/favorites/018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10',
@@ -99,9 +194,62 @@ describe('favoriteService', () => {
     )
   })
 
+  describe('favorite response identities and linked summaries', () => {
+    const unrelatedPost = { id: assertUuidV7String(other.id), title: 'Other post' }
+
+    it('drops a mismatched summary without mutating the response or losing legacy rows', async () => {
+      const mismatched = { ...favorite, post: unrelatedPost }
+      const matching = { ...favorite, post: { id: postId, title: 'Saved post' } }
+      const legacy = { post: { id: postId, title: 'Legacy post' } }
+      const page = { items: [mismatched, matching, legacy], has_more: true, next_cursor: 'more' }
+      clientMocks.get.mockResolvedValueOnce(page)
+
+      await expect(favoriteService.list()).resolves.toEqual({
+        ...page,
+        items: [favorite, matching, { ...legacy, post_id: postId }],
+      })
+      expect(mismatched.post).toBe(unrelatedPost)
+      expect(legacy).not.toHaveProperty('post_id')
+    })
+
+    it('keeps a creation receipt but never imports an unrelated post summary', async () => {
+      clientMocks.post.mockResolvedValueOnce({ ...favorite, post: unrelatedPost })
+      await expect(favoriteService.create(postId)).resolves.toEqual(favorite)
+    })
+
+    it.each([null, {}, { ...favorite, post_id: unrelatedPost.id }])(
+      'rejects an unconfirmed creation response %j',
+      async (response) => {
+        clientMocks.post.mockResolvedValueOnce(response)
+        await expect(favoriteService.create(postId)).rejects.toThrow(
+          'Invalid favorite creation response'
+        )
+      }
+    )
+
+    it.each(['get', 'update'] as const)(
+      'validates the %s favorite identity and preserves the requested UUID spelling',
+      async (method) => {
+        const request = method === 'get' ? clientMocks.get : clientMocks.patch
+        const call = () =>
+          method === 'get'
+            ? favoriteService.get(favorite.id)
+            : favoriteService.update(favorite.id, { notes: 'Saved' })
+        for (const response of [null, {}, { ...favorite, id: unrelatedPost.id }]) {
+          request.mockResolvedValueOnce(response)
+          await expect(call()).rejects.toThrow('Invalid favorite response')
+        }
+        const response = { ...favorite, id: favorite.id.toLowerCase(), post: unrelatedPost }
+        request.mockResolvedValueOnce(response)
+        await expect(call()).resolves.toEqual(favorite)
+        expect(response.id).toBe(favorite.id.toLowerCase())
+        expect(response.post).toBe(unrelatedPost)
+      }
+    )
+  })
+
   describe('removeByPostId', () => {
-    const postId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a10'
-    const favoriteId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11'
+    const favoriteId = assertUuidV7String('018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a11')
     const anotherPostId = '018f7d9f-7a22-7c8d-9b11-2d8c0e8c7a12'
     const anotherFavorite = { id: favoriteId, post_id: anotherPostId }
 
@@ -118,11 +266,22 @@ describe('favoriteService', () => {
 
       await expect(favoriteService.removeByPostId(postId, config)).resolves.toEqual(removed)
 
+      const requestConfig = {
+        skipErrorToast: true,
+        signal: expect.any(AbortSignal),
+      }
       expect(clientMocks.get.mock.calls).toEqual([
-        ['/favorites?limit=100', config],
-        ['/favorites?limit=100&cursor=page-2%2B%2F%3D', config],
+        ['/favorites?limit=100', requestConfig],
+        ['/favorites?limit=100&cursor=page-2%2B%2F%3D', requestConfig],
       ])
-      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, config)
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith(
+        '/favorites/' + favoriteId,
+        requestConfig
+      )
+      const lookupSignal = clientMocks.get.mock.calls[0]?.[1]?.signal
+      expect(lookupSignal).not.toBe(signal)
+      expect(clientMocks.get.mock.calls[1]?.[1]?.signal).toBe(lookupSignal)
+      expect(clientMocks.delete.mock.calls[0]?.[1]?.signal).toBe(lookupSignal)
     })
 
     it('does not undo a different favorite created later for the same post', async () => {
@@ -144,7 +303,10 @@ describe('favoriteService', () => {
       await expect(favoriteService.removeByPostId(postId, config, favoriteId)).resolves.toEqual(
         favorite
       )
-      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, config)
+      expect(clientMocks.delete).toHaveBeenCalledExactlyOnceWith('/favorites/' + favoriteId, {
+        ...config,
+        signal: expect.any(AbortSignal),
+      })
     })
 
     it.each([null, '', ' '])(
@@ -154,7 +316,9 @@ describe('favoriteService', () => {
           .mockResolvedValueOnce({ items: [anotherFavorite], has_more: true, next_cursor })
           .mockRejectedValueOnce(new Error('Unexpected extra page'))
 
-        await expect(favoriteService.removeByPostId(postId)).rejects.toThrow('Invalid feed cursor')
+        await expect(favoriteService.removeByPostId(postId)).rejects.toThrow(
+          'Invalid favorite lookup cursor'
+        )
         expect(clientMocks.get).toHaveBeenCalledTimes(1)
         expect(clientMocks.delete).not.toHaveBeenCalled()
       }
@@ -173,7 +337,9 @@ describe('favoriteService', () => {
       }
       clientMocks.get.mockRejectedValueOnce(new Error('Unexpected extra page'))
 
-      await expect(favoriteService.removeByPostId(postId)).rejects.toThrow('Invalid feed cursor')
+      await expect(favoriteService.removeByPostId(postId)).rejects.toThrow(
+        'Invalid favorite lookup cursor'
+      )
       expect(clientMocks.get).toHaveBeenCalledTimes(cursors.length)
       expect(clientMocks.delete).not.toHaveBeenCalled()
     })

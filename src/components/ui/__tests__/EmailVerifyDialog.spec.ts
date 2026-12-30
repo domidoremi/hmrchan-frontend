@@ -2,6 +2,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import EmailVerifyDialog from '../EmailVerifyDialog.vue'
 import EmailCodeInput from '../EmailCodeInput.vue'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 const mocks = vi.hoisted(() => ({
   sendEmailCode: vi.fn(),
@@ -322,5 +323,23 @@ describe('EmailVerifyDialog code state', () => {
     current.resolve({ message: 'sent' })
     await flushPromises()
     expect(dialog.findComponent(EmailCodeInput).exists()).toBe(true)
+  })
+
+  it('cancels verification and does not auto-send when the authenticated session changes', async () => {
+    const pending = Promise.withResolvers<{ message: string }>()
+    mocks.verifyEmailCode.mockReturnValueOnce(pending.promise)
+    const dialog = renderDialog({ isOpen: true, autoSend: true })
+    await flushPromises()
+    await fillCode(dialog, '123456')
+    const signal = mocks.verifyEmailCode.mock.calls[0]?.[1]?.signal as AbortSignal
+
+    transitionAuthSessionScope('another-reader')
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ message: 'stale' })
+    await flushPromises()
+    expect(dialog.emitted('verified')).toBeUndefined()
+    expect(dialog.findComponent(EmailCodeInput).exists()).toBe(false)
+    expect(mocks.sendEmailCode).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

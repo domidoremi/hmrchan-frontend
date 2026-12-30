@@ -23,7 +23,7 @@ export function extractExploreCursorState(
   const nextCursor = response.next_cursor ?? null
   return {
     nextCursor,
-    hasMore: Boolean(response.has_more && nextCursor),
+    hasMore: Boolean(response.has_more && nextCursor?.trim()),
   }
 }
 

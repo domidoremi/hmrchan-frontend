@@ -4,12 +4,13 @@ import { useRoute } from 'vue-router'
 export function useScheduleCalendarRequest(
   year: Readonly<Ref<number>>,
   month: Readonly<Ref<number>>,
-  load: (signal: AbortSignal) => Promise<void>
+  load: (signal: AbortSignal) => Promise<void>,
+  allowed?: Readonly<Ref<boolean>>
 ) {
   const route = useRoute()
   const active = ref(true)
   const retry = ref(0)
-  const enabled = computed(() => active.value && route.name === 'schedule')
+  const enabled = computed(() => active.value && (allowed?.value ?? route.name === 'schedule'))
 
   onActivated(() => {
     active.value = true

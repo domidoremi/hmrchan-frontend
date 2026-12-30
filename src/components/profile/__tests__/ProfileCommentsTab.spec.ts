@@ -1,10 +1,12 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 
 enableAutoUnmount(afterEach)
 
 const state = vi.hoisted(() => ({
+  authStore: { user: { id: 'alice' } as { id: string } | null },
   apiDelete: vi.fn(),
   getMyComments: vi.fn(),
   getSummary: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock('vue-i18n', () => ({
 }))
 
 vi.mock('@/stores', () => ({
+  useAuthStore: () => state.authStore,
   useToastStore: () => state.toastStore,
 }))
 
@@ -47,10 +50,9 @@ vi.mock('@/api/summaryCounts', () => ({
   })),
 }))
 
-const pageSize = ref(20)
-
+const preferredPageSize = ref(20)
 vi.mock('@/composables/usePreferredPageSize', () => ({
-  usePreferredPageSize: () => pageSize,
+  usePreferredPageSize: () => preferredPageSize,
 }))
 
 vi.mock('@/utils/date', () => ({
@@ -75,9 +77,71 @@ vi.mock('@/components/ui/Skeleton.vue', () => ({
 import ProfileCommentsTab from '../ProfileCommentsTab.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 
+const RemovalDialogStub = {
+  name: 'RemovalDialogStub',
+  props: ['isOpen'],
+  emits: ['confirm', 'update:isOpen'],
+  template:
+    '<div v-if="isOpen" role="alertdialog"><button type="button" class="refresh-confirm" @click="$emit(\'confirm\')">Confirm</button></div>',
+}
+
 describe('ProfileCommentsTab', () => {
+  it.each(['removed', 'empty', 'retained', 'failed'] as const)(
+    'keeps the removal confirmation consistent when a refresh is %s',
+    async (result) => {
+      const first = {
+        id: 'comment-1',
+        comment_id: 'comment-1',
+        content: 'First comment',
+        created_at: '2026-04-14T00:00:00Z',
+        favorited_at: '2026-04-14T00:00:00Z',
+        liked_at: '2026-04-14T00:00:00Z',
+        post_id: 'post-1',
+      }
+      const sibling = { ...first, id: 'comment-2', comment_id: 'comment-2', content: 'Sibling' }
+      const page = (items: (typeof first)[]) => ({ items, has_more: false, next_cursor: null })
+      state.getMyComments.mockResolvedValueOnce(page([first, sibling]))
+      if (result === 'failed') state.getMyComments.mockRejectedValueOnce(new Error('offline'))
+      else
+        state.getMyComments.mockResolvedValueOnce(
+          page(result === 'empty' ? [] : result === 'retained' ? [first, sibling] : [sibling])
+        )
+      state.getSummary.mockResolvedValue({ comments: 2, likes: 2, commentFavorites: 2 })
+      const wrapper = mount(ProfileCommentsTab, {
+        attachTo: document.body,
+        global: {
+          mocks: { $t: (key: string) => key },
+          stubs: {
+            ConfirmDialog: RemovalDialogStub,
+            AsyncComponentWrapper: RemovalDialogStub,
+          },
+        },
+      })
+      await flushPromises()
+      await wrapper.get('.delete-btn').trigger('click')
+      wrapper.get<HTMLButtonElement>('.refresh-confirm').element.focus()
+      preferredPageSize.value = 30
+      await flushPromises()
+
+      const removed = result === 'removed' || result === 'empty'
+      expect(wrapper.find('[role="alertdialog"]').exists()).toBe(!removed)
+      const target = removed
+        ? result === 'empty'
+          ? wrapper.element
+          : wrapper.get('.delete-btn').element
+        : wrapper.get('.refresh-confirm').element
+      expect(document.activeElement).toBe(target)
+      wrapper.getComponent(RemovalDialogStub).vm.$emit('confirm')
+      await flushPromises()
+      expect(state.apiDelete).toHaveBeenCalledTimes(removed ? 0 : 1)
+      wrapper.unmount()
+    }
+  )
+
   beforeEach(() => {
-    pageSize.value = 20
+    state.authStore = reactive({ user: { id: 'alice' } })
+    transitionAuthSessionScope('alice')
+    preferredPageSize.value = 20
     state.apiDelete.mockReset()
     state.getMyComments.mockReset()
     state.getSummary.mockReset()
@@ -212,7 +276,7 @@ describe('ProfileCommentsTab', () => {
     await flushPromises()
     expect(wrapper.findAll('.card-body')).toHaveLength(1)
 
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('new')
     await wrapper.get('.load-more-btn').trigger('click')
@@ -252,7 +316,7 @@ describe('ProfileCommentsTab', () => {
     state.getSummary.mockResolvedValue({ comments: 2 })
     const wrapper = mountComments()
     await flushPromises()
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(state.getMyComments.mock.calls[1]?.[0]).toEqual({ limit: 30, cursor: null })
     expect(wrapper.get('.card-body').text()).toBe('first')
@@ -273,7 +337,7 @@ describe('ProfileCommentsTab', () => {
     const wrapper = mountComments()
     await flushPromises()
 
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('first')
     expect(wrapper.find('.load-more-section').exists()).toBe(false)
@@ -282,20 +346,32 @@ describe('ProfileCommentsTab', () => {
 
   it('renders refreshed comment text even when the metadata is unchanged', async () => {
     state.getMyComments
-      .mockResolvedValueOnce({ items: [comment('first', 'original')] })
-      .mockResolvedValueOnce({ items: [comment('first', 'edited')] })
+      .mockResolvedValueOnce({
+        has_more: false,
+        next_cursor: null,
+        items: [comment('first', 'original')],
+      })
+      .mockResolvedValueOnce({
+        has_more: false,
+        next_cursor: null,
+        items: [comment('first', 'edited')],
+      })
     state.getSummary.mockResolvedValue({ comments: 1 })
     const wrapper = mountComments()
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('original')
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('edited')
   })
 
   it('marks the selected comment and prevents overlapping deletes until a failure settles', async () => {
     const pending = Promise.withResolvers<void>()
-    state.getMyComments.mockResolvedValue({ items: [comment('first'), comment('second')] })
+    state.getMyComments.mockResolvedValue({
+      has_more: false,
+      next_cursor: null,
+      items: [comment('first'), comment('second')],
+    })
     state.getSummary.mockResolvedValue({ comments: 2 })
     state.apiDelete.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
     const wrapper = mountComments()
@@ -327,7 +403,11 @@ describe('ProfileCommentsTab', () => {
     'ignores deletion feedback when the request %ss after unmount',
     async (completion) => {
       const pending = Promise.withResolvers<void>()
-      state.getMyComments.mockResolvedValue({ items: [comment('first')] })
+      state.getMyComments.mockResolvedValue({
+        has_more: false,
+        next_cursor: null,
+        items: [comment('first')],
+      })
       state.getSummary.mockResolvedValue({ comments: 1 })
       state.apiDelete.mockReturnValueOnce(pending.promise)
       const wrapper = mountComments()
@@ -404,7 +484,7 @@ describe('ProfileCommentsTab', () => {
     const wrapper = mountComments()
     await flushPromises()
     const signal = state.getSummary.mock.calls[0]?.[0]?.signal as AbortSignal
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     pending.resolve({ comments: null })
     await flushPromises()
@@ -418,6 +498,8 @@ describe('ProfileCommentsTab', () => {
 
   it('keeps the source title as text when a comment has no valid post', async () => {
     state.getMyComments.mockResolvedValue({
+      has_more: false,
+      next_cursor: null,
       items: [{ ...comment('orphan'), post_id: 'invalid', post_title: 'Original title' }],
     })
     state.getSummary.mockResolvedValue({ comments: 1 })
@@ -488,6 +570,8 @@ describe('ProfileCommentsTab', () => {
           next_cursor: 'older',
         })
         .mockResolvedValueOnce({
+          has_more: false,
+          next_cursor: null,
           items: [
             { ...comment('parent'), reply_count: count },
             { ...comment('other'), replies_count: 3 },
@@ -524,19 +608,25 @@ describe('ProfileCommentsTab', () => {
     const pending = Promise.withResolvers<void>()
     state.getMyComments
       .mockResolvedValueOnce({
+        has_more: false,
+        next_cursor: null,
         items: [
           { ...comment('reply'), parent_id: 'parent' },
           { ...comment('parent'), replies_count: 2 },
         ],
       })
-      .mockResolvedValueOnce({ items: [{ ...comment('parent'), replies_count: 1 }] })
+      .mockResolvedValueOnce({
+        has_more: false,
+        next_cursor: null,
+        items: [{ ...comment('parent'), replies_count: 1 }],
+      })
     state.getSummary.mockResolvedValueOnce({ comments: 2 }).mockResolvedValueOnce({ comments: 1 })
     state.apiDelete.mockReturnValueOnce(pending.promise)
     const wrapper = mountComments()
     await flushPromises()
     await wrapper.get('.delete-btn').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     expect(wrapper.get('.card-body').text()).toBe('parent')
 
@@ -588,7 +678,7 @@ describe('ProfileCommentsTab', () => {
 
     await wrapper.get('.delete-btn').trigger('click')
     await wrapper.get('.confirm-dialog-confirm').trigger('click')
-    pageSize.value = 30
+    preferredPageSize.value = 30
     await flushPromises()
     pendingSummary.resolve({ comments: 5 })
     await flushPromises()
@@ -769,5 +859,38 @@ describe('ProfileCommentsTab', () => {
 
     expect(state.toastStore.error).toHaveBeenCalledWith('comment.error.deleteFailed')
     expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
+
+  it('reloads private rows for a new session of the same account and ignores the old read', async () => {
+    const old = Promise.withResolvers<{ items: never[]; has_more: boolean; next_cursor: null }>()
+    state.getMyComments.mockReturnValueOnce(old.promise).mockResolvedValue({
+      items: [
+        {
+          id: 'new-row',
+          comment_id: 'new-row',
+          content: 'New private row',
+          created_at: '2026-04-14T00:00:00Z',
+          liked_at: '2026-04-14T00:00:00Z',
+          favorited_at: '2026-04-14T00:00:00Z',
+        },
+      ],
+      has_more: false,
+      next_cursor: null,
+    })
+    state.getSummary.mockResolvedValue({ comments: 1, likes: 1, commentFavorites: 1 })
+    const wrapper = mount(ProfileCommentsTab, { global: { mocks: { $t: (key: string) => key } } })
+    await flushPromises()
+    transitionAuthSessionScope('alice')
+    await flushPromises()
+    expect(state.getMyComments).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('New private row')
+    old.resolve({ items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(wrapper.text()).toContain('New private row')
+    state.authStore.user = null
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('New private row')
+    expect(state.getMyComments).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 })

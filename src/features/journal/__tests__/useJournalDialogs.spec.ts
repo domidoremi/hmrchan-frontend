@@ -5,6 +5,7 @@ import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { useJournalDialogs } from '../useJournalDialogs'
 import type { JournalRuntime } from '../runtime'
 import type { JournalPost } from '../models'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 
 const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'first' as string | undefined }, isAuthenticated: true, isInitialized: true },
@@ -107,6 +108,14 @@ function start() {
     { attachTo: document.body, global: { plugins: [createJournalTestI18n()] } }
   )
 }
+async function openRealGallery() {
+  await dialogs.openPost(post())
+  document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+  await flushPromises()
+  const button = document.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!
+  button.focus()
+  return button
+}
 beforeEach(() => {
   vi.clearAllMocks()
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
@@ -133,6 +142,47 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 describe('journal dialog requests and real media', () => {
+  it('plays the video with its cover and keeps the player when details arrive', async () => {
+    const clip = { ...post(), videoSrc: '/media/clip/stream?start=0&quality=high' }
+    mocks.getPost.mockResolvedValueOnce({ ...clip, title: 'Full video' })
+    const opening = dialogs.openPost(clip)
+    const player = document.querySelector('video')!
+    expect(player).not.toBeNull()
+    expect(player.getAttribute('src')).toBe(clip.videoSrc)
+    expect(player.getAttribute('poster')).toBe(clip.image)
+    expect(player.controls).toBe(true)
+    expect(player.hasAttribute('playsinline')).toBe(true)
+    expect(player.autoplay).toBe(false)
+    expect(document.querySelector('[data-dialog-gallery]')).toBeNull()
+    Object.defineProperty(player, 'paused', { value: false })
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    await opening
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Full video')
+    expect(document.querySelector('video')).toBe(player)
+    expect(pause).not.toHaveBeenCalled()
+    document.dispatchEvent(new Event('dialogwillchange'))
+    expect(pause).toHaveBeenCalledOnce()
+  })
+
+  it('shows a video even without a cover instead of switching to text-only layout', async () => {
+    mocks.getPost.mockResolvedValueOnce({ ...post(), videoSrc: '/media/clip/stream', image: null })
+    await dialogs.openPost(post())
+    const player = document.querySelector('video')!
+    expect(player.getAttribute('src')).toBe('/media/clip/stream')
+    expect(player.hasAttribute('poster')).toBe(false)
+    expect(document.querySelector('.post-detail--text')).toBeNull()
+  })
+
+  it('opens the player if an early gallery click resolves to a video', async () => {
+    mocks.getPost.mockResolvedValue({ ...post(), videoSrc: '/media/clip/stream' })
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await opening
+    await flushPromises()
+    expect(document.querySelector('video')?.getAttribute('src')).toBe('/media/clip/stream')
+    expect(document.querySelector('.gallery-image')).toBeNull()
+  })
+
   it('shows identical title and body once, including surrounding whitespace', async () => {
     await dialogs.openPost({ ...post('A short update'), id: 'dedupe', text: '  A short update  ' })
     expect(document.querySelector('#dialog-title')!.textContent).toBe('A short update')
@@ -767,20 +817,106 @@ describe('journal dialog requests and real media', () => {
     expect(event.defaultPrevented).toBe(false)
   })
   it('uses all real photos, excludes video, and preserves keyboard navigation', async () => {
-    await dialogs.openPost(post())
-    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
-    await flushPromises()
+    await openRealGallery()
     expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
     expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
-    const handled = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true })
-    handled.preventDefault()
-    document.dispatchEvent(handled)
-    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/two/stream')
-    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
-    expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe('1')
+    for (const [key, image, counter, index, step] of [
+      ['ArrowRight', 'two', '02 / 02', 1, '1'],
+      ['ArrowRight', 'one', '01 / 02', 0, '1'],
+      ['ArrowLeft', 'two', '02 / 02', 1, '-1'],
+      ['ArrowLeft', 'one', '01 / 02', 0, '-1'],
+    ] as const) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      document.activeElement!.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+        `/media/${image}/stream`
+      )
+      expect(document.querySelector('.gallery-counter')!.textContent).toBe(counter)
+      expect(
+        [...document.querySelectorAll('.gallery-filmstrip button')].map((button) =>
+          button.getAttribute('aria-pressed')
+        )
+      ).toEqual(index === 0 ? ['true', 'false'] : ['false', 'true'])
+      expect(
+        document
+          .querySelector('.gallery-filmstrip .active')!
+          .getAttribute('data-real-gallery-index')
+      ).toBe(String(index))
+      expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe(step)
+    }
   })
+  it.each(
+    (['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const).flatMap((modifier) =>
+      ['ArrowLeft', 'ArrowRight'].map((key) => ({ modifier, key }))
+    )
+  )('keeps $modifier + $key available without changing the gallery', async ({ modifier, key }) => {
+    const button = await openRealGallery()
+    const image = document.querySelector('.gallery-image')!
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      [modifier]: true,
+    })
+    button.dispatchEvent(event)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(
+      [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>
+        thumbnail.getAttribute('aria-pressed')
+      )
+    ).toEqual(['true', 'false'])
+    expect(document.activeElement).toBe(button)
+    expect(event.defaultPrevented).toBe(false)
+  })
+  it('respects a target control that already prevented the arrow key without stopping propagation', async () => {
+    const button = await openRealGallery()
+    const image = document.querySelector('.gallery-image')!
+    const bubbled = vi.fn()
+    button.addEventListener('keydown', (event) => event.preventDefault(), { once: true })
+    document.addEventListener('keydown', bubbled, { once: true })
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+    button.dispatchEvent(event)
+    expect(bubbled).toHaveBeenCalledWith(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('.gallery-image')).toBe(image)
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    expect(
+      [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>
+        thumbnail.getAttribute('aria-pressed')
+      )
+    ).toEqual(['true', 'false'])
+    expect(document.activeElement).toBe(button)
+  })
+  it.each(['closed', 'replaced'] as const)(
+    'keeps arrow keys available after the gallery is %s',
+    async (state) => {
+      await openRealGallery()
+      if (state === 'closed') document.querySelector('dialog')!.removeAttribute('open')
+      else await dialogs.openPost(post())
+      const content = document.querySelector('#dialog-content')!
+      const view = content.firstElementChild
+      const image = document.querySelector('.gallery-image')
+      const button = document.createElement('button')
+      document.body.append(button)
+      button.focus()
+      for (const key of ['ArrowLeft', 'ArrowRight']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        button.dispatchEvent(event)
+        expect(event.defaultPrevented).toBe(false)
+        expect(content.firstElementChild).toBe(view)
+        expect(document.querySelector('.gallery-image')).toBe(image)
+        expect(document.activeElement).toBe(button)
+      }
+    }
+  )
   it('escapes untrusted search titles and attributes', async () => {
     mocks.listPosts.mockResolvedValue({
       items: [post('<img id="injected" src=x onerror=alert(1)>')],
@@ -791,6 +927,44 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('#injected')).toBeNull()
     expect(document.querySelector('.search-result')!.textContent).toContain('<img id="injected"')
   })
+  it.each(['newer save', 'same-account reset'] as const)(
+    'does not broadcast stale favorite hydration after a %s',
+    async (change) => {
+      let finishCheck!: (value: boolean) => void
+      mocks.favorites.getFavoriteStatus.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          finishCheck = resolve
+        })
+      )
+      const opening = dialogs.openPost(post())
+      await flushPromises()
+      expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(1)
+      const changes = vi.fn()
+      document.addEventListener('journalfavoritechange', changes)
+      try {
+        const button = document.querySelector<HTMLElement>('[data-dialog-save]')!
+        if (change === 'newer save') {
+          document.dispatchEvent(
+            new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })
+          )
+          changes.mockClear()
+        } else {
+          resetPrivateSessionState()
+        }
+        expect(mocks.auth.user.id).toBe('first')
+        const pressed = change === 'newer save' ? 'true' : 'false'
+        expect(button.getAttribute('aria-pressed')).toBe(pressed)
+        finishCheck(false)
+
+        await opening
+        expect(changes).not.toHaveBeenCalled()
+        expect(button.getAttribute('aria-pressed')).toBe(pressed)
+      } finally {
+        document.removeEventListener('journalfavoritechange', changes)
+      }
+    }
+  )
+
   it('keeps a favorite confirmed by the feed even if the detail request fails', async () => {
     document.dispatchEvent(
       new CustomEvent('journalfavoritechange', { detail: { id, saved: true } })

@@ -1,4 +1,13 @@
-import { computed, nextTick, ref, watch, type ComputedRef, type Ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onDeactivated,
+  ref,
+  watch,
+  type ComputedRef,
+  type Ref,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { CalendarDay } from '@/views/schedule/schedulePageModel'
 import { readScheduleState } from '@/utils/browseState'
@@ -12,6 +21,14 @@ export function useScheduleBrowseState(today: Readonly<Ref<Date>>) {
   const activeCategory = ref(initial.category)
   const selectedDay = ref<CalendarDay | null>(null)
   const plannerView = ref(initial.view)
+  const active = ref(true)
+
+  onActivated(() => {
+    active.value = true
+  })
+  onDeactivated(() => {
+    active.value = false
+  })
 
   function isBrowsedMonth(date: Date) {
     return date.getFullYear() === currentYear.value && date.getMonth() === currentMonth.value
@@ -29,28 +46,39 @@ export function useScheduleBrowseState(today: Readonly<Ref<Date>>) {
     calendarDays: ComputedRef<CalendarDay[]>
   ) {
     if (initial.date) selectedDay.value = buildDay(initial.date)
-    let restoring = false
-    const isScheduleRoute = () => route.name === 'schedule' || route.name === 'schedule-detail'
-    watch(
-      () => route.fullPath,
-      () => {
-        if (!isScheduleRoute()) return
-        const state = readScheduleState(route.query)
-        restoring = true
-        currentYear.value = state.year
-        currentMonth.value = state.month
-        activeCategory.value = state.category
-        plannerView.value = state.view
-        selectedDay.value = state.date ? buildDay(state.date) : null
-        void nextTick(() => {
-          restoring = false
-        })
-      }
-    )
+    let restoring: symbol | undefined
+    const isScheduleRoute = () =>
+      active.value && (route.name === 'schedule' || route.name === 'schedule-detail')
+    watch([() => route.fullPath, active], async ([path], _, onCleanup) => {
+      let current = true
+      onCleanup(() => {
+        current = false
+      })
+      // The outgoing KeepAlive view is deactivated after route watchers run.
+      await nextTick()
+      if (!current || !isScheduleRoute() || route.fullPath !== path) return
+      const state = readScheduleState(route.query)
+      const restoration = Symbol()
+      restoring = restoration
+      currentYear.value = state.year
+      currentMonth.value = state.month
+      activeCategory.value = state.category
+      plannerView.value = state.view
+      selectedDay.value = state.date ? buildDay(state.date) : null
+      await nextTick()
+      if (restoring === restoration) restoring = undefined
+    })
     watch(
       [currentYear, currentMonth, activeCategory, plannerView, () => selectedDay.value?.key],
-      () => {
+      async (_, __, onCleanup) => {
         if (restoring || !isScheduleRoute()) return
+        const path = route.fullPath
+        let current = true
+        onCleanup(() => {
+          current = false
+        })
+        await nextTick()
+        if (!current || restoring || !isScheduleRoute() || route.fullPath !== path) return
         void router.replace({
           query: {
             ...route.query,
@@ -63,9 +91,22 @@ export function useScheduleBrowseState(today: Readonly<Ref<Date>>) {
       }
     )
     watch(
-      () => route.fullPath,
-      () => {
-        if (route.name !== 'schedule' || plannerView.value === 'month' || !selectedDay.value) return
+      [() => route.fullPath, active],
+      async ([path], _, onCleanup) => {
+        let current = true
+        onCleanup(() => {
+          current = false
+        })
+        await nextTick()
+        if (
+          !current ||
+          !isScheduleRoute() ||
+          route.fullPath !== path ||
+          route.name !== 'schedule' ||
+          plannerView.value === 'month' ||
+          !selectedDay.value
+        )
+          return
         if (!isBrowsedMonth(selectedDay.value.fullDate)) {
           const day = selectedDay.value
           currentYear.value = day.fullDate.getFullYear()

@@ -38,6 +38,7 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
   const route = inject(routeLocationKey, null)
   const preview = shallowRef<T | null>(null)
   const unavailableId = ref<string | null>(null)
+  const loadingPreview = ref(false)
   const linkedId = computed(() => {
     if (route?.name !== options.routeName || route.params['id'] !== options.resourceId())
       return null
@@ -72,10 +73,12 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
             controller.abort()
             preview.value = null
             unavailableId.value = null
+            loadingPreview.value = false
             return
           }
           if (requested || controller.signal.aborted) return
           requested = true
+          loadingPreview.value = true
           try {
             const response = await options.load(resourceId, id, controller.signal)
             if (controller.signal.aborted) return
@@ -96,6 +99,8 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
             }
           } catch {
             if (!controller.signal.aborted) unavailableId.value = id
+          } finally {
+            if (!controller.signal.aborted) loadingPreview.value = false
           }
         },
         { immediate: true }
@@ -103,11 +108,12 @@ export function useLinkedCommentPreview<T extends Comment | DiscussionComment>(
 
       onCleanup(() => {
         controller.abort()
+        loadingPreview.value = false
         stop()
       })
     },
     { immediate: true }
   )
 
-  return { linkedId, inList, preview, unavailableId }
+  return { linkedId, inList, preview, unavailableId, loadingPreview }
 }

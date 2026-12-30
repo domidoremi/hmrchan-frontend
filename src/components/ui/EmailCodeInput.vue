@@ -68,10 +68,13 @@ function handleInput(event: Event, index: number) {
 
   clearResetTimer()
   const val = digits.value[index] ?? ''
-  if (val.length > 1) {
+  const inserted = event instanceof InputEvent ? event.data : null
+  if (inserted?.length !== 1 && val.replace(/\D/g, '').length > 1) {
     applyCode(val)
     return
   }
+  if (inserted?.length === 1) digits.value[index] = inserted
+  else if (val.length > 1) digits.value[index] = val.slice(-1)
 
   // Strip non-numeric
   if (digits.value[index] && !/^\d$/.test(digits.value[index]!)) {
@@ -219,6 +222,7 @@ watch([() => modelValue.value, () => props.length], ([code, length], [, previous
       : createDigitsFromCode(code)
 
   if (lengthChanged || nextDigits.join('') !== currentCode) {
+    clearResetTimer()
     digits.value = nextDigits
   }
 

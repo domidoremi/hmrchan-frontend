@@ -122,6 +122,38 @@ export E2E_AUTH_LOGIN=legacy@example.com
     }
   })
 
+  it.each(['directory', 'worktree-file'])(
+    'finds the backend beside the repository for a nested app with a .git %s',
+    (gitEntryKind) => {
+      const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'audit-env-nested-'))
+      const repositoryDir = path.join(tempRoot, 'hmrchan-frontend')
+      const frontendDir = path.join(repositoryDir, 'apps', 'next')
+      const backendDir = path.join(tempRoot, 'hmrchan-backend')
+
+      try {
+        mkdirSync(frontendDir, { recursive: true })
+        mkdirSync(backendDir, { recursive: true })
+        const gitPath = path.join(repositoryDir, '.git')
+        if (gitEntryKind === 'directory') {
+          mkdirSync(gitPath)
+        } else {
+          writeFileSync(gitPath, 'gitdir: fixture-git-directory\n', 'utf8')
+        }
+        writeFileSync(
+          path.join(backendDir, '.env'),
+          'CLIENT_CONTRACT_VERSION=nested-backend-contract\n',
+          'utf8'
+        )
+
+        expect(createLocalAuditEnv({}, { cwd: frontendDir })).toMatchObject({
+          VITE_CLIENT_CONTRACT_VERSION: 'nested-backend-contract',
+        })
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('prefers explicit audit env values over sibling backend fallbacks', () => {
     const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'audit-env-explicit-'))
     const frontendDir = path.join(tempRoot, 'hmrchan-frontend')

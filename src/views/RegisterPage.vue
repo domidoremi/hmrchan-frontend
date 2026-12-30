@@ -187,6 +187,7 @@
                 v-model="verificationCode"
                 :disabled="isLoading"
                 :error="codeError"
+                @complete="handleCodeComplete"
               />
               <div class="resend-row">
                 <button
@@ -265,6 +266,7 @@
               <Input
                 id="register-risk-code"
                 v-model="riskVerificationCode"
+                :aria-describedby="riskError ? 'register-risk-code-error' : undefined"
                 type="text"
                 inputmode="numeric"
                 maxlength="8"
@@ -273,7 +275,9 @@
               />
             </div>
 
-            <p v-if="riskError" class="field-error">{{ riskError }}</p>
+            <p v-if="riskError" id="register-risk-code-error" class="field-error" role="alert">
+              {{ riskError }}
+            </p>
 
             <AuthTurnstileStatus
               v-if="turnstileEnabled"
@@ -450,7 +454,11 @@
 
           <p class="auth-footer">
             {{ $t('auth.hasAccount') }}
-            <RouterLink to="/login">{{ $t('nav.login') }}</RouterLink>
+            <RouterLink
+              :to="{ path: '/login', query: redirectTo === '/' ? {} : { redirect: redirectTo } }"
+            >
+              {{ $t('nav.login') }}
+            </RouterLink>
           </p>
         </template>
       </template>
@@ -545,22 +553,11 @@ const mfaErrorKey = ref('')
 const mfaError = computed(() => (mfaErrorKey.value ? t(mfaErrorKey.value) : ''))
 
 const codeInputRef = useTemplateRef<InstanceType<typeof EmailCodeInput>>('codeInputRef')
-type EmailErrorState =
-  | {
-      key:
-        | 'auth.error.mainstreamEmailOnly'
-        | 'auth.error.invalidEmail'
-        | 'auth.error.googleLoginFailed'
-        | 'auth.emailRequired'
-        | 'auth.error.emailExists'
-        | 'error.badRequest'
-    }
-  | { message: string }
-  | null
+type EmailErrorState = { kind: 'key'; key: string } | { kind: 'message'; message: string } | null
 const emailErrorState = ref<EmailErrorState>(null)
 const emailError = computed(() => {
   const error = emailErrorState.value
-  return error ? ('key' in error ? t(error.key) : error.message) : ''
+  return error?.kind === 'key' ? t(error.key) : (error?.message ?? '')
 })
 const serverPasswordErrors = ref<string[]>([])
 type TurnstileWidgetHandle = {
@@ -608,7 +605,7 @@ const riskTurnstileToken = ref<string | null>(null)
 const riskTurnstileIssuedAt = ref<number | null>(null)
 const riskTurnstileStatus = ref<TurnstileWidgetStatus>('idle')
 
-const { resendCooldown, startCooldown, stopCooldown } = useResendCooldown()
+const { remainingSeconds: resendCooldown, start: startCooldown } = useResendCooldown()
 
 const redirectTo = computed(() => {
   const redirect = typeof route.query['redirect'] === 'string' ? route.query['redirect'] : null
@@ -801,7 +798,7 @@ function validateRegistrationEmail(options: { showToast?: boolean } = {}) {
     const messageKey =
       validation.reason === 'domain' ? 'auth.error.mainstreamEmailOnly' : 'auth.error.invalidEmail'
 
-    emailErrorState.value = { key: messageKey }
+    emailErrorState.value = { kind: 'key', key: messageKey }
     if (showToast) {
       toastStore.warning(t(messageKey))
     }
@@ -949,7 +946,11 @@ async function handleGooglePopupResult(message: GooglePopupMessage) {
       resetGooglePopupState()
       return
     }
-    if (result.status === 'error') attempt.observeSession()
+    if (result.status === 'error') {
+      attempt.observeSession()
+      resetGoogleClientChallengeState()
+      setGooglePopupStatus('error', result.error)
+    }
     await applyAuthFlowResult(result)
     return
   }
@@ -1019,7 +1020,7 @@ async function handleGoogleClientChallengeVerify(token: string) {
 async function continueGoogleInCurrentPage(options: { closePopup?: boolean } = {}) {
   formRequests.cancel()
   if (!GOOGLE_AUTH_ENABLED) {
-    emailErrorState.value = { key: 'auth.error.googleLoginFailed' }
+    emailErrorState.value = { kind: 'key', key: 'auth.error.googleLoginFailed' }
     return
   }
 
@@ -1070,7 +1071,7 @@ async function requestRegistrationCode(resend: boolean) {
   clearInlineErrors()
   if (!email.value.trim()) {
     if (resend) toastStore.warning(t('auth.emailRequired'))
-    else emailErrorState.value = { key: 'auth.emailRequired' }
+    else emailErrorState.value = { kind: 'key', key: 'auth.emailRequired' }
     return
   }
   const validation = validateRegistrationEmail({ showToast: resend })
@@ -1113,11 +1114,11 @@ async function requestRegistrationCode(resend: boolean) {
       } else if (error.status === 429) {
         toastStore.error(t('emailCode.tooManyRequests'))
       } else if (!resend && (error.code === 'EMAIL_EXISTS' || error.status === 409)) {
-        emailErrorState.value = { key: 'auth.error.emailExists' }
+        emailErrorState.value = { kind: 'key', key: 'auth.error.emailExists' }
       } else if (!resend && error.status === 400) {
         emailErrorState.value = error.message
-          ? { message: error.message }
-          : { key: 'error.badRequest' }
+          ? { kind: 'message', message: error.message }
+          : { kind: 'key', key: 'error.badRequest' }
       } else {
         toastStore.error(error.message)
       }
@@ -1143,9 +1144,12 @@ function handleChangeEmailClick() {
   goBackToEmail()
 }
 
+function handleCodeComplete(code: string) {
+  verificationCode.value = code
+}
+
 function goBackToEmail() {
   cancelRegistrationRequests()
-  stopCooldown()
   step.value = 'email'
   primaryStep.value = 'email'
   verificationCode.value = ''

@@ -134,11 +134,33 @@ function readAdjacentAuditEnvFile(cwd, relativePathSegments) {
   }
 }
 
+function resolveRepositoryRoot(cwd) {
+  let currentDir = path.resolve(cwd)
+  while (true) {
+    if (fs.existsSync(path.join(currentDir, '.git'))) {
+      return currentDir
+    }
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) {
+      return null
+    }
+    currentDir = parentDir
+  }
+}
+
 function resolveBackendAuditEnv({ cwd = process.cwd() } = {}) {
-  for (const candidate of BACKEND_AUDIT_ENV_FILE_CANDIDATES) {
-    const backendEnv = readAdjacentAuditEnvFile(cwd, candidate)
-    if (backendEnv.exists) {
-      return backendEnv
+  const candidateRoots = [cwd]
+  const repositoryRoot = resolveRepositoryRoot(cwd)
+  if (repositoryRoot && repositoryRoot !== path.resolve(cwd)) {
+    candidateRoots.push(repositoryRoot)
+  }
+
+  for (const candidateRoot of candidateRoots) {
+    for (const candidate of BACKEND_AUDIT_ENV_FILE_CANDIDATES) {
+      const backendEnv = readAdjacentAuditEnvFile(candidateRoot, candidate)
+      if (backendEnv.exists) {
+        return backendEnv
+      }
     }
   }
 

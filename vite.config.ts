@@ -1,5 +1,4 @@
 import { fileURLToPath, URL } from 'node:url'
-import { execSync } from 'node:child_process'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 
 import { defineConfig, loadEnv } from 'vite'
@@ -22,6 +21,7 @@ import {
   staticPrerenderPlugin,
 } from './build/vite/plugins/index.ts'
 import { getSwCacheVersion } from './build/vite/swCacheVersion.ts'
+import { getBuildHash } from './build/vite/gitMetadata.ts'
 
 type DevProxyServer = {
   on(event: 'proxyRes', listener: (proxyRes: IncomingMessage) => void): void
@@ -55,17 +55,9 @@ function normalizeProxyRequestHeaders(
 }
 
 const BUILD_TIME = new Date().toISOString()
-
-function getBuildHash(): string {
-  try {
-    return execSync('git rev-parse --short HEAD').toString().trim()
-  } catch {
-    return 'unknown'
-  }
-}
-
-const BUILD_HASH = getBuildHash()
-const SW_CACHE_VERSION = getSwCacheVersion()
+const CONFIG_ROOT = fileURLToPath(new URL('.', import.meta.url))
+const BUILD_HASH = getBuildHash(CONFIG_ROOT)
+const SW_CACHE_VERSION = getSwCacheVersion(CONFIG_ROOT)
 
 type EnvMap = Record<string, string | undefined>
 
@@ -366,7 +358,18 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
       ...(isProd
         ? [
             criticalCSSPlugin(),
-            serviceWorkerBuildPlugin(),
+            serviceWorkerBuildPlugin({
+              startupEntries: [
+                'index.html',
+                'src/features/journal/JournalShell.vue',
+                'src/features/journal/JournalPage.vue',
+                'src/components/ui/ToastContainer.vue',
+                'src/features/journal/editions/ArchiveBrowse.vue',
+                'src/i18n/locales/zh-CN.json',
+                'src/i18n/locales/zh-TW.json',
+                'src/i18n/locales/ja.json',
+              ],
+            }),
             sriPlugin(),
             staticPrerenderPlugin(),
             ...(asyncMainCss ? [asyncCssPlugin()] : []),
@@ -431,6 +434,9 @@ export default defineConfig(async ({ mode, isPreview }: ConfigEnv) => {
       __VUE_OPTIONS_API__: false,
       __VUE_PROD_DEVTOOLS__: false,
       __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false,
+      // Only Composition API and global helpers are used; retain the string message compiler.
+      __VUE_I18N_LEGACY_API__: false,
+      __VUE_I18N_FULL_INSTALL__: false,
     },
 
     optimizeDeps: {

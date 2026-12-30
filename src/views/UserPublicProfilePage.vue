@@ -97,7 +97,7 @@
                 type="button"
                 size="sm"
                 :loading="actionType === 'follow'"
-                :disabled="relationState.is_blocked_by || actionType !== null"
+                :disabled="relationState.is_blocked_by || Boolean(actionType)"
                 @click="toggleFollow"
               >
                 {{
@@ -112,7 +112,7 @@
                 :variant="relationState.is_blocking ? 'secondary' : 'danger'"
                 size="sm"
                 :loading="actionType === 'block'"
-                :disabled="actionType !== null"
+                :disabled="Boolean(actionType)"
                 @click="toggleBlock"
               >
                 {{
@@ -132,13 +132,19 @@
 <script setup lang="ts">
 defineOptions({ name: 'UserPublicProfilePage' })
 
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { ApiError, userRelationsService, type UserPublicProfile, type UserRelation } from '@/api'
+import { matchesPublicId } from '@/types/publicId'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { useAuthStore, useToastStore } from '@/stores'
+import {
+  captureAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  subscribeAuthSessionScope,
+} from '@/services/authSessionScope'
 import Avatar from '@/components/ui/Avatar.vue'
 import Button from '@/components/ui/Button.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
@@ -155,18 +161,37 @@ const userId = computed(() =>
   route.name === 'user-public-profile' ? String(route.params['id'] ?? '') : ''
 )
 const currentUserId = computed(() => user.value?.id ?? '')
-const isCurrentUser = computed(() => userId.value === currentUserId.value)
+const isCurrentUser = computed(() => matchesPublicId(userId.value, currentUserId.value))
+const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
+const unsubscribeSession = subscribeAuthSessionScope((session) => {
+  sessionEpoch.value = session.epoch
+})
+const relationScope = computed(() =>
+  currentUserId.value && userId.value
+    ? JSON.stringify([sessionEpoch.value, currentUserId.value, userId.value])
+    : null
+)
 
 const profile = ref<UserPublicProfile | null>(null)
 const relation = ref<UserRelation | null>(null)
 const isLoading = ref(false)
-const error = ref<string | null>(null)
-const actionType = ref<'follow' | 'block' | null>(null)
-const relationActionConfig = { skipErrorToast: true }
+const profileError = shallowRef<ApiError | 'common.error' | null>(null)
+const error = computed(() => {
+  const failure = profileError.value
+  if (failure instanceof ApiError)
+    return failure.messageKey ? t(failure.messageKey) : failure.message
+  return failure ? t(failure) : null
+})
+const pendingActions = reactive(new Map<string, 'follow' | 'block'>())
+const actionType = computed(() => {
+  const scope = relationScope.value
+  return scope ? pendingActions.get(scope) : undefined
+})
 let requestToken = 0
+let loadedScope: string | null = null
 let profileViewToken = 0
 let profileRequestController: AbortController | null = null
-
+let disposed = false
 function abortProfileRequest() {
   profileRequestController?.abort()
   profileRequestController = null
@@ -185,7 +210,18 @@ const relationState = computed<UserRelation>(() => {
 async function loadProfile() {
   const currentRequestToken = ++requestToken
   abortProfileRequest()
-  if (!userId.value || !currentUserId.value) return
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !disposed && currentRequestToken === requestToken && isAuthSessionSnapshotCurrent(session)
+  const scope = relationScope.value
+  if (!scope) {
+    profile.value = null
+    relation.value = null
+    profileError.value = null
+    isLoading.value = false
+    loadedScope = null
+    return
+  }
   if (isCurrentUser.value) {
     await router.replace('/profile')
     return
@@ -193,9 +229,8 @@ async function loadProfile() {
 
   const controller = new AbortController()
   profileRequestController = controller
-
   isLoading.value = true
-  error.value = null
+  profileError.value = null
 
   try {
     const [profileResponse, relationResponse] = await Promise.all([
@@ -209,70 +244,70 @@ async function loadProfile() {
       }),
     ])
 
-    if (controller.signal.aborted || currentRequestToken !== requestToken) return
+    if (!isCurrent() || controller.signal.aborted) return
 
     profile.value = profileResponse
     relation.value = relationResponse
+    loadedScope = scope
   } catch (err) {
-    if (controller.signal.aborted || currentRequestToken !== requestToken) return
-    error.value = err instanceof ApiError ? err.message : t('common.error')
+    if (!isCurrent() || controller.signal.aborted) return
+    controller.abort()
+    profileError.value = err instanceof ApiError ? err : 'common.error'
   } finally {
-    if (profileRequestController === controller) {
-      profileRequestController = null
-    }
-    if (!controller.signal.aborted && currentRequestToken === requestToken) {
+    if (profileRequestController === controller) profileRequestController = null
+    if (isCurrent()) {
       isLoading.value = false
     }
   }
 }
 
-async function toggleFollow() {
-  if (!profile.value || actionType.value) return
-
-  const targetId = profile.value.id
-  const viewToken = profileViewToken
-  const wasFollowing = relationState.value.is_following
-  const isCurrentView = () => viewToken === profileViewToken && targetId === userId.value
-  actionType.value = 'follow'
-  try {
-    if (wasFollowing) {
-      await userRelationsService.unfollowUser(targetId, relationActionConfig)
-    } else {
-      await userRelationsService.followUser(targetId, relationActionConfig)
-    }
-    if (!isCurrentView()) return
-    toastStore.success(t(wasFollowing ? 'profile.unfollowSuccess' : 'profile.followSuccess'))
-    await loadProfile()
-  } catch (err) {
-    if (!isCurrentView()) return
-    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
-  } finally {
-    if (isCurrentView()) actionType.value = null
-  }
+function toggleFollow() {
+  const isFollowing = relationState.value.is_following
+  return updateRelation(
+    'follow',
+    isFollowing ? userRelationsService.unfollowUser : userRelationsService.followUser,
+    isFollowing ? 'profile.unfollowSuccess' : 'profile.followSuccess'
+  )
 }
 
-async function toggleBlock() {
-  if (!profile.value || actionType.value) return
+function toggleBlock() {
+  const isBlocking = relationState.value.is_blocking
+  return updateRelation(
+    'block',
+    isBlocking ? userRelationsService.unblockUser : userRelationsService.blockUser,
+    isBlocking ? 'profile.unblockSuccess' : 'profile.blockSuccess'
+  )
+}
 
-  const targetId = profile.value.id
+async function updateRelation(
+  type: 'follow' | 'block',
+  apply: (targetId: string, config?: { skipErrorToast: boolean }) => Promise<void>,
+  successMessage: string
+) {
+  const scope = relationScope.value
+  if (!scope || scope !== loadedScope || !profile.value || isLoading.value) return
+  if (pendingActions.has(scope) || !matchesPublicId(profile.value.id, userId.value)) return
+
   const viewToken = profileViewToken
-  const wasBlocking = relationState.value.is_blocking
-  const isCurrentView = () => viewToken === profileViewToken && targetId === userId.value
-  actionType.value = 'block'
+  const session = captureAuthSessionSnapshot()
+  const isCurrent = () =>
+    !disposed &&
+    viewToken === profileViewToken &&
+    isAuthSessionSnapshotCurrent(session) &&
+    relationScope.value === scope &&
+    pendingActions.has(scope)
+  pendingActions.set(scope, type)
   try {
-    if (wasBlocking) {
-      await userRelationsService.unblockUser(targetId, relationActionConfig)
-    } else {
-      await userRelationsService.blockUser(targetId, relationActionConfig)
-    }
-    if (!isCurrentView()) return
-    toastStore.success(t(wasBlocking ? 'profile.unblockSuccess' : 'profile.blockSuccess'))
+    await apply(profile.value.id, { skipErrorToast: true })
+    if (!isCurrent()) return
+    toastStore.success(t(successMessage))
     await loadProfile()
   } catch (err) {
-    if (!isCurrentView()) return
-    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+    if (isCurrent()) {
+      toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+    }
   } finally {
-    if (isCurrentView()) actionType.value = null
+    pendingActions.delete(scope)
   }
 }
 
@@ -285,23 +320,25 @@ function goToOwnProfile() {
 }
 
 watch(
-  [userId, currentUserId],
-  () => {
-    profileViewToken += 1
+  relationScope,
+  (scope) => {
+    if (!scope) profileViewToken += 1
     profile.value = null
     relation.value = null
+    profileError.value = null
     isLoading.value = false
-    error.value = null
-    actionType.value = null
+    loadedScope = null
     void loadProfile()
   },
-  { immediate: true }
+  { immediate: true, flush: 'sync' }
 )
-
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  disposed = true
   profileViewToken += 1
-  requestToken += 1
+  requestToken++
   abortProfileRequest()
+  unsubscribeSession()
+  pendingActions.clear()
 })
 </script>
 

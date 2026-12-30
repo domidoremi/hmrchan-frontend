@@ -59,10 +59,18 @@ export function scheduleTask<T>(
   const execute = () => new Promise<T>((resolve) => resolve(callback()))
 
   const runWithDelay = (runner: () => Promise<T>): Promise<T> => {
-    if (delay <= 0) return runner()
+    const execute = (): Promise<T> => {
+      try {
+        return runner()
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+
+    if (delay <= 0) return execute()
     return new Promise((resolve, reject) => {
       setTimeout(() => {
-        runner().then(resolve).catch(reject)
+        execute().then(resolve).catch(reject)
       }, delay)
     })
   }
@@ -143,9 +151,23 @@ export function createVisibilityObserver(
   callback: (entries: IntersectionObserverEntry[]) => void,
   options: IntersectionObserverInit & { trackVisibility?: boolean; delay?: number } = {}
 ): IntersectionObserver {
+  if (typeof IntersectionObserver !== 'function') {
+    return {
+      root: options.root ?? null,
+      rootMargin: options.rootMargin ?? '0px',
+      scrollMargin: options.scrollMargin ?? '0px',
+      thresholds: [options.threshold ?? 0].flat(),
+      observe: () => undefined,
+      unobserve: () => undefined,
+      disconnect: () => undefined,
+      takeRecords: () => [],
+    }
+  }
   const { trackVisibility, delay, ...baseOptions } = options
 
-  const supportsV2 = 'isVisible' in IntersectionObserverEntry.prototype
+  const supportsV2 =
+    typeof IntersectionObserverEntry === 'function' &&
+    'isVisible' in IntersectionObserverEntry.prototype
 
   const observerOptions: IntersectionObserverInit = {
     ...baseOptions,

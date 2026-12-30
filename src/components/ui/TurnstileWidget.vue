@@ -177,13 +177,16 @@ async function execute(): Promise<string> {
   pending = execution
   updateStatus('executing')
   startExecutionTimer()
+  const failExecution = (error: unknown) => {
+    if (pending === execution) fail(error)
+  }
   try {
     if (props.execution === 'execute') {
       if (!window.turnstile.execute) throw new Error('Turnstile execute API is unavailable')
-      void Promise.resolve(window.turnstile.execute(widgetId)).catch(fail)
+      void Promise.resolve(window.turnstile.execute(widgetId)).catch(failExecution)
     }
   } catch (error) {
-    fail(error)
+    failExecution(error)
   }
   return execution
 }

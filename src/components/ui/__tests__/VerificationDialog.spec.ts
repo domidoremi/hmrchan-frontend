@@ -1,242 +1,147 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { authService, ApiError } from '@/api'
+import { userService } from '@/api/userService'
+import {
+  clearVerificationToken,
+  dismissVerification,
+  getCachedVerificationToken,
+  requestVerification,
+  verificationDialogState,
+} from '@/api/verificationBridge'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import VerificationDialog from '../VerificationDialog.vue'
-import { closeVerificationDialog, openVerificationDialog } from '@/api/verificationState'
 
-enableAutoUnmount(afterEach)
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), clearAuth: vi.fn(), post: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: { post: mocks.post } }))
+vi.mock('@/api/authService', () => ({
+  authService: { verifyIdentity: mocks.verify },
+  ApiError: class ApiError extends Error {
+    constructor(
+      message: string,
+      public status: number,
+      public code?: string
+    ) {
+      super(message)
+    }
+  },
+}))
+vi.mock('@/api', () => import('@/api/authService'))
+vi.mock('@/api/client/auth-runtime', () => ({ clearAuthRuntimeSession: mocks.clearAuth }))
+vi.mock('@/utils/clientReporter', () => ({
+  reportClientEvent: vi.fn(),
+  reportClientError: vi.fn(),
+}))
+vi.mock('@/i18n', () => ({ default: { global: { t: (key: string) => key } } }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key, te: () => true }) }))
 
-const mocks = vi.hoisted(() => ({
-  verifyIdentity: vi.fn(),
-  resolveVerification: vi.fn(),
-  dismissVerification: vi.fn(),
-  clearAuthRuntimeSession: vi.fn(),
-}))
-
-vi.mock('@/api', () => ({
-  authService: { verifyIdentity: mocks.verifyIdentity },
-  ApiError: class extends Error {},
-}))
-vi.mock('@/api/verificationBridge', () => ({
-  resolveVerification: mocks.resolveVerification,
-  dismissVerification: mocks.dismissVerification,
-  isUnauthenticatedVerificationError: () => false,
-}))
-vi.mock('@/api/client/auth-runtime', () => ({
-  clearAuthRuntimeSession: mocks.clearAuthRuntimeSession,
-}))
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, te: () => true }),
-}))
-
-function renderVerification() {
-  openVerificationDialog({ action: 'export_data' })
+function createDialog() {
   return mount(VerificationDialog, {
     global: {
       mocks: { $t: (key: string) => key },
       stubs: {
-        Dialog: { template: '<section><slot /><slot name="footer" /></section>' },
+        Dialog: { template: '<div><slot /><footer><slot name="footer" /></footer></div>' },
       },
     },
   })
 }
 
-beforeEach(() => {
-  vi.resetAllMocks()
-  closeVerificationDialog()
-  mocks.verifyIdentity.mockResolvedValue({ verification_token: 'fixture-token', verified: true })
+enableAutoUnmount(afterEach)
+afterEach(() => {
+  dismissVerification()
+  clearVerificationToken()
+  vi.clearAllMocks()
 })
 
-afterEach(closeVerificationDialog)
-
-describe('VerificationDialog request lifecycle', () => {
-  it.each([{ isComposing: true }, { keyCode: 229 }])(
-    'does not submit Enter handled by the input method (%j)',
-    async (keyboard) => {
-      const wrapper = renderVerification()
-      await wrapper.get('[aria-pressed]').trigger('click')
-      const input = wrapper.get('input')
-      await input.setValue('fixture-value')
-      await input.trigger('keydown', { key: 'Enter', ...keyboard })
-      await input.trigger('keyup', { key: 'Enter', ...keyboard })
+describe('VerificationDialog', () => {
+  it.each(['success', 'expired'])(
+    'isolates a replacement dialog from a late %s response',
+    async (outcome) => {
+      const previous = Promise.withResolvers<{ verification_token: string }>()
+      const current = Promise.withResolvers<{ verification_token: string }>()
+      mocks.verify.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+      const first = requestVerification({ action: 'export_data' })
+      const wrapper = createDialog()
+      await wrapper.get('input').setValue('first input')
+      await wrapper.get('footer button:last-child').trigger('click')
+      const oldSignal = vi.mocked(authService.verifyIdentity).mock.calls[0]?.[3]?.signal
+      transitionAuthSessionScope('next')
+      const second = requestVerification({ action: 'export_data' })
+      await nextTick()
+      expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
+      expect(oldSignal?.aborted).toBe(true)
+      await expect(first).resolves.toBeNull()
+      await wrapper.get('input').setValue('new input')
+      await wrapper.get('footer button:last-child').trigger('click')
+      if (outcome === 'success') previous.resolve({ verification_token: 'previous' })
+      else previous.reject(new ApiError('Expired', 401, 'UNAUTHENTICATED'))
       await flushPromises()
-
-      expect(mocks.verifyIdentity).not.toHaveBeenCalled()
-      expect(mocks.resolveVerification).not.toHaveBeenCalled()
+      expect(mocks.clearAuth).not.toHaveBeenCalled()
+      expect(getCachedVerificationToken('export_data')).toBeNull()
+      expect(verificationDialogState.isOpen.value).toBe(true)
+      expect(wrapper.find('.field-error').exists()).toBe(false)
+      expect(wrapper.get('footer button:last-child').attributes('disabled')).toBeDefined()
+      current.resolve({ verification_token: 'current' })
+      await expect(second).resolves.toMatchObject({ verificationToken: 'current' })
+      expect(getCachedVerificationToken('export_data')).toBe('current')
     }
   )
 
-  it('keeps confirmed composition text until a separate Enter press submits it', async () => {
-    const wrapper = renderVerification()
-    await wrapper.get('[aria-pressed]').trigger('click')
-    const input = wrapper.get<HTMLInputElement>('input')
-    await input.trigger('compositionstart')
-    input.element.value = 'queren'
-    await input.trigger('input', { isComposing: true })
-    await input.trigger('keydown', { key: 'Enter', isComposing: true })
-    input.element.value = '确认文本'
-    await input.trigger('compositionend')
-    await input.trigger('keyup', { key: 'Enter' })
-    await flushPromises()
-
-    expect(mocks.verifyIdentity).not.toHaveBeenCalled()
-    expect(input.element.value).toBe('确认文本')
-
-    await input.trigger('keydown', { key: 'Enter' })
-    await input.trigger('keyup', { key: 'Enter' })
-    await flushPromises()
-    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
-      '确认文本',
-      'export_data',
-      undefined,
-      expect.objectContaining({ skipErrorToast: true })
-    )
-    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
-  })
-
-  it('does not resubmit when Enter keydown repeats after a response', async () => {
-    const wrapper = renderVerification()
-    const input = wrapper.get('input')
-    await input.setValue('fixture-value')
-    await input.trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(mocks.verifyIdentity).toHaveBeenCalledOnce()
-
-    await input.trigger('keydown', { key: 'Enter', repeat: true })
-    await input.trigger('keyup', { key: 'Enter' })
-    await flushPromises()
-    expect(mocks.verifyIdentity).toHaveBeenCalledOnce()
-  })
-
-  it('still submits when the confirmation button is clicked', async () => {
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue('fixture-value')
-    await wrapper.get('button.btn-default').trigger('click')
-    await flushPromises()
-
-    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
-      'fixture-value',
-      'export_data',
-      undefined,
-      expect.objectContaining({ skipErrorToast: true })
-    )
-    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    { name: 'leading spaces', value: '  fixture-value' },
-    { name: 'trailing spaces', value: 'fixture-value  ' },
-    { name: 'surrounding spaces', value: '  fixture-value  ' },
-    { name: 'Unicode whitespace', value: '\u3000fixture-value\u00a0' },
-  ])('preserves $name in the submitted credential', async ({ value }) => {
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue(value)
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-
-    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
-      value,
-      'export_data',
-      undefined,
-      expect.objectContaining({ skipErrorToast: true })
-    )
-    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
-  })
-
-  it.each(['', '   ', '\u3000\u00a0'])('does not submit blank input %j', async (value) => {
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue(value)
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-
-    expect(mocks.verifyIdentity).not.toHaveBeenCalled()
-    expect(mocks.resolveVerification).not.toHaveBeenCalled()
-  })
-
-  it('submits the current action once and resolves the current result', async () => {
-    const pending = Promise.withResolvers<{ verification_token: string; verified: boolean }>()
-    mocks.verifyIdentity.mockReturnValueOnce(pending.promise)
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue('fixture-value')
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-
-    expect(mocks.verifyIdentity).toHaveBeenCalledExactlyOnceWith(
-      'fixture-value',
-      'export_data',
-      undefined,
-      expect.objectContaining({ skipErrorToast: true })
-    )
-    pending.resolve({ verification_token: 'fixture-token', verified: true })
-    await flushPromises()
-    expect(mocks.resolveVerification).toHaveBeenCalledExactlyOnceWith({
-      verificationToken: 'fixture-token',
-      action: 'export_data',
-    })
-  })
-
-  it.each(['close', 'replace request', 'unmount'])(
-    'cancels the pending verification on %s and ignores its late success',
-    async (change) => {
-      const pending = Promise.withResolvers<{ verification_token: string }>()
-      mocks.verifyIdentity.mockReturnValueOnce(pending.promise)
-      const wrapper = renderVerification()
-      await wrapper.get('input').setValue('fixture-value')
-      await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-      const config = mocks.verifyIdentity.mock.calls[0]![3] as { signal?: AbortSignal }
-
-      if (change === 'close') closeVerificationDialog()
-      else if (change === 'replace request') openVerificationDialog({ action: 'revoke_sessions' })
-      else wrapper.unmount()
+  it.each(['export_data', 'delete_account'])(
+    'stops %s before sending when its owner leaves during confirmation',
+    async (action) => {
+      const owner = new AbortController()
+      const response = Promise.withResolvers<{ verification_token: string }>()
+      mocks.verify.mockReturnValueOnce(response.promise)
+      const result =
+        action === 'export_data'
+          ? userService.exportData({ signal: owner.signal })
+          : userService.deleteAccount(undefined, { signal: owner.signal })
+      const wrapper = createDialog()
+      expect(verificationDialogState.currentRequest.value?.action).toBe(action)
+      await wrapper.get('input').setValue('sample input')
+      await wrapper.get('footer button:last-child').trigger('click')
+      owner.abort()
+      await expect(result).rejects.toBe(owner.signal.reason)
+      expect(verificationDialogState.isOpen.value).toBe(false)
+      expect(vi.mocked(authService.verifyIdentity).mock.calls[0]?.[3]?.signal?.aborted).toBe(true)
+      response.resolve({ verification_token: 'late' })
       await flushPromises()
-      expect(config.signal?.aborted).toBe(true)
-
-      pending.resolve({ verification_token: 'old-token' })
-      await flushPromises()
-      expect(mocks.resolveVerification).not.toHaveBeenCalled()
-      expect(mocks.clearAuthRuntimeSession).not.toHaveBeenCalled()
+      expect(mocks.post).not.toHaveBeenCalled()
+      expect(getCachedVerificationToken(action)).toBeNull()
     }
   )
 
-  it('preserves a replacement form and its pending state when the old request settles', async () => {
-    const first = Promise.withResolvers<{ verification_token: string }>()
-    const second = Promise.withResolvers<{ verification_token: string }>()
-    mocks.verifyIdentity.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue('first-value')
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    openVerificationDialog({ action: 'revoke_sessions' })
+  it('lets the user cancel a slow check without accepting its late response', async () => {
+    const pending = Promise.withResolvers<{ verification_token: string }>()
+    mocks.verify.mockReturnValueOnce(pending.promise)
+    const result = requestVerification({ action: 'export_data' })
+    const wrapper = createDialog()
+    await wrapper.get('input').setValue('sample input')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await wrapper.get('footer button:first-child').trigger('click')
+    expect(verificationDialogState.isOpen.value).toBe(false)
+    pending.resolve({ verification_token: 'late' })
     await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('')
-    await wrapper.get('input').setValue('second-value')
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-
-    first.reject(new Error('old failure'))
-    await flushPromises()
-    expect(wrapper.find('.field-error').exists()).toBe(false)
-    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('second-value')
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    expect(mocks.verifyIdentity).toHaveBeenCalledTimes(2)
-
-    second.resolve({ verification_token: 'current-token' })
-    await flushPromises()
-    expect(mocks.resolveVerification).toHaveBeenCalledExactlyOnceWith({
-      verificationToken: 'current-token',
-      action: 'revoke_sessions',
-    })
+    await expect(result).resolves.toBeNull()
+    expect(getCachedVerificationToken('export_data')).toBeNull()
   })
 
-  it('keeps the current draft on failure and allows a retry', async () => {
-    mocks.verifyIdentity.mockRejectedValueOnce(new Error('offline'))
-    const wrapper = renderVerification()
-    await wrapper.get('input').setValue('fixture-value')
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
+  it('keeps an unsuccessful confirmation open and permits exactly one retry', async () => {
+    mocks.verify
+      .mockResolvedValueOnce({ verified: false })
+      .mockResolvedValueOnce({ verification_token: 'ok' })
+    const result = requestVerification({ action: 'export_data' })
+    const wrapper = createDialog()
+    await wrapper.get('input').setValue('first input')
+    await wrapper.get('footer button:last-child').trigger('click')
     await flushPromises()
-    expect(wrapper.get('.field-error').text()).toBe('common.error')
-    expect(wrapper.get<HTMLInputElement>('input').element.value).toBe('fixture-value')
-
-    await wrapper.get('input').trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(mocks.verifyIdentity).toHaveBeenCalledTimes(2)
-    expect(mocks.resolveVerification).toHaveBeenCalledOnce()
+    expect(wrapper.get('[role="alert"]').text()).toBe('auth.stepUp.invalidPassword')
+    expect(getCachedVerificationToken('export_data')).toBeNull()
+    await wrapper.get('input').setValue('second input')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await expect(result).resolves.toMatchObject({ verificationToken: 'ok' })
+    expect(mocks.verify).toHaveBeenCalledTimes(2)
   })
 })

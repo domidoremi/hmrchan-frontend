@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import type { FavoriteResponse } from '@/api/favoriteService'
+import { assertUuidV7String } from '@/types/publicId'
 
 const {
   claimNext,
@@ -36,6 +38,7 @@ vi.mock('../offlineQueue', () => ({
   releaseClaimedAction: releaseClaim,
   cleanupFailedActions: cleanupFailed,
   getQueueStats: queueStats,
+  setOfflineSyncFallback: vi.fn(),
 }))
 
 vi.mock('@/api/favoriteService', () => ({
@@ -69,6 +72,12 @@ import {
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { useFavoritesStore } from '@/stores/favorites'
 
+const favoriteReceipt = (id: string): FavoriteResponse => ({
+  id: assertUuidV7String('01900000-0000-7000-8000-000000000100'),
+  post_id: assertUuidV7String(id),
+  created_at: '2026-12-17T00:00:00Z',
+})
+
 describe('syncManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -78,6 +87,7 @@ describe('syncManager', () => {
     failClaim.mockResolvedValue(true)
     releaseClaim.mockResolvedValue(true)
     queueStats.mockResolvedValue({ total: 0, pending: 0, failed: 0 })
+    favoriteCreate.mockImplementation(async (id: string) => favoriteReceipt(id))
     transitionAuthSessionScope('user-a')
 
     class MockServiceWorkerRegistration {}
@@ -109,6 +119,7 @@ describe('syncManager', () => {
   afterEach(() => {
     disposeAutoSync()
     disposeSwSyncListener()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -177,7 +188,7 @@ describe('syncManager', () => {
       .mockResolvedValueOnce(undefined)
 
     try {
-      favoriteCreate.mockResolvedValueOnce(undefined)
+      favoriteCreate.mockResolvedValueOnce(favoriteReceipt(postId))
       const result = await syncOfflineActions('user-a')
 
       expect(result).toEqual({ success: 1, failed: 0, errors: [] })
@@ -204,7 +215,7 @@ describe('syncManager', () => {
       idempotencyKey: 'favorite-session-change',
       leaseId: 'lease-favorite-session-change',
     })
-    favoriteCreate.mockResolvedValueOnce(undefined)
+    favoriteCreate.mockResolvedValueOnce(favoriteReceipt(postId))
     completeClaim.mockImplementationOnce(async () => {
       transitionAuthSessionScope('user-b')
       return true
@@ -289,8 +300,9 @@ describe('syncManager', () => {
     const reply = { postMessage: vi.fn() }
     setupSwSyncListener(() => 'user-a')
     const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
 
-    await (handler as (event: MessageEvent) => Promise<void>)({
+    await handler.call(navigator.serviceWorker, {
       data: { type: 'SYNC_OFFLINE_ACTIONS' },
       ports: [reply],
     } as unknown as MessageEvent)
@@ -364,6 +376,7 @@ describe('syncManager', () => {
     })
     favoriteCreate.mockImplementationOnce(async () => {
       Object.assign(navigator, { onLine: false })
+      return favoriteReceipt(postId)
     })
     const onFavoriteChange = vi.fn()
     document.addEventListener('journalfavoritechange', onFavoriteChange)
@@ -572,6 +585,116 @@ describe('syncManager', () => {
     expect(claimNext).toHaveBeenCalledTimes(1)
   })
 
+  it('syncs directly if a partial service worker API has no registration constructor', async () => {
+    vi.stubGlobal('ServiceWorkerRegistration', undefined)
+    claimNext.mockResolvedValue(undefined)
+
+    await triggerSync('user-a')
+
+    expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.any(Object))
+    expect(syncRegister).not.toHaveBeenCalled()
+  })
+
+  it.each(['ready', 'register'])('recovers once if %s stalls on reconnect', async (stage) => {
+    vi.useFakeTimers()
+    claimNext.mockResolvedValue(undefined)
+    const ready = Promise.withResolvers<ServiceWorkerRegistration>()
+    const registered = Promise.withResolvers<void>()
+    const registration = await navigator.serviceWorker.ready
+    if (stage === 'ready') {
+      Object.defineProperty(navigator.serviceWorker, 'ready', { value: ready.promise })
+    } else {
+      syncRegister.mockReturnValueOnce(registered.promise)
+    }
+
+    const sync = triggerSync('user-a')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(claimNext).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(claimNext).toHaveBeenCalledExactlyOnceWith('user-a', expect.any(Object))
+    await sync
+
+    ready.resolve(registration)
+    registered.resolve()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(syncRegister).toHaveBeenCalledTimes(stage === 'ready' ? 0 : 1)
+    expect(claimNext).toHaveBeenCalledOnce()
+  })
+
+  it('does not retry in a new session for the same account after a delayed error', async () => {
+    const registered = Promise.withResolvers<void>()
+    syncRegister.mockReturnValueOnce(registered.promise)
+    claimNext.mockResolvedValue(undefined)
+    const sync = triggerSync('user-a')
+    await vi.waitFor(() => expect(syncRegister).toHaveBeenCalledOnce())
+
+    transitionAuthSessionScope(null)
+    transitionAuthSessionScope('user-a')
+    registered.reject(new Error('registration failed'))
+    await sync
+
+    expect(claimNext).not.toHaveBeenCalled()
+  })
+
+  it('does not hand off a stale sync when another account takes over during readiness', async () => {
+    const ready = Promise.withResolvers<ServiceWorkerRegistration>()
+    const registration = await navigator.serviceWorker.ready
+    Object.defineProperty(navigator.serviceWorker, 'ready', { value: ready.promise })
+    const sync = triggerSync('user-a')
+
+    transitionAuthSessionScope('user-b')
+    ready.resolve(registration)
+    await sync
+
+    expect(syncRegister).not.toHaveBeenCalled()
+    expect(claimNext).not.toHaveBeenCalled()
+  })
+
+  it('does not spend a retry if connectivity is lost during registration', async () => {
+    const registered = Promise.withResolvers<void>()
+    syncRegister.mockReturnValueOnce(registered.promise)
+    claimNext.mockResolvedValue(undefined)
+    const sync = triggerSync('user-a')
+    await vi.waitFor(() => expect(syncRegister).toHaveBeenCalledOnce())
+
+    Object.defineProperty(navigator, 'onLine', { value: false })
+    registered.reject(new Error('offline'))
+    await sync
+
+    expect(claimNext).not.toHaveBeenCalled()
+  })
+
+  it('can attach the listener again after service worker access was blocked', () => {
+    const worker = navigator.serviceWorker
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      get() {
+        throw new DOMException('Service worker unavailable', 'SecurityError')
+      },
+    })
+    try {
+      setupSwSyncListener(() => 'user-a')
+    } finally {
+      Object.defineProperty(navigator, 'serviceWorker', { value: worker })
+    }
+    setupSwSyncListener(() => 'user-a')
+    setupSwSyncListener(() => 'user-a')
+    expect(worker.addEventListener).toHaveBeenCalledExactlyOnceWith('message', expect.any(Function))
+    disposeSwSyncListener()
+    expect(worker.removeEventListener).toHaveBeenCalledExactlyOnceWith(
+      'message',
+      expect.any(Function)
+    )
+  })
+
+  it('leaves a successful registration to the worker without a later fallback', async () => {
+    vi.useFakeTimers()
+    await triggerSync('user-a')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(syncRegister).toHaveBeenCalledExactlyOnceWith('sync-offline-actions')
+    expect(claimNext).not.toHaveBeenCalled()
+  })
+
   it('wires online and service worker message listeners', async () => {
     const addEventListenerSpy = vi.spyOn(window, 'addEventListener')
     const removeEventListenerSpy = vi.spyOn(window, 'removeEventListener')
@@ -616,9 +739,10 @@ describe('syncManager', () => {
     const idleReply = { postMessage: vi.fn() }
     setupSwSyncListener(() => 'user-a')
     const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
     expect(handler).toBeTypeOf('function')
     const send = (reply: typeof activeReply) =>
-      (handler as (event: MessageEvent) => Promise<void>)({
+      handler.call(navigator.serviceWorker, {
         data: { type: 'SYNC_OFFLINE_ACTIONS' },
         ports: [reply],
       } as unknown as MessageEvent)
@@ -656,8 +780,9 @@ describe('syncManager', () => {
     const reply = { postMessage: vi.fn() }
     setupSwSyncListener(() => 'user-a')
     const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
 
-    await (handler as (event: MessageEvent) => Promise<void>)({
+    await handler.call(navigator.serviceWorker, {
       data: { type: 'SYNC_OFFLINE_ACTIONS' },
       ports: [reply],
     } as unknown as MessageEvent)
@@ -673,8 +798,9 @@ describe('syncManager', () => {
     const reply = { postMessage: vi.fn() }
     setupSwSyncListener(() => 'user-a')
     const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
 
-    await (handler as (event: MessageEvent) => Promise<void>)({
+    await handler.call(navigator.serviceWorker, {
       data: { type: 'SYNC_OFFLINE_ACTIONS' },
       ports: [reply],
     } as unknown as MessageEvent)
@@ -691,8 +817,9 @@ describe('syncManager', () => {
     const reply = { postMessage: vi.fn() }
     setupSwSyncListener(() => 'user-a')
     const handler = vi.mocked(navigator.serviceWorker.addEventListener).mock.calls[0]?.[1]
+    if (typeof handler !== 'function') throw new Error('Worker message handler not registered')
 
-    await (handler as (event: MessageEvent) => Promise<void>)({
+    await handler.call(navigator.serviceWorker, {
       data: { type: 'SYNC_OFFLINE_ACTIONS' },
       ports: [reply],
     } as unknown as MessageEvent)

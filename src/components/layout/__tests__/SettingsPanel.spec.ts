@@ -23,6 +23,7 @@ vi.mock('pinia', async () => {
 
 const panelMocks = vi.hoisted(() => ({
   setLocale: vi.fn(),
+  loadPreferences: vi.fn(),
   resetPreferences: vi.fn(),
   replacePreferences: vi.fn(),
   resetVideoSettings: vi.fn(),
@@ -95,9 +96,15 @@ vi.mock('@/config/appearance', () => ({
   ],
 }))
 
+const hasLoadedPreferences = ref(true)
+const isLoadingPreferences = ref(false)
+
 vi.mock('@/composables/usePreferencesSync', () => ({
   usePreferencesSync: () => ({
+    hasLoadedPreferences,
+    isLoadingPreferences,
     isSavingPreferences: ref(false),
+    loadPreferences: panelMocks.loadPreferences,
     resetPreferences: panelMocks.resetPreferences,
     replacePreferences: panelMocks.replacePreferences,
   }),
@@ -181,12 +188,15 @@ function findButtonByText(wrapper: ReturnType<typeof createWrapper>, text: strin
 
 describe('SettingsPanel', () => {
   beforeEach(() => {
+    hasLoadedPreferences.value = true
+    isLoadingPreferences.value = false
+    panelMocks.loadPreferences.mockReset()
     panelMocks.setLocale.mockReset()
     panelMocks.setLocale.mockResolvedValue(undefined)
     panelMocks.resetPreferences.mockReset()
-    panelMocks.resetPreferences.mockResolvedValue(undefined)
+    panelMocks.resetPreferences.mockResolvedValue(true)
     panelMocks.replacePreferences.mockReset()
-    panelMocks.replacePreferences.mockResolvedValue(undefined)
+    panelMocks.replacePreferences.mockResolvedValue(true)
     panelMocks.resetVideoSettings.mockReset()
     panelMocks.toastSuccess.mockReset()
     panelMocks.toastError.mockReset()
@@ -332,7 +342,14 @@ describe('SettingsPanel', () => {
     expect(wrapper.find('[role="tablist"], [role="tabpanel"]').exists()).toBe(false)
     expect(panel.attributes('aria-labelledby')).toBeUndefined()
 
-    const switches = panel.findAll('[role="switch"]')
+    const switches = panel
+      .findAll('[role="switch"]')
+      .filter(
+        (control) =>
+          control.attributes('aria-labelledby')?.includes('-cookies-title') ||
+          control.attributes('aria-labelledby')?.includes('-analytics-title') ||
+          control.attributes('aria-labelledby')?.includes('-performance-title')
+      )
     expect(switches).toHaveLength(keys.length)
     for (const [index, control] of switches.entries()) {
       const key = keys[index]
@@ -396,6 +413,47 @@ describe('SettingsPanel', () => {
     await findButtonByText(wrapper, 'settings.resetVideoSettings').trigger('click')
     expect(panelMocks.resetVideoSettings).toHaveBeenCalledTimes(1)
     expect(panelMocks.toastSuccess).toHaveBeenCalledWith('settings.videoSettingsReset')
+  })
+
+  it('offers a read-only retry until preferences load and keeps local controls usable', async () => {
+    hasLoadedPreferences.value = false
+    isLoadingPreferences.value = true
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+    const actions = wrapper.get('.preferences-actions')
+    expect(actions.get('[role="status"]').text()).toBe('common.loading')
+    expect(actions.text()).not.toContain('settings.resetPreferences')
+    expect(actions.text()).not.toContain('settings.replacePreferences')
+    await findButtonByText(wrapper, '30').trigger('click')
+    expect(settingsStoreState.updateSetting).toHaveBeenCalledWith('postsPerPage', 30)
+
+    isLoadingPreferences.value = false
+    await flushPromises()
+    expect(actions.get('[role="status"]').text()).toBe('settings.preferencesLoadFailed')
+    await findButtonByText(wrapper, 'common.retry').trigger('click')
+    expect(panelMocks.loadPreferences).toHaveBeenCalledExactlyOnceWith({ silent: true })
+    expect(panelMocks.resetPreferences).not.toHaveBeenCalled()
+    expect(panelMocks.replacePreferences).not.toHaveBeenCalled()
+    expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
+
+    hasLoadedPreferences.value = true
+    await flushPromises()
+    expect(actions.text()).not.toContain('common.retry')
+    expect(actions.text()).toContain('settings.resetPreferences')
+    expect(actions.text()).toContain('settings.replacePreferences')
+  })
+
+  it('does not report success when a sync action was skipped or superseded', async () => {
+    panelMocks.replacePreferences.mockResolvedValueOnce(false)
+    panelMocks.resetPreferences.mockResolvedValueOnce(false)
+    const wrapper = createWrapper({ embedded: true, allowedCategories: ['experience'] })
+
+    await findButtonByText(wrapper, 'settings.replacePreferences').trigger('click')
+    await findButtonByText(wrapper, 'settings.resetPreferences').trigger('click')
+    await flushPromises()
+
+    expect(panelMocks.replacePreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.resetPreferences).toHaveBeenCalledTimes(1)
+    expect(panelMocks.toastSuccess).not.toHaveBeenCalled()
   })
 
   it('allows selecting the current locale to cancel a pending locale change', async () => {
