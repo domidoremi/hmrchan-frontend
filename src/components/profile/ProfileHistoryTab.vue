@@ -116,8 +116,10 @@ import { normalizeHistorySummaryCounts } from '@/api/summaryCounts'
 import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import {
   captureAuthSessionSnapshot,
+  createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
+  type AuthSessionOperation,
 } from '@/services/authSessionScope'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
@@ -132,6 +134,7 @@ import {
   type HistoryPreviewRecord,
 } from '@/components/profile/postPreview'
 import { useProfileRemovalFocus } from './useProfileRemovalFocus'
+import { useProfileHistoryRemoval } from './useProfileHistoryRemoval'
 import { useProfilePaginationFocus } from './useProfilePaginationFocus'
 import { useProfilePagination } from './profilePagination'
 import {
@@ -162,6 +165,7 @@ const toastStore = useToastStore()
 const root = useTemplateRef<HTMLElement>('root')
 const paginationFocus = useProfilePaginationFocus(root, '.history-card')
 const removalFocus = useProfileRemovalFocus(root, '.clear-history-btn')
+const removal = useProfileHistoryRemoval('browsing')
 
 const historyRecords = ref<BrowsingHistoryItem[]>([])
 const history = computed(() =>
@@ -202,7 +206,7 @@ let historyController: AbortController | null = null
 let historyRequestToken = 0
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
-let clearController: AbortController | null = null
+let clearController: AuthSessionOperation | null = null
 let clearRequestToken = 0
 
 const displayTotal = computed(() => total.value ?? (history.value.length || undefined))
@@ -292,6 +296,9 @@ async function fetchHistory(reset = true): Promise<boolean> {
   const requestedPageSize = pageSize.value
 
   try {
+    const ready = removal.ready
+    if (ready) await ready
+    if (!isCurrent() || controller.signal.aborted) return false
     const res = await historyService.getBrowsingHistory(
       {
         limit: requestedPageSize,
@@ -397,16 +404,20 @@ function clearHistory(event?: MouseEvent) {
 async function confirmClearHistory() {
   const isCurrent = pendingClearScope
   if (!isCurrent?.() || disposed || isClearing.value) return
+  const controller = createAuthSessionOperation(currentUserId.value)
+  if (!controller.isCurrent()) return
   const restoreFocus = removalFocus.prepareRemoval()
-  const controller = new AbortController()
+  clearHistoryReturnState()
   clearController = controller
   const requestToken = ++clearRequestToken
   isClearing.value = true
   try {
-    await historyService.clearBrowsingHistory({
-      signal: controller.signal,
-      skipErrorToast: true,
-    })
+    await removal.track(
+      historyService.clearBrowsingHistory({
+        signal: controller.signal,
+        skipErrorToast: true,
+      })
+    )
     if (!isCurrent() || controller.signal.aborted || requestToken !== clearRequestToken) return
     cancelHistorySummary()
     historyRequestToken += 1
@@ -423,12 +434,12 @@ async function confirmClearHistory() {
     showClearDialog.value = false
     pendingClearScope = null
     void restoreFocus(0, () => isCurrent() && requestToken === clearRequestToken)
-    clearHistoryReturnState()
     toastStore.success(t('profile.historyCleared'))
   } catch (err) {
     if (!isCurrent() || controller.signal.aborted || requestToken !== clearRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
+    controller.dispose()
     if (isCurrent() && requestToken === clearRequestToken) {
       isClearing.value = false
       if (clearController === controller) {
@@ -504,7 +515,6 @@ onUnmounted(() => {
   cancelHistorySummary()
   historyController?.abort()
   historyController = null
-  cancelClearRequest()
 })
 </script>
 

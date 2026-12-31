@@ -111,7 +111,11 @@ describe.each([
         hasMore
       )
     )
-    state.summary.mockResolvedValue({ likes: count, commentFavorites: count, comments: count })
+    state.summary.mockResolvedValue({
+      likes_count: count,
+      comment_favorites_count: count,
+      comments_count: count,
+    })
     const wrapper = mount(component, {
       attachTo: document.body,
       props: component === ProfileCommentsTab ? {} : { showHeader: false },
@@ -360,21 +364,52 @@ describe.each([
     'waits for a previous view removal to %s before reading reopened rows',
     async (outcome) => {
       const pending = Promise.withResolvers<void>()
-      state.remove.mockReturnValueOnce(pending.promise)
+      state.remove.mockImplementationOnce((_id, { signal }: { signal: AbortSignal }) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => pending.reject(signal.reason), { once: true })
+        return pending.promise
+      })
       const previous = await render()
       await confirm(previous)
       previous.unmount()
-      const reopened = await render()
+      const reopened = await render(outcome === 'resolve' ? 1 : 2)
       expect(state.list).toHaveBeenCalledTimes(1)
+      expect(state.summary).toHaveBeenCalledTimes(1)
+      state.list.mockResolvedValueOnce(page(outcome === 'resolve' ? ['2'] : ['1', '2']))
       if (outcome === 'resolve') pending.resolve()
       else pending.reject(new Error('Removal failed'))
       await flushPromises()
       expect(state.list).toHaveBeenCalledTimes(2)
-      expect(reopened.findAll('.timeline-item')).toHaveLength(2)
+      expect(state.summary).toHaveBeenCalledTimes(2)
+      expect(reopened.findAll('.timeline-item')).toHaveLength(outcome === 'resolve' ? 1 : 2)
+      expect(reopened.text()).toContain('Comment 2')
+      expect(reopened.text().includes('Comment 1')).toBe(outcome === 'reject')
+      expect(state.remove).toHaveBeenCalledTimes(1)
       expect(state.toast.success).not.toHaveBeenCalled()
       expect(state.toast.error).not.toHaveBeenCalled()
+      transitionAuthSessionScope(null)
+      expect(state.remove.mock.calls[0]![1].signal.aborted).toBe(false)
     }
   )
+
+  it('cancels a departed view removal on session renewal without blocking the new list', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.remove.mockReturnValueOnce(pending.promise)
+    const previous = await render()
+    await confirm(previous)
+    const signal: AbortSignal = state.remove.mock.calls[0]![1].signal
+    previous.unmount()
+    expect.soft(signal.aborted).toBe(false)
+    transitionAuthSessionScope('reader')
+    expect(signal.aborted).toBe(true)
+    const reopened = await render()
+    expect(state.list).toHaveBeenCalledTimes(2)
+    pending.resolve()
+    await flushPromises()
+    expect(reopened.findAll('.timeline-item')).toHaveLength(2)
+    expect(state.toast.success).not.toHaveBeenCalled()
+    expect(state.toast.error).not.toHaveBeenCalled()
+  })
 
   it('can paginate in the original view while its own removal is pending', async () => {
     const pending = Promise.withResolvers<void>()

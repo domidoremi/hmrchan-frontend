@@ -408,7 +408,7 @@ describe('ProfileCommentFavoritesTab', () => {
       expect(config?.signal?.aborted).toBe(false)
 
       wrapper.unmount()
-      expect(config?.signal?.aborted).toBe(true)
+      expect(config?.signal?.aborted).toBe(false)
       if (outcome === 'resolve') pending.resolve()
       else pending.reject(new Error('late unfavorite failure'))
       await flushPromises()

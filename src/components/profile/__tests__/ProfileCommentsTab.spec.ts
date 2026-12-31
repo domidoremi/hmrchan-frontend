@@ -448,7 +448,7 @@ describe('ProfileCommentsTab', () => {
         expect(Reflect.get(wrapper.vm, 'comments')).toBe(comments)
         expect(Reflect.get(wrapper.vm, 'total')).toBe(2)
         expect(config).toEqual({ signal: expect.any(AbortSignal), skipErrorToast: true })
-        expect(config?.signal?.aborted).toBe(true)
+        expect(config?.signal?.aborted).toBe(false)
       }
     )
 
@@ -519,7 +519,7 @@ describe('ProfileCommentsTab', () => {
       { transition: 'a new session', outcome: 'resolve' },
       { transition: 'a new session', outcome: 'reject' },
     ] as const)(
-      'cancels all deletes on $transition and ignores their late $outcome results',
+      'only cancels deletes on session changes and ignores late $outcome after $transition',
       async ({ transition, outcome }) => {
         const first = Promise.withResolvers<void>()
         const second = Promise.withResolvers<void>()
@@ -549,7 +549,9 @@ describe('ProfileCommentsTab', () => {
           currentOperation = invokeSetupMethod(wrapper, 'confirmDelete')
           await nextTick()
         }
-        expect(previousConfigs.map((config) => config.signal?.aborted)).toEqual([true, true])
+        expect(previousConfigs.map((config) => config.signal?.aborted)).toEqual(
+          transition === 'unmount' ? [false, false] : [true, true]
+        )
         const before = publishedCommentsState(wrapper)
 
         if (outcome === 'resolve') {

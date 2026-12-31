@@ -117,11 +117,13 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useAuthStore, useToastStore } from '@/stores'
 import {
   captureAuthSessionSnapshot,
+  createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
+  type AuthSessionOperation,
 } from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
-import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
+import { useProfileHistoryRemoval } from './useProfileHistoryRemoval'
 import { getCommentTarget } from './commentTarget'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
@@ -150,7 +152,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const navigate = useNavigationFeedback(() => t('profile.tabs.comments'), [() => authStore.user?.id])
-const removal = useCommentHistoryRemoval('comments')
+const removal = useProfileHistoryRemoval('comments')
 const root = useTemplateRef<HTMLElement>('root')
 const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.delete-btn')
@@ -186,7 +188,7 @@ let pendingCommentRemovals: Set<string> | null = null
 let summaryController: AbortController | null = null
 let summaryRequestToken = 0
 let summaryQueued = false
-const deleteControllers = new Map<string, AbortController>()
+const deleteControllers = new Map<string, AuthSessionOperation>()
 
 const isEmpty = computed(() => comments.value.length === 0 && !hasMore.value)
 const displayTotal = computed(() => total.value ?? (comments.value.length || undefined))
@@ -431,8 +433,9 @@ async function confirmDelete() {
   const commentId = pendingDeleteId.value
   const key = profileRowKey(commentId)
   if (deleteControllers.has(key)) return
+  const controller = createAuthSessionOperation(currentUserId.value)
+  if (!controller.isCurrent()) return
   const restoreFocus = removalFocus.prepareRemoval()
-  const controller = new AbortController()
   deleteControllers.set(key, controller)
   deletingIds.value.add(key)
   if (summaryController) summaryQueued = true
@@ -466,6 +469,7 @@ async function confirmDelete() {
     if (!isCurrent() || controller.signal.aborted) return
     toastStore.error(err instanceof ApiError ? err.message : t('comment.error.deleteFailed'))
   } finally {
+    controller.dispose()
     if (isCurrent() && deleteControllers.get(key) === controller) {
       if (pendingDeleteId.value === commentId) {
         pendingDeleteId.value = null
@@ -512,7 +516,6 @@ onUnmounted(() => {
   cancelCommentsSummary()
   summaryQueued = false
   abortCommentsRequest()
-  abortDeleteRequests()
 })
 </script>
 

@@ -542,7 +542,7 @@ describe('ProfileLikesTab', () => {
       const config = state.apiDelete.mock.calls[0]?.[1]
       expect(config?.signal?.aborted).toBe(false)
       wrapper.unmount()
-      expect(config?.signal?.aborted).toBe(true)
+      expect(config?.signal?.aborted).toBe(false)
 
       if (outcome === 'resolve') {
         pending.resolve()

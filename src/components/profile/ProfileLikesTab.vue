@@ -117,11 +117,13 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useAuthStore, useToastStore } from '@/stores'
 import {
   captureAuthSessionSnapshot,
+  createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
+  type AuthSessionOperation,
 } from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
-import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
+import { useProfileHistoryRemoval } from './useProfileHistoryRemoval'
 import { getCommentTarget } from './commentTarget'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
@@ -172,7 +174,7 @@ const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const toastStore = useToastStore()
 const navigate = useNavigationFeedback(() => t('profile.tabs.likes'), [() => authStore.user?.id])
-const removal = useCommentHistoryRemoval('likes')
+const removal = useProfileHistoryRemoval('likes')
 const root = useTemplateRef<HTMLElement>('root')
 const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.unlike-btn')
@@ -208,7 +210,7 @@ let pendingLikeRemovals: Set<string> | null = null
 let likesSummaryController: AbortController | null = null
 let likesSummaryRequestToken = 0
 let likesSummaryQueued = false
-let unlikeController: AbortController | null = null
+let unlikeController: AuthSessionOperation | null = null
 let unlikeRequestToken = 0
 
 const isEmpty = computed(() => comments.value.length === 0 && !hasMore.value)
@@ -465,10 +467,11 @@ async function confirmUnlike() {
   if (!isCurrent?.() || unlikingId.value !== null) return
   if (!pendingUnlikeComment.value) return
   const comment = pendingUnlikeComment.value
+  const controller = createAuthSessionOperation(currentUserId.value)
+  if (!controller.isCurrent()) return
   const restoreFocus = removalFocus.prepareRemoval()
   if (likesSummaryController) likesSummaryQueued = true
   cancelLikesSummary()
-  const controller = new AbortController()
   unlikeController = controller
   const requestToken = ++unlikeRequestToken
   unlikingId.value = comment.id
@@ -492,6 +495,7 @@ async function confirmUnlike() {
     if (!isCurrent() || controller.signal.aborted || requestToken !== unlikeRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
+    controller.dispose()
     if (isCurrent() && requestToken === unlikeRequestToken) {
       unlikingId.value = null
       pendingUnlikeComment.value = null
@@ -510,7 +514,6 @@ onUnmounted(() => {
   cancelLikesSummary()
   likesSummaryQueued = false
   abortLikesRequest()
-  cancelUnlikeRequest()
 })
 </script>
 
