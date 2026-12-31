@@ -84,6 +84,102 @@ afterEach(() => {
 })
 
 describe('journal favorites store synchronization', () => {
+  it('loads folder and tag from the URL and keeps both on every page', async () => {
+    mocks.route.query = { folder: 'Photography / 2026', tag: 'live & stage' }
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'folder-next'))
+      .mockResolvedValueOnce(favoritePage(1, null, 1))
+    const data = start()
+    await flushPromises()
+    await data.load(true)
+
+    expect(mocks.list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20, cursor: null, folder_name: 'Photography / 2026', tag: 'live & stage' },
+      { limit: 20, cursor: 'folder-next', folder_name: 'Photography / 2026', tag: 'live & stage' },
+    ])
+    expect(data.posts.value).toHaveLength(2)
+    expect(data.hasMore.value).toBe(false)
+  })
+
+  it('restarts from the first page on classification changes and ignores the old continuation', async () => {
+    const oldPage = heldPage()
+    const filteredPage = heldPage()
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'all-next'))
+      .mockReturnValueOnce(oldPage.promise)
+      .mockReturnValueOnce(filteredPage.promise)
+    const data = start()
+    await flushPromises()
+    const more = data.load(true)
+    mocks.route.query = { folder: 'Stage' }
+    await flushPromises()
+    expect(mocks.list.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    expect(mocks.list).toHaveBeenLastCalledWith(
+      { limit: 20, cursor: null, folder_name: 'Stage' },
+      expect.anything()
+    )
+    expect(data.resourceStates.value.posts).toBe('loading')
+    expect(data.posts.value).toEqual([])
+    filteredPage.complete(favoritePage(1, 'stage-next', 3))
+    await flushPromises()
+    oldPage.complete(favoritePage(1, 'stale-next', 2))
+    await more
+    await flushPromises()
+    expect(data.posts.value.map(({ id }) => id)).toEqual([favorite(3).post_id])
+    expect(data.hasMore.value).toBe(true)
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
+  it('follows external URL changes and clears a previously active store filter', async () => {
+    useFavoritesStore().setFilter({ folder: 'Not in this URL', tag: 'old' }, false)
+    mocks.list.mockResolvedValue(favoritePage(1))
+    const data = start()
+    await flushPromises()
+    expect(mocks.list).toHaveBeenLastCalledWith({ limit: 20, cursor: null }, expect.anything())
+    mocks.route.query = { folder: 'Stage', tag: 'live' }
+    await flushPromises()
+    mocks.route.query = { tag: 'live' }
+    await flushPromises()
+    mocks.route.query = {}
+    await flushPromises()
+    expect(mocks.list.mock.calls.map(([params]) => [params.folder_name, params.tag])).toEqual([
+      [undefined, undefined],
+      ['Stage', 'live'],
+      [undefined, 'live'],
+      [undefined, undefined],
+    ])
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
+  it('retries a failed filtered first page without a stale continuation cursor', async () => {
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'old-next'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce(favoritePage(1, null, 1))
+    const data = start()
+    await flushPromises()
+    mocks.route.query = { tag: 'live' }
+    await flushPromises()
+    expect(data.resourceStates.value.posts).toBe('error')
+    expect(data.hasMore.value).toBe(false)
+    await data.load()
+    expect(mocks.list).toHaveBeenLastCalledWith(
+      { limit: 20, cursor: null, tag: 'live' },
+      expect.anything()
+    )
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
+  it('does not reload public content for favorites-only URL filters', async () => {
+    const data = start(ref('explore'))
+    await flushPromises()
+    mocks.route.query = { folder: 'Stage', tag: 'live' }
+    await flushPromises()
+    expect(mocks.posts).toHaveBeenCalledTimes(1)
+    expect(mocks.list).not.toHaveBeenCalled()
+    expect(data.resourceStates.value.posts).toBe('ready')
+  })
+
   it('publishes hydrated details to shallow page watchers without replacing other records', async () => {
     const first = Promise.withResolvers<unknown>()
     const second = Promise.withResolvers<unknown>()

@@ -1436,6 +1436,8 @@
     "organizeHint": "按文件夹、标签和更新时间快速定位收藏内容。",
     "allFolders": "全部文件夹",
     "allTags": "全部标签",
+    "filtersLoading": "正在加载文件夹与标签…",
+    "filtersFailed": "文件夹与标签暂时无法加载，仍可浏览收藏。",
     "sortNewest": "按收藏时间（最新）",
     "sortOldest": "按收藏时间（最早）",
     "sortUpdated": "按更新时间（最新）",

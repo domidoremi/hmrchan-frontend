@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     isLoading: false,
     error: null as string | null,
     fetchFavorites: vi.fn(),
+    setFilter: vi.fn(),
   },
   posts: vi.fn(),
   getPost: vi.fn(),
@@ -64,6 +65,7 @@ beforeEach(() => {
     isLoading: false,
     error: null,
     fetchFavorites: vi.fn().mockResolvedValue(true),
+    setFilter: vi.fn(),
   })
   mocks.posts.mockResolvedValue(response('post'))
   mocks.search.mockResolvedValue(response('search'))

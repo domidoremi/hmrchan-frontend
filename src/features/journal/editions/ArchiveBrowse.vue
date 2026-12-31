@@ -20,6 +20,7 @@
         </button>
       </form>
     </header>
+    <slot name="organize" />
     <NextCollection
       v-bind="collectionProps"
       :eager-first-image="!favorites"
@@ -57,6 +58,7 @@ const props = defineProps<{
   platform: string
   sort: string
   contentType: string
+  collectionFiltered?: boolean
   layout?: string
   hasMore: boolean
   loading: boolean
@@ -83,6 +85,7 @@ const collectionProps = computed(() => ({
   platform: props.platform,
   sort: props.sort,
   contentType: props.contentType,
+  collectionFiltered: props.collectionFiltered,
   layout: props.layout ?? 'grid',
   hasMore: props.hasMore,
   loading: props.loading,
@@ -95,7 +98,7 @@ const { search, searchInput, searchEvents, commitSearch } = useBrowseSearch(
   (value) => emit('change', 'q', value)
 )
 const rememberFilterFocus = useBrowseFilterFocus(
-  () => [props.query, props.platform, props.contentType, props.sort],
+  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFiltered],
   searchInput
 )
 // JournalPage's favorite-card directive coordinates neighboring result focus.

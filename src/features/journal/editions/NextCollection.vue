@@ -119,7 +119,7 @@
       </div>
     </div>
     <div
-      v-if="hasFilters"
+      v-if="activeFilters.length"
       class="next-filter-summary active-query-summary"
       :aria-label="t('journal.filters.active')"
     >
@@ -366,6 +366,7 @@ const props = withDefaults(
     layout?: string | undefined
     query?: string
     contentType?: string
+    collectionFiltered?: boolean | undefined
     showType?: boolean
     heading?: string
     favorites?: boolean
@@ -460,7 +461,7 @@ const activeFilters = computed(() => [
       ]
     : []),
 ])
-const hasFilters = computed(() => activeFilters.value.length > 0)
+const hasFilters = computed(() => props.collectionFiltered || activeFilters.value.length > 0)
 const {
   selected,
   selectedId,

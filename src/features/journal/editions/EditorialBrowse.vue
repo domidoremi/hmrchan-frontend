@@ -17,6 +17,7 @@
         <JournalIcon :name="favorites ? 'bookmark' : 'compass'" />
       </div>
     </header>
+    <slot name="organize" />
     <div class="editorial-browse-toolbar" data-reveal>
       <form class="explore-search" @submit.prevent="commitSearch">
         <JournalIcon name="search" /><input
@@ -157,6 +158,7 @@ const props = defineProps<{
   platform: string
   sort: string
   contentType: string
+  collectionFiltered?: boolean
   layout: string
   hasMore: boolean
   loading: boolean
@@ -179,7 +181,7 @@ const { search, searchInput, searchEvents, commitSearch } = useBrowseSearch(
 const grid = ref<HTMLElement>(),
   runtime = useJournal()
 const rememberFilterFocus = useBrowseFilterFocus(
-  () => [props.query, props.platform, props.contentType, props.sort],
+  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFiltered],
   searchInput
 )
 const rememberSaveFocus = useBrowseFilterFocus(
@@ -196,6 +198,7 @@ const readState = computed(() => props.state ?? (props.loading ? 'loading' : 're
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(
   () =>
+    props.collectionFiltered ||
     Boolean(props.query) ||
     props.platform !== 'all' ||
     props.contentType !== '全部' ||

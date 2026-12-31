@@ -313,11 +313,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
         signal: controller.signal,
         skipErrorToast: true,
       })
-      if (controller.signal.aborted || requestToken !== fetchFoldersToken) return
+      if (controller.signal.aborted || requestToken !== fetchFoldersToken) return false
       folders.value = res.folders
+      return true
     } catch {
-      if (controller.signal.aborted || requestToken !== fetchFoldersToken) return
-      // silent
+      return false
     } finally {
       if (fetchFoldersController === controller) {
         fetchFoldersController = null
@@ -336,11 +336,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
         signal: controller.signal,
         skipErrorToast: true,
       })
-      if (controller.signal.aborted || requestToken !== fetchTagsToken) return
+      if (controller.signal.aborted || requestToken !== fetchTagsToken) return false
       tags.value = result
+      return true
     } catch {
-      if (controller.signal.aborted || requestToken !== fetchTagsToken) return
-      // silent
+      return false
     } finally {
       if (fetchTagsController === controller) {
         fetchTagsController = null

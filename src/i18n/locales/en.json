@@ -1436,6 +1436,8 @@
     "organizeHint": "Filter by folder, tag, or update time to find saved posts faster.",
     "allFolders": "All folders",
     "allTags": "All tags",
+    "filtersLoading": "Loading folders and tags…",
+    "filtersFailed": "Folders and tags could not be loaded. You can still browse your favorites.",
     "sortNewest": "Saved time (newest)",
     "sortOldest": "Saved time (oldest)",
     "sortUpdated": "Updated time (newest)",

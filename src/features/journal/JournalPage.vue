@@ -44,6 +44,7 @@
       :platform="platform"
       :sort="sort"
       :content-type="contentType"
+      :collection-filtered="collectionFiltered"
       :layout="layout"
       :has-more="browseHasMore"
       :loading="loading"
@@ -56,7 +57,15 @@
       @save="save"
       @open="dialogs.openPost($event)"
       @explore="router.push('/explore')"
-    />
+    >
+      <template v-if="page === 'favorites' && auth.isAuthenticated && !fixture" #organize>
+        <JournalFavoriteFilters
+          :folder="favoriteFilters.folder"
+          :tag="favoriteFilters.tag"
+          @change="change"
+        />
+      </template>
+    </JournalBrowse>
     <JournalSchedule
       v-else-if="page === 'schedule'"
       :events="events"
@@ -119,7 +128,8 @@ import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
-import { resolveJournalPage } from './journalRoute'
+import { journalFavoriteFilters, resolveJournalPage } from './journalRoute'
+import JournalFavoriteFilters from './JournalFavoriteFilters.vue'
 import { useJournalData } from './useJournalData'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, journalSavesKey, useJournal } from './context'
@@ -173,6 +183,11 @@ function unmountComposer() {
   composerHost = null
 }
 const page = computed(() => resolveJournalPage(route) ?? 'home')
+const favoriteFilters = computed(() => journalFavoriteFilters(route.query))
+const collectionFiltered = computed(
+  () =>
+    page.value === 'favorites' && Boolean(favoriteFilters.value.folder || favoriteFilters.value.tag)
+)
 const {
   posts,
   events,
@@ -440,7 +455,8 @@ function change(key: string, value: string) {
 }
 function resetFilters() {
   replaceQuery((query) => {
-    for (const key of ['q', 'platform', 'type', 'collection', 'sort']) delete query[key]
+    for (const key of ['q', 'platform', 'type', 'collection', 'sort', 'folder', 'tag'])
+      delete query[key]
   })
 }
 const requireAccount = () => operations.requireAccount(() => Boolean(root.value))
