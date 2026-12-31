@@ -207,6 +207,7 @@ import StateIndicator from '@/components/ui/StateIndicator.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import Avatar from '@/components/ui/Avatar.vue'
+import { openedNotificationTarget, rememberNotificationReturn } from './notificationNavigation'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -557,13 +558,13 @@ async function handleMessageClick(message: InboxMessage) {
   }
 
   // A successful route change can unmount the tab before the navigation promise resolves.
-  if (
-    message.is_read ||
-    request.sequence !== navigationRequest ||
-    !isAuthSessionSnapshotCurrent(session)
-  )
-    return
-  if (canActOnMessage(message, 'read')) {
+  if (request.sequence !== navigationRequest || !isAuthSessionSnapshotCurrent(session)) return
+  if (target.kind === 'internal') {
+    const destination = router.currentRoute.value
+    rememberNotificationReturn(originRoute.fullPath, destination.fullPath)
+    if (!openedNotificationTarget(destination)) return
+  }
+  if (!message.is_read && canActOnMessage(message, 'read')) {
     void notifStore.markAsRead(message.id)
   }
 }

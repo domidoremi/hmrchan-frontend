@@ -11,6 +11,7 @@ import {
 } from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { generateUUID } from '@/utils/crypto'
 import {
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
@@ -222,6 +223,8 @@ export function useDiscussionDraft(
           })),
           version: 1,
           savedAt: Date.now(),
+          // Equal text and timestamps can still belong to different edits or editor instances.
+          revisionId: generateUUID(),
         }
         const raw = JSON.stringify(record)
         if (raw.length > MAX_ENCODED_DRAFT_LENGTH || draftTextLength(record) > MAX_DRAFT_LENGTH)
