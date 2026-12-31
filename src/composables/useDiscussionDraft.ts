@@ -11,6 +11,7 @@ import {
 } from 'vue'
 import type { DiscussionCategory, PostReference } from '@/api/discussionService'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
+import { generateUUID } from '@/utils/crypto'
 import {
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
@@ -191,6 +192,8 @@ export function useDiscussionDraft(
           selectedPosts: value.value.selectedPosts.map(({ id, title }) => ({ id, title })),
           version: 1,
           savedAt: Date.now(),
+          // Equal text and timestamps can still belong to different edits or editor instances.
+          revisionId: generateUUID(),
         })
         if (raw.length > MAX_DRAFT_LENGTH) throw new RangeError('Discussion draft too large')
         localStorage.setItem(key, raw)
