@@ -227,7 +227,7 @@ describe('Profile history clear focus', () => {
       target.textContent = 'Current action'
       document.body.append(target)
       target.focus()
-      expect(config.signal.aborted).toBe(true)
+      expect(config.signal.aborted).toBe(boundary === 'session change')
       if (outcome === 'success') pending.resolve()
       else pending.reject(new Error('Clear unavailable'))
       await flushPromises()

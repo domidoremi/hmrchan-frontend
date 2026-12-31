@@ -931,27 +931,82 @@ describe('ProfileHistoryTab', () => {
   })
 
   it.each(['success', 'failure'] as const)(
-    'ignores a pending clear %s after the tab unmounts',
+    'reloads only after a pending clear finishes with %s in the previous view',
     async (outcome) => {
       const pending = Promise.withResolvers<void>()
-      state.clearBrowsingHistory.mockReturnValueOnce(pending.promise)
+      state.clearBrowsingHistory.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => pending.reject(signal.reason), { once: true })
+        return pending.promise
+      })
       const wrapper = mountHistoryTab(true)
       await flushPromises()
       await confirmHistoryClear(wrapper)
       wrapper.unmount()
+      const reopened = mountHistoryTab(true)
+      pageSize.value = 30
+      await flushPromises()
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(1)
+      expect(state.getStats).toHaveBeenCalledTimes(1)
+      expect(reopened.find('.history-skeleton').exists()).toBe(true)
 
       if (outcome === 'success') {
+        state.getBrowsingHistory.mockResolvedValueOnce({
+          items: [],
+          has_more: false,
+          next_cursor: null,
+        })
+        state.getStats.mockResolvedValueOnce({ history: 0 })
         pending.resolve()
       } else {
         pending.reject(new Error('Clear unavailable'))
       }
       await flushPromises()
 
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      expect(state.getBrowsingHistory.mock.lastCall?.[0]).toMatchObject({ limit: 30, cursor: null })
+      expect(reopened.find('.history-skeleton').exists()).toBe(false)
+      expect(reopened.findAll('.history-card')).toHaveLength(outcome === 'success' ? 0 : 2)
+      expect(reopened.find('.load-more-section-stub').exists()).toBe(outcome === 'failure')
       expect(state.clearBrowsingHistory).toHaveBeenCalledTimes(1)
       expect(state.toastStore.success).not.toHaveBeenCalled()
       expect(state.toastStore.error).not.toHaveBeenCalled()
     }
   )
+
+  it('does not restore an old preview snapshot when leaving during a confirmed clear', async () => {
+    const originalState: unknown = window.history.state
+    const entry = { current: '/profile/history', position: 4 }
+    const pending = Promise.withResolvers<void>()
+    state.clearBrowsingHistory.mockReturnValueOnce(pending.promise)
+    try {
+      window.history.replaceState(entry, '')
+      const previous = mountHistoryTab()
+      await flushPromises()
+      await previous.get('.profile-post-preview-card-stub').trigger('click')
+      await confirmHistoryClear(previous)
+      previous.unmount()
+      window.history.replaceState({ ...entry, forward: '/post/post-1' }, '')
+      const reopened = mountHistoryTab()
+      await flushPromises()
+      expect(reopened.find('.history-skeleton').exists()).toBe(true)
+      expect(reopened.find('.history-card').exists()).toBe(false)
+      transitionAuthSessionScope('user-a')
+      await flushPromises()
+      expect(state.clearBrowsingHistory.mock.calls[0]![0].signal.aborted).toBe(true)
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      expect(reopened.findAll('.history-card')).toHaveLength(2)
+      pending.resolve()
+      await flushPromises()
+      expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+      expect(reopened.findAll('.history-card')).toHaveLength(2)
+      expect(state.toastStore.success).not.toHaveBeenCalled()
+    } finally {
+      pending.resolve()
+      window.history.replaceState(originalState, '')
+    }
+  })
+
   it('opens author visits without caching them as posts and keeps invalid date badges readable', async () => {
     state.getBrowsingHistory.mockResolvedValueOnce({
       items: [

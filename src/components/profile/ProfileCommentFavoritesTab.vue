@@ -135,11 +135,13 @@ import { usePreferredPageSize } from '@/composables/usePreferredPageSize'
 import { useAuthStore, useToastStore } from '@/stores'
 import {
   captureAuthSessionSnapshot,
+  createAuthSessionOperation,
   isAuthSessionSnapshotCurrent,
   subscribeAuthSessionScope,
+  type AuthSessionOperation,
 } from '@/services/authSessionScope'
 import { formatRelativeTime } from '@/utils/date'
-import { useCommentHistoryRemoval } from './useCommentHistoryRemoval'
+import { useProfileHistoryRemoval } from './useProfileHistoryRemoval'
 import { getCommentTarget } from './commentTarget'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
@@ -168,7 +170,7 @@ const navigate = useNavigationFeedback(
   () => t('profile.tabs.commentFavorites'),
   [() => authStore.user?.id]
 )
-const removal = useCommentHistoryRemoval('comment-favorites')
+const removal = useProfileHistoryRemoval('comment-favorites')
 const root = useTemplateRef<HTMLElement>('root')
 const paginationFocus = useProfilePaginationFocus(root, '.timeline-item')
 const removalFocus = useProfileRemovalFocus(root, '.unfav-btn')
@@ -210,7 +212,7 @@ let pendingFavoriteRemovals: Set<string> | null = null
 let commentFavoritesSummaryController: AbortController | null = null
 let commentFavoritesSummaryRequestToken = 0
 let commentFavoritesSummaryQueued = false
-let unfavoriteController: AbortController | null = null
+let unfavoriteController: AuthSessionOperation | null = null
 let unfavoriteRequestToken = 0
 
 const isEmpty = computed(() => items.value.length === 0 && !hasMore.value)
@@ -489,11 +491,12 @@ async function confirmUnfavorite() {
     return
   const isCurrent = pendingUnfavoriteScope
   const item = pendingUnfavoriteItem.value
+  const controller = createAuthSessionOperation(currentUserId.value)
+  if (!controller.isCurrent()) return
   const restoreFocus = removalFocus.prepareRemoval()
   abortUnfavoriteRequest()
   if (commentFavoritesSummaryController) commentFavoritesSummaryQueued = true
   cancelCommentFavoritesSummary()
-  const controller = new AbortController()
   unfavoriteController = controller
   const requestToken = unfavoriteRequestToken
   unfavoritingId.value = item.id
@@ -517,6 +520,7 @@ async function confirmUnfavorite() {
     if (!isCurrent() || controller.signal.aborted || requestToken !== unfavoriteRequestToken) return
     toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
+    controller.dispose()
     if (isCurrent() && requestToken === unfavoriteRequestToken) {
       unfavoritingId.value = null
       if (pendingUnfavoriteItem.value?.id === item.id) {
@@ -537,7 +541,6 @@ onUnmounted(() => {
   cancelCommentFavoritesSummary()
   commentFavoritesSummaryQueued = false
   abortCommentFavoritesRequest()
-  abortUnfavoriteRequest()
 })
 </script>
 
