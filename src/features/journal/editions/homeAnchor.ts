@@ -1,4 +1,10 @@
 import { onBeforeUnmount } from 'vue'
+import {
+  isNavigationFailure,
+  NavigationFailureType,
+  useRouter,
+  type RouteLocationNormalized,
+} from 'vue-router'
 import { createResizeObserver } from '@/utils/modernAPIs'
 import { scrollHomeTo } from './useHomeScroll'
 import { headerInset } from './homeChrome'
@@ -15,7 +21,7 @@ export function followHomeAnchor(
   let resize: ResizeObserver | null = null
 
   function stop(event?: Event) {
-    if (event && event === initiatingEvent) return
+    if (lifetime.signal.aborted || (event && event === initiatingEvent)) return
     lifetime.abort()
     resize?.disconnect()
     clearTimeout(limit)
@@ -65,24 +71,73 @@ export function followHomeChapter(target: HTMLElement, end: boolean, event?: Eve
   )
 }
 
-export function useHomeSectionJump() {
-  let stopFollowing: (() => void) | undefined
-  onBeforeUnmount(() => stopFollowing?.())
+export function isHomeSectionRoute(route: Pick<RouteLocationNormalized, 'path' | 'hash'>) {
+  return (
+    (route.path === '/' || (import.meta.env.DEV && route.path === '/__journal/home')) &&
+    [
+      '#issue-cover',
+      '#issue-latest',
+      '#issue-film',
+      '#issue-calendar',
+      '#issue-conversation',
+    ].includes(route.hash)
+  )
+}
 
-  return (event: MouseEvent, id: string, onNavigate?: () => void) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return
-    const target = document.getElementById(id)
-    if (!target) return
-    event.preventDefault()
-    const header = target.closest('.journal-shell')?.querySelector<HTMLElement>('.edition-header')
-    onNavigate?.()
-    target.focus({ preventScroll: true })
+/** A navigation owns both the late chapter request and its bounded layout following. */
+export function requestHomeSectionAnchor(route: Pick<RouteLocationNormalized, 'hash' | 'meta'>) {
+  const id = route.hash.slice(1)
+  const lifetime = new AbortController()
+  let stopFollowing: (() => void) | undefined
+  function stop() {
+    lifetime.abort()
     stopFollowing?.()
+    if (route.meta.onAnchorMounted === mounted) delete route.meta.onAnchorMounted
+  }
+  function mounted(target: HTMLElement) {
+    if (lifetime.signal.aborted || target.id !== id || !target.isConnected) return
+    if (route.meta.onAnchorMounted === mounted) delete route.meta.onAnchorMounted
+    lifetime.abort()
+    const header = target.closest('.journal-shell')?.querySelector<HTMLElement>('.edition-header')
     stopFollowing = followHomeAnchor(
       target,
       () => headerInset(header),
       document.body.dataset['motion'] === 'full'
     )
+  }
+  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
+    window.addEventListener(event, stop, { passive: true, signal: lifetime.signal })
+  const target = document.getElementById(id)
+  if (target) mounted(target)
+  else route.meta.onAnchorMounted = mounted
+  return stop
+}
+
+export function useHomeSectionJump() {
+  const router = useRouter()
+  let navigationId = 0
+  onBeforeUnmount(() => navigationId++)
+
+  return async (event: MouseEvent, id: string, onNavigate?: () => void) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return
+    const target = document.getElementById(id)
+    if (!target) return
+    event.preventDefault()
+    const current = ++navigationId
+    const from = router.currentRoute.value
+    const hash = `#${id}`
+    const failure = await router.push({ path: from.path, query: from.query, hash })
+    if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+    const route = router.currentRoute.value
+    if (
+      current !== navigationId ||
+      route.path !== from.path ||
+      route.hash !== hash ||
+      !target.isConnected
+    )
+      return
+    onNavigate?.()
+    target.focus({ preventScroll: true })
   }
 }

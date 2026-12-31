@@ -17,6 +17,10 @@ import i18n from '@/i18n'
 import { prefersReducedMotion } from '@/utils/performance'
 import { findSecurityPanelByHash } from '@/views/profile-security/profileSecurityPageModel'
 import { resolveCommentAnchor } from '@/composables/useCommentAnchor'
+import {
+  isHomeSectionRoute,
+  requestHomeSectionAnchor,
+} from '@/features/journal/editions/homeAnchor'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
   getRiskMode,
@@ -84,6 +88,8 @@ function shouldPreserveIntraViewNavigation(
   if (to.fullPath === from.fullPath) {
     return true
   }
+
+  if (isHomeSectionRoute(to) && to.hash !== from.hash) return false
 
   if (to.path === from.path && !to.hash && from.hash && from.hash === to.meta.deferredAnchor) {
     return true
@@ -626,6 +632,13 @@ export function createScrollBehavior(): RouterScrollBehavior {
 
         frameId = requestAnimationFrame(check)
       })
+    }
+    if (
+      isHomeSectionRoute(to) &&
+      (to.path !== from.path || to.hash !== from.hash || to.fullPath === from.fullPath)
+    ) {
+      cancelPendingRestore = requestHomeSectionAnchor(to)
+      return false
     }
     if (shouldPreserveIntraViewNavigation(to, from)) {
       return false

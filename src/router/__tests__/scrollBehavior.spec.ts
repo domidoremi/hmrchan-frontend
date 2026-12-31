@@ -3,7 +3,13 @@ import { START_LOCATION } from 'vue-router'
 
 import router, { createScrollBehavior, shouldPreserveScrollForNavigation } from '../index'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  document.body.replaceChildren()
+  delete document.body.dataset['motion']
+})
 
 const route = (path: string, hash = '') => ({
   ...START_LOCATION,
@@ -14,6 +20,84 @@ const route = (path: string, hash = '') => ({
 })
 
 describe('router scroll preservation', () => {
+  it('aligns a shared home chapter below the header without moving keyboard focus', () => {
+    document.body.dataset['motion'] = 'reduced'
+    vi.stubGlobal('scrollY', 500)
+    document.body.innerHTML =
+      '<main class="journal-shell"><header class="edition-header" style="top:12px"></header><button>Reading</button><section id="issue-calendar" tabindex="-1"></section></main>'
+    const header = document.querySelector('header')!
+    const target = document.querySelector('section')!
+    const button = document.querySelector('button')!
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({ height: 60 } as DOMRect)
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({ top: 400 } as DOMRect)
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const scroll = createScrollBehavior()
+    const chapter = route('/', '#issue-calendar')
+    try {
+      button.focus()
+      expect(shouldPreserveScrollForNavigation(chapter, route('/', '#issue-latest'))).toBe(false)
+      expect(scroll(chapter, route('/', '#issue-latest'), null)).toBe(false)
+      expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 828, behavior: 'instant' })
+      expect(document.activeElement).toBe(button)
+      scrollTo.mockClear()
+      const filtered = { ...chapter, fullPath: '/?preview=post-1#issue-calendar' }
+      expect(scroll(filtered, chapter, null)).toBe(false)
+      expect(scrollTo).not.toHaveBeenCalled()
+    } finally {
+      scroll(route('/about'), chapter, null)
+    }
+  })
+
+  it('waits for an asynchronous home chapter only on the requesting navigation', () => {
+    vi.useFakeTimers()
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const scroll = createScrollBehavior()
+    const chapter = route('/', '#issue-film')
+    const target = document.createElement('section')
+    document.body.append(target)
+    try {
+      expect(scroll(chapter, route('/about'), null)).toBe(false)
+      expect(chapter.meta.onAnchorMounted).toBeTypeOf('function')
+      expect(router.resolve('/#issue-film').meta.onAnchorMounted).toBeUndefined()
+      vi.advanceTimersByTime(5000)
+      expect(chapter.meta.onAnchorMounted).toBeTypeOf('function')
+      chapter.meta.onAnchorMounted?.(target)
+      expect(scrollTo).not.toHaveBeenCalled()
+      target.id = 'issue-film'
+      chapter.meta.onAnchorMounted?.(target)
+      expect(scrollTo).toHaveBeenCalledOnce()
+      expect(chapter.meta.onAnchorMounted).toBeUndefined()
+      vi.advanceTimersByTime(4000)
+      expect(vi.getTimerCount()).toBe(0)
+      document.dispatchEvent(new Event('journalchromechange'))
+      expect(scrollTo).toHaveBeenCalledOnce()
+    } finally {
+      scroll(route('/about'), chapter, null)
+    }
+  })
+
+  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'navigation'])(
+    'does not jump to a late home chapter after %s cancels the request',
+    (cancellation) => {
+      vi.useFakeTimers()
+      const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      const scroll = createScrollBehavior()
+      const chapter = route('/', '#issue-film')
+      expect(scroll(chapter, route('/about'), null)).toBe(false)
+      const mounted = chapter.meta.onAnchorMounted
+      expect(mounted).toBeTypeOf('function')
+      if (cancellation === 'navigation') scroll(route('/about'), chapter, null)
+      else window.dispatchEvent(new Event(cancellation))
+      expect(chapter.meta.onAnchorMounted).toBeUndefined()
+      const target = document.createElement('section')
+      target.id = 'issue-film'
+      document.body.append(target)
+      mounted?.(target)
+      expect(scrollTo).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
   it.each([
     { reducedMotion: false, smoothScroll: '', behavior: 'smooth' },
     { reducedMotion: false, smoothScroll: 'normal', behavior: 'auto' },
@@ -144,6 +228,7 @@ describe('router scroll preservation', () => {
 
   it.each([
     ['/feed', ''],
+    ['/', '#issue-film'],
     ['/community/discussions/discussion-1', '#comment-root'],
     ['/post/post-1', '#comment-reply'],
     ['/profile/settings', '#basic-info'],
