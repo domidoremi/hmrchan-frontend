@@ -76,9 +76,9 @@
       shared-preview
     />
     <TransitionGroup
-      v-if="(isReady || keepSortControls) && comments.length"
+      v-if="(isReady || keepSortControls || confirmedComments.length) && comments.length"
       :key="commentScope"
-      :hidden="!isReady"
+      :hidden="!isReady && !confirmedComments.length"
       name="list"
       tag="div"
       class="comments-list"
@@ -88,6 +88,7 @@
         :key="comment.id"
         :comment="comment"
         :post-id="props.postId"
+        :hidden="!isReady && !confirmedComments.includes(comment)"
         :class="{
           'comment-read-anchor': index === 0,
           'comment-page-anchor': comment.id === pageAnchorId,
@@ -194,6 +195,7 @@ const retryControl = useTemplateRef<InstanceType<typeof ControlButton>>('retryCo
 const pageStatus = useTemplateRef<HTMLParagraphElement>('pageStatus')
 const loadMoreControl = useTemplateRef<InstanceType<typeof ControlButton>>('loadMoreControl')
 const readSignal = shallowRef<AbortSignal>()
+const recoveryScope = shallowRef<object>({})
 
 const sortOptions = computed(() => [
   { value: 'newest' as const, label: t('comment.sort.newest') },
@@ -209,14 +211,23 @@ const commentScope = computed(() =>
 )
 
 const isReady = computed(() => readState.value === 'ready')
-const hasComments = computed(() => isReady.value && comments.value.length > 0)
+const confirmedComments = computed(() =>
+  commentsStore.getConfirmedComments(props.postId, recoveryScope.value)
+)
+const visibleComments = computed(() => (isReady.value ? comments.value : confirmedComments.value))
+const hasComments = computed(() => visibleComments.value.length > 0)
 const hasMore = computed(
   () =>
     isReady.value && Boolean(commentsStore.getNextCommentsCursor(props.postId, currentSort.value))
 )
 const isEmpty = computed(() => isReady.value && !hasComments.value && !hasMore.value)
 const commentsCount = computed(() =>
-  hasComments.value || isEmpty.value ? commentsStore.getCommentsCount(props.postId) : null
+  hasComments.value || isEmpty.value
+    ? visibleComments.value.reduce(
+        (total, comment) => total + 1 + (comment.replies?.length ?? 0),
+        0
+      )
+    : null
 )
 const { linkedId, inList, preview, unavailableId, loadingPreview } = useLinkedCommentPreview({
   routeName: 'post-detail',
@@ -239,6 +250,14 @@ const showEmptyState = computed(
   () => isEmpty.value && !loadingPreview.value && !preview.value && !unavailableId.value
 )
 const showSort = computed(() => keepSortControls.value || hasComments.value || hasMore.value)
+// A confirmed create can expose a reply editor before the first read settles.
+watch(
+  confirmedComments,
+  (rows) => {
+    if (rows.length) keepSortControls.value = true
+  },
+  { flush: 'sync' }
+)
 const isLoadingMore = computed(() => pageState.value === 'loading')
 const showPageStatus = computed(
   () =>
@@ -340,6 +359,7 @@ watch(
   [() => props.postId, currentSort, () => commentsStore.commentReadVersion, retryVersion],
   async ([postId, sort, version, retry], previous, onCleanup) => {
     const sameScope = postId === previous[0] && version === previous[2]
+    if (!sameScope) recoveryScope.value = {}
     const isRetry = sameScope && sort === previous[1] && retry !== previous[3]
     keepSortControls.value = sameScope && showSort.value
     readState.value = isRetry ? 'retrying' : 'loading'
@@ -361,7 +381,10 @@ watch(
       stopListening?.()
       stopWatchingLink?.()
     })
-    const result = await commentsStore.fetchComments(postId, sort, { signal })
+    const result = await commentsStore.fetchComments(postId, sort, {
+      signal,
+      recoveryScope: recoveryScope.value,
+    })
     stopListening?.()
     stopWatchingLink?.()
     if (signal.aborted) return

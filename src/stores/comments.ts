@@ -26,10 +26,15 @@ interface CommentPagination {
 interface FirstPageRead {
   postId: string
   signal: AbortSignal | undefined
+  recoveryScope: object | undefined
   confirmedRootIds: Set<string>
   confirmedReplyIds: Set<string>
   confirmedReactions: Map<string, ReactionChange>
   deletedIds: Set<string>
+}
+
+interface CommentReadOptions extends RequestConfig {
+  recoveryScope?: object
 }
 
 interface ReplyReadOptions extends RequestConfig {
@@ -54,7 +59,7 @@ export const useCommentsStore = defineStore('comments', () => {
   const commentReadVersion = ref(0)
   const currentFetchingPostId = ref<string | null>(null)
   const paginationByPost = shallowReactive(new Map<string, CommentPagination>())
-  let firstPageRead: FirstPageRead | null = null
+  const firstPageRead = shallowRef<FirstPageRead | null>(null)
   let fetchCommentsController: AbortController | null = null
   let pendingLoadMore: {
     postId: string
@@ -77,13 +82,14 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   function abortFetchCommentsRequest() {
-    firstPageRead = null
+    firstPageRead.value = null
     fetchCommentsController?.abort()
     fetchCommentsController = null
   }
 
   function activeFirstPageRead(postId: string) {
-    return firstPageRead?.postId === postId && !firstPageRead.signal?.aborted ? firstPageRead : null
+    const read = firstPageRead.value
+    return read?.postId === postId && !read.signal?.aborted ? read : null
   }
 
   function invalidateLoadMoreRequest(postId?: string) {
@@ -107,6 +113,13 @@ export const useCommentsStore = defineStore('comments', () => {
 
   function getCommentsByPostId(postId: string): Comment[] {
     return comments.value.get(postId) || []
+  }
+
+  function getConfirmedComments(postId: string, recoveryScope: object): Comment[] {
+    const read = activeFirstPageRead(postId)
+    return read?.recoveryScope === recoveryScope
+      ? getCommentsByPostId(postId).filter(({ id }) => read.confirmedRootIds.has(id))
+      : []
   }
 
   function getNextCommentsCursor(postId: string, sort: CommentSort): string | null {
@@ -179,7 +192,7 @@ export const useCommentsStore = defineStore('comments', () => {
       }
     }
 
-    // Carry only creates acknowledged while this page was in flight, not the old page's other rows.
+    // Carry acknowledged creates from this read/recovery, never the old page's other rows.
     const confirmed = current.filter(({ id }) => read.confirmedRootIds.has(id) && !seen.has(id))
     return [...confirmed, ...serverItems]
   }
@@ -240,10 +253,18 @@ export const useCommentsStore = defineStore('comments', () => {
   async function fetchComments(
     postId: string,
     sort: CommentSort = 'newest',
-    config?: RequestConfig
+    config?: CommentReadOptions
   ) {
     if (!postId || postId === 'undefined') return { success: false, error: 'Invalid postId' }
-    const externalSignal = config?.signal
+    const { recoveryScope, ...requestConfig } = config ?? {}
+    const previousRead = firstPageRead.value
+    const recovery =
+      recoveryScope &&
+      previousRead?.postId === postId &&
+      previousRead.recoveryScope === recoveryScope
+        ? previousRead
+        : null
+    const externalSignal = requestConfig.signal
     invalidateLoadMoreRequest()
     abortFetchRepliesRequestsByPost(postId)
     abortFetchCommentsRequest()
@@ -255,25 +276,27 @@ export const useCommentsStore = defineStore('comments', () => {
     const read: FirstPageRead = {
       postId,
       signal,
-      confirmedRootIds: new Set(),
-      confirmedReplyIds: new Set(),
-      confirmedReactions: new Map(),
-      deletedIds: new Set(),
+      recoveryScope,
+      confirmedRootIds: recovery?.confirmedRootIds ?? new Set(),
+      confirmedReplyIds: recovery?.confirmedReplyIds ?? new Set(),
+      confirmedReactions: recovery?.confirmedReactions ?? new Map(),
+      deletedIds: recovery?.deletedIds ?? new Set(),
     }
-    firstPageRead = read
+    firstPageRead.value = read
     currentFetchingPostId.value = postId
 
     isLoading.value = true
     error.value = null
+    let succeeded = false
 
     try {
       const data = await commentService.getPostComments(
         postId,
         { sort },
-        { ...config, ...(signal ? { signal } : {}), skipErrorToast: true }
+        { ...requestConfig, ...(signal ? { signal } : {}), skipErrorToast: true }
       )
 
-      if (firstPageRead !== read || signal?.aborted) {
+      if (firstPageRead.value !== read || signal?.aborted) {
         return { success: false, error: 'aborted' as const }
       }
 
@@ -296,16 +319,17 @@ export const useCommentsStore = defineStore('comments', () => {
       }
       touchComments()
 
+      succeeded = true
       return { success: true, data: items }
     } catch (err) {
-      if (isAbortError(err) || signal?.aborted || firstPageRead !== read) {
+      if (isAbortError(err) || signal?.aborted || firstPageRead.value !== read) {
         return { success: false, error: 'aborted' as const }
       }
       error.value = 'comment.error.fetchFailed'
       return { success: false, error: err }
     } finally {
-      if (firstPageRead === read) {
-        firstPageRead = null
+      if (firstPageRead.value === read) {
+        if (succeeded || !recoveryScope || signal?.aborted) firstPageRead.value = null
         isLoading.value = pendingCommentCreates.size > 0
         currentFetchingPostId.value = null
         if (controller && fetchCommentsController === controller) {
@@ -583,7 +607,7 @@ export const useCommentsStore = defineStore('comments', () => {
       return { success: false, error: 'comment.error.addFailed' }
     } finally {
       pendingCommentCreates.delete(pendingCreate)
-      if (sessionVersion === commentReadVersion.value && !firstPageRead) {
+      if (sessionVersion === commentReadVersion.value && currentFetchingPostId.value === null) {
         isLoading.value = pendingCommentCreates.size > 0
       }
     }
@@ -729,8 +753,8 @@ export const useCommentsStore = defineStore('comments', () => {
   function clearPostComments(postId: string) {
     invalidateLoadMoreRequest(postId)
     paginationByPost.delete(postId)
+    if (firstPageRead.value?.postId === postId) abortFetchCommentsRequest()
     if (currentFetchingPostId.value === postId) {
-      abortFetchCommentsRequest()
       currentFetchingPostId.value = null
       isLoading.value = pendingCommentCreates.size > 0
     }
@@ -762,6 +786,7 @@ export const useCommentsStore = defineStore('comments', () => {
     error,
     commentReadVersion,
     getCommentsByPostId,
+    getConfirmedComments,
     getCommentsCount,
     getNextCommentsCursor,
     fetchComments,
