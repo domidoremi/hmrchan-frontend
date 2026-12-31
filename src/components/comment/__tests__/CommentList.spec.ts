@@ -46,6 +46,7 @@ vi.mock('@/stores', () => ({
       return commentState.readVersion
     },
     getCommentsByPostId: () => commentState.comments,
+    getConfirmedComments: () => [],
     getCommentsCount: () =>
       commentState.comments.reduce(
         (total, comment) => total + 1 + (comment.replies?.length ?? 0),
@@ -499,6 +500,7 @@ describe('CommentList', () => {
     for (const call of [2, 3]) {
       expect(fetchCommentsMock).toHaveBeenNthCalledWith(call, 'post-1', 'popular', {
         signal: expect.any(AbortSignal),
+        recoveryScope: expect.any(Object),
       })
     }
     expect(wrapper.find('.comment-read-retry').exists()).toBe(false)
@@ -792,7 +794,7 @@ describe('CommentList', () => {
       expect(fetchCommentsMock).toHaveBeenLastCalledWith(
         scope === 'post' ? 'post-2' : 'post-1',
         scope === 'sort' ? 'oldest' : 'popular',
-        { signal: expect.any(AbortSignal) }
+        { signal: expect.any(AbortSignal), recoveryScope: expect.any(Object) }
       )
       expect(wrapper.get('.comment-card-stub').text()).toBe('current')
       expect(wrapper.get('.load-more-btn').text()).toBe('common.viewMore')
