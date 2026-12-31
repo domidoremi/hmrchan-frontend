@@ -15,6 +15,7 @@
         <span>{{ t('favorites.folderLabel') }}</span>
         <input
           v-model="folder"
+          v-on="folderEvents"
           autofocus
           list="favorite-folder-options"
           autocomplete="off"
@@ -31,6 +32,7 @@
         <span>{{ t('favorites.notesLabel') }}</span>
         <textarea
           v-model="notes"
+          v-on="notesEvents"
           rows="4"
           autocomplete="off"
           :readonly="saving"
@@ -45,7 +47,7 @@
         <button
           class="button button-dark"
           type="submit"
-          :disabled="!saving && (!dirty || Boolean(problem))"
+          :disabled="!saving && (composing || !dirty || Boolean(problem))"
           :aria-disabled="saving"
           :aria-busy="saving"
         >
@@ -64,7 +66,7 @@
   </dialog>
 </template>
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { defaultWindow, useEventListener } from '@vueuse/core'
@@ -73,6 +75,7 @@ import { useFavoritesStore } from '@/stores'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { generateUUID } from '@/utils/crypto'
+import { createTextComposition } from '@/utils/textComposition'
 import { journalSavesKey, useJournal } from './context'
 import { announceFavorite, journalFavoriteFeedback } from './feedback'
 
@@ -89,6 +92,23 @@ const key = publicIdKey(postId)
 const initialChange = latestChanges.get(key)
 const folder = ref(oldFolder ?? '')
 const notes = ref(oldNotes ?? '')
+const composing = ref(false)
+// Enter can trigger change and submit while the IME still owns the text.
+function compositionEvents(field: Ref<string>) {
+  const { handle } = createTextComposition(
+    () => {
+      composing.value = true
+    },
+    (value, resumed) => {
+      if (!resumed) return
+      field.value = value
+      composing.value = false
+    }
+  )
+  return { compositionstart: handle, input: handle, compositionend: handle, blur: handle }
+}
+const folderEvents = compositionEvents(folder)
+const notesEvents = compositionEvents(notes)
 const saving = ref(false)
 const submitError = ref<'' | 'favorites.editTooLarge' | 'favorites.updateFailed'>('')
 const changed = ref(false)
@@ -105,7 +125,7 @@ const patch = computed<FavoriteUpdateRequest>(() => {
     data.notes = notes.value || (oldNotes === '' ? '' : null)
   return data
 })
-const dirty = computed(() => Object.keys(patch.value).length > 0)
+const dirty = computed(() => composing.value || Object.keys(patch.value).length > 0)
 const problem = computed(() => {
   const row = favorites.items.find((entry) => matchesPublicId(entry.id, id))
   if (
@@ -155,6 +175,7 @@ onBeforeUnmount(() => {
 
 let lastAttempt: { body: string; idempotencyKey: string } | undefined
 async function save() {
+  if (composing.value) return
   if (!dirty.value || problem.value || saving.value || pending.has(key) || !currentSession()) return
   if (latestChanges.get(key) !== initialChange) {
     changed.value = true

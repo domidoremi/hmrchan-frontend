@@ -2377,6 +2377,59 @@ describe('JournalPage → editing a favorite', () => {
     expect(document.activeElement).toBe(reset)
   })
 
+  it('does not submit a partial edit while Enter confirms a folder name', async () => {
+    const { folder, notes, dialog, submit } = await edit()
+    await notes.setValue('访谈笔记')
+    await folder.trigger('compositionstart')
+    folder.element.value = 'tai bei'
+    await folder.trigger('input', { isComposing: true })
+    await submit()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    // A change event can release Vue's v-model before the actual composition ends.
+    await folder.trigger('change')
+    expect(dialog.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    await submit()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    folder.element.value = '台北'
+    await folder.trigger('compositionend')
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { folder_name: '台北', notes: '访谈笔记' },
+      expect.any(Object)
+    )
+  })
+
+  it('protects uncommitted notes from leaving and captures the final text on blur', async () => {
+    const { notes, dialog, submit, router } = await edit()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    onTestFinished(() => {
+      confirm.mockRestore()
+    })
+    notes.element.focus()
+    await notes.trigger('compositionstart')
+    notes.element.value = 'hua'
+    await notes.trigger('input', { isComposing: true })
+    expect(unload()).toBe(false)
+    expect(getActiveUpdateBlockerIds()).toContain('journal-favorite-editor')
+    await dialog.trigger('cancel')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(
+      isNavigationFailure(
+        await router.push({ query: { view: 'grid' } }),
+        NavigationFailureType.aborted
+      )
+    ).toBe(true)
+    notes.element.value = '花'
+    notes.element.blur()
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { notes: '花' },
+      expect.any(Object)
+    )
+  })
+
   it('checks the folder limit in code points and preserves legal whitespace', async () => {
     const { dialog, folder, notes, submit, i18n } = await edit()
     await folder.setValue('🎬'.repeat(101))
