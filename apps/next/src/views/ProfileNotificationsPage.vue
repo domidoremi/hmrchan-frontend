@@ -279,7 +279,7 @@ import {
 } from '@/services/authSessionScope'
 import { ControlButton, ControlGroup } from '@/components/appearance'
 import ProfileNotificationsTab from '@/components/profile/ProfileNotificationsTab.vue'
-import { takeNotificationReturn } from '@/components/profile/notificationNavigation'
+import { isNotificationReturn } from '@/components/profile/notificationNavigation'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import Button from '@/components/ui/Button.vue'
 import Switch from '@/components/ui/Switch.vue'
@@ -456,7 +456,7 @@ const preferenceRows = computed(() =>
 )
 
 onMounted(() => {
-  void notifStore.initialize(takeNotificationReturn())
+  void notifStore.initialize(isNotificationReturn())
 })
 
 watch([showMarkAllReadAction, sessionEpoch], async ([visible, epoch], [, previousEpoch]) => {

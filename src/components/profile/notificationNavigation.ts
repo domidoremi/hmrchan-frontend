@@ -40,14 +40,16 @@ export function rememberNotificationReturn(from: string, to: string) {
       : undefined
 }
 
-export function takeNotificationReturn() {
-  const saved = previous
-  previous = undefined
+export function isNotificationReturn() {
   const entry = historyEntry()
-  return (
-    !!saved &&
-    entry?.current === saved.current &&
-    entry.forward === saved.forward &&
-    entry.position === saved.position
+  // Forward and Back can revisit the same entry without another click on the message.
+  if (
+    previous &&
+    entry?.current === previous.current &&
+    entry.forward === previous.forward &&
+    entry.position === previous.position
   )
+    return true
+  previous = undefined
+  return false
 }

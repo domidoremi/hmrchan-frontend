@@ -2008,6 +2008,48 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it('does not revive old unread rows when a late archive supersedes a read-all refresh', async () => {
+    const first = createMessage('first')
+    const other = createMessage('other')
+    const pushed = createMessage('new-arrival')
+    const receipt = Promise.withResolvers<InboxMessageActionResponse>()
+    const bulkRefresh = Promise.withResolvers<InboxListResponse>()
+    vi.mocked(inboxService.archiveInboxMessage).mockReturnValueOnce(receipt.promise)
+    vi.mocked(inboxService.getInbox)
+      .mockResolvedValueOnce({ items: [first, other], has_more: true, next_cursor: 'old' })
+      .mockReturnValueOnce(bulkRefresh.promise)
+      .mockRejectedValueOnce(new Error('Offline'))
+    const stream = mockLiveInbox()
+    const store = useNotificationsStore()
+    try {
+      await store.initialize()
+      const emit = await stream
+      const archive = store.archiveMessage(first.id)
+      const bulk = store.markAllAsRead()
+      await flushPromises()
+      await emit({ event: 'message.created', data: pushed })
+      receipt.resolve({
+        message: { ...first, archived_at: '2026-03-31T01:00:00Z' },
+        summary: createSummary({ total: 0 }),
+      })
+      await expect(archive).resolves.toBe(true)
+      bulkRefresh.resolve({ items: [other], has_more: false })
+      await expect(bulk).resolves.toBe(true)
+      expect(store.items).toEqual([pushed])
+      expect(store.error).toBe('notification.error.fetchFailed')
+      expect(store.nextCursor).toBeNull()
+
+      const read = { ...other, is_read: true }
+      vi.mocked(inboxService.getInbox).mockResolvedValueOnce({ items: [read], has_more: false })
+      await expect(store.fetchNotifications(true)).resolves.toBe(true)
+      expect(store.items).toEqual([read])
+      expect(inboxService.markAllInboxRead).toHaveBeenCalledOnce()
+      expect(inboxService.archiveInboxMessage).toHaveBeenCalledOnce()
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('keeps only visible live updates when refreshing after mark-all-read fails', async () => {
     const original = createMessage('original')
     const pushed = createMessage('pushed')

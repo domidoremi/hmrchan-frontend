@@ -133,6 +133,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
   let fetchNotificationsController: AbortController | null = null
   let fetchNotificationsToken = 0
   let streamRowsDuringFirstPage: Map<string, InboxMessage> | null = null
+  // A replacement read must still reconcile a bulk receipt and any subsequent live rows.
+  let rowsSinceBulk: Map<string, InboxMessage> | null = null
   let fetchSummaryController: AbortController | null = null
   let fetchSummaryToken = 0
   let fetchPreferencesController: AbortController | null = null
@@ -273,7 +275,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   async function fetchNotificationPage(
     reset: boolean,
-    { afterWrite = false, preserveOnError = false, keepWindow = false } = {}
+    { preserveOnError = false, keepWindow = false } = {}
   ): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
@@ -284,9 +286,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const controller = new AbortController()
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
-    const streamedRows = reset ? new Map<string, InboxMessage>() : null
+    const streamedRows = reset ? (rowsSinceBulk ?? new Map<string, InboxMessage>()) : null
     const restoring = reset && keepWindow && refreshPages > 0 && hasInitialized.value
-    const preserveLoadedPage = reset && preserveOnError && hasInitialized.value
+    const preserveLoadedPage = reset && preserveOnError && hasInitialized.value && !rowsSinceBulk
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
     if (!preserveLoadedPage) error.value = null
@@ -319,6 +321,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
       if (streamedRows) nextItems.push(...streamedRows.values())
       const addedIds = applyInboxRows(nextItems, reset ? 'first-page' : 'continuation')
+      if (reset) rowsSinceBulk = null
       // Only a user continuation expands the window. Leave room for new arrivals; do not
       // grow on each reconnect or shrink when a read removes a row from the unread filter.
       if (!reset) {
@@ -339,8 +342,9 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
       if (preserveLoadedPage) return null
       retryWindow = restoring
-      if (streamedRows && afterWrite) {
+      if (streamedRows && rowsSinceBulk) {
         items.value = items.value.filter(({ id }) => streamedRows.has(publicIdKey(id)))
+        rowsSinceBulk = null
       }
       error.value = 'notification.error.fetchFailed'
       return null
@@ -535,18 +539,18 @@ export const useNotificationsStore = defineStore('notifications', () => {
   function setStatus(nextStatus: InboxStatus) {
     if (status.value === nextStatus) return
     status.value = nextStatus
-    // A filter change invalidates the currently rendered page. Clear it before
-    // the replacement request settles so rows from the previous filter cannot
-    // be acted on while the new page is loading.
-    items.value = []
-    hasInitialized.value = false
-    if (!waitingForInitialRead) void fetchNotifications(true)
+    resetFilteredList()
   }
 
   function setCategory(nextCategory: InboxCategoryFilter) {
     if (category.value === nextCategory) return
     category.value = nextCategory
-    // Keep the list aligned with the newly selected category while it reloads.
+    resetFilteredList()
+  }
+
+  function resetFilteredList() {
+    // Rows from the old filter must not remain actionable during the new request.
+    rowsSinceBulk = null
     items.value = []
     hasInitialized.value = false
     if (!waitingForInitialRead) void fetchNotifications(true)
@@ -628,16 +632,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (signal.aborted) return false
 
       if ('message' in response) applyInboxRows([response.message], 'action')
+      else {
+        // Bulk receipts contain no individual rows. Restart at the first page.
+        refreshPages = 0
+        rowsSinceBulk = new Map()
+      }
       // Only reads started after this write and intervening updates supersede its acknowledgement.
       if (appliedSummaryRevision < summaryAtStart) setSummary(response.summary)
 
       if (refreshList && (!streamActiveAtStart || shouldKeepStreamAlive)) {
-        // Only bulk actions lack the individual receipts needed to keep the current rows.
-        const list =
-          'message' in response
-            ? refreshVisibleNotifications()
-            : fetchNotificationPage(true, { afterWrite: true })
-        await Promise.all([list, fetchSummary(true)])
+        await Promise.all([refreshVisibleNotifications(), fetchSummary(true)])
       } else {
         await fetchSummary(true)
       }
@@ -922,6 +926,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     cancelPendingRequests()
     writeSession = new AbortController()
     confirmedMessages.clear()
+    rowsSinceBulk = null
     unverifiedPreferences.clear()
     items.value = []
     refreshPages = 0
