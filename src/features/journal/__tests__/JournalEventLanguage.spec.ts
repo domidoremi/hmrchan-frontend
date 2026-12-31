@@ -519,9 +519,43 @@ describe('event dialog language', () => {
     expect(localStorage.setItem).not.toHaveBeenCalled()
   })
 
-  it('keeps the original reminder key when a detail response normalizes its UUID', async () => {
+  it('removes all spellings of a saved UUID from a calendar action without merging other IDs', () => {
+    const calendarId = id.toUpperCase()
+    values = JSON.stringify(['first', id, 'FIRST', calendarId])
+    storageChanged()
+    events.remember([{ ...item(), id: calendarId }])
+    const button = document.createElement('button')
+    button.dataset['remind'] = calendarId
+    button.setAttribute('aria-pressed', 'true')
+    document.body.append(button)
+    button.click()
+
+    expect(JSON.parse(values)).toEqual(['first', 'FIRST'])
+    expect([...events.reminders.value]).toEqual(['first', 'FIRST'])
+  })
+
+  it('uses a matching calendar event for the saved list and dialog regardless of UUID case', async () => {
     const storedId = id.toUpperCase()
     values = JSON.stringify([storedId])
+    events.remember([item()])
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(mocks.getById).not.toHaveBeenCalled()
+    const row = document.querySelector<HTMLButtonElement>('.notifications-dialog .search-result')!
+    expect(row.dataset['event']).toBe(storedId)
+    row.click()
+    const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+    expect(reminder.dataset['remind']).toBe(storedId)
+    expect(reminder.getAttribute('aria-pressed')).toBe('true')
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+    reminder.click()
+    expect(JSON.parse(values)).toEqual([])
+    expect(reminder.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('keeps the original reminder key when a detail response normalizes its UUID', async () => {
+    const storedId = id.toUpperCase()
+    values = JSON.stringify([storedId, id])
     document.dispatchEvent(new Event('journalnotifications'))
     await flushPromises()
 
@@ -672,6 +706,7 @@ describe('event dialog language', () => {
 
     const moved = {
       ...item(),
+      id: id.toUpperCase(),
       title: 'New <time>',
       day: 12,
       date: '2026-11-12',
@@ -803,11 +838,23 @@ describe('event dialog language', () => {
     expect(document.querySelector('[data-action="notifications"]')).toBeNull()
   })
 
-  it('lets users remove a missing saved event without dropping other saved events', async () => {
+  it('keeps temporarily unavailable events retryable, not removable', async () => {
+    values = JSON.stringify([id])
+    mocks.getById.mockRejectedValueOnce(new ApiError('Unavailable', 503))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(document.querySelector('[data-remove-unavailable]')).toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it.each([404, 410])('removes only missing saved events (%i) on request', async (status) => {
     const missing = 'removed'
     const stored = JSON.stringify([missing, id])
     values = stored
-    mocks.getById.mockRejectedValueOnce(new ApiError('Not found', 404))
+    mocks.getById.mockRejectedValueOnce(new ApiError('Not found', status))
     document.dispatchEvent(new Event('journalnotifications'))
     await flushPromises()
 

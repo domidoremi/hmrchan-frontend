@@ -858,9 +858,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     }
   }
 
-  async function renderReminders(saved = true) {
+  async function renderReminders(saved = true, ids = ['first', 'middle', 'last']) {
     mocks.useRealData = true
-    const ids = ['first', 'middle', 'last']
     mocks.route.query = { month: '2026-11', ...(saved ? { saved: '1' } : {}) }
     vi.spyOn(scheduleService, 'list').mockResolvedValue({
       calendar_month: '2026-11',
@@ -874,6 +873,15 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Schedule', 
     const button = (id: string) => wrapper.get<HTMLButtonElement>(`[data-remind="${id}"]`).element
     return { wrapper, reminders, button }
   }
+
+  it('keeps a saved calendar row visible and pressed when its UUID changes case', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const { wrapper, reminders, button } = await renderReminders(true, [id.toUpperCase(), 'first'])
+    reminders.value = new Set([id, 'FIRST'])
+    await flushPromises()
+    expect(wrapper.findAll('[data-remind]')).toHaveLength(1)
+    expect(button(id.toUpperCase()).getAttribute('aria-pressed')).toBe('true')
+  })
 
   it('moves focus to adjacent saved reminders and then to the empty state', async () => {
     const { wrapper, reminders, button } = await renderReminders()
