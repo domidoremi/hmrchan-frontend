@@ -96,7 +96,7 @@ const busy = computed(() => pending.value || props.state === 'idle' || props.sta
 const phase = computed(() =>
   busy.value ? 'loading' : retryFailed.value || props.state === 'error' ? 'error' : 'empty'
 )
-const emptyFavorites = computed(() => props.favorites && !props.hasAnyPosts)
+const emptyFavorites = computed(() => props.favorites && !props.hasAnyPosts && !props.hasFilters)
 const visible = computed(() => {
   if (phase.value !== 'empty') return true
   if (emptyFavorites.value && props.continuation) return false

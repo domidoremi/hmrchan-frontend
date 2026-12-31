@@ -11,6 +11,7 @@ import { publicIdKey } from '@/types/publicId'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import { useTaipeiToday } from './useTaipeiToday'
+import { journalFavoriteFilters } from './journalRoute'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
   postModel,
@@ -68,6 +69,7 @@ export function useJournalData(page: Ref<string>) {
     () => page.value === 'favorites' && !fixture.value && auth.isAuthenticated
   )
   const favoritePosts = useJournalFavoritePosts(liveFavorites)
+  const favoriteFilters = computed(() => journalFavoriteFilters(route.query))
   // A page-size change can replace the request started here. Follow the store's latest list.
   const loading = computed(() =>
     liveFavorites.value
@@ -169,8 +171,10 @@ export function useJournalData(page: Ref<string>) {
     }
     try {
       if (page.value === 'favorites' && !fixture.value) {
-        if (liveFavorites.value) await favorites.fetchFavorites(!more)
-        else requestStates.value.posts = 'ready'
+        if (liveFavorites.value) {
+          favorites.setFilter(favoriteFilters.value, false)
+          await favorites.fetchFavorites(!more)
+        } else requestStates.value.posts = 'ready'
         return
       }
       if (import.meta.env.DEV && fixture.value) {
@@ -336,6 +340,8 @@ export function useJournalData(page: Ref<string>) {
       () => (page.value === 'favorites' && !fixture.value ? auth.user?.id : undefined),
       () => (page.value === 'favorites' && !fixture.value ? auth.isAuthenticated : undefined),
       privateSessionGeneration,
+      () => (liveFavorites.value ? favoriteFilters.value.folder : undefined),
+      () => (liveFavorites.value ? favoriteFilters.value.tag : undefined),
     ],
     ([view, q, calendar, reference], [lastView, lastQ, lastCalendar, lastReference]) => {
       const sameHome = view === 'home' && lastView === 'home' && !reference && !lastReference

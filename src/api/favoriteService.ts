@@ -65,6 +65,7 @@ export interface ListFavoritesParams {
   limit?: number
   cursor?: string | null
   folder_name?: string
+  uncategorized?: boolean
   tag?: string
   tags?: string[]
 }
@@ -161,7 +162,10 @@ export const favoriteService = {
       query.set('cursor', params.cursor)
     }
 
-    if (params.folder_name) {
+    if (params.uncategorized) {
+      if (params.folder_name) throw new Error('Conflicting favorite folder filters')
+      query.set('uncategorized', 'true')
+    } else if (params.folder_name) {
       query.set('folder', params.folder_name)
     }
 
@@ -175,6 +179,9 @@ export const favoriteService = {
       `/favorites?${query.toString()}`,
       config
     )
+    if (params.uncategorized && page.items.some((item) => item.folder_name)) {
+      throw new Error('Unexpected folder in uncategorized favorites')
+    }
     return { ...page, items: page.items.map(normalizeFavoritePost) }
   },
 
@@ -249,10 +256,24 @@ export const favoriteService = {
   },
 
   async getFolders(config?: RequestConfig): Promise<{ folders: FavoriteFolder[] }> {
-    return apiClient.get<{ folders: FavoriteFolder[] }>('/favorites/folders/list', config)
+    const result = await apiClient.get<{ folders: FavoriteFolder[] }>(
+      '/favorites/folders/list',
+      config
+    )
+    if (
+      !Array.isArray(result?.folders) ||
+      result.folders.some((item) => typeof item?.folder_name !== 'string')
+    ) {
+      throw new Error('Invalid favorite folders')
+    }
+    return result
   },
 
   async getTags(config?: RequestConfig): Promise<FavoriteTagStats[]> {
-    return apiClient.get<FavoriteTagStats[]>('/favorites/tags/list', config)
+    const tags = await apiClient.get<FavoriteTagStats[]>('/favorites/tags/list', config)
+    if (!Array.isArray(tags) || tags.some((item) => typeof item?.tag !== 'string')) {
+      throw new Error('Invalid favorite tags')
+    }
+    return tags
   },
 }

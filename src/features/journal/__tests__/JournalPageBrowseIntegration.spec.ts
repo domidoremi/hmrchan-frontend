@@ -83,6 +83,10 @@ const mocks = vi.hoisted(() => ({
   ui: { openDialog: vi.fn(), toast: vi.fn<JournalRuntime['UI']['toast']>() },
   favorites: {
     items: [] as { post_id: string }[],
+    folders: [] as { folder_name: string; count: number }[],
+    tags: [] as { tag: string; count: number }[],
+    fetchFolders: vi.fn(),
+    fetchTags: vi.fn(),
     getFavoriteStatus: vi.fn(),
     addFavorite: vi.fn(),
     removeFavoriteByPostId: vi.fn(),
@@ -298,8 +302,8 @@ async function renderRoutedBrowse(edition: Edition, path: string) {
   const data = controlledData()
   data.posts.value = [post('first')]
   finishRequest(data, 'ready')
-  const { wrapper } = await renderPage(edition, path, data, router)
-  return { router, wrapper }
+  const { wrapper, i18n } = await renderPage(edition, path, data, router)
+  return { router, wrapper, i18n }
 }
 
 async function holdSearch(edition: Edition, path: string) {
@@ -410,6 +414,10 @@ beforeEach(() => {
   mocks.ui.openDialog.mockClear()
   mocks.ui.toast.mockClear()
   mocks.favorites.items = []
+  mocks.favorites.folders = []
+  mocks.favorites.tags = []
+  mocks.favorites.fetchFolders.mockReset().mockResolvedValue(true)
+  mocks.favorites.fetchTags.mockReset().mockResolvedValue(true)
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
   mocks.favorites.addFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.removeFavoriteByPostId
@@ -2099,6 +2107,131 @@ describe('JournalPage visible favorites', () => {
     expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledTimes(2)
   })
 })
+
+describe.each(['editorial', 'archive'] as const)(
+  'JournalPage → %s favorite classifications',
+  (edition) => {
+    beforeEach(() => {
+      mocks.auth.user = { id: 'owner' }
+      mocks.auth.isAuthenticated = true
+      mocks.favorites.folders = [{ folder_name: 'Stage / 2026', count: 5 }]
+      mocks.favorites.tags = [{ tag: 'live & stage', count: 3 }]
+    })
+
+    it('changes folder and tag in the URL without clearing other browse choices', async () => {
+      const { router, wrapper } = await renderRoutedBrowse(edition, '/profile/favorites')
+      await router.replace({
+        query: { q: 'Original', platform: 'official', sort: 'popular', view: 'list' },
+      })
+      await flushPromises()
+      const filters = wrapper.findAll('.journal-favorite-filters select')
+      await filters[0]!.setValue('folder:Stage / 2026')
+      await filters[1]!.setValue('live & stage')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({
+        q: 'Original',
+        platform: 'official',
+        sort: 'popular',
+        view: 'list',
+        folder: 'Stage / 2026',
+        tag: 'live & stage',
+      })
+      expect(mocks.favorites.fetchFolders).toHaveBeenCalledOnce()
+      expect(mocks.favorites.fetchTags).toHaveBeenCalledOnce()
+      await router.push({ query: { folder: 'Unlisted / フォト', tag: 'history-tag' } })
+      await flushPromises()
+      expect(
+        wrapper
+          .findAll<HTMLSelectElement>('.journal-favorite-filters select')
+          .map((filter) => filter.element.value)
+      ).toEqual(['folder:Unlisted / フォト', 'history-tag'])
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.query['folder']).toBe('Stage / 2026'))
+      await flushPromises()
+      expect(
+        wrapper
+          .findAll<HTMLSelectElement>('.journal-favorite-filters select')
+          .map((filter) => filter.element.value)
+      ).toEqual(['folder:Stage / 2026', 'live & stage'])
+    })
+
+    it('separates uncategorized from all and named folders without losing the tag', async () => {
+      mocks.favorites.folders.push(
+        { folder_name: '', count: 2 },
+        { folder_name: 'folder:', count: 1 }
+      )
+      const { router, wrapper, i18n } = await renderRoutedBrowse(edition, '/profile/favorites')
+      await router.replace({ query: { folder: 'Stage / 2026', tag: 'live & stage' } })
+      await flushPromises()
+      const select = wrapper.get<HTMLSelectElement>('.journal-favorite-filters select')
+      await select.setValue('folder:')
+      await flushPromises()
+      expect(select.get('option:checked').text()).toBe(i18n.global.t('favorites.uncategorized'))
+      expect(router.currentRoute.value.query).toEqual({
+        uncategorized: 'true',
+        tag: 'live & stage',
+      })
+      await select.setValue('folder:folder:')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ folder: 'folder:', tag: 'live & stage' })
+      await select.setValue('folder:')
+      await flushPromises()
+      await select.setValue('')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ tag: 'live & stage' })
+    })
+
+    it('can clear an empty uncategorized collection opened directly without metadata', async () => {
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      mocks.route.query = { uncategorized: 'true', view: 'grid' }
+      reflectQueryChanges()
+      const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+      expect(wrapper.get('.journal-favorite-filters option:checked').text()).toBe(
+        i18n.global.t('favorites.uncategorized')
+      )
+      expect(wrapper.get('.browse-state-copy h2').text()).toBe(i18n.global.t('common.noResults'))
+      await wrapper.get('.browse-state-action.button-outline').trigger('click')
+      await flushPromises()
+      expect(mocks.route.query).toEqual({ view: 'grid' })
+    })
+
+    it('explains an empty filtered collection and clears classifications with focus recovery', async () => {
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      mocks.route.query = { folder: 'Unlisted', tag: 'history-tag', view: 'list' }
+      reflectQueryChanges()
+      const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+      expect(wrapper.get('.browse-state-copy h2').text()).toBe(i18n.global.t('common.noResults'))
+      expect(wrapper.text()).not.toContain(i18n.global.t('journal.states.noFavorites'))
+      const reset = wrapper.get<HTMLButtonElement>(
+        edition === 'archive'
+          ? '.next-filter-selects .text-button'
+          : '.browse-filter-row .text-button'
+      )
+      reset.element.focus()
+      await reset.trigger('click')
+      await flushPromises()
+      expect(mocks.route.query).toEqual({ view: 'list' })
+      expect(
+        wrapper
+          .findAll<HTMLSelectElement>('.journal-favorite-filters select')
+          .map((filter) => filter.element.value)
+      ).toEqual(['', ''])
+      expect(wrapper.get('input[type="search"]').element).toBe(document.activeElement)
+      expect(wrapper.get('.browse-state-copy h2').text()).toBe(
+        i18n.global.t('journal.states.noFavorites')
+      )
+    })
+
+    it('keeps private organization controls out of public browse', async () => {
+      const { wrapper } = await renderRoutedBrowse(edition, '/explore')
+      expect(wrapper.find('.journal-favorite-filters').exists()).toBe(false)
+      expect(mocks.favorites.fetchFolders).not.toHaveBeenCalled()
+      expect(mocks.favorites.fetchTags).not.toHaveBeenCalled()
+    })
+  }
+)
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it('keeps the requested save direction through an unknown status and an already-saved response', async () => {
