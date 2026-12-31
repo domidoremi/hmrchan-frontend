@@ -34,6 +34,9 @@ type InboxWrite = (
 ) => Promise<InboxMessageActionResponse | InboxBulkActionResponse>
 
 const PAGE_LIMIT = 20
+// A refresh may re-read several pages, but a reconnect must not replay an unbounded history.
+const REFRESH_PAGE_LIMIT = 50
+const MAX_REFRESH_PAGES = 6
 const CONFIRMED_MESSAGE_CACHE_LIMIT = 300
 const MAX_STREAM_RECONNECT_ATTEMPTS = 5
 const STREAM_RECONNECT_BASE_DELAY = 1_000
@@ -102,7 +105,9 @@ function preferInboxMessage(
 export const useNotificationsStore = defineStore('notifications', () => {
   const items = shallowRef<InboxMessage[]>([])
   const nextCursor = ref<string | null>(null)
-  const seenCursors = new Set<string>()
+  let seenCursors = new Set<string>()
+  let refreshPages = 0
+  let retryWindow = false
   const hasMore = ref(false)
   const isLoading = ref(false)
   const isSummaryLoading = ref(false)
@@ -268,7 +273,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   async function fetchNotificationPage(
     reset: boolean,
-    { afterWrite = false, preserveOnError = false } = {}
+    { afterWrite = false, preserveOnError = false, keepWindow = false } = {}
   ): Promise<ReadonlySet<string> | null> {
     if (reset) {
       abortFetchNotifications()
@@ -280,42 +285,51 @@ export const useNotificationsStore = defineStore('notifications', () => {
     fetchNotificationsController = controller
     const requestToken = ++fetchNotificationsToken
     const streamedRows = reset ? new Map<string, InboxMessage>() : null
+    const restoring = reset && keepWindow && refreshPages > 0 && hasInitialized.value
     const preserveLoadedPage = reset && preserveOnError && hasInitialized.value
     streamRowsDuringFirstPage = streamedRows
     isLoading.value = true
     if (!preserveLoadedPage) error.value = null
 
-    if (reset && !preserveLoadedPage) {
+    if (reset && !preserveLoadedPage && !restoring) {
+      refreshPages = 0
+      retryWindow = false
       seenCursors.clear()
       nextCursor.value = null
       hasMore.value = false
     }
 
     try {
-      const response = await inboxService.getInbox(
-        {
-          limit: PAGE_LIMIT,
-          cursor: reset ? null : nextCursor.value,
-          category: category.value,
-          status: status.value,
-        },
-        {
-          signal: controller.signal,
-          skipErrorToast: true,
-        }
-      )
-
-      if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
-
-      const next = readFeedCursor(response, reset ? undefined : seenCursors)
-      // The response replaces older pages, but it may omit updates delivered during the request.
-      const nextItems = streamedRows?.size
-        ? [...response.items, ...streamedRows.values()]
-        : response.items
+      // Rebuild from fresh cursors. Do not commit any part of a window until all reads succeed.
+      const limit = restoring ? REFRESH_PAGE_LIMIT : PAGE_LIMIT
+      const pages = restoring ? refreshPages : 1
+      let next = reset ? null : nextCursor.value
+      const cursors = reset ? new Set<string>() : seenCursors
+      const nextItems: InboxMessage[] = []
+      for (let page = 0; page < pages; page++) {
+        const response = await inboxService.getInbox(
+          { limit, cursor: next, category: category.value, status: status.value },
+          { signal: controller.signal, skipErrorToast: true }
+        )
+        if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
+        next = readFeedCursor(response, cursors)
+        nextItems.push(...response.items)
+        if (!next) break
+        cursors.add(next)
+      }
+      if (streamedRows) nextItems.push(...streamedRows.values())
       const addedIds = applyInboxRows(nextItems, reset ? 'first-page' : 'continuation')
-      if (reset) seenCursors.clear()
-      if (next) seenCursors.add(next)
-      else seenCursors.clear()
+      // Only a user continuation expands the window. Leave room for new arrivals; do not
+      // grow on each reconnect or shrink when a read removes a row from the unread filter.
+      if (!reset) {
+        refreshPages = Math.min(
+          MAX_REFRESH_PAGES,
+          Math.floor(items.value.length / REFRESH_PAGE_LIMIT) + 1
+        )
+      }
+      retryWindow = false
+      seenCursors = cursors
+      if (!next) seenCursors.clear()
       nextCursor.value = next
       hasMore.value = next !== null
       hasInitialized.value = true
@@ -324,6 +338,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     } catch {
       if (controller.signal.aborted || requestToken !== fetchNotificationsToken) return null
       if (preserveLoadedPage) return null
+      retryWindow = restoring
       if (streamedRows && afterWrite) {
         items.value = items.value.filter(({ id }) => streamedRows.has(publicIdKey(id)))
       }
@@ -343,6 +358,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   async function fetchNotifications(reset = false): Promise<boolean> {
     return (await fetchNotificationPage(reset)) !== null
+  }
+
+  async function refreshVisibleNotifications() {
+    return (await fetchNotificationPage(true, { keepWindow: true })) !== null
   }
 
   async function fetchSummary(force = false): Promise<boolean> {
@@ -534,11 +553,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function loadMore(): Promise<boolean> {
-    return fetchNotifications(false)
+    return (await loadMoreWithAddedIds()) !== null
   }
 
   function loadMoreWithAddedIds(reset = false): Promise<ReadonlySet<string> | null> {
-    return fetchNotificationPage(reset)
+    if (isLoading.value) return Promise.resolve(null)
+    return fetchNotificationPage(reset || retryWindow, { keepWindow: retryWindow })
   }
 
   function messageActionKey(kind: InboxMessageAction, id: string, aggregateCount?: number) {
@@ -612,8 +632,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (appliedSummaryRevision < summaryAtStart) setSummary(response.summary)
 
       if (refreshList && (!streamActiveAtStart || shouldKeepStreamAlive)) {
-        // Bulk acknowledgements do not identify which rows the server changed.
-        await Promise.all([fetchNotificationPage(true, { afterWrite: true }), fetchSummary(true)])
+        // Only bulk actions lack the individual receipts needed to keep the current rows.
+        const list =
+          'message' in response
+            ? refreshVisibleNotifications()
+            : fetchNotificationPage(true, { afterWrite: true })
+        await Promise.all([list, fetchSummary(true)])
       } else {
         await fetchSummary(true)
       }
@@ -622,7 +646,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (!signal.aborted && isUncertainWrite(error)) {
         // A snapshot can refresh the inbox, but it cannot acknowledge the original write.
         await Promise.all([
-          fetchNotificationPage(true, { preserveOnError: true }),
+          fetchNotificationPage(true, { preserveOnError: true, keepWindow: true }),
           fetchSummary(true),
         ])
       }
@@ -677,7 +701,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function catchUpAfterDisconnect(signal: AbortSignal) {
-    const results = Promise.all([fetchNotifications(true), fetchSummary(true)])
+    const results = Promise.all([refreshVisibleNotifications(), fetchSummary(true)])
     const page = fetchNotificationsController
     const summary = fetchSummaryController
     const abort = () => {
@@ -832,7 +856,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     return lifecycleToken
   }
 
-  function initialize(): Promise<boolean> {
+  function initialize(restoreWindow = false): Promise<boolean> {
+    if (!restoreWindow) refreshPages = 0
     const lifecycleToken = resetStreamLifecycle()
     const firstRead = Promise.withResolvers<boolean>()
     abortFetchNotifications()
@@ -845,7 +870,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         return
       }
       waitingForInitialRead = false
-      void Promise.all([fetchNotifications(true), fetchSummary(true)]).then(
+      void Promise.all([refreshVisibleNotifications(), fetchSummary(true)]).then(
         ([listReady, summaryReady]) => {
           firstRead.resolve(lifecycleToken === streamLifecycleToken && listReady && summaryReady)
         }
@@ -871,7 +896,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const lifecycleToken = resetStreamLifecycle()
     waitingForInitialRead = false
     waitingForStreamRetry = true
-    await Promise.all([fetchNotifications(true), fetchSummary(true)])
+    await Promise.all([refreshVisibleNotifications(), fetchSummary(true)])
     return lifecycleToken === streamLifecycleToken && !waitingForStreamRetry
   }
 
@@ -899,6 +924,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     confirmedMessages.clear()
     unverifiedPreferences.clear()
     items.value = []
+    refreshPages = 0
+    retryWindow = false
     seenCursors.clear()
     nextCursor.value = null
     hasMore.value = false

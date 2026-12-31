@@ -164,6 +164,221 @@ describe('useNotificationsStore', () => {
     vi.useRealTimers()
   })
 
+  function inboxPage(prefix: string, size: number, next: string | null) {
+    return {
+      items: Array.from({ length: size }, (_, i) => createMessage(prefix + i)),
+      next_cursor: next,
+      has_more: next !== null,
+    }
+  }
+
+  it('refreshes the loaded window again after slow subscription headers', async () => {
+    vi.useFakeTimers()
+    const headers = Promise.withResolvers<Response>()
+    const first = inboxPage('first', 20, 'page-2')
+    const second = inboxPage('second', 20, 'old')
+    const refreshed = inboxPage('new', 5, 'fresh')
+    refreshed.items.push(...first.items, ...second.items)
+    apiMocks.getInbox
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(refreshed)
+      .mockResolvedValueOnce({ ...refreshed, next_cursor: 'newest' })
+      .mockResolvedValueOnce(inboxPage('tail', 1, null))
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.loadMore()
+    apiMocks.openInboxStreamResponse.mockReturnValueOnce(headers.promise)
+    const ready = mockLiveInbox()
+    try {
+      const returning = store.initialize(true)
+      await vi.advanceTimersByTimeAsync(150)
+      expect(await returning).toBe(true)
+      expect(store.items).toHaveLength(45)
+      expect(store.nextCursor).toBe('fresh')
+      headers.resolve(new Response())
+      await ready
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.streamState).toBe('live')
+      expect(store.nextCursor).toBe('newest')
+      expect(await store.loadMore()).toBe(true)
+      expect(store.items).toHaveLength(46)
+      expect(apiMocks.getInbox.mock.calls.map(([query]) => [query.limit, query.cursor])).toEqual([
+        [20, null],
+        [20, 'page-2'],
+        [50, null],
+        [50, null],
+        [20, 'newest'],
+      ])
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('keeps all loaded pages on a cursor loop and retries from the head with live updates', async () => {
+    const second = Promise.withResolvers<InboxListResponse>()
+    apiMocks.getInbox
+      .mockResolvedValueOnce(inboxPage('a', 20, 'first'))
+      .mockResolvedValueOnce(inboxPage('b', 20, 'second'))
+      .mockResolvedValueOnce(inboxPage('c', 20, 'old-tail'))
+      .mockResolvedValueOnce(inboxPage('partial', 50, 'loop'))
+      .mockResolvedValueOnce(inboxPage('partial', 10, 'loop'))
+      .mockResolvedValueOnce(inboxPage('replacement', 50, 'middle'))
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce(inboxPage('tail', 10, 'middle'))
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.loadMore()
+    await store.loadMore()
+    const original = store.items
+    const ready = mockLiveInbox()
+    try {
+      expect(await store.initialize(true)).toBe(false)
+      const emit = await ready
+      expect(store.items).toEqual(original)
+      expect(store.nextCursor).toBe('old-tail')
+      expect(store.error).toBe('notification.error.fetchFailed')
+      const retry = store.loadMoreWithAddedIds()
+      expect(await store.loadMore()).toBe(false)
+      await flushPromises()
+      expect(apiMocks.getInbox.mock.calls.slice(3).map(([query]) => query.cursor)).toEqual([
+        null,
+        'loop',
+        null,
+        'middle',
+      ])
+      expect(store.items).toEqual(original)
+      const live = createMessage('fresh0', { is_read: true })
+      await emit({ event: 'message.updated', data: live })
+      second.resolve(inboxPage('fresh', 10, 'fresh-tail'))
+      expect(await retry).not.toBeNull()
+      expect(store.error).toBeNull()
+      expect(store.nextCursor).toBe('fresh-tail')
+      expect(store.items).toHaveLength(60)
+      expect(store.items).toContainEqual(live)
+      expect(store.items).not.toContainEqual(original[0])
+      expect(await store.loadMore()).toBe(false)
+      expect(store.nextCursor).toBe('fresh-tail')
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('keeps a paged inbox during an uncertain read but resets depth for a new visit', async () => {
+    const target = createMessage('last')
+    apiMocks.getInbox
+      .mockResolvedValueOnce(inboxPage('first', 20, 'page2'))
+      .mockResolvedValueOnce({ items: [target], has_more: false })
+      .mockResolvedValueOnce({ items: [{ ...target, is_read: true }], has_more: false })
+    apiMocks.markInboxRead.mockRejectedValueOnce(new ApiError('Unknown outcome', 503))
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.loadMore()
+    await expect(store.markAsRead(target.id)).resolves.toBe(false)
+    expect(apiMocks.markInboxRead).toHaveBeenCalledOnce()
+    expect(store.items).toEqual([{ ...target, is_read: true }])
+    void mockLiveInbox()
+    try {
+      await store.initialize()
+      expect(apiMocks.getInbox.mock.calls.map(([query]) => query.limit)).toEqual([20, 20, 50, 20])
+    } finally {
+      store.stopStream()
+    }
+  })
+
+  it('revalidates a single archive without dropping its neighbours, but starts over after a bulk action', async () => {
+    const first = inboxPage('first', 20, 'page2')
+    const target = createMessage('old')
+    const tail = createMessage('tail')
+    apiMocks.getInbox
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ items: [target, tail], has_more: false })
+      .mockResolvedValueOnce({ items: [...first.items, target, tail], has_more: false })
+      .mockResolvedValueOnce(first)
+    apiMocks.archiveInboxMessage.mockResolvedValueOnce({
+      message: { ...target, archived_at: '2026-03-31T00:00:00Z' },
+      summary: createSummary({ total: 1 }),
+    })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    await store.loadMore()
+    expect(await store.archiveMessage(target.id)).toBe(true)
+    expect(store.items).toHaveLength(21)
+    expect(store.items).toContainEqual(tail)
+    expect(store.items).not.toContainEqual(target)
+    expect(await store.markAllAsRead()).toBe(true)
+    expect(store.items).toHaveLength(20)
+    expect(apiMocks.getInbox.mock.calls.map(([query]) => query.limit)).toEqual([20, 20, 50, 20])
+  })
+
+  it.each(['filter', 'session'] as const)(
+    'discards an unfinished refresh and resets pagination on a %s change',
+    async (change) => {
+      const late = Promise.withResolvers<InboxListResponse>()
+      apiMocks.getInbox
+        .mockResolvedValueOnce(inboxPage('a', 20, 'first'))
+        .mockResolvedValueOnce(inboxPage('b', 20, 'second'))
+        .mockResolvedValueOnce(inboxPage('c', 20, null))
+        .mockResolvedValueOnce(inboxPage('partial', 50, 'middle'))
+        .mockReturnValueOnce(late.promise)
+        .mockResolvedValueOnce(inboxPage('current', 1, null))
+      const store = useNotificationsStore()
+      await store.fetchNotifications(true)
+      await store.loadMore()
+      await store.loadMore()
+      const ready = mockLiveInbox()
+      try {
+        const returning = store.initialize(true)
+        await ready
+        await flushPromises()
+        expect(apiMocks.getInbox).toHaveBeenCalledTimes(5)
+        const signal = apiMocks.getInbox.mock.lastCall?.[1].signal
+        if (change === 'filter') {
+          store.setStatus('unread')
+        } else {
+          store.$reset()
+          void mockLiveInbox()
+          await store.initialize(true)
+        }
+        expect(signal.aborted).toBe(true)
+        late.resolve(inboxPage('stale', 10, 'obsolete'))
+        expect(await returning).toBe(false)
+        expect(store.items).toEqual([createMessage('current0')])
+        expect(store.nextCursor).toBeNull()
+        expect(apiMocks.getInbox.mock.lastCall?.[0]).toMatchObject({ limit: 20, cursor: null })
+      } finally {
+        late.resolve(inboxPage('stale', 1, null))
+        store.stopStream()
+      }
+    }
+  )
+
+  it('bounds the automatic refresh of long lists and keeps manual pagination available', async () => {
+    let offset = 0
+    apiMocks.getInbox.mockImplementation(async ({ limit, cursor }) => {
+      if (!cursor) offset = 0
+      const prefix = offset + '-'
+      offset += limit
+      return inboxPage(prefix, limit, 'after-' + offset)
+    })
+    const store = useNotificationsStore()
+    await store.fetchNotifications(true)
+    for (let i = 1; i < 16; i++) await store.loadMore()
+    expect(store.items).toHaveLength(320)
+    void mockLiveInbox()
+    try {
+      expect(await store.initialize(true)).toBe(true)
+      expect(store.items).toHaveLength(300)
+      expect(apiMocks.getInbox).toHaveBeenCalledTimes(22)
+      expect(store.nextCursor).toBe('after-300')
+      expect(await store.loadMore()).toBe(true)
+      expect(store.items).toHaveLength(320)
+      expect(store.nextCursor).toBe('after-320')
+    } finally {
+      store.stopStream()
+    }
+  })
+
   it('uses cursor pagination, deduplicates by id, and reorders by last_event_at', async () => {
     vi.mocked(inboxService.getInbox)
       .mockResolvedValueOnce({
