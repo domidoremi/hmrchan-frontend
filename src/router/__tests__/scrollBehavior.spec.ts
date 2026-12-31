@@ -76,7 +76,7 @@ describe('router scroll preservation', () => {
     }
   })
 
-  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'navigation'])(
+  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate', 'navigation'])(
     'does not jump to a late home chapter after %s cancels the request',
     (cancellation) => {
       vi.useFakeTimers()

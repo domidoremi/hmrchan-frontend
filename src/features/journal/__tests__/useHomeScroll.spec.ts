@@ -16,6 +16,7 @@ const smooth = vi.hoisted(() => ({
   destroy: vi.fn(),
   start: vi.fn(),
   stop: vi.fn(),
+  reset: vi.fn(),
   scrollTo: vi.fn(),
 }))
 vi.mock('lenis', () => ({
@@ -26,6 +27,7 @@ vi.mock('lenis', () => ({
     destroy = smooth.destroy
     start = smooth.start
     stop = smooth.stop
+    reset = smooth.reset
     scrollTo = smooth.scrollTo
   },
 }))
@@ -92,6 +94,20 @@ describe('homepage document smoothing', () => {
     expect(options.prevent(document.querySelector('div'))).toBe(false)
     scrollHomeTo(900, true)
     expect(smooth.scrollTo).toHaveBeenCalledWith(900, { immediate: false })
+  })
+  it('interrupts a chapter animation for history traversal without disabling future scrolls', async () => {
+    await render()
+    scrollHomeTo(3800, true)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(smooth.reset).toHaveBeenCalledOnce()
+    expect(smooth.stop).not.toHaveBeenCalled()
+    scrollHomeTo(1700, true)
+    expect(smooth.scrollTo).toHaveBeenLastCalledWith(1700, { immediate: false })
+
+    wrapper!.unmount()
+    wrapper = undefined
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(smooth.reset).toHaveBeenCalledOnce()
   })
   it('preserves native dialog scrolling while pausing and resuming document smoothing', async () => {
     await render()

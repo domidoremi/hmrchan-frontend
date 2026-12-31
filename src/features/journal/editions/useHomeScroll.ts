@@ -66,6 +66,8 @@ export function useHomeScroll() {
     const options = { passive: true, signal: lifetime.signal }
     document.addEventListener('journalmotionchange', sync, options)
     document.addEventListener('visibilitychange', lock, options)
+    // Stop the old animation before Vue Router restores the history entry's scroll position.
+    window.addEventListener('popstate', () => instance?.reset(), options)
     window.addEventListener('resize', sync, options)
     observer = new MutationObserver((records) => {
       if (

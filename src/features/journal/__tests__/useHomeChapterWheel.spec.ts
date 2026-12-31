@@ -113,6 +113,38 @@ describe('home chapter wheel handoffs', () => {
     expect(scrollHomeTo).toHaveBeenLastCalledWith(1528, true)
   })
 
+  it('does not snap the restored history position after a pending touch settlement', () => {
+    vi.useFakeTimers()
+    touch('touchstart', 1)
+    offset = 700
+    window.dispatchEvent(new Event('scroll'))
+    touch('touchend', 0)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    offset = 710
+    window.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('scrollend'))
+    vi.advanceTimersByTime(300)
+    expect(scrollHomeTo).not.toHaveBeenCalled()
+  })
+
+  it('stops tracking the old wheel destination before restored content changes height', () => {
+    expect(wheel(0, 120)).toBe(true)
+    expect(scrollHomeTo).toHaveBeenCalledExactlyOnceWith(894, true)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    starts[1] = 1450
+    document.dispatchEvent(new Event('journalchromechange'))
+    expect(scrollHomeTo).toHaveBeenCalledOnce()
+  })
+
+  it('allows a new wheel gesture immediately after navigating back during a handoff', () => {
+    expect(wheel(0, 120)).toBe(true)
+    time += 120
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    offset = 894
+    expect(wheel(1, 120)).toBe(true)
+    expect(scrollHomeTo).toHaveBeenLastCalledWith(1788, true)
+  })
+
   it('settles a vertical touch only after release and leaves text selection alone', () => {
     touch('touchstart', 1)
     offset = 700

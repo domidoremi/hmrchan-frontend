@@ -9,6 +9,8 @@ import { createResizeObserver } from '@/utils/modernAPIs'
 import { scrollHomeTo } from './useHomeScroll'
 import { headerInset } from './homeChrome'
 
+const anchorInterrupts = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate'] as const
+
 /** Keep a requested chapter aligned while preceding images finish their layout. */
 export function followHomeAnchor(
   target: HTMLElement,
@@ -38,8 +40,7 @@ export function followHomeAnchor(
 
   const limit = setTimeout(stop, 4000)
   const options = { passive: true, signal: lifetime.signal }
-  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
-    window.addEventListener(event, stop, options)
+  for (const event of anchorInterrupts) window.addEventListener(event, stop, options)
   document.addEventListener('journalchromechange', align, options)
   resize = createResizeObserver(align)
   const home = target.closest('.immersive-home')
@@ -105,7 +106,7 @@ export function requestHomeSectionAnchor(route: Pick<RouteLocationNormalized, 'h
       document.body.dataset['motion'] === 'full'
     )
   }
-  for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
+  for (const event of anchorInterrupts)
     window.addEventListener(event, stop, { passive: true, signal: lifetime.signal })
   const target = document.getElementById(id)
   if (target) mounted(target)

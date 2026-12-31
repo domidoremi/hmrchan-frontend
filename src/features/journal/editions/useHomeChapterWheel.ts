@@ -74,9 +74,17 @@ export function useHomeChapterWheel(home: Ref<HTMLElement | undefined>) {
     stopFollowing = followHomeChapter(destination.target, destination.end, event)
   }
 
-  onMounted(() =>
+  onMounted(() => {
     home.value?.addEventListener('wheel', wheel, { passive: false, signal: lifetime.signal })
-  )
+    window.addEventListener(
+      'popstate',
+      () => {
+        lastAt = -Infinity
+        busyUntil = 0
+      },
+      { signal: lifetime.signal }
+    )
+  })
   onBeforeUnmount(() => {
     lifetime.abort()
     stopFollowing?.()
