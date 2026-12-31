@@ -266,6 +266,7 @@ function clampMediaIndex(index: number) {
 
 const currentIndex = ref(clampMediaIndex(props.initialIndex))
 let selectedMedia: { id: string; file_type: string; source: string } | null = null
+let showingReplacement = false
 const loadState = ref<'loading' | 'loaded' | 'error'>('loading')
 const imageReloadToken = ref(0)
 const controlsVisible = ref(true)
@@ -330,7 +331,8 @@ const mediaStyle = computed(() => {
   }
 })
 
-function selectMedia(index: number) {
+function selectMedia(index: number, replacement = false) {
+  showingReplacement = replacement
   currentIndex.value = clampMediaIndex(index)
   const media = currentMedia.value
   if (
@@ -395,13 +397,19 @@ watch(
           (item) => matchesPublicId(item.id, selected.id) && item.file_type === selected.file_type
         )
       : -1
-    selectMedia(retainedIndex < 0 ? currentIndex.value : retainedIndex)
+    // A refresh can replace the viewed file at its old index. Do not report
+    // this fallback as a choice until the reader navigates again.
+    if (retainedIndex < 0) selectMedia(currentIndex.value, true)
+    else selectMedia(retainedIndex, showingReplacement)
   }
 )
 
 function close() {
   if (!props.isOpen) return
-  const selection = selectedMedia && { id: selectedMedia.id, file_type: selectedMedia.file_type }
+  const selection =
+    selectedMedia && !showingReplacement
+      ? { id: selectedMedia.id, file_type: selectedMedia.file_type }
+      : null
   emit('update:isOpen', false)
   emit('close', selection)
 }

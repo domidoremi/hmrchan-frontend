@@ -56,12 +56,12 @@
       v-if="showShare"
       type="button"
       class="action-btn"
-      :aria-label="t('post.share')"
+      :aria-label="shareLabel"
+      :title="showLabels ? undefined : shareLabel"
       @click="sharePost"
     >
       <AnimatedIcon name="explore" :fallback-icon="Share2" size="md" />
-      <span v-if="showLabels">{{ t('post.share') }}</span>
-      <span v-else class="sr-only">{{ t('post.share') }}</span>
+      <span v-if="showLabels">{{ shareLabel }}</span>
     </button>
   </div>
 </template>
@@ -83,6 +83,8 @@ import { useAuthStore, useFavoritesStore, useToastStore } from '@/stores'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { notifyFavoriteChange } from '@/features/journal/feedback'
 import { copyToClipboard } from '@/utils/modernAPIs'
+import { normalizeMediaKind, type MediaSourceLike } from '@/utils/mediaOptimizer'
+import { postMediaPath } from '@/utils/postMediaLink'
 import {
   captureAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -98,6 +100,7 @@ const props = withDefaults(
     variant?: 'default' | 'compact'
     showFavorite?: boolean
     showShare?: boolean
+    shareMedia?: (MediaSourceLike & { id?: string | null }) | null
     subtitlesAvailable?: boolean
     replaceLinkedNavigation?: boolean
     externalLinks?: PostExternalLink[] | unknown
@@ -106,6 +109,7 @@ const props = withDefaults(
     variant: 'default',
     showFavorite: true,
     showShare: true,
+    shareMedia: null,
     subtitlesAvailable: false,
     replaceLinkedNavigation: false,
     externalLinks: () => [],
@@ -123,6 +127,16 @@ const toastStore = useToastStore()
 const { t } = useI18n()
 
 const showLabels = computed(() => props.variant === 'default')
+const shareTarget = computed(() => {
+  const media = props.shareMedia
+  const id = media?.id?.trim()
+  const kind = normalizeMediaKind(media?.media_type ?? media?.file_type)
+  return id && kind !== 'unknown' ? { id, kind } : null
+})
+const shareLabel = computed(() => {
+  if (!shareTarget.value) return t('post.share')
+  return t(shareTarget.value.kind === 'video' ? 'post.shareVideo' : 'post.shareImage')
+})
 const normalizedExternalLinks = computed(() =>
   normalizePostExternalLinks(props.externalLinks, props.postId)
 )
@@ -269,9 +283,13 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 
-watch([() => props.postId, () => authStore.user?.id, sessionVersion], cancelShare, {
-  flush: 'sync',
-})
+watch(
+  [() => props.postId, () => shareTarget.value?.id, () => authStore.user?.id, sessionVersion],
+  cancelShare,
+  {
+    flush: 'sync',
+  }
+)
 
 async function queueFavoriteChange(
   action: 'favorite' | 'unfavorite',
@@ -362,7 +380,7 @@ async function sharePost() {
   cancelShare()
   const controller = new AbortController()
   shareController = controller
-  const href = router.resolve({ path: `/post/${props.postId}` }).href
+  const href = router.resolve(postMediaPath(props.postId, shareTarget.value?.id)).href
   const url = new URL(href, window.location.origin).toString()
 
   const copied = await copyToClipboard(url, controller.signal)
