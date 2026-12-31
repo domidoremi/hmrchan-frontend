@@ -134,10 +134,7 @@
           </template>
 
           <template v-else-if="activeTab === 'authors'">
-            <div
-              v-if="isLoadingAuthors && !hasMoreAuthors && authors.length === 0"
-              class="results-loading"
-            >
+            <div v-if="isLoadingAuthors && authors.length === 0" class="results-loading">
               <div v-for="i in 4" :key="i" class="author-skeleton empty-surface">
                 <Skeleton variant="avatar" width="56px" height="56px" />
                 <div class="skeleton-content">

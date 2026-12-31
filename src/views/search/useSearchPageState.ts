@@ -88,10 +88,18 @@ export function useSearchPageState() {
   const isLoadingMoreAuthors = ref(false)
   const isDiscoverLoading = ref(false)
   const isHistoryMutating = ref(false)
-  const postsFailed = ref(false)
-  const error = computed(() => (postsFailed.value ? t('common.error') : null))
-  const authorsFailed = ref(false)
-  const authorError = computed(() => (authorsFailed.value ? t('common.error') : null))
+  const postsFailure = ref<ReturnType<typeof readSearchContext> | null>(null)
+  const error = computed(() =>
+    !isLoading.value && matchesSearchContext(postsFailure.value, pageSize.value)
+      ? t('common.error')
+      : null
+  )
+  const authorsFailure = ref<ReturnType<typeof readSearchContext> | null>(null)
+  const authorError = computed(() =>
+    !isLoadingAuthors.value && matchesSearchContext(authorsFailure.value, authorPageSize.value)
+      ? t('common.error')
+      : null
+  )
   const paginationFailed = ref(false)
   const authorsPaginationFailed = ref(false)
   const discoverFailed = ref(false)
@@ -207,14 +215,16 @@ export function useSearchPageState() {
 
   function resumeQuerySearch() {
     if (matchesSearchContext(settledPostsContext, pageSize.value)) {
-      if (isLoading.value) {
+      if (isLoading.value && !matchesSearchContext(pendingPostsContext, pageSize.value)) {
         postsRequestToken += 1
         abortPostsSearchRequest()
         isLoading.value = false
       }
-      postsFailed.value = false
     } else if (!(isLoading.value && matchesSearchContext(pendingPostsContext, pageSize.value))) {
       if (!matchesLoadedQuery(settledPostsContext)) {
+        settledPostsContext = null
+        postsFailure.value = null
+        paginationFailed.value = false
         results.value = []
         total.value = 0
         nextCursor.value = null
@@ -224,16 +234,21 @@ export function useSearchPageState() {
       void search()
     }
     if (matchesSearchContext(settledAuthorContext, authorPageSize.value)) {
-      if (isLoadingAuthors.value) {
+      if (
+        isLoadingAuthors.value &&
+        !matchesSearchContext(pendingAuthorContext, authorPageSize.value)
+      ) {
         authorRequestToken += 1
         abortAuthorsSearchRequest()
         isLoadingAuthors.value = false
       }
-      authorsFailed.value = false
     } else if (!(
       isLoadingAuthors.value && matchesSearchContext(pendingAuthorContext, authorPageSize.value)
     )) {
       if (!matchesLoadedQuery(settledAuthorContext)) {
+        settledAuthorContext = null
+        authorsFailure.value = null
+        authorsPaginationFailed.value = false
         authors.value = []
         authorTotal.value = 0
         authorNextCursor.value = null
@@ -305,8 +320,6 @@ export function useSearchPageState() {
     const requestToken = ++postsRequestToken
     isLoading.value = true
     isLoadingMore.value = false
-    postsFailed.value = false
-    paginationFailed.value = false
     let visibility = DEFAULT_PUBLIC_VISIBILITY_SCOPE
     try {
       const res = await searchService.searchPosts(
@@ -336,10 +349,11 @@ export function useSearchPageState() {
       nextCursor.value = next
       if (next) seenCursors.add(next)
       settledPostsContext = context
+      postsFailure.value = null
       recordSearchHistory('posts', total.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== postsRequestToken) return
-      postsFailed.value = true
+      postsFailure.value = context
       if (recoveringCursor) {
         paginationFailed.value = true
         return
@@ -436,8 +450,6 @@ export function useSearchPageState() {
     const requestToken = ++authorRequestToken
     isLoadingAuthors.value = true
     isLoadingMoreAuthors.value = false
-    authorsFailed.value = false
-    authorsPaginationFailed.value = false
 
     try {
       const res = await searchService.searchAuthors(
@@ -460,10 +472,11 @@ export function useSearchPageState() {
       authorNextCursor.value = next
       if (next) seenAuthorCursors.add(next)
       settledAuthorContext = context
+      authorsFailure.value = null
       recordSearchHistory('authors', authorTotal.value)
     } catch (err) {
       if (requestSignal?.aborted || isAbortError(err) || requestToken !== authorRequestToken) return
-      authorsFailed.value = true
+      authorsFailure.value = context
       if (recoveringCursor) {
         authorsPaginationFailed.value = true
         return
@@ -765,28 +778,19 @@ export function useSearchPageState() {
       discoverFailed.value = false
       resumeQuerySearch()
     } else {
-      searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
       postsRequestToken += 1
       authorRequestToken += 1
       settledPostsContext = null
       settledAuthorContext = null
+      clearResults()
       abortPostsSearchRequest()
       abortPostsLoadMoreRequest()
       abortAuthorsSearchRequest()
-      authorNextCursor.value = null
-      seenAuthorCursors.clear()
-      authorsPaginationFailed.value = false
       abortAuthorsLoadMoreRequest()
       isLoadingMoreAuthors.value = false
       isLoading.value = false
       isLoadingMore.value = false
       isLoadingAuthors.value = false
-      results.value = []
-      authors.value = []
-      total.value = 0
-      authorTotal.value = 0
-      nextCursor.value = null
-      seenCursors.clear()
       activeTab.value = 'posts'
       if (settledDiscoverLimit !== discoverPageSize.value) void fetchDiscoverPosts()
       void fetchSearchInsights()
@@ -816,7 +820,7 @@ export function useSearchPageState() {
     void fetchSearchInsights()
   }
 
-  function clearAccountResults() {
+  function clearResults() {
     results.value = []
     authors.value = []
     total.value = 0
@@ -825,6 +829,8 @@ export function useSearchPageState() {
     authorNextCursor.value = null
     paginationFailed.value = false
     authorsPaginationFailed.value = false
+    postsFailure.value = null
+    authorsFailure.value = null
     seenCursors.clear()
     seenAuthorCursors.clear()
     searchVisibility.value = { ...DEFAULT_PUBLIC_VISIBILITY_SCOPE }
@@ -833,7 +839,7 @@ export function useSearchPageState() {
   const stopSessionObservation = subscribeAuthSessionScope((session) => {
     for (const controller of historyRecordControllers) controller.abort()
     historyRecordControllers.clear()
-    clearAccountResults()
+    clearResults()
     queryHistory = null
     settledDiscoverLimit = null
     resetHistoryState()
@@ -846,7 +852,7 @@ export function useSearchPageState() {
       // Invalidate synchronously, even when logout/login finishes within one render tick.
       for (const controller of historyRecordControllers) controller.abort()
       historyRecordControllers.clear()
-      clearAccountResults()
+      clearResults()
       queryHistory = null
       settledDiscoverLimit = null
       cancelPageRequests()

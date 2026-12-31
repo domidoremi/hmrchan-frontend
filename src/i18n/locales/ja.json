@@ -1842,6 +1842,7 @@
       "savedSchedule": "保存した予定"
     },
     "search": {
+      "allResults": "すべての検索結果と作者を見る",
       "inputLabel": "投稿・作者・タグを検索",
       "recent": "最近の更新",
       "results": "該当する投稿が{count}{more}件見つかりました"

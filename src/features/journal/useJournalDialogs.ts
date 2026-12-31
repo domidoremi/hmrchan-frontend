@@ -8,7 +8,7 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { authorService } from '@/api/authorService'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
@@ -23,6 +23,7 @@ import {
 } from '@/utils/publicAuthorAvatar'
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
+import { createSearchComposition } from './searchComposition'
 import type { useJournalSaveScope } from './context'
 import { postModel, platforms, type JournalPost } from './models'
 import {
@@ -45,6 +46,7 @@ export function useJournalDialogs(
   const { locale, t } = useI18n({ useScope: 'global' })
   const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
+    router = useRouter(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
   const fixture = computed(
@@ -231,40 +233,80 @@ export function useJournalDialogs(
   function openSearch(initial = '') {
     let query = initial
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('common.search'))}</h2><label class="explore-search">${icon('search')}<input id="global-search" type="search" placeholder="${esc(t('search.placeholder'))}" aria-label="${esc(t('journal.search.inputLabel'))}" value="${esc(initial)}" autofocus></label><div id="search-results" class="search-results" aria-live="polite"></div>`,
+      `<h2 id="dialog-title">${esc(t('common.search'))}</h2><label class="explore-search">${icon('search')}<input id="global-search" type="search" placeholder="${esc(t('search.placeholder'))}" aria-label="${esc(t('journal.search.inputLabel'))}" value="${esc(initial)}" autofocus></label><div id="search-results" class="search-results" aria-live="polite"></div><div class="dialog-actions search-all-actions"><button class="button button-dark" data-search-all disabled>${esc(t('journal.search.allResults'))}</button></div>`,
       'search-dialog',
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    let composing = false
-    const scheduleSearch = (event: Event) => {
+    const submit = document.querySelector<HTMLButtonElement>('[data-search-all]')!
+    let pending = false
+    const refreshSubmit = () => {
+      submit.disabled = pending || composition.isComposing() || !input.value.trim()
+      if (pending) submit.setAttribute('aria-busy', 'true')
+      else submit.removeAttribute('aria-busy')
+    }
+    const scheduleSearch = () => {
       cancelSearch()
       if (searchState.kind === 'results' && searchState.query !== input.value) {
         dialogPosts.clear()
         const results = document.querySelector('#search-results')
         if (results) replaceSearchResults(results, '')
       }
-      if (event instanceof InputEvent && event.isComposing) {
-        composing = true
-        return
+      query = input.value
+      refreshSubmit()
+      timer = setTimeout(() => {
+        timer = undefined
+        void search(query)
+      }, 250)
+    }
+    const composition = createSearchComposition(() => {
+      cancelSearch()
+      refreshSubmit()
+    }, scheduleSearch)
+    for (const event of ['input', 'compositionstart', 'compositionend'])
+      input.addEventListener(event, composition.handle)
+    const stillOpen = () => !lifetime.signal.aborted && input.isConnected && active('search-dialog')
+    async function showAll() {
+      const term = input.value.trim()
+      if (pending || composition.isComposing() || !term || !stillOpen()) return
+      pending = true
+      refreshSubmit()
+      const failed = () => {
+        if (stillOpen() && input.value.trim() === term) ui().toast(t('toast.actionFailed'))
       }
-      if (event.type === 'compositionend') composing = false
-      query = input.value
-      timer = setTimeout(() => {
-        timer = undefined
-        void search(query)
-      }, 250)
+      try {
+        const failure = await router.push({ name: 'search', query: { q: term } })
+        if (!stillOpen()) return
+        if (failure && !(route.name === 'search' && route.query['q'] === term)) failed()
+        else ui().closeDialog(true)
+      } catch {
+        failed()
+      } finally {
+        pending = false
+        refreshSubmit()
+      }
     }
-    input.addEventListener('input', scheduleSearch)
-    input.addEventListener('compositionend', scheduleSearch)
+    submit.addEventListener('click', () => void showAll())
+    input.addEventListener('keydown', (event) => {
+      if (
+        event.key !== 'Enter' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        composition.isComposing()
+      )
+        return
+      event.preventDefault()
+      void showAll()
+    })
     resumeSearch = () => {
-      if (composing) return
-      query = input.value
-      timer = setTimeout(() => {
-        timer = undefined
-        void search(query)
-      }, 250)
+      if (!composition.isComposing()) scheduleSearch()
     }
+    refreshSubmit()
     void search(initial)
     input.focus({ preventScroll: true })
   }
@@ -776,6 +818,7 @@ export function useJournalDialogs(
       text('.search-empty', t('common.noResults'))
       text('.search-error', t('common.loadingFailed'))
       text('[data-search-retry]', t('common.retry'))
+      text('[data-search-all]', t('journal.search.allResults'))
     }
     refreshPostTimes(root)
     refreshSaves()

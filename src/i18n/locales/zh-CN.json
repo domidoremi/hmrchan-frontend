@@ -1842,6 +1842,7 @@
       "savedSchedule": "已记下的日程"
     },
     "search": {
+      "allResults": "查看全部结果和作者",
       "inputLabel": "搜索动态、作者或标签",
       "recent": "最近更新",
       "results": "找到 {count}{more} 条相关动态"
