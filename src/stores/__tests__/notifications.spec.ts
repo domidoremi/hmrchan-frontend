@@ -1981,6 +1981,45 @@ describe('useNotificationsStore', () => {
     }
   )
 
+  it.each(['empty', 'offline'])(
+    'drops live rows from an interrupted bulk refresh on return (%s)',
+    async (result) => {
+      const original = createMessage('original')
+      const pushed = createMessage('already-read-elsewhere')
+      const refresh = Promise.withResolvers<InboxListResponse>()
+      const inbox = vi
+        .mocked(inboxService.getInbox)
+        .mockResolvedValueOnce({ items: [original], has_more: false })
+        .mockReturnValueOnce(refresh.promise)
+      const stream = mockLiveInbox()
+      const store = useNotificationsStore()
+      try {
+        const ready = store.initialize()
+        store.setStatus('unread')
+        await expect(ready).resolves.toBe(true)
+        const emit = await stream
+        const bulk = store.markAllAsRead()
+        await flushPromises()
+        await emit({ event: 'message.created', data: pushed })
+        expect(store.items).toContainEqual(pushed)
+        store.stopStream()
+
+        if (result === 'offline') inbox.mockRejectedValueOnce(new Error('Offline'))
+        const reopened = mockLiveInbox()
+        await expect(store.initialize(true)).resolves.toBe(result === 'empty')
+        await reopened
+        refresh.resolve({ items: [original], has_more: false })
+        await expect(bulk).resolves.toBe(true)
+        expect(store.items).toEqual([])
+        expect(store.unreadCount).toBe(0)
+        expect(store.error).toBe(result === 'empty' ? null : 'notification.error.fetchFailed')
+        expect(inboxService.markAllInboxRead).toHaveBeenCalledOnce()
+      } finally {
+        store.stopStream()
+      }
+    }
+  )
+
   it('does not revive old unread rows when a late archive supersedes a read-all refresh', async () => {
     const first = createMessage('first')
     const other = createMessage('other')

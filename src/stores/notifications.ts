@@ -890,6 +890,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
     waitingForStreamRetry = false
     clearReconnectTimer()
     abortFetchNotifications()
+    // Reconcile a pending bulk receipt on return, without replaying events from before we left.
+    rowsSinceBulk?.clear()
     isLoading.value = false
     abortStream()
     streamState.value = 'idle'
