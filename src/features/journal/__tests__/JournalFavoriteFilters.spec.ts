@@ -31,6 +31,7 @@ function render(locale: 'zh-CN' | 'zh-TW' | 'en' | 'ja' = 'en') {
   const pinia = createPinia()
   const i18n = createJournalTestI18n(locale)
   const wrapper = mount(JournalFavoriteFilters, {
+    attachTo: document.body,
     props: { folder: undefined, tag: undefined },
     global: { plugins: [pinia, i18n] },
   })
@@ -56,7 +57,7 @@ it.each(['zh-CN', 'zh-TW', 'en', 'ja'] as const)(
     expect(labels[1]!.get('option').text()).toBe(i18n.global.t('favorites.allTags'))
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.emitted('change')).toBeUndefined()
-    await labels[0]!.get('select').setValue('Stage / 2026')
+    await labels[0]!.get('select').setValue('folder:Stage / 2026')
     await labels[1]!.get('select').setValue('live & stage')
     expect(wrapper.emitted('change')).toEqual([
       ['folder', 'Stage / 2026'],
@@ -71,7 +72,7 @@ it('keeps an exact URL selection available even when metadata has no matching op
   await flushPromises()
   const filters = wrapper.findAll<HTMLSelectElement>('select')
   expect(filters.map((filter) => filter.element.value)).toEqual([
-    'Not listed / フォト',
+    'folder:Not listed / フォト',
     'old & saved',
   ])
   expect(filters[0]!.get('option:checked').text()).toBe('Not listed / フォト')
@@ -85,7 +86,7 @@ it('reports partial metadata failure and retries without resetting the selected 
   await wrapper.setProps({ folder: 'Stage / 2026', tag: 'live & stage' })
   await flushPromises()
   expect(wrapper.get('[role="status"]').text()).toContain(i18n.global.t('favorites.filtersFailed'))
-  expect(wrapper.find('option[value="Stage / 2026"]').exists()).toBe(true)
+  expect(wrapper.find('option[value="folder:Stage / 2026"]').exists()).toBe(true)
   await wrapper.get('button').trigger('click')
   await flushPromises()
   expect(mocks.folders).toHaveBeenCalledTimes(2)
@@ -93,8 +94,53 @@ it('reports partial metadata failure and retries without resetting the selected 
   expect(wrapper.find('[role="status"]').exists()).toBe(false)
   expect(
     wrapper.findAll<HTMLSelectElement>('select').map((filter) => filter.element.value)
-  ).toEqual(['Stage / 2026', 'live & stage'])
+  ).toEqual(['folder:Stage / 2026', 'live & stage'])
   expect(wrapper.emitted('change')).toBeUndefined()
+})
+
+it.each(['folder', 'tag'] as const)(
+  'keeps focus on retry until the %s filter recovers',
+  async (key) => {
+    const request = key === 'folder' ? mocks.folders : mocks.tags
+    request.mockRejectedValueOnce(new Error('Offline'))
+    const { wrapper } = render()
+    await flushPromises()
+    const button = wrapper.get('button')
+    button.element.focus()
+    const loading = Promise.withResolvers<never>()
+    request.mockReturnValueOnce(loading.promise)
+    await button.trigger('click')
+    expect(button.attributes('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(button.element)
+    await button.trigger('click')
+    expect(request).toHaveBeenCalledTimes(2)
+    loading.reject(new Error('Still offline'))
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('false')
+    await button.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(
+      wrapper.findAll('select')[key === 'folder' ? 0 : 1]!.element
+    )
+    expect(wrapper.find('button').exists()).toBe(false)
+  }
+)
+
+it('does not take focus back if the user leaves retry while waiting', async () => {
+  const pending = Promise.withResolvers<[]>()
+  mocks.tags.mockRejectedValueOnce(new Error('Offline')).mockReturnValueOnce(pending.promise)
+  const { wrapper } = render()
+  await flushPromises()
+  const retry = wrapper.get('button')
+  retry.element.focus()
+  await retry.trigger('click')
+  const folder = wrapper.get('select').element
+  folder.focus()
+  pending.resolve([])
+  await flushPromises()
+  expect(document.activeElement).toBe(folder)
+  expect(wrapper.find('button').exists()).toBe(false)
 })
 
 it('does not let a late same-account session response replace the current options', async () => {
@@ -134,4 +180,9 @@ it('ignores ambiguous repeated filters and preserves exact single names', () => 
     folder: ' Stage ',
     tag: undefined,
   })
+  expect(journalFavoriteFilters({ folder: '' }).folder).toBeUndefined()
+  expect(journalFavoriteFilters({ uncategorized: ['true', 'true'] }).folder).toBeUndefined()
+  expect(journalFavoriteFilters({ uncategorized: 'false' }).folder).toBeUndefined()
+  expect(journalFavoriteFilters({ uncategorized: 'true', folder: '' }).folder).toBe('')
+  expect(journalFavoriteFilters({ uncategorized: 'true', folder: ' ' }).folder).toBe(' ')
 })

@@ -84,6 +84,26 @@ afterEach(() => {
 })
 
 describe('journal favorites store synchronization', () => {
+  it('paginates the unnamed group with the exact tag and starts over when cleared', async () => {
+    mocks.route.query = { uncategorized: 'true', tag: '写真, "live"' }
+    mocks.list
+      .mockResolvedValueOnce(favoritePage(1, 'next'))
+      .mockResolvedValueOnce(favoritePage(1, null, 1))
+      .mockResolvedValueOnce(favoritePage(3))
+    const data = start()
+    await flushPromises()
+    await data.load(true)
+    expect(data.posts.value).toHaveLength(2)
+    mocks.route.query = { tag: '写真, "live"' }
+    await flushPromises()
+    expect(mocks.list.mock.calls.map(([params]) => params)).toEqual([
+      { limit: 20, cursor: null, uncategorized: true, tag: '写真, "live"' },
+      { limit: 20, cursor: 'next', uncategorized: true, tag: '写真, "live"' },
+      { limit: 20, cursor: null, tag: '写真, "live"' },
+    ])
+    expect(data.posts.value).toHaveLength(3)
+  })
+
   it('loads folder and tag from the URL and keeps both on every page', async () => {
     mocks.route.query = { folder: 'Photography / 2026', tag: 'live & stage' }
     mocks.list

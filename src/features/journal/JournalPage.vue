@@ -186,7 +186,8 @@ const page = computed(() => resolveJournalPage(route) ?? 'home')
 const favoriteFilters = computed(() => journalFavoriteFilters(route.query))
 const collectionFiltered = computed(
   () =>
-    page.value === 'favorites' && Boolean(favoriteFilters.value.folder || favoriteFilters.value.tag)
+    page.value === 'favorites' &&
+    (favoriteFilters.value.folder !== undefined || Boolean(favoriteFilters.value.tag))
 )
 const {
   posts,
@@ -447,6 +448,8 @@ watch(
 )
 function change(key: string, value: string) {
   replaceQuery((query) => {
+    if (key === 'folder') delete query['uncategorized']
+    if (key === 'uncategorized') delete query['folder']
     if (!value || value === queryDefaults[key]) delete query[key]
     else query[key] = value
     if (key === 'day' && query['day']) query['month'] = month.value
@@ -455,7 +458,16 @@ function change(key: string, value: string) {
 }
 function resetFilters() {
   replaceQuery((query) => {
-    for (const key of ['q', 'platform', 'type', 'collection', 'sort', 'folder', 'tag'])
+    for (const key of [
+      'q',
+      'platform',
+      'type',
+      'collection',
+      'sort',
+      'folder',
+      'uncategorized',
+      'tag',
+    ])
       delete query[key]
   })
 }

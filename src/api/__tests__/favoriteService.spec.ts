@@ -69,6 +69,47 @@ describe('favoriteService', () => {
     }
   )
 
+  it('requests uncategorized favorites without sending a folder name', async () => {
+    const items = [null, ''].map((folder_name) => ({ ...favorite, folder_name }))
+    clientMocks.get.mockResolvedValueOnce({ items, has_more: false })
+    const page = await favoriteService.list({
+      uncategorized: true,
+      cursor: 'next+',
+      tag: 'live & stage',
+    })
+    expect(page.items).toEqual(items)
+    expect(clientMocks.get).toHaveBeenCalledExactlyOnceWith(
+      '/favorites?limit=20&cursor=next%2B&uncategorized=true&tag=live+%26+stage',
+      undefined
+    )
+  })
+
+  it('rejects contradictory folder filters and an unfiltered response from an older server', async () => {
+    await expect(favoriteService.list({ uncategorized: true, folder_name: ' ' })).rejects.toThrow()
+    expect(clientMocks.get).not.toHaveBeenCalled()
+    clientMocks.get.mockResolvedValueOnce({ items: [favorite], has_more: false })
+    await expect(favoriteService.list({ uncategorized: true })).rejects.toThrow()
+  })
+
+  it('rejects unusable classification data before it replaces the current options', async () => {
+    clientMocks.get.mockResolvedValueOnce({ folders: [null] }).mockResolvedValueOnce({ tags: [] })
+    await expect(favoriteService.getFolders()).rejects.toThrow()
+    await expect(favoriteService.getTags()).rejects.toThrow()
+  })
+
+  it('preserves the unnamed group, literal spaces and punctuation in classification data', async () => {
+    const folders = {
+      folders: [
+        { folder_name: '', count: 3 },
+        { folder_name: ' ', count: 2 },
+      ],
+    }
+    const tags = [{ tag: '写真, "live"', count: 1 }]
+    clientMocks.get.mockResolvedValueOnce(folders).mockResolvedValueOnce(tags)
+    await expect(favoriteService.getFolders()).resolves.toEqual(folders)
+    await expect(favoriteService.getTags()).resolves.toEqual(tags)
+  })
+
   it('builds cursor-based favorite list queries', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [],

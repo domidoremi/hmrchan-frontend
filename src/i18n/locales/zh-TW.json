@@ -1435,6 +1435,7 @@
     "organizeTitle": "整理收藏",
     "organizeHint": "依檔案夾、標籤與更新時間快速定位收藏內容。",
     "allFolders": "全部檔案夾",
+    "uncategorized": "未分類",
     "allTags": "全部標籤",
     "filtersLoading": "正在載入檔案夾與標籤…",
     "filtersFailed": "暫時無法載入檔案夾與標籤，仍可瀏覽收藏。",

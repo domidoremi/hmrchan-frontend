@@ -34,6 +34,27 @@ describe('favorites store', () => {
     }
   })
 
+  it('matches only unnamed favorites and the selected tag while refreshing or confirming a save', async () => {
+    const store = useFavoritesStore()
+    const rows = [null, '', ' ', 'Stage', null].map((folder_name, index) => ({
+      id: postId(index + 1),
+      post_id: postId(index + 11),
+      folder_name,
+      tags: [index === 4 ? 'other' : 'live'],
+      created_at: '2026-11-07',
+    }))
+    store.items = rows
+    store.setFilter({ folder: '', tag: 'live' }, false)
+    expect(store.items).toEqual(rows.slice(0, 2))
+    const saved = { ...rows[0]!, id: postId(30), post_id: postId(31) }
+    favoriteServiceMocks.create.mockResolvedValueOnce(saved)
+    await store.addFavorite(saved.post_id)
+    expect(store.items[0]).toEqual(saved)
+    favoriteServiceMocks.update.mockResolvedValueOnce({ ...saved, folder_name: ' ' })
+    await store.updateFavorite(saved.id, { folder_name: ' ' })
+    expect(store.items).toEqual(rows.slice(0, 2))
+  })
+
   it('deduplicates legacy and mixed-case rows without confusing favorite IDs with post IDs', async () => {
     const store = useFavoritesStore()
     const id = assertUuidV7String('019abcde-0000-7000-8000-000000000001')

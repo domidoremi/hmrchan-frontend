@@ -1435,6 +1435,7 @@
     "organizeTitle": "Organize favorites",
     "organizeHint": "Filter by folder, tag, or update time to find saved posts faster.",
     "allFolders": "All folders",
+    "uncategorized": "Uncategorized",
     "allTags": "All tags",
     "filtersLoading": "Loading folders and tags…",
     "filtersFailed": "Folders and tags could not be loaded. You can still browse your favorites.",

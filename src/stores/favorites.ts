@@ -102,6 +102,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     { pending: number; latest: symbol; overlapped: boolean }
   >()
 
+  // The folder list groups null and empty names as ''; undefined selects every folder.
   const currentFolder = ref<string | undefined>(undefined)
   const currentTag = ref<string | undefined>(undefined)
   let fetchFavoritesController: AbortController | null = null
@@ -199,7 +200,11 @@ export const useFavoritesStore = defineStore('favorites', () => {
       const params: ListFavoritesParams = {
         limit: pageSize.value,
         cursor: reset ? null : nextCursor.value,
-        ...(currentFolder.value !== undefined ? { folder_name: currentFolder.value } : {}),
+        ...(currentFolder.value === ''
+          ? { uncategorized: true }
+          : currentFolder.value !== undefined
+            ? { folder_name: currentFolder.value }
+            : {}),
         ...(currentTag.value !== undefined ? { tag: currentTag.value } : {}),
       }
 
@@ -427,7 +432,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   function matchesCurrentFilters(favorite: FavoriteResponse): boolean {
     return (
-      (currentFolder.value === undefined || currentFolder.value === favorite.folder_name) &&
+      (currentFolder.value === undefined || currentFolder.value === (favorite.folder_name ?? '')) &&
       (currentTag.value === undefined || favorite.tags?.includes(currentTag.value) === true)
     )
   }

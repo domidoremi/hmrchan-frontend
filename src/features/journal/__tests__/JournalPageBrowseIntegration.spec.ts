@@ -302,8 +302,8 @@ async function renderRoutedBrowse(edition: Edition, path: string) {
   const data = controlledData()
   data.posts.value = [post('first')]
   finishRequest(data, 'ready')
-  const { wrapper } = await renderPage(edition, path, data, router)
-  return { router, wrapper }
+  const { wrapper, i18n } = await renderPage(edition, path, data, router)
+  return { router, wrapper, i18n }
 }
 
 async function holdSearch(edition: Edition, path: string) {
@@ -2125,7 +2125,7 @@ describe.each(['editorial', 'archive'] as const)(
       })
       await flushPromises()
       const filters = wrapper.findAll('.journal-favorite-filters select')
-      await filters[0]!.setValue('Stage / 2026')
+      await filters[0]!.setValue('folder:Stage / 2026')
       await filters[1]!.setValue('live & stage')
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({
@@ -2144,7 +2144,7 @@ describe.each(['editorial', 'archive'] as const)(
         wrapper
           .findAll<HTMLSelectElement>('.journal-favorite-filters select')
           .map((filter) => filter.element.value)
-      ).toEqual(['Unlisted / フォト', 'history-tag'])
+      ).toEqual(['folder:Unlisted / フォト', 'history-tag'])
       router.back()
       await vi.waitFor(() => expect(router.currentRoute.value.query['folder']).toBe('Stage / 2026'))
       await flushPromises()
@@ -2152,7 +2152,48 @@ describe.each(['editorial', 'archive'] as const)(
         wrapper
           .findAll<HTMLSelectElement>('.journal-favorite-filters select')
           .map((filter) => filter.element.value)
-      ).toEqual(['Stage / 2026', 'live & stage'])
+      ).toEqual(['folder:Stage / 2026', 'live & stage'])
+    })
+
+    it('separates uncategorized from all and named folders without losing the tag', async () => {
+      mocks.favorites.folders.push(
+        { folder_name: '', count: 2 },
+        { folder_name: 'folder:', count: 1 }
+      )
+      const { router, wrapper, i18n } = await renderRoutedBrowse(edition, '/profile/favorites')
+      await router.replace({ query: { folder: 'Stage / 2026', tag: 'live & stage' } })
+      await flushPromises()
+      const select = wrapper.get<HTMLSelectElement>('.journal-favorite-filters select')
+      await select.setValue('folder:')
+      await flushPromises()
+      expect(select.get('option:checked').text()).toBe(i18n.global.t('favorites.uncategorized'))
+      expect(router.currentRoute.value.query).toEqual({
+        uncategorized: 'true',
+        tag: 'live & stage',
+      })
+      await select.setValue('folder:folder:')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ folder: 'folder:', tag: 'live & stage' })
+      await select.setValue('folder:')
+      await flushPromises()
+      await select.setValue('')
+      await flushPromises()
+      expect(router.currentRoute.value.query).toEqual({ tag: 'live & stage' })
+    })
+
+    it('can clear an empty uncategorized collection opened directly without metadata', async () => {
+      const data = controlledData()
+      finishRequest(data, 'ready')
+      mocks.route.query = { uncategorized: 'true', view: 'grid' }
+      reflectQueryChanges()
+      const { wrapper, i18n } = await renderPage(edition, '/profile/favorites', data)
+      expect(wrapper.get('.journal-favorite-filters option:checked').text()).toBe(
+        i18n.global.t('favorites.uncategorized')
+      )
+      expect(wrapper.get('.browse-state-copy h2').text()).toBe(i18n.global.t('common.noResults'))
+      await wrapper.get('.browse-state-action.button-outline').trigger('click')
+      await flushPromises()
+      expect(mocks.route.query).toEqual({ view: 'grid' })
     })
 
     it('explains an empty filtered collection and clears classifications with focus recovery', async () => {
