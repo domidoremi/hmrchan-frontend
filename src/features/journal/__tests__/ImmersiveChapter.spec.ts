@@ -1,6 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, nextTick } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import ImmersiveChapter from '../editions/ImmersiveChapter.vue'
 import { chapterKey, type ChapterContext } from '../editions/chapterContext'
 
@@ -79,6 +80,26 @@ async function scrollTo(value: number) {
 }
 
 describe('immersive document chapters', () => {
+  it.each(['/', '/explore'])(
+    'notifies a pending home anchor only on the home route (%s)',
+    async (path) => {
+      const mounted = vi.fn()
+      wrapper = mount(ImmersiveChapter, {
+        attachTo: document.body,
+        props: { kind: 'film' },
+        attrs: { id: 'issue-film' },
+        global: {
+          provide: {
+            [routeLocationKey]: { path, hash: '#issue-film', meta: { onAnchorMounted: mounted } },
+          },
+        },
+      })
+      await nextTick()
+      const calls = path === '/' ? [[wrapper.element]] : []
+      expect(mounted.mock.calls).toEqual(calls)
+    }
+  )
+
   it('updates the pin offset without resizing media when navigation collapses or returns', async () => {
     const chapter = await render()
     wrapper!.get('.editorial-contents').element.remove()
