@@ -110,10 +110,10 @@ function createWrapper(initialPost: PostListItem, postId: string | null = null, 
         transition: false,
         X: { template: '<span aria-hidden="true" />' },
         PostActionStrip: {
-          props: ['postId', 'externalLinks', 'variant'],
+          props: ['postId', 'externalLinks', 'variant', 'shareMedia'],
           emits: ['internalNavigate'],
           template:
-            '<button class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
+            '<button class="post-action-strip-stub" :data-media="shareMedia?.id" :data-links="JSON.stringify(externalLinks)" @click="$emit(\'internalNavigate\', externalLinks[0]?.target_post_id)">linked post</button>',
         },
       },
     },
@@ -217,11 +217,13 @@ describe('PostPreviewModal', () => {
       await flushPromises()
       await wrapper.get('.post-preview-thumb:nth-child(2)').trigger('click')
       expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(selectedId)
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe(selectedId)
 
       pending.resolve(createDetail({ media_count: 2, media_files: [...mediaFiles].reverse() }))
       await flushPromises()
 
       expect(wrapper.get('.post-preview-media-item').attributes('src')).toContain(selectedId)
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe(selectedId)
       expect(wrapper.get('.post-preview-thumb:nth-child(1)').attributes('aria-pressed')).toBe(
         'true'
       )

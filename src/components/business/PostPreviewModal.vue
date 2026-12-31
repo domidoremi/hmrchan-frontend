@@ -209,6 +209,7 @@
                     <PostActionStrip
                       v-if="postId"
                       :post-id="postId"
+                      :share-media="(post?.media_files?.length ?? 0) > 1 ? primaryMedia : null"
                       :external-links="displayExternalLinks"
                       variant="compact"
                       @internal-navigate="closeBeforeInternalNavigation"

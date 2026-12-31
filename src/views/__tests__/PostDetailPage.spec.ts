@@ -1,11 +1,13 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
+import type { LocationQuery } from 'vue-router'
 import type { MediaFile, PostDetailResponse } from '@/api/postService'
 import { useCachedPost } from '@/composables/useCachedPosts'
 import CommentForm from '@/components/comment/CommentForm.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
+import * as modernAPIs from '@/utils/modernAPIs'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
 import { trackPostView } from '@/composables/useViewTracking'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -70,7 +72,7 @@ const mocks = vi.hoisted(() => {
     mockedRoute: {
       name: 'post-detail',
       params: { id: DEFAULT_POST_ID },
-      query: { from: 'profile' },
+      query: { from: 'profile' } as LocationQuery,
       hash: '#comments',
       path: `/post/${DEFAULT_POST_ID}`,
     },
@@ -333,6 +335,7 @@ function enablePostNavigation(ids = [basePost.id, nextPostId]) {
 
 function mountDetailPage(options?: {
   commentList?: object
+  realLightbox?: boolean
   attachToBody?: boolean
   errorHandler?: (error: unknown) => void
 }) {
@@ -349,16 +352,19 @@ function mountDetailPage(options?: {
           template: '<div class="comment-list-stub">comments for {{ postId }}</div>',
         },
         PostActionStrip: {
-          props: ['postId', 'subtitlesAvailable', 'externalLinks'],
+          props: ['postId', 'subtitlesAvailable', 'externalLinks', 'shareMedia'],
           template:
-            '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
+            '<div class="post-action-strip-stub" :data-media="shareMedia?.id" :data-links="JSON.stringify(externalLinks)" />',
         },
-        MediaLightbox: {
-          name: 'DetailLightboxStub',
-          props: ['isOpen', 'mediaList', 'initialIndex'],
-          emits: ['update:isOpen', 'close'],
-          template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
-        },
+        ...(options?.realLightbox && { teleport: true }),
+        MediaLightbox: options?.realLightbox
+          ? false
+          : {
+              name: 'DetailLightboxStub',
+              props: ['isOpen', 'mediaList', 'initialIndex'],
+              emits: ['update:isOpen', 'close'],
+              template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
+            },
       },
       mocks: {
         $t: (key: string, params?: Record<string, unknown>) => {
@@ -1641,6 +1647,7 @@ describe('PostDetailPage', () => {
       expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/first/large.jpg')
 
       if (selectsCachedMedia) await wrapper.get('.media-nav.next').trigger('click')
+      else if (isSamePost) await vi.advanceTimersByTimeAsync(5000)
 
       refresh.resolve({ data: { ...gallery, id: returnId }, fromCache: false })
       await flushPromises()
@@ -2045,6 +2052,230 @@ describe('PostDetailPage', () => {
     return wrapper
   }
 
+  it('opens the requested picture, preloads that file and keeps it still until manual selection', async () => {
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    const wrapper = await mountAutoPlayGallery()
+    expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/media-2/large.jpg')
+    const hint = document.head.querySelector('link[rel="preload"]')
+    expect(hint?.getAttribute('href')).toContain('/media/media-2/large.jpg')
+    expect(hint?.getAttribute('imagesrcset')).toContain('/media/media-2/small.jpg')
+    await vi.advanceTimersByTimeAsync(13_500)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    await wrapper.get('.media-viewer-expand').trigger('click')
+    expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('media-2')
+    await wrapper.get('.media-lightbox-stub').trigger('click')
+    await wrapper.get('.media-nav.prev').trigger('click')
+    await vi.advanceTimersByTimeAsync(7499)
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([null, '', 'gone', ['media-2', 'media-1']].map((mediaId) => ({ mediaId })))(
+    'ignores missing or ambiguous media targets ($mediaId)',
+    async ({ mediaId }) => {
+      mocks.mockedRoute.query = { mediaId }
+      const wrapper = await mountAutoPlayGallery()
+      expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    }
+  )
+
+  it('handles same-post link navigation without refetching the post or disturbing comments', async () => {
+    mocks.mockedRoute = reactive(mocks.mockedRoute)
+    const wrapper = await mountAutoPlayGallery()
+    await vi.advanceTimersByTimeAsync(4499)
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    mocks.mockedRoute.query = { mediaId: 'media-1' }
+    await flushPromises()
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    await flushPromises()
+    expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    mocks.mockedRoute.query = {}
+    await flushPromises()
+    expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+    expect(mocks.mockedRoute.hash).toBe('#comments')
+    expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(1)
+    expect(mocks.replaceSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'waits for a linked video missing from cached photos unless overridden (override: %s)',
+    async (override) => {
+      vi.useFakeTimers()
+      const id = '019ab001-0000-7000-8000-000000000055'
+      mocks.mockedRoute.query = { mediaId: id.toUpperCase() }
+      const images = [
+        { id: 'first', file_type: 'image' },
+        { id: 'second', file_type: 'image' },
+      ]
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost({ ...basePost, media_count: 2, media_files: images }, () => refresh.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+      if (override) await wrapper.get('.media-nav.next').trigger('click')
+      refresh.resolve({
+        data: {
+          ...basePost,
+          media_count: 4,
+          media_files: [
+            { id: 'sub', file_type: 'subtitle' },
+            ...images,
+            { id, file_type: 'video/mp4' },
+          ],
+        },
+        fromCache: false,
+      })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(
+        wrapper.findAll('.thumbnail-btn').map((button) => button.attributes('aria-pressed'))
+      ).toEqual(override ? ['false', 'true', 'false'] : ['false', 'false', 'true'])
+      expect(wrapper.findComponent(VideoPlayer).exists()).toBe(!override)
+    }
+  )
+
+  it.each([
+    { original: 'media-2', target: 'media-2', expected: 'media-1' },
+    { original: '', target: 'media-1', expected: 'media-1' },
+  ])(
+    'respects manual choice on Back but applies a new link ($original → $target)',
+    async ({ original, target, expected }) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mocks.mockedRoute.query = { mediaId: original }
+      const wrapper = await mountAutoPlayGallery()
+      await wrapper.get(original ? '.media-nav.prev' : '.media-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      mocks.mockedRoute.hash = '#more'
+      await flushPromises()
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        original ? '/media/media-1/large.jpg' : '/media/media-2/large.jpg'
+      )
+      mocks.mockedRoute.name = 'author-detail'
+      mocks.mockedRoute.query = {}
+      await flushPromises()
+      mocks.mockedRoute.name = 'post-detail'
+      mocks.mockedRoute.query = { mediaId: target }
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + expected + '/large.jpg'
+      )
+    }
+  )
+
+  it.each([
+    { ids: ['second', 'first'], expected: 'second', loaded: true },
+    { ids: ['first', 'third'], expected: 'first', loaded: false },
+  ])(
+    'reconciles a linked photo when cached media become $ids',
+    async ({ ids, expected, loaded }) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute.query = { mediaId: 'second' }
+      const gallery = (images: string[]) => ({
+        ...basePost,
+        media_count: images.length,
+        media_files: images.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(gallery(['first', 'second']), () => refresh.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      const image = wrapper.get('.media-viewer-item')
+      expect(image.attributes('src')).toBe('/media/second/large.jpg')
+      await image.trigger('load')
+      refresh.resolve({ data: gallery(ids), fromCache: false })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + expected + '/large.jpg'
+      )
+      expect(wrapper.get('.media-viewer-item').classes().includes('is-loaded')).toBe(loaded)
+    }
+  )
+
+  it.each(['first', 'second'])(
+    'does not mistake the initial lightbox image for a new choice when a link resolves (close on %s)',
+    async (id) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute.query = { mediaId: 'third' }
+      const gallery = (ids: string[]) => ({
+        ...basePost,
+        media_count: ids.length,
+        media_files: ids.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(gallery(['first', 'second']), () => refresh.promise)
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      expect(wrapper.get('.media-lightbox-stub').attributes('data-active')).toBe('first')
+      refresh.resolve({ data: gallery(['first', 'second', 'third']), fromCache: false })
+      await flushPromises()
+      const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
+      lightbox.vm.$emit('update:isOpen', false)
+      lightbox.vm.$emit('close', { id, file_type: 'image' })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      const selected = id === 'first' ? 'third' : 'second'
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + selected + '/large.jpg'
+      )
+    }
+  )
+
+  it.each([false, true])(
+    'ignores lightbox auto-replacement when the opening image disappears (manual navigation: %s)',
+    async (manual) => {
+      vi.useFakeTimers()
+      mocks.mockedRoute.query = { mediaId: 'third' }
+      const gallery = (ids: string[]) => ({
+        ...basePost,
+        media_count: ids.length,
+        media_files: ids.map((id) => ({ id, file_type: 'image' })),
+      })
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(gallery(['first', 'second']), () => refresh.promise)
+      const wrapper = mountDetailPage({ realLightbox: true, attachToBody: true })
+      await flushPromises()
+      await wrapper.get('.media-viewer-expand').trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2'))
+      refresh.resolve({ data: gallery(['second', 'third']), fromCache: false })
+      await flushPromises()
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe('third')
+      expect(wrapper.get('.lightbox-count').text()).toBe('1 / 2')
+      if (manual) {
+        await wrapper.get('.lightbox-nav.next').trigger('click')
+        await wrapper.get('.lightbox-nav.prev').trigger('click')
+      }
+      await wrapper.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+      await vi.advanceTimersByTimeAsync(100)
+      const selected = manual ? 'second' : 'third'
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe(
+        '/media/' + selected + '/large.jpg'
+      )
+      expect(wrapper.get('.post-action-strip-stub').attributes('data-media')).toBe(selected)
+    }
+  )
+
+  it('forwards the visible photo rather than the original link target to the share button', async () => {
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    const wrapper = await mountAutoPlayGallery()
+    const selected = () => wrapper.get('.post-action-strip-stub').attributes('data-media')
+    expect(selected()).toBe('media-2')
+    await wrapper.get('.media-nav.prev').trigger('click')
+    expect(selected()).toBe('media-1')
+  })
+
   it('keeps reduced-motion galleries manual even after the interaction pause expires', async () => {
     document.body.dataset['motion'] = 'reduced'
     const wrapper = await mountAutoPlayGallery()
@@ -2098,6 +2329,7 @@ describe('PostDetailPage', () => {
       const rail = wrapper.get<HTMLElement>('.media-thumbnails').element
       const target = wrapper.findAll('.thumbnail-btn')[1]!.element
       rail.scrollLeft = 120
+      vi.spyOn(rail, 'offsetWidth', 'get').mockReturnValue(200)
       vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 400, 200, 80))
       vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 410, 72, 72))
       const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
@@ -2107,6 +2339,25 @@ describe('PostDetailPage', () => {
       expect(rail.scrollLeft).toBe(expected)
     }
   )
+
+  it('keeps the linked thumbnail visible after the rail narrows during the entry animation', async () => {
+    const observer = { observe: vi.fn(), disconnect: vi.fn(), unobserve: vi.fn() }
+    const resize = vi.spyOn(modernAPIs, 'createResizeObserver').mockReturnValue(observer)
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    const wrapper = await mountAutoPlayGallery()
+    const rail = wrapper.get<HTMLElement>('.media-thumbnails').element
+    const target = wrapper.get('.thumbnail-btn.active').element
+    expect(observer.observe).toHaveBeenCalledWith(rail)
+    // The entry transition scales both boxes to 90% of their layout size.
+    vi.spyOn(rail, 'offsetWidth', 'get').mockReturnValue(200)
+    vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 400, 180, 72))
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(199, 410, 63, 63))
+    resize.mock.lastCall![0]([])
+    expect(rail.scrollLeft).toBeCloseTo(80)
+    expect(target.getAttribute('aria-pressed')).toBe('true')
+    wrapper.unmount()
+    expect(observer.disconnect).toHaveBeenCalled()
+  })
 
   it('gives the image chosen in the lightbox the full manual pause before autoplay resumes', async () => {
     const wrapper = await mountAutoPlayGallery()

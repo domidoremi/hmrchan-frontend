@@ -327,6 +327,33 @@ describe('journal dialog requests and real media', () => {
     expect(mocks.getPost).toHaveBeenCalledOnce()
     expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledWith(id)
   })
+  it('opens the representative picture and links each gallery image by file ID across a mixed album', async () => {
+    const mediaId = '019ab001-0000-7000-8000-000000000002'
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      mediaId: mediaId.toUpperCase(),
+      media_files: [
+        { id: 'first', file_type: 'image/jpeg' },
+        { id: 'movie', file_type: 'video/mp4' },
+        { id: mediaId, file_type: 'image' },
+      ],
+    })
+    await dialogs.openPost(post())
+    expect(document.querySelector('.detail-actions a')?.getAttribute('href')).toBe(
+      '/post/' + id + '?mediaId=' + mediaId.toUpperCase()
+    )
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    const destination = () => document.querySelector('.gallery-toolbar a')?.getAttribute('href')
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
+      '/media/' + mediaId + '/stream'
+    )
+    expect(destination()).toBe('/post/' + id + '?mediaId=' + mediaId)
+    document.querySelector<HTMLElement>('[data-real-gallery-step="-1"]')!.click()
+    expect(destination()).toBe('/post/' + id + '?mediaId=first')
+    expect(document.querySelector('[data-dialog-post]')).not.toBeNull()
+  })
+
   it('keeps detail and gallery navigation working when the feed replaces cached posts', async () => {
     await dialogs.openPost(post())
     fillPostCache()
@@ -346,6 +373,7 @@ describe('journal dialog requests and real media', () => {
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await opening
     expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/preview.webp')
+    expect(document.querySelector('.gallery-toolbar a')?.getAttribute('href')).toBe('/post/' + id)
     expect(mocks.getPost).toHaveBeenCalledOnce()
   })
   it('shares a gallery refresh across repeated clicks only until the dialog changes', async () => {

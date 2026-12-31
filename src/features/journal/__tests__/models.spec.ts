@@ -61,6 +61,7 @@ describe('journal favorite presentation', () => {
     const model = favoriteModel({ ...favorite, notes: 'My note', tags: ['Saved tag'] }, detail)
     expect(model.image).toContain(`/media/${mediaId}/thumbnail?size=large`)
     expect(model.originalImage).toBe(`/api/v1/media/${mediaId}/stream`)
+    expect(model.mediaId).toBe(mediaId)
     expect(model).toMatchObject({
       favoriteId: favorite.id,
       type: '写真',
@@ -132,11 +133,46 @@ describe('journal video sources', () => {
       media_count: 2,
       media_files: [photo, { ...video, file_type: 'video' }],
     }
-    expect(postModel({ ...album, media_id: video.id })).toMatchObject({ videoSrc, type: '节目' })
+    expect(postModel({ ...album, media_id: video.id.toUpperCase() })).toMatchObject({
+      videoSrc,
+      type: '节目',
+      mediaId: video.id,
+    })
     expect(postModel(album)).toMatchObject({
       videoSrc: null,
       originalImage: `/api/v1/media/${photo.id}/stream`,
       type: '写真',
+    })
+  })
+
+  it('uses the displayed stream rather than the first file when there is no representative ID', () => {
+    const stream = '/api/v1/media/' + photo.id.toUpperCase() + '/stream?size=original'
+    const album = {
+      ...detail,
+      media_type: 'image',
+      media_count: 2,
+      media_files: [{ ...photo, id: 'first' }, photo],
+      stream_url: stream,
+    }
+    for (const preview of [postModel(album), favoriteModel(favorite, album)]) {
+      expect(preview.originalImage).toBe(stream)
+      expect(preview.mediaId).toBe(photo.id)
+      expect(preview.image).toContain('/media/' + photo.id + '/thumbnail')
+    }
+    expect(
+      favoriteModel({
+        ...favorite,
+        post: {
+          id: favorite.post_id,
+          title: 'Stream only',
+          stream_url: videoSrc,
+          media_type: 'video',
+          thumbnail_url: poster,
+        },
+      })
+    ).toMatchObject({
+      mediaId: video.id,
+      videoSrc,
     })
   })
 
@@ -166,6 +202,7 @@ describe('journal video sources', () => {
     }
     expect(postModel({ ...detail, ...post, media_files: [] }).videoSrc).toBeNull()
     expect(favoriteModel({ ...favorite, post }).videoSrc).toBeNull()
+    expect(favoriteModel({ ...favorite, post }).mediaId).toBeNull()
   })
 })
 

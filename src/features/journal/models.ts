@@ -14,12 +14,14 @@ import {
 } from '@/utils/mediaOptimizer'
 import { normalizeHttpUrl } from '@/utils/security'
 import { normalizeToProxyPath } from '@/utils/url'
+import { matchesPublicId } from '@/types/publicId'
 
 export interface JournalPost {
   id: string
   title: string
   text: string
   image: string | null
+  mediaId?: string | null
   originalImage?: string | null
   videoSrc?: string | null
   author: string
@@ -82,26 +84,28 @@ function mediaKind(type?: string | null) {
 function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse['post']) {
   const files = post && 'media_files' in post ? post.media_files : undefined
   const primaryKind = mediaKind(post?.media_type)
+  const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
+  const sourceStream = stream && !isMediaThumbnailUrl(stream) ? stream : null
+  const requestedId = extractMediaIdFromUrl(sourceStream) || post?.media_id?.trim()
   const file = files?.find((candidate) => {
     const kind = mediaKind(candidate.file_type)
     return (
       kind &&
-      (!post?.media_id || candidate.id === post.media_id) &&
+      (!requestedId || matchesPublicId(candidate.id, requestedId)) &&
       (!primaryKind || kind === primaryKind)
     )
   })
   const kind = primaryKind || mediaKind(file?.file_type)
-  const mediaId = post?.media_id || file?.id
-  const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
+  const mediaId = file?.id || requestedId
   // A standalone thumbnail can have its own ID unrelated to any video file.
   const sourceId = mediaId || (kind === 'image' ? extractMediaIdFromUrl(post?.thumbnail_url) : null)
-  const source =
-    stream && !isMediaThumbnailUrl(stream) ? stream : sourceId ? getMediaStreamUrl(sourceId) : null
+  const source = sourceStream || (sourceId ? getMediaStreamUrl(sourceId) : null)
   const image =
     normalizeToThumbnailUrl(post?.thumbnail_url, 'large') ||
     (mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null)
   return {
     image,
+    mediaId: kind && mediaId ? mediaId : null,
     originalImage: kind === 'image' ? source : null,
     videoSrc: kind === 'video' ? source : null,
     type: kind === 'video' ? '节目' : image ? '写真' : '文字',
