@@ -7,6 +7,7 @@ import { useCachedPost } from '@/composables/useCachedPosts'
 import CommentForm from '@/components/comment/CommentForm.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
+import * as modernAPIs from '@/utils/modernAPIs'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
 import { trackPostView } from '@/composables/useViewTracking'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
@@ -2328,6 +2329,7 @@ describe('PostDetailPage', () => {
       const rail = wrapper.get<HTMLElement>('.media-thumbnails').element
       const target = wrapper.findAll('.thumbnail-btn')[1]!.element
       rail.scrollLeft = 120
+      vi.spyOn(rail, 'offsetWidth', 'get').mockReturnValue(200)
       vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 400, 200, 80))
       vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 410, 72, 72))
       const lightbox = wrapper.getComponent({ name: 'DetailLightboxStub' })
@@ -2337,6 +2339,25 @@ describe('PostDetailPage', () => {
       expect(rail.scrollLeft).toBe(expected)
     }
   )
+
+  it('keeps the linked thumbnail visible after the rail narrows during the entry animation', async () => {
+    const observer = { observe: vi.fn(), disconnect: vi.fn(), unobserve: vi.fn() }
+    const resize = vi.spyOn(modernAPIs, 'createResizeObserver').mockReturnValue(observer)
+    mocks.mockedRoute.query = { mediaId: 'media-2' }
+    const wrapper = await mountAutoPlayGallery()
+    const rail = wrapper.get<HTMLElement>('.media-thumbnails').element
+    const target = wrapper.get('.thumbnail-btn.active').element
+    expect(observer.observe).toHaveBeenCalledWith(rail)
+    // The entry transition scales both boxes to 90% of their layout size.
+    vi.spyOn(rail, 'offsetWidth', 'get').mockReturnValue(200)
+    vi.spyOn(rail, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 400, 180, 72))
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(199, 410, 63, 63))
+    resize.mock.lastCall![0]([])
+    expect(rail.scrollLeft).toBeCloseTo(80)
+    expect(target.getAttribute('aria-pressed')).toBe('true')
+    wrapper.unmount()
+    expect(observer.disconnect).toHaveBeenCalled()
+  })
 
   it('gives the image chosen in the lightbox the full manual pause before autoplay resumes', async () => {
     const wrapper = await mountAutoPlayGallery()

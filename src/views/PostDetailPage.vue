@@ -253,7 +253,7 @@
               </button>
             </div>
 
-            <div v-if="shouldShowThumbnailRail" class="media-thumbnails">
+            <div v-if="shouldShowThumbnailRail" ref="thumbnailRail" class="media-thumbnails">
               <template v-if="hasMultipleMedia">
                 <button
                   v-for="(media, idx) in post?.media_files ?? []"
@@ -430,7 +430,7 @@ import {
   getMediaThumbnailUrl,
   resolveMediaSources,
 } from '@/utils/mediaOptimizer'
-import { shouldPrefetch } from '@/utils/modernAPIs'
+import { createResizeObserver, shouldPrefetch } from '@/utils/modernAPIs'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import {
@@ -571,6 +571,7 @@ const shouldLoadComments = ref(false)
 const allowAdjacentMediaPreload = ref(false)
 
 const stageRef = useTemplateRef<HTMLElement>('stageRef')
+const thumbnailRail = useTemplateRef<HTMLElement>('thumbnailRail')
 const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
 const expandImageRef = useTemplateRef<HTMLButtonElement>('expandImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
@@ -1268,12 +1269,16 @@ function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
 function revealSelectedThumbnail() {
   if (!hasMultipleMedia.value) return
   // Reveal only the thumbnail, without moving the page away from the viewer.
-  const rail = stageRef.value?.querySelector<HTMLElement>('.media-thumbnails')
+  const rail = thumbnailRail.value
   const selected = rail?.querySelector('.thumbnail-btn.active')?.getBoundingClientRect()
   if (!rail || !selected) return
   const bounds = rail.getBoundingClientRect()
-  if (selected.left < bounds.left) rail.scrollLeft += selected.left - bounds.left
-  else if (selected.right > bounds.right) rail.scrollLeft += selected.right - bounds.right
+  if (!bounds.width) return
+  // The entry animation scales both rectangles, but scrollLeft uses layout pixels.
+  const toLayout = rail.offsetWidth / bounds.width
+  if (selected.left < bounds.left) rail.scrollLeft += (selected.left - bounds.left) * toLayout
+  else if (selected.right > bounds.right)
+    rail.scrollLeft += (selected.right - bounds.right) * toLayout
 }
 
 function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {
@@ -1481,6 +1486,12 @@ onMounted(() => {
   scheduleStageListeners()
 })
 
+watch(thumbnailRail, (rail, _, onCleanup) => {
+  if (!rail) return
+  const observer = createResizeObserver(revealSelectedThumbnail)
+  observer?.observe(rail)
+  onCleanup(() => observer?.disconnect())
+})
 watch([activeMediaIndex, () => post.value?.media_files], revealSelectedThumbnail, { flush: 'post' })
 
 function updateLinkedMedia(target: string) {
