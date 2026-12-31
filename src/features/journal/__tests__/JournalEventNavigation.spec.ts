@@ -169,6 +169,9 @@ describe('Journal calendar event navigation', () => {
   })
 
   it('reflects a local reminder removal in the saved filter without rereading stale data', async () => {
+    vi.mocked(localStorage.getItem).mockImplementation((key) =>
+      key === 'momichan-journal:reminders:guest' ? JSON.stringify([eventId.toUpperCase()]) : null
+    )
     const { page, i18n } = await openCalendar()
     const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
     await page.get(`button[data-remind="${eventId}"]`).trigger('click')
@@ -181,6 +184,51 @@ describe('Journal calendar event navigation', () => {
     )
     expect(page.find(`button[data-event="${eventId}"]`).exists()).toBe(false)
   })
+
+  it.each(['next event', 'empty state', 'restored event'] as const)(
+    'returns focus to the %s when closing a quick view that removed its saved row',
+    async (destination) => {
+      const otherId = '019ab001-0000-7000-8005-000000000002'
+      const ids = destination === 'next event' ? [eventId, otherId] : [eventId]
+      const visible = destination === 'restored event' ? [otherId, eventId] : ids
+      vi.mocked(scheduleService.list).mockResolvedValue({
+        calendar_month: '2026-07',
+        items: visible.map((id) => ({ ...calendarEvent, id, display_day: '2026-07-01' })),
+        has_more: false,
+        next_cursor: null,
+      })
+      vi.mocked(localStorage.getItem).mockImplementation((key) =>
+        key === 'momichan-journal:reminders:guest' ? JSON.stringify(ids) : null
+      )
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+      const { page } = await openCalendar()
+      const opener = page.get<HTMLButtonElement>(`button[data-event="${eventId}"]`)
+      opener.element.focus()
+      await opener.trigger('click')
+      const reminder = document.querySelector<HTMLButtonElement>('.event-dialog-remind')!
+      reminder.focus()
+      reminder.click()
+      await nextTick()
+      expect(opener.element.isConnected).toBe(false)
+      expect(document.activeElement).toBe(reminder)
+      if (destination === 'restored event') {
+        vi.mocked(localStorage.getItem).mockReturnValue(
+          JSON.stringify([otherId, eventId.toUpperCase()])
+        )
+        window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
+        await nextTick()
+      }
+      expect(page.findAll('button[data-event]').map((row) => row.attributes('data-event'))).toEqual(
+        destination === 'restored event' ? visible : ids.slice(1)
+      )
+      const targetId = destination === 'restored event' ? eventId : otherId
+      const target = page.get(
+        destination === 'empty state' ? '.empty-state h3' : `button[data-event="${targetId}"]`
+      )
+      document.querySelector<HTMLButtonElement>('#event-dialog-close')!.click()
+      await vi.waitFor(() => expect(document.activeElement).toBe(target.element))
+    }
+  )
 
   it('closes a guest reminder when session initialization signs the visitor in', async () => {
     const { page } = await openCalendar()
