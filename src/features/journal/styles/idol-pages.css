@@ -182,7 +182,10 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-#app .edition-archive .next-gallery-card .post-save {
+#app .edition-archive .next-gallery-card:has(.journal-favorite-edit) .next-gallery-quote {
+  padding-block-start: 4rem;
+}
+#app .edition-archive .next-gallery-card :is(.post-save, .journal-favorite-edit) {
   inline-size: 2.75rem;
   block-size: 2.75rem;
   background: var(--idol-surface);

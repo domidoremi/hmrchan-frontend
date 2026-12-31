@@ -243,13 +243,16 @@
     0.75rem ui-monospace,
     monospace;
 }
-.site-body .journal-shell .next-gallery-card .post-save {
+.site-body .journal-shell .next-gallery-card :is(.post-save, .journal-favorite-edit) {
   position: absolute;
   inset: 0.75rem 0.75rem auto auto;
   border: 1px solid #fff7;
   color: #fff;
   background: rgb(13 17 30 / 0.76);
   backdrop-filter: blur(0.75rem);
+}
+.site-body .journal-shell .next-gallery-card .journal-favorite-edit {
+  inset: 0.75rem auto auto 0.75rem;
 }
 .site-body .journal-shell .next-gallery-card .post-save.saved {
   background: var(--accent);

@@ -21,7 +21,6 @@ export interface FavoriteCreateRequest {
 
 export interface FavoriteUpdateRequest {
   folder_name?: string | null
-  tags?: string[] | null
   notes?: string | null
 }
 
@@ -51,6 +50,11 @@ export interface FavoriteResponse {
   }
 }
 
+// PATCH returns metadata, not a list item. Older servers can include the linked post.
+export type FavoriteUpdateResponse = Omit<FavoriteResponse, 'post_id'> & {
+  post_id?: PublicResourceId
+}
+
 export interface FavoriteFolder {
   folder_name: string
   count: number
@@ -70,7 +74,7 @@ export interface ListFavoritesParams {
   tags?: string[]
 }
 
-function normalizeFavoritePost(favorite: FavoriteResponse): FavoriteResponse {
+function normalizeFavoritePost<T extends FavoriteUpdateResponse>(favorite: T): T {
   if (favorite.post_id == null && isUuidV7String(favorite.post?.id)) {
     return { ...favorite, post_id: favorite.post.id }
   }
@@ -82,10 +86,10 @@ function normalizeFavoritePost(favorite: FavoriteResponse): FavoriteResponse {
   return row
 }
 
-function matchFavoriteResponse(
-  favorite: FavoriteResponse,
+function matchFavoriteResponse<T extends FavoriteUpdateResponse>(
+  favorite: T,
   expectedId: PublicResourceId
-): FavoriteResponse {
+): T {
   if (!favorite || !matchesPublicId(favorite.id, expectedId)) {
     throw new Error('Invalid favorite response')
   }
@@ -196,10 +200,25 @@ export const favoriteService = {
 
   async update(
     favoriteId: PublicResourceId,
-    data: FavoriteUpdateRequest
-  ): Promise<FavoriteResponse> {
+    data: FavoriteUpdateRequest,
+    config?: RequestConfig
+  ): Promise<FavoriteUpdateResponse> {
     const publicFavoriteId = assertUuidV7String(favoriteId, 'favorite id')
-    const favorite = await apiClient.patch<FavoriteResponse>(`/favorites/${publicFavoriteId}`, data)
+    const favorite = await apiClient.patch<FavoriteUpdateResponse>(
+      `/favorites/${publicFavoriteId}`,
+      data,
+      config
+    )
+    if (
+      typeof favorite?.created_at !== 'string' ||
+      !Number.isFinite(Date.parse(favorite.created_at)) ||
+      (favorite.tags != null &&
+        (!Array.isArray(favorite.tags) || favorite.tags.some((tag) => typeof tag !== 'string'))) ||
+      (favorite.post_id !== undefined && !isUuidV7String(favorite.post_id)) ||
+      (favorite.notes != null && typeof favorite.notes !== 'string') ||
+      (favorite.folder_name != null && typeof favorite.folder_name !== 'string')
+    )
+      throw new Error('Invalid favorite response')
     return matchFavoriteResponse(favorite, publicFavoriteId)
   },
 

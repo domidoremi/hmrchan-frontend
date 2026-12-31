@@ -60,7 +60,9 @@
         <PublicAuthorAvatar :src="post.avatar" :author-id="post.authorId" :size="19" /><span>{{
           post.author || t('search.type.author')
         }}</span></button
-      ><span v-if="!post.editorial && post.likes !== null" class="post-likes"
+      ><JournalFavoriteEditButton v-if="post.favoriteId" :post="post" /><span
+        v-if="!post.editorial && post.likes !== null"
+        class="post-likes"
         ><JournalIcon name="heart" />{{ post.likes }}</span
       >
     </div>
@@ -72,6 +74,7 @@ import { computed } from 'vue'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from './JournalIcon.vue'
 import JournalImage from './JournalImage.vue'
+import JournalFavoriteEditButton from './JournalFavoriteEditButton.vue'
 import { useFavoriteCard, useSaveButtonState } from './context'
 import { journalContentTypeLabel, journalSourceLabel } from './controlLabels'
 import { useJournalPostTime } from './useJournalPostTime'

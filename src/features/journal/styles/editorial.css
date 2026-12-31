@@ -1428,7 +1428,7 @@
   .site-body .journal-shell .editorial-gallery.layout-wall {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .site-body .journal-shell .layout-wall .post-bottom {
+  .site-body .journal-shell .layout-wall .post-bottom:not(:has(.journal-favorite-edit)) {
     display: none;
   }
   .site-body .journal-shell .editorial-browse-toolbar {
