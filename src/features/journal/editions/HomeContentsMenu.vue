@@ -36,7 +36,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createResizeObserver } from '@/utils/modernAPIs'
 import JournalIcon from '../JournalIcon.vue'
-import { useHomeSectionJump } from './homeAnchor'
+import { homeChapterAt, useHomeSectionJump } from './homeAnchor'
 import '../styles/home-reading-layout.css'
 
 const props = defineProps<{
@@ -53,11 +53,7 @@ const currentLabel = computed(
 let resize: ResizeObserver | null = null
 
 function syncCurrent() {
-  active.value = props.sections[0]?.id ?? ''
-  for (const { id } of props.sections) {
-    const target = document.getElementById(id)
-    if (target && target.getBoundingClientRect().top <= innerHeight * 0.3) active.value = id
-  }
+  active.value = homeChapterAt(props.sections)?.id ?? props.sections[0]?.id ?? ''
 }
 
 function syncMenu() {

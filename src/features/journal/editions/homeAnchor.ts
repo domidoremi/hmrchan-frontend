@@ -11,6 +11,26 @@ import { headerInset } from './homeChrome'
 
 const anchorInterrupts = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate'] as const
 
+export function homeChapterAt(sections: Iterable<{ id: string }>, scrollDelta = 0) {
+  const readingLine = innerHeight * 0.3 + scrollDelta
+  let current: HTMLElement | undefined
+  for (const { id } of sections) {
+    const chapter = document.getElementById(id)
+    if (chapter && chapter.getBoundingClientRect().top <= readingLine) current = chapter
+  }
+  return current
+}
+
+export function restoreHomeChapterFocus(savedTop: number) {
+  // Only move the focus placed by a chapter jump, never a control the reader chose.
+  const focused = document.activeElement
+  if (!focused?.matches('.immersive-home > .immersive-chapter')) return
+  const chapters = focused.parentElement?.querySelectorAll<HTMLElement>(
+    ':scope > .immersive-chapter'
+  )
+  if (chapters) homeChapterAt(chapters, savedTop - scrollY)?.focus({ preventScroll: true })
+}
+
 /** Keep a requested chapter aligned while preceding images finish their layout. */
 export function followHomeAnchor(
   target: HTMLElement,
