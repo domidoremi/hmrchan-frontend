@@ -1842,6 +1842,7 @@
       "savedSchedule": "已記下的日程"
     },
     "search": {
+      "allResults": "查看全部結果與作者",
       "inputLabel": "搜尋貼文、作者或標籤",
       "recent": "最近更新",
       "results": "找到 {count}{more} 則相關貼文"

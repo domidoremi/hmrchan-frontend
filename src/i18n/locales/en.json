@@ -1842,6 +1842,7 @@
       "savedSchedule": "Saved events"
     },
     "search": {
+      "allResults": "All results and authors",
       "inputLabel": "Search posts, authors or tags",
       "recent": "Recent updates",
       "results": "Found {count}{more} matching posts"

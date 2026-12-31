@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   searchAuthors: vi.fn(),
   getAuthor: vi.fn(),
   listAuthorPosts: vi.fn(),
+  routerPush: vi.fn(),
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
@@ -32,7 +33,7 @@ vi.mock('@/stores', () => ({
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, fullPath: '/explore' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.routerPush }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/postService', () => ({
@@ -112,6 +113,7 @@ beforeEach(() => {
   mocks.favorites.removeFavoriteByPostId.mockResolvedValue({ success: true })
   mocks.favorites.restoreFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.ensureAccount.mockResolvedValue(undefined)
+  mocks.routerPush.mockReset().mockResolvedValue(undefined)
   mocks.getPost.mockReset().mockResolvedValue({
     ...post(),
     media_files: [
@@ -189,6 +191,151 @@ function holdSearch() {
   )
   return { resolve, reject }
 }
+
+describe('complete search from quick preview', () => {
+  const field = () => document.querySelector<HTMLInputElement>('#global-search')!
+  const submit = () => document.querySelector<HTMLButtonElement>('[data-search-all]')!
+  const enter = (options: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    })
+    field().dispatchEvent(event)
+    return event
+  }
+
+  it('opens the complete results without waiting for a preview response', async () => {
+    const pending = holdSearch()
+    dialogs.openSearch('  summer & sky #中文  ')
+    expect(submit().disabled).toBe(false)
+    submit().click()
+    await flushPromises()
+    expect(mocks.routerPush).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: 'summer & sky #中文' },
+    })
+    expect(dialog.open).toBe(false)
+    pending.resolve({ items: [post()], has_more: true })
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+  })
+
+  it('submits the current text with Enter before the quick-preview debounce', async () => {
+    dialogs.openSearch()
+    await flushPromises()
+    field().value = '  fresh  query  '
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+    expect(enter().defaultPrevented).toBe(true)
+    await flushPromises()
+    expect(mocks.routerPush).toHaveBeenCalledExactlyOnceWith({
+      name: 'search',
+      query: { q: 'fresh  query' },
+    })
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+  })
+
+  it.each(['explicit', 'inferred'] as const)(
+    'waits for %s IME composition to finish',
+    async (mode) => {
+      dialogs.openSearch()
+      await flushPromises()
+      if (mode === 'explicit') field().dispatchEvent(new CompositionEvent('compositionstart'))
+      field().value = '作者'
+      field().dispatchEvent(
+        new InputEvent('input', { bubbles: true, isComposing: mode === 'inferred' })
+      )
+      enter()
+      submit().click()
+      expect(submit().disabled).toBe(true)
+      expect(mocks.routerPush).not.toHaveBeenCalled()
+      field().dispatchEvent(new CompositionEvent('compositionend'))
+      expect(submit().disabled).toBe(false)
+      enter()
+      await flushPromises()
+      expect(mocks.routerPush).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: '作者' },
+      })
+    }
+  )
+
+  it.each([
+    { isComposing: true },
+    { keyCode: 229 },
+    { ctrlKey: true },
+    { metaKey: true },
+    { altKey: true },
+    { shiftKey: true },
+  ])('ignores an Enter reserved by the keyboard: %j', async (options) => {
+    dialogs.openSearch('query')
+    await flushPromises()
+    expect(enter(options).defaultPrevented).toBe(false)
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(true)
+  })
+
+  it('keeps empty or whitespace-only text in discovery', async () => {
+    dialogs.openSearch('   ')
+    expect(submit().disabled).toBe(true)
+    enter()
+    await flushPromises()
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(true)
+  })
+
+  it.each(['rejection', 'cancelled'] as const)(
+    'keeps the input retryable after navigation %s',
+    async (failure) => {
+      dialogs.openSearch('retained query')
+      await flushPromises()
+      if (failure === 'rejection') mocks.routerPush.mockRejectedValueOnce(new Error('offline'))
+      else mocks.routerPush.mockResolvedValueOnce({ type: 4 })
+      submit().click()
+      await flushPromises()
+      expect(dialog.open).toBe(true)
+      expect(field().value).toBe('retained query')
+      expect(submit().disabled).toBe(false)
+      expect(runtime.UI.toast).toHaveBeenCalledTimes(1)
+      enter()
+      await flushPromises()
+      expect(mocks.routerPush).toHaveBeenCalledTimes(2)
+      expect(dialog.open).toBe(false)
+    }
+  )
+
+  it('does not report a delayed navigation failure in a replacement dialog', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.routerPush.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch('previous query')
+    await flushPromises()
+    enter()
+    enter()
+    expect(mocks.routerPush).toHaveBeenCalledOnce()
+    expect(submit().disabled).toBe(true)
+    dialogs.openSearch('replacement')
+    pending.reject(new Error('late failure'))
+    await flushPromises()
+    expect(field().value).toBe('replacement')
+    expect(dialog.open).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it.each(['en', 'ja', 'zh-CN', 'zh-TW'] as const)(
+    'updates the complete-search action in %s without replacing the field',
+    async (locale) => {
+      dialogs.openSearch('query')
+      const input = field()
+      const button = submit()
+      await language(locale)
+      expect(submit()).toBe(button)
+      expect(button.textContent).toBe(i18n.global.t('journal.search.allResults'))
+      expect(field()).toBe(input)
+      expect(field().value).toBe('query')
+    }
+  )
+})
 
 describe('search result focus handoff', () => {
   it.each([

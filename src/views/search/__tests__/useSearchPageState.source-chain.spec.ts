@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, KeepAlive, nextTick, reactive, ref, type Ref } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { ApiError } from '@/api/client'
 
 const mocks = vi.hoisted(() => ({
   route: {
@@ -358,6 +359,147 @@ describe('useSearchPageState', () => {
     } finally {
       wrapper.unmount()
     }
+  })
+
+  describe.each(['posts', 'authors'] as const)('%s search restoration', (tab) => {
+    const request = tab === 'posts' ? mocks.searchPosts : mocks.searchAuthors
+    const response = (id: string, more = false) => ({
+      items: [{ id }],
+      has_more: more,
+      next_cursor: null,
+    })
+    function resource(state: ReturnType<typeof useSearchPageState>) {
+      const posts = tab === 'posts'
+      return {
+        items: posts ? state.results : state.authors,
+        error: posts ? state.error : state.authorError,
+        failed: posts ? state.paginationFailed : state.authorsPaginationFailed,
+        hasMore: posts ? state.hasMore : state.hasMoreAuthors,
+        search: posts ? state.search : state.searchAuthors,
+        retry: posts ? state.loadMoreManually : state.loadMoreAuthorsManually,
+      }
+    }
+
+    it('reloads a cleared result when returning before a different query settles', async () => {
+      const other = deferred<ReturnType<typeof response>>()
+      request
+        .mockResolvedValueOnce(response('original'))
+        .mockReturnValueOnce(other.promise)
+        .mockResolvedValueOnce(response('restored'))
+      const { state } = mountSearchState()
+      const page = resource(state)
+      await flushAsync()
+      expect(page.items.value.map(({ id }) => id)).toEqual(['original'])
+
+      routeState.query = { q: 'other query' }
+      await flushAsync()
+      expect(page.items.value).toEqual([])
+      routeState.query = { q: 'editorial' }
+      await flushAsync()
+
+      expect(request).toHaveBeenCalledTimes(3)
+      expect(page.items.value.map(({ id }) => id)).toEqual(['restored'])
+      other.resolve(response('stale'))
+      await flushAsync()
+      expect(page.items.value.map(({ id }) => id)).toEqual(['restored'])
+    })
+
+    it.each([false, true])('retains a failure after leaving during retry: %s', async (retrying) => {
+      request.mockRejectedValueOnce(new Error('offline'))
+      const { state, isVisible } = mountKeepAliveSearchState()
+      const page = resource(state)
+      await flushAsync()
+      const pending = deferred<ReturnType<typeof response>>()
+      request.mockReturnValueOnce(pending.promise)
+      const retry = retrying ? page.search() : undefined
+
+      routeState.name = 'other'
+      isVisible.value = false
+      await flushAsync()
+      routeState.name = 'search'
+      isVisible.value = true
+      await flushAsync()
+
+      expect(request).toHaveBeenCalledTimes(retrying ? 2 : 1)
+      expect(page.error.value).toBe('common.error')
+      pending.resolve(response('recovered'))
+      if (retry) await retry
+      await page.search()
+      expect(page.error.value).toBeNull()
+    })
+
+    it.each(['navigation', 'resize'] as const)(
+      'retains a missing-cursor recovery interrupted by %s',
+      async (transition) => {
+        const retrying = deferred<ReturnType<typeof response>>()
+        const resized = deferred<ReturnType<typeof response>>()
+        request
+          .mockResolvedValueOnce(response('original', true))
+          .mockReturnValueOnce(retrying.promise)
+        const { state, isVisible } = mountKeepAliveSearchState()
+        const page = resource(state)
+        await flushAsync()
+        const retry = page.retry()
+
+        if (transition === 'navigation') {
+          routeState.name = 'other'
+          isVisible.value = false
+          await flushAsync()
+          routeState.name = 'search'
+          isVisible.value = true
+        } else {
+          request.mockReturnValueOnce(resized.promise)
+          pageSizeState.value = 10
+          await flushAsync()
+          pageSizeState.value = 20
+        }
+        await flushAsync()
+        expect(page.items.value.map(({ id }) => id)).toEqual(['original'])
+        expect(page.hasMore.value).toBe(true)
+        expect(page.failed.value).toBe(true)
+
+        retrying.resolve(response('stale'))
+        resized.resolve(response('stale resize'))
+        await retry
+        await flushAsync()
+        request.mockResolvedValueOnce(response('recovered'))
+        await page.retry()
+        expect(page.items.value.map(({ id }) => id)).toEqual(['recovered'])
+        expect(page.failed.value).toBe(false)
+      }
+    )
+
+    it('keeps missing-cursor recovery after a resized first page times out', async () => {
+      request
+        .mockResolvedValueOnce(response('original', true))
+        .mockRejectedValueOnce(new ApiError('timeout', 408))
+      const { state } = mountSearchState()
+      const page = resource(state)
+      await flushAsync()
+      pageSizeState.value = 10
+      await flushAsync()
+      expect(page.items.value.map(({ id }) => id)).toEqual(['original'])
+      expect(page.failed.value).toBe(true)
+      expect(page.hasMore.value).toBe(true)
+    })
+  })
+
+  it('keeps an explicit author retry when only the post limit changes', async () => {
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('offline'))
+    const { state } = mountSearchState()
+    await flushAsync()
+    const pending = deferred<{ items: Array<{ id: string }> }>()
+    mocks.searchAuthors.mockReturnValueOnce(pending.promise)
+    const retry = state.searchAuthors()
+    const signal = mocks.searchAuthors.mock.calls[1]?.[1].signal as AbortSignal
+    pageSizeState.value = 30
+    await flushAsync()
+    expect(signal.aborted).toBe(false)
+    expect(state.isLoadingAuthors.value).toBe(true)
+    expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+    pending.resolve({ items: [{ id: 'recovered' }] })
+    await retry
+    expect(state.authors.value.map(({ id }) => id)).toEqual(['recovered'])
   })
 
   it('keeps a failed discovery retryable when returning to the same search', async () => {

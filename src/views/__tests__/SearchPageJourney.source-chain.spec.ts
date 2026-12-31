@@ -258,6 +258,35 @@ function searchRequests() {
   return get.mock.calls.map(([endpoint]) => new URL(endpoint, 'https://fixture.invalid'))
 }
 
+it('shows loading feedback while retrying an empty author page with a missing cursor', async () => {
+  get.mockReset()
+  const empty = { items: [], has_more: false, next_cursor: null }
+  const pending = Promise.withResolvers<unknown>()
+  let authorRequests = 0
+  get.mockImplementation(async (endpoint) => {
+    if (new URL(endpoint, 'https://fixture.invalid').pathname !== '/search/authors') return empty
+    authorRequests += 1
+    return authorRequests === 1 ? { ...empty, has_more: true } : pending.promise
+  })
+  const { wrapper } = await mountCachedSearch('/search?q=editorial')
+  try {
+    await flushPromises()
+    await wrapper.get('.filter-tab:last-child').trigger('click')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.author-skeleton')).toHaveLength(4)
+    expect(wrapper.get('.search-results').attributes('aria-busy')).toBe('true')
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    pending.resolve({ ...empty, items: [{ id: 'recovered-author', username: 'Recovered' }] })
+    await flushPromises()
+    expect(wrapper.find('.author-skeleton').exists()).toBe(false)
+    expect(wrapper.get('.author-card-fixture').text()).toBe('recovered-author')
+  } finally {
+    pending.resolve(empty)
+    wrapper.unmount()
+  }
+})
+
 it.each(['posts', 'authors'])(
   'retries %s at the same cursor after receiving a broken row',
   async (tab) => {
