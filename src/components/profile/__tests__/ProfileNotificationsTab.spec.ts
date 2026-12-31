@@ -1,8 +1,8 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory, RouterView } from 'vue-router'
 import type {
   InboxListResponse,
   InboxMessage,
@@ -11,6 +11,9 @@ import type {
 } from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
 import en from '@/i18n/locales/en.json'
+import { journalLegacyView } from '@/features/journal/legacyView'
+import { resolveInvalidContractResourceRedirect } from '@/router/routeSecurityPolicy'
+import ProfileNotificationsPage from '@/views/ProfileNotificationsPage.vue'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useToastStore } from '@/stores/toast'
@@ -142,6 +145,175 @@ describe('ProfileNotificationsTab', () => {
     await wrapper.get('article').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).toHaveBeenCalledOnce()
+  })
+
+  it('restores the paged inbox on Back, revalidates reads and starts fresh on a new visit', async () => {
+    const frame = document.createElement('iframe')
+    frame.src = '/profile/notifications'
+    document.body.append(frame)
+    const browser = frame.contentWindow!
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('history', browser.history)
+    vi.stubGlobal('location', browser.location)
+    const history = createWebHistory()
+    const router = createRouter({
+      history,
+      routes: [
+        { path: '/profile/notifications', component: ProfileNotificationsPage },
+        { path: '/detail', component: { template: '<main>Detail</main>' } },
+      ],
+    })
+    const first = Array.from({ length: 20 }, (_, i) => message('first' + i))
+    const last = { ...message('last', '/detail'), is_read: false }
+    const summaryCount = { count: 0, is_capped: false }
+    const summary = {
+      total: summaryCount,
+      categories: { interaction: summaryCount, security: summaryCount, system: summaryCount },
+    }
+    const initial = { items: first, has_more: true, next_cursor: 'second' }
+    getInbox.mockImplementation(async (query) => {
+      if (query?.cursor === 'second') return { items: [last], has_more: false }
+      if (query?.limit === 50) return { items: [...first, last], has_more: false }
+      return initial
+    })
+    getInboxSummary.mockResolvedValue(summary)
+    markInboxRead.mockResolvedValue({ message: { ...last, is_read: true }, summary })
+    vi.mocked(inboxService.openInboxStreamResponse).mockResolvedValue(new Response())
+    vi.mocked(consumeInboxStream).mockImplementation(
+      async (_, { signal }) =>
+        new Promise<void>((resolve) =>
+          signal?.addEventListener('abort', () => resolve(), { once: true })
+        )
+    )
+    const pinia = createPinia()
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const item = '[data-notification-id="last"]'
+    let wrapper: VueWrapper | undefined
+    try {
+      wrapper = mount(RouterView, {
+        attachTo: document.body,
+        global: {
+          plugins: [pinia, router, i18n],
+          stubs: { AnimatedIcon: true, ProfileSubPageHeader: true },
+        },
+      })
+      await router.isReady()
+      await flushPromises()
+      await wrapper.get('.notifications-load-more button').trigger('click')
+      await flushPromises()
+      await wrapper.get(item + ' .notification-item__open').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.path).toBe('/detail')
+      expect(markInboxRead).toHaveBeenCalledOnce()
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/profile/notifications'))
+      await flushPromises()
+      expect(wrapper.findAll('[data-notification-id]')).toHaveLength(21)
+      expect(wrapper.get(item).classes()).not.toContain('notification-item--unread')
+      expect(JSON.stringify(browser.history.state)).not.toContain('Notification last')
+      router.forward()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/detail'))
+      router.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/profile/notifications'))
+      await flushPromises()
+      expect(wrapper.get(item).classes()).not.toContain('notification-item--unread')
+      await wrapper.get(item + ' .notification-item__open').trigger('click')
+      await flushPromises()
+      await router.push('/profile/notifications')
+      await flushPromises()
+      expect(wrapper.find(item).exists()).toBe(false)
+      expect(markInboxRead).toHaveBeenCalledOnce()
+      expect(getInbox.mock.calls.map(([query]) => query?.limit)).toEqual([20, 20, 50, 50, 20])
+      expect(getInboxSummary).toHaveBeenCalledTimes(5)
+    } finally {
+      wrapper?.unmount()
+      useNotificationsStore(pinia).$dispose()
+      history.destroy()
+      vi.unstubAllGlobals()
+      frame.remove()
+      vi.mocked(inboxService.openInboxStreamResponse).mockReset()
+    }
+  })
+
+  it('leaves the message unread on a missing post even when the fallback keeps the URL', async () => {
+    const unread = { ...message('missing', '/post/retired'), is_read: false }
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    const view = { template: '<p />' }
+    router.addRoute({ path: '/post/:id', name: 'post-detail', component: view })
+    router.addRoute({ path: '/:pathMatch(.*)*', name: 'not-found', component: view })
+    router.beforeEach((to) => resolveInvalidContractResourceRedirect(to) ?? true)
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value).toMatchObject({
+      name: 'not-found',
+      fullPath: '/post/retired',
+    })
+    expect(markInboxRead).not.toHaveBeenCalled()
+  })
+
+  it.each(['session-unavailable', 'login'])(
+    'keeps the message unread when the route guard opens %s instead',
+    async (name) => {
+      const unread = { ...message('protected', '/profile/settings'), is_read: false }
+      const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+      router.addRoute({ path: '/' + name, name, component: { template: '<p />' } })
+      router.beforeEach((to) =>
+        to.path === '/profile/settings' ? { name, query: { redirect: to.fullPath } } : true
+      )
+      await wrapper.get('.notification-item__open').trigger('click')
+      await flushPromises()
+      expect(router.currentRoute.value.name).toBe(name)
+      expect(markInboxRead).not.toHaveBeenCalled()
+    }
+  )
+
+  it('keeps the message unread when a guests-only link sends the reader home', async () => {
+    const unread = { ...message('registration', '/register'), is_read: false }
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    router.addRoute({ path: '/home', name: 'home', component: { template: '<p />' } })
+    router.addRoute({
+      path: '/register',
+      meta: { guestOnly: true },
+      component: { template: '<p />' },
+    })
+    router.beforeEach((to) => (to.meta.guestOnly ? { name: 'home' } : true))
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('home')
+    expect(markInboxRead).not.toHaveBeenCalled()
+  })
+
+  it('does not acknowledge the module recovery screen as the requested detail', async () => {
+    const unread = { ...message('detail', '/target'), is_read: false }
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    router.addRoute({
+      path: '/target',
+      component: journalLegacyView(async () => {
+        throw new Error('Module unavailable')
+      }),
+    })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await vi.waitFor(() =>
+      expect(wrapper.find('.journal-route-state[data-state="error"]').exists()).toBe(true)
+    )
+    expect(router.currentRoute.value.fullPath).toBe('/target')
+    expect(markInboxRead).not.toHaveBeenCalled()
+  })
+
+  it('acknowledges a discussion opened through its old link', async () => {
+    const id = '019ab001-0000-7000-8000-000000000001'
+    const unread = { ...message('discussion', '/discussions/' + id), is_read: false }
+    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
+    router.addRoute({ path: '/discussions/:id', redirect: { name: 'discussion-detail' } })
+    router.addRoute({
+      path: '/community/discussions/:id',
+      name: 'discussion-detail',
+      component: { template: '<p />' },
+    })
+    await wrapper.get('.notification-item__open').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/community/discussions/' + id)
     expect(markInboxRead).toHaveBeenCalledOnce()
   })
 

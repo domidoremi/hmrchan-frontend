@@ -466,6 +466,28 @@ describe('discussion drafts', () => {
     ).toBeNull()
   })
 
+  it.each([false, true])(
+    'preserves a retyped draft saved in the same millisecond (reopened=%s)',
+    (reopened) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+      const original = setup()
+      original.fields.title.value = 'Same title'
+      original.fields.content.value = 'Same content'
+      const submission = original.draft.beginSubmission()
+      expect(submission).toBeDefined()
+      const current = reopened ? setup() : original
+      current.fields.title.value = ''
+      current.fields.title.value = 'Same title'
+      window.dispatchEvent(new Event('pagehide'))
+
+      expect(submission?.finish(true)).toBe(true)
+
+      expect(current.fields.title.value).toBe('Same title')
+      expect(current.draft.status.value).toBe('saved')
+      current.wrapper.unmount()
+      expect(setup().fields.title.value).toBe('Same title')
+    }
+  )
   it.each(['empty', 'saved'] as const)(
     'preserves a newer saved draft when an unchanged %s instance unmounts',
     (initialState) => {

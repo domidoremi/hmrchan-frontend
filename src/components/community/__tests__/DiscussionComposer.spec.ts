@@ -312,6 +312,7 @@ describe('discussion publishing with a saved draft', () => {
   ])(
     'retains the title retyped while publishing (journal=$journal)',
     async ({ journal, editedTitle }) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now())
       const { wrapper, title, pending } = await startPublishing(journal)
       await title.setValue('')
       await title.setValue(editedTitle)
@@ -322,6 +323,8 @@ describe('discussion publishing with a saved draft', () => {
       expect(localStorage.getItem('momichan:discussion-draft:v1:alice')).toContain(editedTitle)
       const created = { id: 'discussion-1' }
       expect(wrapper.emitted('created')).toEqual([journal ? [created, 'keep-editing'] : [created]])
+      wrapper.unmount()
+      expect(makeWrapper(journal).get<HTMLInputElement>('input').element.value).toBe(editedTitle)
     }
   )
 
