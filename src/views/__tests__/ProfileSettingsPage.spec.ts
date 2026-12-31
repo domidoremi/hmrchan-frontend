@@ -91,6 +91,13 @@ const toastStoreState = reactive({
   error: vi.fn(),
 })
 
+const settingsStoreState = reactive({
+  settings: { cookieConsent: true, analyticsEnabled: false, performanceCookiesEnabled: true },
+  setCookieConsent: vi.fn(),
+  setAnalyticsEnabled: vi.fn(),
+  setPerformanceCookiesEnabled: vi.fn(),
+})
+
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
@@ -127,6 +134,7 @@ vi.mock('@/api', () => {
 vi.mock('@/stores', () => ({
   useAuthStore: () => authStoreState,
   useToastStore: () => toastStoreState,
+  useSettingsStore: () => settingsStoreState,
 }))
 
 vi.mock('@/composables/useUserAvatar', { spy: true })
@@ -259,18 +267,6 @@ vi.mock('@/components/ui/Dialog.vue', async () => {
       emits: ['update:isOpen'],
       template:
         '<div data-testid="dialog" :data-open="String(isOpen)"><slot /><slot name="footer" /></div>',
-    }),
-  }
-})
-
-vi.mock('@/components/layout/SettingsPanel.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'SettingsPanel',
-      props: ['allowedCategories', 'compact', 'embedded', 'showHeader'],
-      template:
-        '<div data-testid="settings-panel" :data-categories="(allowedCategories || []).join(\',\')" />',
     }),
   }
 })
@@ -569,8 +565,35 @@ describe('ProfileSettingsPage', () => {
       .find((item) => item.text().includes('settings.categoryPrivacy'))!
       .trigger('click')
 
-    const panels = wrapper.findAll('[data-testid="settings-panel"]')
-    expect(panels.at(-1)?.attributes('data-categories')).toBe('privacy')
+    const panel = wrapper.get('#settings-panel-privacy')
+    expect(panel.find('.theme-mode-switch, [role="tablist"], [role="tabpanel"]').exists()).toBe(
+      false
+    )
+    const switches = panel.findAll('[role="switch"]')
+    expect(switches).toHaveLength(3)
+    expect(switches.map((control) => control.attributes('aria-checked'))).toEqual([
+      'true',
+      'false',
+      'true',
+    ])
+    for (const [index, key] of [
+      'cookieConsent',
+      'analyticsEnabled',
+      'performanceCookies',
+    ].entries()) {
+      const control = switches[index]!
+      expect(control.isVisible()).toBe(true)
+      expect(control.get(`[id="${control.attributes('aria-labelledby')}"]`).text()).toBe(
+        'settings.' + key
+      )
+      expect(control.get(`[id="${control.attributes('aria-describedby')}"]`).text()).toBe(
+        'settings.' + key + 'Desc'
+      )
+      await control.trigger('click')
+    }
+    expect(settingsStoreState.setCookieConsent).toHaveBeenCalledExactlyOnceWith(false)
+    expect(settingsStoreState.setAnalyticsEnabled).toHaveBeenCalledExactlyOnceWith(true)
+    expect(settingsStoreState.setPerformanceCookiesEnabled).toHaveBeenCalledExactlyOnceWith(false)
 
     await wrapper.find('header button').trigger('click')
     await flushPromises()

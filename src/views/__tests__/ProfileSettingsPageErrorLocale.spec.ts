@@ -78,7 +78,7 @@ vi.mock('@/components/profile/ProfileSubPageHeader.vue', () => ({
     template: '<header><h1>{{ title }}</h1><p>{{ subtitle }}</p><slot name="actions" /></header>',
   },
 }))
-vi.mock('@/components/layout/SettingsPanel.vue', () => ({
+vi.mock('@/components/layout/SettingsToggleList.vue', () => ({
   default: { template: '<div />' },
 }))
 vi.mock('@/features/journal/JournalDisplaySettings.vue', () => ({
