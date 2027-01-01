@@ -51,6 +51,7 @@
             >
               <div
                 class="media-stage"
+                :class="{ 'media-stage--video': currentMediaSources.kind === 'video' }"
                 :style="mediaStyle"
                 @mousedown.left="startDrag"
                 @touchstart="handleStageTouchStart"

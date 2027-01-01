@@ -11,6 +11,7 @@ export type MediaKind = 'image' | 'video' | 'unknown'
 export interface MediaSourceLike {
   media_id?: string | null | undefined
   media_type?: string | null | undefined
+  mime_type?: string | null | undefined
   stream_url?: string | null | undefined
   thumbnail_url?: string | null | undefined
   file_type?: string | null | undefined
@@ -152,9 +153,21 @@ export function extractMediaIdFromUrl(url?: string | null): string | null {
 }
 
 export function normalizeMediaKind(value?: string | null): MediaKind {
-  const normalized = value?.trim().toLowerCase() ?? ''
+  if (typeof value !== 'string') return 'unknown'
+  const normalized = value.trim().toLowerCase()
   if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
   if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
+  return 'unknown'
+}
+
+export function normalizeMediaFileType(media?: MediaSourceLike | null) {
+  // A cover is still a thumbnail even when its MIME type is image/jpeg.
+  const role = typeof media?.file_type === 'string' ? media.file_type.trim().toLowerCase() : ''
+  if (role === 'thumbnail' || role === 'subtitle' || role === 'metadata') return role
+  for (const source of [media?.media_type, media?.mime_type, role]) {
+    const kind = normalizeMediaKind(source)
+    if (kind !== 'unknown') return kind
+  }
   return 'unknown'
 }
 
@@ -177,31 +190,31 @@ export function isMediaStreamUrl(url?: string | null): boolean {
 // media is not injected.
 export function hasRenderableMedia(media?: MediaSourceLike | null): boolean {
   if (!media) return false
-  const kind = normalizeMediaKind(media.media_type ?? media.file_type)
-  if (kind !== 'image' && kind !== 'video') return false
   const sources = resolveMediaSources(media)
+  if (sources.kind === 'unknown') return false
   return Boolean(sources.displayUrl || sources.streamUrl || sources.posterUrl)
 }
 
 export function resolveMediaSources(
   media: MediaSourceLike | null | undefined
 ): ResolvedMediaSources {
-  const kind = normalizeMediaKind(media?.media_type ?? media?.file_type)
+  const type = normalizeMediaFileType(media)
+  const kind = type === 'image' || type === 'video' ? type : 'unknown'
   const explicitStreamUrl = normalizeMediaUrl(media?.stream_url)
   const legacyFileUrl = normalizeMediaUrl(media?.file_path)
   const explicitPosterUrl = normalizeMediaUrl(media?.thumbnail_url ?? media?.thumbnail_path)
   const fallbackUrl = explicitPosterUrl || legacyFileUrl
+  const explicitMediaId = typeof media?.media_id === 'string' && media.media_id.trim()
   const mediaId =
-    (typeof media?.media_id === 'string' && media.media_id.trim()) ||
+    explicitMediaId ||
     extractMediaIdFromUrl(explicitStreamUrl) ||
     extractMediaIdFromUrl(explicitPosterUrl) ||
     null
   const generatedStreamUrl = mediaId ? getMediaStreamUrl(mediaId) : null
   const generatedPosterUrl = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null
-  const streamUrl =
-    explicitStreamUrl || (kind !== 'unknown' ? legacyFileUrl : null) || generatedStreamUrl
 
   if (kind === 'image') {
+    const streamUrl = explicitStreamUrl || legacyFileUrl || generatedStreamUrl
     const imageStreamUrl =
       streamUrl && !isMediaThumbnailUrl(streamUrl) ? streamUrl : generatedStreamUrl
     return {
@@ -215,11 +228,14 @@ export function resolveMediaSources(
   }
 
   if (kind === 'video') {
-    const posterUrl = explicitPosterUrl || generatedPosterUrl
+    // Standalone covers can have their own ID, unrelated to the playable file.
+    const sources = [explicitStreamUrl, legacyFileUrl]
+    const posterUrl = explicitPosterUrl || sources.find(isMediaThumbnailUrl) || generatedPosterUrl
+    const videoUrl = sources.find((url) => url && !isMediaThumbnailUrl(url))
     return {
       kind,
       mediaId,
-      streamUrl,
+      streamUrl: videoUrl || (explicitMediaId ? generatedStreamUrl : null),
       posterUrl,
       displayUrl: posterUrl,
       imageCandidates: uniqueMediaUrls([posterUrl]),

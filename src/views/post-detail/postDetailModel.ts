@@ -3,11 +3,13 @@ import {
   getMediaStreamUrl,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  normalizeMediaFileType,
   normalizeMediaKind,
   normalizeMediaUrl,
   resolveMediaSources,
 } from '@/utils/mediaOptimizer'
 
+import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
 import type { MediaThumbnailSize } from '@/utils/mediaOptimizer'
 
@@ -15,6 +17,7 @@ export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
   media_type?: string | null
+  mime_type?: string | null
   stream_url?: string | null
   thumbnail_url?: string | null
   file_path?: string | null
@@ -34,6 +37,24 @@ export interface PostDetailLike {
   thumbnail_url?: string | null
   media_count?: number | null
   media_files?: PostDetailMediaLike[] | null | undefined
+}
+
+export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
+  if (!post.media_files?.length) return post
+
+  const mediaFiles = post.media_files.flatMap((file) => {
+    if (!file) return []
+    const type = normalizeMediaFileType(file)
+    if (type !== 'image' && type !== 'video') return []
+    const id = typeof file.id === 'string' ? file.id.trim() : ''
+    if (!id) {
+      const source = resolveMediaSources(file)
+      const url = type === 'image' ? source.displayUrl : source.streamUrl
+      if (!url) return []
+    }
+    return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
+  })
+  return { ...post, media_files: mediaFiles }
 }
 
 export type PostDetailMediaUrlResolver = {
@@ -479,12 +500,8 @@ export function resolvePostDetailMediaState(
   const mediaCount = mediaFiles.length
   const hasMultipleMedia = mediaCount > 1
 
-  const isVideo = activeMedia
-    ? normalizeMediaKind(activeMedia.media_type ?? activeMedia.file_type) === 'video'
-    : false
-  const allImages = mediaFiles.every(
-    (media) => normalizeMediaKind(media.media_type ?? media.file_type) === 'image'
-  )
+  const isVideo = normalizeMediaFileType(activeMedia) === 'video'
+  const allImages = mediaFiles.every((media) => normalizeMediaFileType(media) === 'image')
 
   return {
     activeMedia,
@@ -645,7 +662,8 @@ function resolveTopLevelStream(post: PostDetailLike): string | null {
 
 export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
   if (
-    !post?.media_count ||
+    !post ||
+    post.media_count === 0 ||
     post.media_files?.length ||
     normalizeMediaKind(post.media_type) !== 'video'
   )
@@ -658,7 +676,7 @@ export function getThumbnailPlaceholderCount(mediaCount?: number | null): number
 }
 
 export function resolveActiveImageSource(media: PostDetailMediaLike | null | undefined): string {
-  if (!media || normalizeMediaKind(media.media_type ?? media.file_type) !== 'image') return ''
+  if (!media || normalizeMediaFileType(media) !== 'image') return ''
   return resolveMediaSources({ media_id: media.id, ...media }).displayUrl || ''
 }
 
@@ -678,9 +696,7 @@ export function resolveFallbackMediaSrcset(): string | null {
 export function resolvePostDetailMediaHintSource(
   post: PostDetailLike | null | undefined
 ): string | null {
-  const primaryImage = post?.media_files?.find(
-    (media) => normalizeMediaKind(media.media_type ?? media.file_type) === 'image'
-  )
+  const primaryImage = post?.media_files?.find((media) => normalizeMediaFileType(media) === 'image')
   if (primaryImage) {
     return resolveMediaSources({ media_id: primaryImage.id, ...primaryImage }).displayUrl
   }
@@ -731,7 +747,7 @@ export function resolveAdjacentImagePreloadTargets({
 
   return getAdjacentMediaPreloadIndexes(mediaFiles.length, activeMediaIndex).flatMap((idx) => {
     const media = mediaFiles[idx]
-    if (!media || normalizeMediaKind(media.media_type ?? media.file_type) !== 'image') return []
+    if (!media || normalizeMediaFileType(media) !== 'image') return []
 
     const sources = resolveMediaSources({ media_id: media.id, ...media })
     const fullSizeUrl = sources.displayUrl

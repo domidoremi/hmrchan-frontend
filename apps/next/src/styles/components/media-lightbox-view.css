@@ -101,6 +101,12 @@
   transition: transform 0.12s ease-out;
 }
 
+/* The player fills its parent; its absolutely positioned video has no intrinsic flex size. */
+.media-stage--video {
+  width: 100%;
+  height: 100%;
+}
+
 .media-loading {
   position: absolute;
   inset: 0;

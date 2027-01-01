@@ -6,6 +6,7 @@ import {
   getMediaStreamUrl,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  normalizeMediaFileType,
   normalizeMediaKind,
   normalizeMediaUrl,
   resolveMediaSources,
@@ -16,6 +17,7 @@ export interface PostDetailMediaLike {
   id?: string | null
   file_type?: string | null
   media_type?: string | null
+  mime_type?: string | null
   stream_url?: string | null
   thumbnail_url?: string | null
   file_path?: string | null
@@ -37,22 +39,14 @@ export interface PostDetailLike {
   media_files?: PostDetailMediaLike[] | null | undefined
 }
 
-function resolveVisualType(type: string | null | undefined): 'image' | 'video' | null {
-  if (typeof type !== 'string') return null
-  const normalized = type.trim().toLowerCase()
-  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
-  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
-  return null
-}
-
 export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
   if (!post.media_files?.length) return post
 
   const mediaFiles = post.media_files.flatMap((file) => {
     const id = typeof file?.id === 'string' ? file.id.trim() : ''
     if (!id) return []
-    const type = resolveVisualType(file.media_type ?? file.file_type)
-    if (!type) return []
+    const type = normalizeMediaFileType(file)
+    if (type !== 'image' && type !== 'video') return []
     return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
   })
   return { ...post, media_files: mediaFiles }
@@ -663,7 +657,8 @@ export function getThumbnailPlaceholderCount(mediaCount?: number | null): number
 
 export function resolveFallbackVideoSource(post: PostDetailLike | null | undefined): string | null {
   if (
-    !post?.media_count ||
+    !post ||
+    post.media_count === 0 ||
     post.media_files?.length ||
     normalizeMediaKind(post.media_type) !== 'video'
   )
