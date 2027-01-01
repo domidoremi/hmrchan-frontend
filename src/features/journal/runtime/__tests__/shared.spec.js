@@ -122,6 +122,36 @@ describe('dialog refresh and navigation', () => {
     expect(document.activeElement).toBe(other)
   })
 
+  it('unmounts rendered content on replacement or after the closing animation', () => {
+    const host = document.createElement('div')
+    host.innerHTML = content('Profile')
+    const unmount = vi.fn()
+    const show = () =>
+      runtime.UI.openDialog(host, 'author-dialog', {
+        key: 'author:one',
+        render: show,
+        unmount,
+      })
+    show()
+    expect(body.firstElementChild).toBe(host)
+    runtime.UI.openDialog(content('Post'), 'post-dialog', { key: 'post:one' })
+    expect(unmount).toHaveBeenCalledOnce()
+    dialog.querySelector('[data-dialog-back]').click()
+    expect(body.firstElementChild).toBe(host)
+    let finish
+    runtime.Atelier.closeDialog.mockImplementation((element, _immediate, onClosed) => {
+      finish = () => {
+        element.open = false
+        onClosed()
+      }
+      return true
+    })
+    runtime.UI.closeDialog()
+    expect(unmount).toHaveBeenCalledOnce()
+    finish()
+    expect(unmount).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the scroll lock until animated closing finishes and ignores a late close after reopening', () => {
     const closed = vi.fn()
     document.addEventListener('dialogclosed', closed, { signal: lifetime.signal })

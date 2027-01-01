@@ -1758,6 +1758,12 @@
       "reset": "恢復顯示預設",
       "done": "完成"
     },
+    "authorPreview": {
+      "cached": "先前載入的貼文",
+      "noMatch": "無法根據這個名稱確認作者。",
+      "profile": "作者資料",
+      "recent": "最近貼文"
+    },
     "browse": {
       "adjustSearch": "調整搜尋",
       "continue": "繼續瀏覽",
@@ -1908,7 +1914,6 @@
       "slow": "載入時間比平常久，可以繼續等待或重新載入。"
     },
     "toast": {
-      "authorFailed": "作者貼文暫時無法載入",
       "connectFailed": "暫時無法連線，請重試",
       "discussionFailed": "暫時無法載入完整討論",
       "favoriteAdded": "已收藏",

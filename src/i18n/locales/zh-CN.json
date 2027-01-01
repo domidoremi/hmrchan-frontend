@@ -1758,6 +1758,12 @@
       "reset": "恢复显示默认",
       "done": "完成"
     },
+    "authorPreview": {
+      "cached": "已加载的动态",
+      "noMatch": "无法根据这个名字确定是哪位作者。",
+      "profile": "作者资料",
+      "recent": "最近动态"
+    },
     "browse": {
       "adjustSearch": "调整搜索",
       "continue": "继续浏览",
@@ -1908,7 +1914,6 @@
       "slow": "加载时间比平时长，可以继续等待或重新加载。"
     },
     "toast": {
-      "authorFailed": "作者动态暂时无法加载",
       "connectFailed": "暂时无法连接，请重试",
       "discussionFailed": "完整讨论暂时无法加载",
       "favoriteAdded": "已收藏",

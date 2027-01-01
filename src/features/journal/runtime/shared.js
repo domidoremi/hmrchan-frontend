@@ -171,6 +171,7 @@ export function installUI(runtime, environment) {
   }
   function clearDialogViews() {
     const previous = [dialogView, ...dialogTrail]
+    dialogView?.unmount?.()
     dialogTrail = []
     dialogView = null
     discardRemovedViews(previous)
@@ -212,6 +213,7 @@ export function installUI(runtime, environment) {
       if (dialogTrail.length > 12) dialogTrail.shift()
     }
     document.dispatchEvent(new Event('dialogwillchange'))
+    dialogView?.unmount?.()
     dialogView = view
     discardRemovedViews(previousViews)
     runtime.Experience?.clearBook?.()
@@ -219,7 +221,8 @@ export function installUI(runtime, environment) {
     el.className = className
     const body = document.querySelector('#dialog-content')
     body.getAnimations().forEach((animation) => animation.cancel())
-    body.innerHTML = content
+    if (typeof content === 'string') body.innerHTML = content
+    else body.replaceChildren(content)
     body.scrollTop = 0
     let back = el.querySelector('[data-dialog-back]')
     if (!back) {

@@ -1758,6 +1758,12 @@
       "reset": "表示をリセット",
       "done": "完了"
     },
+    "authorPreview": {
+      "cached": "読み込み済みの投稿",
+      "noMatch": "この名前から作者を特定できませんでした。",
+      "profile": "作者のプロフィール",
+      "recent": "最新の投稿"
+    },
     "browse": {
       "adjustSearch": "検索条件を見直す",
       "continue": "続きを見る",
@@ -1908,7 +1914,6 @@
       "slow": "通常より時間がかかっています。そのまま待つか、再読み込みできます。"
     },
     "toast": {
-      "authorFailed": "この作者の投稿を読み込めませんでした。",
       "connectFailed": "接続できませんでした。もう一度お試しください。",
       "discussionFailed": "スレッド全体を読み込めませんでした。",
       "favoriteAdded": "お気に入りに追加しました",

@@ -1758,6 +1758,12 @@
       "reset": "Reset display",
       "done": "Done"
     },
+    "authorPreview": {
+      "cached": "Previously loaded posts",
+      "noMatch": "No single author matched this name.",
+      "profile": "author profile",
+      "recent": "recent posts"
+    },
     "browse": {
       "adjustSearch": "Adjust search",
       "continue": "Continue browsing",
@@ -1908,7 +1914,6 @@
       "slow": "This is taking longer than usual. You can wait or reload."
     },
     "toast": {
-      "authorFailed": "Couldn't load this author's posts.",
       "connectFailed": "Couldn't connect. Try again.",
       "discussionFailed": "Couldn't load the full discussion.",
       "favoriteAdded": "Added to favorites",
