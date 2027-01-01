@@ -388,7 +388,7 @@
     "animationsDesc": "页面过渡与界面动效",
     "reducedMotionNotice": "系统已开启“减少动态效果”，动画会保持在最低限度。",
     "toggleSwipeNavigation": "滑动导航",
-    "swipeNavigationDesc": "在帖子页左右滑动切换内容",
+    "swipeNavigationDesc": "在图集照片或动态详情上左右滑动切换内容。动态详情也支持触控板横向滚动。",
     "openAdvanced": "高级设置",
     "animationIntensity": "动效强度",
     "animationIntensityDesc": "调整动画速度与数量",

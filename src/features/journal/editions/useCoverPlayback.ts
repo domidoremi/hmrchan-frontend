@@ -11,6 +11,7 @@ import {
 } from 'vue'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import { usePostSelection } from '../presentation'
+import { createHorizontalSwipe } from '../horizontalSwipe'
 import { createWheelRegion } from './wheelRegion'
 import { chapterKey } from './chapterContext'
 import type { JournalPost } from '../models'
@@ -54,7 +55,6 @@ export function useCoverPlayback(
   let timer: ReturnType<typeof setTimeout> | undefined
   let observer: IntersectionObserver | undefined
   let dialogObserver: MutationObserver | undefined
-  let touch: { identifier: number; x: number; y: number; at: number } | undefined
   let wheelElement: HTMLElement | null = null
   let wheelHandler: ((event: WheelEvent) => void) | undefined
 
@@ -130,39 +130,6 @@ export function useCoverPlayback(
     const count = items.value.length
     const item = items.value[(selection.index.value + direction + count) % count]
     if (item) selectSheet(item.id, smooth)
-  }
-  function touchStart(event: TouchEvent) {
-    if (event.touches.length > 1) {
-      touch = undefined
-      return
-    }
-    const point = event.changedTouches[0]
-    if (point)
-      touch = {
-        identifier: point.identifier,
-        x: point.clientX,
-        y: point.clientY,
-        at: performance.now(),
-      }
-  }
-  function touchEnd(event: TouchEvent, move = step) {
-    const point = event.changedTouches[0],
-      start = touch
-    touch = undefined
-    if (
-      !point ||
-      !start ||
-      point.identifier !== start.identifier ||
-      event.touches.length > 0 ||
-      performance.now() - start.at > 1200
-    )
-      return
-    const dx = point.clientX - start.x,
-      dy = point.clientY - start.y
-    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.3) move(dx < 0 ? 1 : -1)
-  }
-  function touchCancel() {
-    touch = undefined
   }
   function setRoot(element: unknown) {
     root.value = element instanceof HTMLElement ? element : undefined
@@ -281,8 +248,6 @@ export function useCoverPlayback(
     scrubbing,
     selectSheet,
     focusOut,
-    touchStart,
-    touchEnd,
-    touchCancel,
+    ...createHorizontalSwipe(step),
   }
 }

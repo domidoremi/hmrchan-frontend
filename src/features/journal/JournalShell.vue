@@ -266,7 +266,7 @@ const { menuOpen, menuButton, directory } = useJournalDirectory(
 provide(journalKey, runtime)
 const saves = useJournalSaveScope(() => auth.user?.id, feedback.dismissFavorite)
 provide(journalSavesKey, saves)
-useJournalDialogs(runtime, saves)
+useJournalDialogs(runtime, saves, () => settingsStore.settings.enableSwipeNavigation)
 useJournalEvents(runtime)
 const navigation = [
   {

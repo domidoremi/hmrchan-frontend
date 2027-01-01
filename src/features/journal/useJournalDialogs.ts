@@ -19,6 +19,7 @@ import {
   shouldDiscardPostDetail,
 } from '@/utils/cache/postEntityRefresh'
 import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
+import { revealActiveThumbnail } from '@/utils/mediaGallery'
 import { postMediaLinkOpened, postMediaPath } from '@/utils/postMediaLink'
 import {
   AUTHOR_AVATAR_FALLBACK,
@@ -30,6 +31,7 @@ import { journalSourceLabel } from './controlLabels'
 import { createSearchComposition } from './searchComposition'
 import type { useJournalSaveScope } from './context'
 import {
+  bindGallerySwipe,
   createDialogMedia,
   resolveDetail,
   type DialogDetail,
@@ -61,7 +63,8 @@ function temporaryFailure(error: unknown) {
 }
 export function useJournalDialogs(
   runtime: ShallowRef<JournalRuntime | null>,
-  saves: ReturnType<typeof useJournalSaveScope>
+  saves: ReturnType<typeof useJournalSaveScope>,
+  swipeEnabled = () => true
 ) {
   const { locale, t } = useI18n({ useScope: 'global' })
   const { videoPlayer, bindDialogImage, bindThumbnails } = createDialogMedia(t)
@@ -101,6 +104,7 @@ export function useJournalDialogs(
     gallery: DialogDetail | undefined,
     galleryIndex = 0
   let pendingDetail: { id: string; showGallery: boolean } | undefined
+  let unbindGallerySwipe: (() => void) | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
   const icon = (name: string) => ui().icon(name)
@@ -555,13 +559,17 @@ export function useJournalDialogs(
         ?.append(videoPlayer(item.src, item.thumb))
     } else {
       const img = document.querySelector<HTMLImageElement>('#app-dialog .gallery-image')
-      if (img) bindDialogImage(img, item.src, item.thumb)
+      if (img) {
+        bindDialogImage(img, item.src, item.thumb)
+        if (items.length > 1)
+          unbindGallerySwipe = bindGallerySwipe(img, swipeEnabled, (delta) =>
+            renderGallery(current + delta)
+          )
+      }
     }
     bindThumbnails()
-    if (focus) document.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
-    document
-      .querySelector('.gallery-filmstrip .active')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    revealActiveThumbnail(document.querySelector('#app-dialog .gallery-filmstrip'))
+    if (focus) document.querySelector<HTMLElement>(focus)?.focus()
   }
   function showGallery(detail: DialogDetail) {
     const { post } = detail
@@ -875,6 +883,8 @@ export function useJournalDialogs(
     cancelSearch()
   }
   const changed = () => {
+    unbindGallerySwipe?.()
+    unbindGallerySwipe = undefined
     author.deactivateAuthor()
     const video = document.querySelector<HTMLVideoElement>('#app-dialog video')
     if (video && !video.paused) video.pause()

@@ -78,6 +78,7 @@ const post = (title = 'A photo'): JournalPost => ({
   tags: ['photo'],
 })
 let wrapper: VueWrapper, dialogs: ReturnType<typeof useJournalDialogs>
+let swipeEnabled: boolean
 function fillPostCache(offset = 0) {
   dialogs.remember(
     Array.from({ length: 120 }, (_, index) => ({ ...post(), id: `other-${index + offset}` }))
@@ -113,7 +114,8 @@ function start() {
       setup() {
         dialogs = useJournalDialogs(
           shallowRef(runtime),
-          useJournalSaveScope(() => mocks.auth.user?.id)
+          useJournalSaveScope(() => mocks.auth.user?.id),
+          () => swipeEnabled
         )
         return () => h('div')
       },
@@ -131,6 +133,7 @@ async function openRealGallery() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  swipeEnabled = true
   mocks.push.mockReset()
   mocks.beforeResolve.mockReset().mockReturnValue(() => {})
   mocks.route.fullPath = '/'
@@ -156,6 +159,217 @@ afterEach(() => {
   wrapper?.unmount()
   document.body.innerHTML = ''
 })
+describe('photo gallery touch navigation', () => {
+  const photo = () => document.querySelector<HTMLImageElement>('.gallery-image')!
+  function touch(
+    target: Element,
+    type: 'touchstart' | 'touchend',
+    clientX: number,
+    clientY = 120,
+    identifier = 1
+  ) {
+    const point = { identifier, clientX, clientY }
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      changedTouches: [point],
+      touches: type === 'touchstart' ? [point] : [],
+    })
+    target.dispatchEvent(event)
+    return event
+  }
+  function swipe(target: Element, end = 35) {
+    expect(touch(target, 'touchstart', 160).defaultPrevented).toBe(false)
+    expect(touch(target, 'touchend', end).defaultPrevented).toBe(false)
+  }
+
+  it('cycles in both directions and updates the current thumbnail and detail link', async () => {
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      media_files: ['one', 'two', 'three'].map((id) => ({ id, file_type: 'image/jpeg' })),
+    })
+    await openRealGallery()
+    for (const [end, item, index] of [
+      [35, 'two', 1],
+      [295, 'one', 0],
+      [295, 'three', 2],
+      [35, 'one', 0],
+    ] as const) {
+      swipe(photo(), end)
+      expect(photo().getAttribute('src')).toBe(getMediaStreamUrl(item))
+      expect(
+        document
+          .querySelector('.gallery-filmstrip .active')
+          ?.getAttribute('data-real-gallery-index')
+      ).toBe(String(index))
+      expect(document.querySelector('[data-dialog-detail]')?.getAttribute('href')).toContain(
+        'mediaId=' + item
+      )
+      expect(document.querySelector('.gallery-counter')?.textContent).toBe(
+        '0' + (index + 1) + ' / 03'
+      )
+    }
+  })
+
+  it('reveals an off-screen thumbnail without scrolling the photo out of view', async () => {
+    await openRealGallery()
+    vi.mocked(HTMLElement.prototype.scrollIntoView).mockClear()
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(160)
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('.gallery-filmstrip')) return new DOMRect(10, 300, 144, 54)
+        if (this.matches('[data-real-gallery-index="1"]')) return new DOMRect(145, 300, 45, 45)
+        return new DOMRect()
+      })
+    try {
+      swipe(photo())
+      const strip = document.querySelector<HTMLElement>('.gallery-filmstrip')!
+      expect(strip.scrollLeft).toBeCloseTo(40)
+      expect(HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled()
+    } finally {
+      bounds.mockRestore()
+      width.mockRestore()
+    }
+  })
+
+  it('does not steal vertical scroll, taps, long presses or a cancelled gesture', async () => {
+    await openRealGallery()
+    const image = photo()
+    swipe(image, 135)
+    touch(image, 'touchstart', 160)
+    touch(image, 'touchend', 35, 295)
+    for (const type of ['touchcancel', 'contextmenu']) {
+      touch(image, 'touchstart', 160)
+      image.dispatchEvent(new Event(type, { bubbles: true }))
+      touch(image, 'touchend', 35)
+    }
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      touch(image, 'touchstart', 160)
+      clock.mockReturnValue(1500)
+      touch(image, 'touchend', 35)
+    } finally {
+      clock.mockRestore()
+    }
+    expect(photo()).toBe(image)
+    swipe(image)
+    expect(photo().getAttribute('src')).toBe(getMediaStreamUrl('two'))
+  })
+
+  it('cancels a pinch even when the second finger lands outside the image and lifts first', async () => {
+    const arrow = await openRealGallery()
+    const image = photo()
+    touch(image, 'touchstart', 160)
+    arrow.dispatchEvent(
+      Object.assign(new Event('touchstart', { bubbles: true }), {
+        touches: [{ identifier: 1 }, { identifier: 2 }],
+        changedTouches: [{ identifier: 2 }],
+      })
+    )
+    touch(arrow, 'touchend', 165, 135, 2)
+    touch(image, 'touchend', 35)
+    expect(photo()).toBe(image)
+    swipe(image)
+    expect(photo()).not.toBe(image)
+  })
+
+  it('respects zoom and the current swipe preference at both ends of a gesture', async () => {
+    await openRealGallery()
+    const image = photo()
+    const dialog = document.querySelector('dialog')!
+    const viewport = { scale: 1 }
+    vi.stubGlobal('visualViewport', viewport)
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+    })
+    for (const toggle of [
+      (off: boolean) => dialog.classList.toggle('gallery-zoomed', off),
+      (off: boolean) => {
+        viewport.scale = off ? 2 : 1
+      },
+      (off: boolean) => {
+        swipeEnabled = !off
+      },
+    ]) {
+      toggle(true)
+      swipe(image)
+      touch(image, 'touchstart', 160)
+      toggle(false)
+      touch(image, 'touchend', 35)
+      touch(image, 'touchstart', 160)
+      toggle(true)
+      touch(image, 'touchend', 35)
+      expect(photo()).toBe(image)
+      toggle(false)
+    }
+    swipe(image)
+    expect(photo()).not.toBe(image)
+  })
+
+  it('ignores a gesture handled by another control or interrupted by teardown', async () => {
+    await openRealGallery()
+    const image = photo()
+    for (const type of ['touchstart', 'touchend']) {
+      image.addEventListener(type, (event) => event.preventDefault(), { once: true, capture: true })
+      const start = touch(image, 'touchstart', 160)
+      const end = touch(image, 'touchend', 35)
+      expect(type === 'touchstart' ? start.defaultPrevented : end.defaultPrevented).toBe(true)
+      expect(photo()).toBe(image)
+    }
+    touch(image, 'touchstart', 160)
+    wrapper.unmount()
+    touch(image, 'touchend', 35)
+    expect(photo()).toBe(image)
+  })
+
+  it('leaves the filmstrip and image retry usable without changing the selection', async () => {
+    await openRealGallery()
+    const image = photo()
+    swipe(document.querySelector('.gallery-filmstrip img')!)
+    touch(image, 'touchstart', 160)
+    image.dispatchEvent(new Event('error'))
+    image.dispatchEvent(new Event('error'))
+    touch(image, 'touchend', 35)
+    const retry = document.querySelector<HTMLButtonElement>('.dialog-image-error button')!
+    swipe(retry)
+    expect(photo()).toBe(image)
+    retry.click()
+    swipe(image)
+    expect(photo()).not.toBe(image)
+  })
+
+  it('does not swipe video controls or finish a stale gesture after changing slides', async () => {
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      media_files: [
+        { id: 'one', file_type: 'image/jpeg' },
+        { id: 'two', file_type: 'video' },
+      ],
+    })
+    const next = await openRealGallery()
+    const image = photo()
+    touch(image, 'touchstart', 160)
+    next.click()
+    const video = document.querySelector('video')!
+    touch(image, 'touchend', 35)
+    swipe(video)
+    expect(document.querySelector('video')).toBe(video)
+    document.querySelector<HTMLButtonElement>('[data-real-gallery-step="-1"]')!.click()
+    swipe(photo())
+    expect(document.querySelector('video')).not.toBeNull()
+  })
+
+  it('leaves single photos alone', async () => {
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      media_files: [{ id: 'one', file_type: 'image/jpeg' }],
+    })
+    await openRealGallery()
+    const image = photo()
+    swipe(image)
+    expect(photo()).toBe(image)
+  })
+})
+
 describe('journal dialog requests and real media', () => {
   it('falls back to the preview and lets the reader retry without losing the post', async () => {
     const photo = { ...post(), originalImage: '/full.webp' }

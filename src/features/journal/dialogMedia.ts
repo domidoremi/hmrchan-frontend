@@ -1,6 +1,7 @@
 import type { PostDetailResponse } from '@/api/postService'
 import { normalizePostDetailGallery } from '@/utils/mediaGallery'
 import { journalFileSources, postModel, type JournalPost } from './models'
+import { createHorizontalSwipe } from './horizontalSwipe'
 
 export interface GalleryItem {
   mediaId: string | null
@@ -21,6 +22,36 @@ export function resolveDetail(response: PostDetailResponse): DialogDetail {
     return { mediaId: file.id, video: file.file_type === 'video', src: streamUrl, thumb: posterUrl }
   })
   return { post: postModel(detail), items }
+}
+
+export function bindGallerySwipe(
+  photo: HTMLImageElement,
+  enabled: () => boolean,
+  step: (direction: number) => void
+) {
+  const lifetime = new AbortController()
+  const options = { signal: lifetime.signal, passive: true }
+  const available = () =>
+    enabled() &&
+    (window.visualViewport?.scale ?? 1) <= 1 &&
+    !photo.classList.contains('dialog-image-failed') &&
+    photo.closest('#app-dialog[open]:not(.gallery-zoomed)')
+  const { touchStart, touchEnd, touchCancel } = createHorizontalSwipe((delta) => {
+    if (available()) step(delta)
+  })
+  // A second finger may land outside the photo, then lift before the first one.
+  document.addEventListener('touchstart', touchCancel, { ...options, capture: true })
+  photo.addEventListener(
+    'touchstart',
+    (event) => {
+      if (available()) touchStart(event)
+    },
+    options
+  )
+  photo.addEventListener('touchend', touchEnd, options)
+  photo.addEventListener('touchcancel', touchCancel, options)
+  photo.addEventListener('contextmenu', touchCancel, options)
+  return () => lifetime.abort()
 }
 
 export function createDialogMedia(t: (key: string) => string) {

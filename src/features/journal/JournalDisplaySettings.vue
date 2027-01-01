@@ -60,6 +60,19 @@
         </button>
       </div>
     </div>
+    <label class="display-swipe">
+      <input
+        type="checkbox"
+        :checked="settingsStore.settings.enableSwipeNavigation"
+        :aria-labelledby="swipeLabel"
+        :aria-describedby="swipeDescription"
+        @change="settingsStore.toggleSetting('enableSwipeNavigation')"
+      />
+      <span>
+        <span :id="swipeLabel">{{ t('settings.toggleSwipeNavigation') }}</span>
+        <small :id="swipeDescription">{{ t('settings.swipeNavigationDesc') }}</small>
+      </span>
+    </label>
     <fieldset class="display-text-field">
       <legend>{{ t('journal.appearance.textSize') }}</legend>
       <div class="display-motion-options">
@@ -115,6 +128,8 @@ const settingsStore = useSettingsStore()
 const { theme } = storeToRefs(themeStore)
 const colorGroup = useId()
 const languageGroup = useId()
+const swipeLabel = useId()
+const swipeDescription = useId()
 const pendingChange = ref<number>()
 const failedChange = ref<number>()
 const languagePending = computed(() => pendingChange.value === latestLocaleChange.value)
@@ -183,6 +198,7 @@ function syncDisplay() {
 function reset() {
   themeStore.setTheme('auto')
   settingsStore.setAppearancePreset(DEFAULT_APPEARANCE_PRESET)
+  settingsStore.updateSetting('enableSwipeNavigation', true)
   selectMotion('full')
   setDisplayPreference('textSize', 'standard')
   setDisplayPreference('density', 'standard')
@@ -301,6 +317,28 @@ onBeforeUnmount(() => {
   color: var(--muted);
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+.display-swipe {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-block-size: 2.75rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.display-swipe input {
+  flex: none;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.display-swipe small {
+  display: block;
+  margin-block-start: 0.25rem;
+  color: var(--muted);
+  font-size: 0.875rem;
 }
 .display-text-field,
 .display-density-field {
