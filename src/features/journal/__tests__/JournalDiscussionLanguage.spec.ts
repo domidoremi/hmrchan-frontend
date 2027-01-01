@@ -1,7 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { createMemoryHistory, createRouter, matchedRouteKey } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
@@ -10,6 +10,7 @@ import {
 } from '@/utils/app-update/updateBlockers'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDiscussion } from '../useJournalDiscussion'
+import { canFollowDialogLink } from '../dialogNavigation'
 import type { JournalDiscussion } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
@@ -18,7 +19,6 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'owner' as string | undefined }, isAuthenticated: true, isInitialized: true },
   ensureAccount: vi.fn(),
   push: vi.fn(),
-  beforeResolve: vi.fn<Router['beforeResolve']>(),
   get: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => ({ path: '/community', fullPath: '/community?q=summer#threads' }),
-  useRouter: () => ({ push: mocks.push, beforeResolve: mocks.beforeResolve }),
+  useRouter: () => ({ resolve: linkRouter.resolve, push: mocks.push }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/discussionService', () => ({
@@ -55,6 +55,17 @@ vi.mock('../runtime/motion.js', () => ({
   motionTiming: {},
 }))
 
+function createDialogRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/community', component: {} },
+      { path: '/login', name: 'login', component: {} },
+      { path: '/community/discussions/:id', name: 'discussion-detail', component: {} },
+    ],
+  })
+}
+let linkRouter: ReturnType<typeof createDialogRouter>
 const id = '019ab001-0000-7000-8000-000000000001'
 const reply = (id: string) => ({ id, user: { username: '作者' }, created_at: '', content: id })
 const replyTexts = () =>
@@ -90,7 +101,7 @@ beforeEach(() => {
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
   mocks.push.mockReset()
-  mocks.beforeResolve.mockReset().mockReturnValue(() => {})
+  linkRouter = createDialogRouter()
   mocks.get.mockReset().mockResolvedValue({ ...item(), is_closed: false })
   mocks.addComment.mockReset()
   mocks.getComments
@@ -110,7 +121,14 @@ beforeEach(() => {
         return () => h('div')
       },
     }),
-    { global: { plugins: [i18n] } }
+    {
+      global: {
+        plugins: [i18n],
+        provide: {
+          [matchedRouteKey as symbol]: shallowRef(linkRouter.resolve('/community').matched[0]),
+        },
+      },
+    }
   )
 })
 afterEach(() => {
@@ -1055,18 +1073,10 @@ describe('discussion dialog language', () => {
   )
 
   async function loginRouter() {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/community', component: {} },
-        { path: '/login', name: 'login', component: {} },
-        { path: '/community/discussions/:id', name: 'discussion-detail', component: {} },
-      ],
-    })
-    await router.push('/community?q=summer#threads')
-    mocks.push.mockImplementation(router.push)
-    mocks.beforeResolve.mockImplementation(router.beforeResolve)
-    return router
+    await linkRouter.push('/community?q=summer#threads')
+    linkRouter.beforeResolve(canFollowDialogLink)
+    mocks.push.mockImplementation(linkRouter.push)
+    return linkRouter
   }
 
   it('offers guests a localized login action and returns directly to the selected discussion', async () => {

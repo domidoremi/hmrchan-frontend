@@ -117,6 +117,28 @@ async function openDiscussion() {
   return { router, i18n, dialog, wrapper: page }
 }
 
+it('lets an independent login to the same URL proceed after dismissing a pending sign-in', async () => {
+  auth.isInitialized = true
+  const { wrapper, router, dialog } = await openDiscussion()
+  const target = router.resolve({ path: '/login', query: { redirect: detail } }).fullPath
+  const pending = Promise.withResolvers<void>()
+  const guard = vi.fn().mockReturnValueOnce(pending.promise)
+  router.beforeEach(guard)
+  wrapper.get<HTMLButtonElement>('#discussion-submit').element.click()
+  await flushPromises()
+  expect(guard).toHaveBeenCalledOnce()
+  await wrapper.get('#app-dialog [data-close]').trigger('click')
+  expect(dialog.open).toBe(false)
+  try {
+    await router.push(target)
+    expect(router.currentRoute.value.fullPath).toBe(target)
+  } finally {
+    pending.resolve()
+    await flushPromises()
+  }
+  expect(router.currentRoute.value.fullPath).toBe(target)
+})
+
 it('checks the draft once before leaving a real community dialog for the selected discussion login', async () => {
   const { router, dialog, wrapper } = await openDiscussion()
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)

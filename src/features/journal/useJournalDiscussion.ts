@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, reactive, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ApiError } from '@/api/client'
 import { discussionService, type DiscussionComment } from '@/api/discussionService'
@@ -11,9 +12,11 @@ import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalResourceState } from './resourceState'
 import type { JournalRuntime } from './runtime'
 import { useJournalAccount } from './useJournalAccount'
+import { useDialogLink } from './dialogNavigation'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const pushLink = useDialogLink(useRouter())
   const lifetime = new AbortController()
   const failedReplies = reactive(new Map<symbol, Set<string>>())
   const protectedReplies = reactive(new Set<symbol>())
@@ -344,7 +347,11 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           try {
             validSession = await operations.requireAccount(
               () => isCurrent() && !closed && submittedVisit === visit,
-              { redirect: '/community/discussions/' + item.id, canLeave: canLeaveForLogin }
+              {
+                redirect: '/community/discussions/' + item.id,
+                canLeave: canLeaveForLogin,
+                push: pushLink,
+              }
             )
             if (
               signingIn ||

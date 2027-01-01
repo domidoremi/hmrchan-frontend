@@ -211,6 +211,7 @@ import { createJournalFeedbackAdapter, useJournalFeedbackScope } from './feedbac
 import { journalKey, journalSavesKey, useJournalSaveScope } from './context'
 import { resolveJournalPage } from './journalRoute'
 import { useJournalDialogs } from './useJournalDialogs'
+import { canFollowDialogLink } from './dialogNavigation'
 import { useJournalEvents } from './useJournalEvents'
 import { useJournalDirectory } from './useJournalDirectory'
 import { installDisplayPreferences } from './displayPreferences'
@@ -252,7 +253,9 @@ const runtime = shallowRef<JournalRuntime | null>(null)
 const appDialog = useTemplateRef<HTMLDialogElement>('appDialog')
 // A path change closes the dialog after unmounting the page that owns its drafts.
 const removeDialogGuard = router.beforeResolve((to, from) => {
-  if (to.path === from.path || to.name === 'login' || to.name === 'session-unavailable') return true
+  // A voluntary sign-in can have drafts. Required login redirects have no dialog link.
+  if (to.name === 'login') return canFollowDialogLink(to)
+  if (to.path === from.path || to.name === 'session-unavailable') return true
   const dialog = appDialog.value
   return (
     !dialog?.open || dialog.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
