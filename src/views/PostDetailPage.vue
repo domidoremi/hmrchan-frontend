@@ -395,7 +395,7 @@ import {
   useTemplateRef,
   nextTick,
 } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter, useRoute, type HistoryState } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useDocumentVisibility } from '@vueuse/core'
 import {
@@ -409,6 +409,7 @@ import {
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { matchesPublicId } from '@/types/publicId'
+import { explorePostNavigation } from '@/features/journal/exploreReturnState'
 import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
 import {
   ArrowLeft,
@@ -956,8 +957,9 @@ function preloadAdjacentMedia() {
 }
 
 function syncNavigationContext() {
-  const context = getPostNavigationContext()
-  const currentIndex = context?.ids.indexOf(postId.value) ?? -1
+  const context =
+    explorePostNavigation(router, postId.value) === undefined ? getPostNavigationContext() : null
+  const currentIndex = context?.ids.findIndex((id) => matchesPublicId(id, postId.value)) ?? -1
   if (!context || currentIndex < 0) {
     navigationContext.value = null
     return
@@ -1072,10 +1074,11 @@ function resetStageGestures() {
   postNavHintTimer = null
 }
 
-async function navigateToPost(target: PostDetailNavigationTarget) {
+async function navigateToPost(target: PostDetailNavigationTarget, state?: HistoryState) {
   pendingPostSwitch.value = target
   try {
-    await router.push(`/post/${target.postId}`)
+    const path = `/post/${target.postId}`
+    await router.push(state ? { path, state } : path)
   } catch (err) {
     reportClientError('post.navigation_failed', err)
   } finally {
@@ -1086,8 +1089,10 @@ async function navigateToPost(target: PostDetailNavigationTarget) {
 function applyPostNavigationDirection(direction: 1 | -1): boolean {
   if (direction > 0 ? nextMedia() : prevMedia()) return true
 
+  // The Explore snapshot may expire or be invalidated between the two gestures.
+  const explore = explorePostNavigation(router, postId.value)
   const target = resolvePostDetailNavigationTarget({
-    context: navigationContext.value,
+    context: explore === undefined ? navigationContext.value : explore,
     currentPostId: postId.value,
     offset: direction,
   })
@@ -1105,7 +1110,7 @@ function applyPostNavigationDirection(direction: 1 | -1): boolean {
 
   if (request.action === 'navigate') {
     pendingPostNav.value = null
-    void navigateToPost(target)
+    void navigateToPost(target, explore?.state)
   } else {
     pendingPostNav.value = request.pending
     showPeek(request.hint)

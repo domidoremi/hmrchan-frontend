@@ -4,6 +4,7 @@ import { defineComponent, reactive, ref } from 'vue'
 import type { LocationQuery } from 'vue-router'
 import type { MediaFile, PostDetailResponse } from '@/api/postService'
 import { useCachedPost } from '@/composables/useCachedPosts'
+import { explorePostNavigation } from '@/features/journal/exploreReturnState'
 import CommentForm from '@/components/comment/CommentForm.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
@@ -200,6 +201,8 @@ vi.mock('@/utils/postNavigation', () => ({
   getPostNavigationSummary: mocks.getPostNavigationSummaryMock,
   updatePostNavigationIndex: (...args: unknown[]) => mocks.updatePostNavigationIndexMock(...args),
 }))
+
+vi.mock('@/features/journal/exploreReturnState', () => ({ explorePostNavigation: vi.fn() }))
 
 vi.mock('@/fallbacks/postFallback', () => ({
   getFallbackPostDetailById: (...args: unknown[]) => mocks.getFallbackPostDetailMock(...args),
@@ -525,6 +528,7 @@ describe('PostDetailPage', () => {
     mocks.getFallbackPostDetailMock.mockReset()
     mocks.isServiceUnavailableErrorMock.mockReset()
     mocks.getPostNavigationContextMock.mockReset()
+    vi.mocked(explorePostNavigation).mockReset()
     mocks.getPostNavigationSummaryMock.mockReset()
     mocks.updatePostNavigationIndexMock.mockReset()
     mocks.formatDateMock.mockReset()
@@ -2904,6 +2908,89 @@ describe('PostDetailPage', () => {
     await flushPromises()
     expect(wheel.defaultPrevented).toBe(false)
     expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+  })
+
+  it('finishes the gallery before following Explore order and keeps the origin on retry', async () => {
+    enablePostNavigation(['unrelated', basePost.id, 'old-search-hit'])
+    const state = { exploreFrom: 0 }
+    vi.mocked(explorePostNavigation).mockReturnValue({
+      ids: [basePost.id.toUpperCase(), nextPostId],
+      index: 0,
+      state,
+    })
+    mocks.loadCachedPostMock.mockResolvedValue({
+      data: {
+        ...basePost,
+        media_count: 2,
+        media_files: [
+          { id: 'first', file_type: 'image' },
+          { id: 'last', file_type: 'image' },
+        ],
+      },
+      fromCache: false,
+    })
+    mocks.pushSpy.mockResolvedValueOnce(new Error('Navigation blocked'))
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const swipe = () => {
+      dispatchStageTouch(stage, 'touchstart', [200])
+      dispatchStageTouch(stage, 'touchend', [], [80])
+    }
+    swipe()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.thumbnail-btn')[1]!.classes()).toContain('active')
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+    swipe()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.post-nav-hint').attributes('data-direction')).toBe('left')
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    swipe()
+    await flushPromises()
+    const target = { path: '/post/' + nextPostId, state }
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(target)
+    swipe()
+    swipe()
+    expect(mocks.pushSpy).toHaveBeenNthCalledWith(2, target)
+    expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+  })
+
+  it('stops at a cleared Explore list even between gestures and never borrows a search order', async () => {
+    enablePostNavigation(['unrelated', basePost.id, 'old-search-hit'])
+    vi.mocked(explorePostNavigation).mockReturnValue({
+      ids: [basePost.id, nextPostId],
+      index: 0,
+      state: { exploreFrom: 1 },
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const wheel = () => {
+      const event = new WheelEvent('wheel', { deltaX: 160, cancelable: true })
+      stage.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    expect(wheel()).toBe(true)
+    vi.mocked(explorePostNavigation).mockReturnValue(null)
+    expect(wheel()).toBe(false)
+    expect(wheel()).toBe(false)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+  })
+
+  it('finds the current UUID in another list regardless of letter case', async () => {
+    enablePostNavigation([basePost.id.toUpperCase(), nextPostId])
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+    stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith('/post/' + nextPostId)
   })
 
   it('requires a fresh confirmation after disabling and re-enabling swipe navigation', async () => {

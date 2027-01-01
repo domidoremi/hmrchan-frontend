@@ -1,3 +1,4 @@
+import type { Router } from 'vue-router'
 import type { PostDetailResponse } from '@/api/postService'
 import { normalizePostDetailGallery } from '@/utils/mediaGallery'
 import { journalFileSources, postModel, type JournalPost } from './models'
@@ -13,15 +14,26 @@ export interface GalleryItem {
 export interface DialogDetail {
   post: JournalPost
   items: GalleryItem[]
+  origin?: { exploreFrom: number } | undefined
 }
 
-export function resolveDetail(response: PostDetailResponse): DialogDetail {
+export function dialogPostLocation(router: Router, href: string, state: DialogDetail['origin']) {
+  if (!state) return { location: href, fullPath: href }
+  const { path, query } = router.resolve(href)
+  const location = { path, query, state }
+  return { location, fullPath: router.resolve(location).fullPath }
+}
+
+export function resolveDetail(
+  response: PostDetailResponse,
+  origin?: DialogDetail['origin']
+): DialogDetail {
   const detail = normalizePostDetailGallery(response)
   const items = (detail.media_files ?? []).map((file) => {
     const { streamUrl, posterUrl } = journalFileSources(file)
     return { mediaId: file.id, video: file.file_type === 'video', src: streamUrl, thumb: posterUrl }
   })
-  return { post: postModel(detail), items }
+  return { post: postModel(detail), items, origin }
 }
 
 export function bindGallerySwipe(

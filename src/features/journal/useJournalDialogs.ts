@@ -33,6 +33,7 @@ import type { useJournalSaveScope } from './context'
 import {
   bindGallerySwipe,
   createDialogMedia,
+  dialogPostLocation,
   resolveDetail,
   type DialogDetail,
   type GalleryItem,
@@ -103,7 +104,8 @@ export function useJournalDialogs(
     visibleDetail: DialogDetail | undefined,
     gallery: DialogDetail | undefined,
     galleryIndex = 0
-  let pendingDetail: { id: string; showGallery: boolean } | undefined
+  type DetailRead = { id: string; showGallery: boolean; origin: DialogDetail['origin'] }
+  let pendingDetail: DetailRead | undefined
   let unbindGallerySwipe: (() => void) | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
@@ -410,7 +412,7 @@ export function useJournalDialogs(
     dialogPosts.set(post.id, post)
     hydratePortraits()
   }
-  function renderUnavailable(id: string, album: boolean) {
+  function renderUnavailable(id: string, album: boolean, origin: DialogDetail['origin']) {
     let full: DialogDetail | undefined
     ui().openDialog(
       `<div class="detail-copy detail-unavailable">
@@ -421,31 +423,32 @@ export function useJournalDialogs(
       {
         key: `post:${id}`,
         labelKey: 'nav.postDetail',
-        render: () => (full ? renderPost(full) : renderUnavailable(id, album)),
+        render: () => (full ? renderPost(full) : renderUnavailable(id, album, origin)),
       }
     )
     document.querySelector('#app-dialog [data-detail-retry]')?.addEventListener('click', () => {
-      void readDetail(id, album, (detail) => {
+      void readDetail(id, album, origin, (detail) => {
         full = detail
       })
     })
   }
-  async function openPost(post: JournalPost) {
+  async function openPost(post: JournalPost, origin?: DialogDetail['origin']) {
     let full: DialogDetail | undefined
-    renderPost({ post, items: [] }, () => {
+    renderPost({ post, items: [], origin }, () => {
       if (full) renderPost(full)
-      else void openPost(post)
+      else void openPost(post, origin)
     })
     if (isUuidV7String(post.id))
-      await readDetail(post.id, false, (detail) => {
+      await readDetail(post.id, false, origin, (detail) => {
         full = detail
       })
   }
-  function handleReadFailure(id: string, album: boolean, error: unknown) {
+  function handleReadFailure(request: DetailRead, error: unknown) {
+    const { id, showGallery: album, origin } = request
     pendingDetail = undefined
     if (shouldDiscardPostDetail(error)) {
       notifyPostEntityInvalidation(id)
-      renderUnavailable(id, album)
+      renderUnavailable(id, album, origin)
       return
     }
     const prior = album && visibleDetail?.post.id === id ? visibleDetail : undefined
@@ -458,24 +461,29 @@ export function useJournalDialogs(
       showGallery(prior)
     }
   }
-  async function readDetail(id: string, album: boolean, loaded?: (detail: DialogDetail) => void) {
+  async function readDetail(
+    id: string,
+    album: boolean,
+    origin = visibleDetail?.origin,
+    loaded?: (detail: DialogDetail) => void
+  ) {
     if (pendingDetail?.id === id) {
       pendingDetail.showGallery ||= album
       return
     }
     const request = readConfig()
     const likeSnapshot = liked.get(id)
-    const loading = { id, showGallery: album }
+    const loading = { id, showGallery: album, origin }
     pendingDetail = loading
     let response: PostDetailResponse
     try {
       response = await postService.getPost(id, request)
     } catch (error) {
-      if (!request.signal.aborted) handleReadFailure(id, loading.showGallery, error)
+      if (!request.signal.aborted) handleReadFailure(loading, error)
       return
     }
     if (request.signal.aborted || !active('detail-dialog')) return
-    const full = resolveDetail(response)
+    const full = resolveDetail(response, origin)
     const hydrated = full.post
     // A read started before a confirmed mutation must not replace that result.
     const currentLike = liked.get(hydrated.id)
@@ -591,7 +599,7 @@ export function useJournalDialogs(
     }
     remember([post])
     const selected = items.findIndex(({ mediaId }) => matchesPublicId(mediaId, post.mediaId))
-    renderGallery(Math.max(0, selected), undefined, { post, items })
+    renderGallery(Math.max(0, selected), undefined, { ...detail, items })
   }
   // The full detail can replace the clicked button while the same post stays open.
   const account = (id: string) =>
@@ -726,6 +734,7 @@ export function useJournalDialogs(
   async function followPostLink(link: HTMLAnchorElement, href: string) {
     const attempt = ++linkAttempt
     const preview = visibleDetail
+    const { location, fullPath } = dialogPostLocation(router, href, (preview ?? gallery)?.origin)
     const stillOpen = () =>
       !lifetime.signal.aborted &&
       (preview
@@ -733,10 +742,10 @@ export function useJournalDialogs(
         : link.isConnected && active('journal-real-gallery'))
     // A slow route change must not dismiss a different dialog opened while waiting.
     const removeGuard = router.beforeResolve(
-      (to) => attempt !== linkAttempt || to.fullPath !== href || stillOpen()
+      (to) => attempt !== linkAttempt || to.fullPath !== fullPath || stillOpen()
     )
     try {
-      const failure = await router.push(href)
+      const failure = await router.push(location)
       if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
     } catch {
       if (attempt === linkAttempt && stillOpen()) ui().toast(t('toast.actionFailed'))
@@ -745,8 +754,8 @@ export function useJournalDialogs(
       removeGuard()
     }
     // A path change can already have dismissed the dialog. On the same path we must do it here.
-    if (attempt !== linkAttempt || lifetime.signal.aborted || route.fullPath !== href) return
-    postMediaLinkOpened.emit(href)
+    if (attempt !== linkAttempt || lifetime.signal.aborted || route.fullPath !== fullPath) return
+    postMediaLinkOpened.emit(fullPath)
     if (stillOpen()) ui().closeDialog(true)
   }
   function click(event: MouseEvent) {
@@ -765,12 +774,12 @@ export function useJournalDialogs(
     const data = button.dataset
     if (data['dialogPost']) {
       const post = findPost(data['dialogPost'])
-      if (post) void openPost(post)
+      if (post) void openPost(post, gallery?.origin)
     }
     if (data['dialogGallery']) {
       const post = findPost(data['dialogGallery'])
       if (post && isUuidV7String(post.id)) void readDetail(post.id, true)
-      else if (post) showGallery({ post, items: [] })
+      else if (post) showGallery({ post, items: [], origin: visibleDetail?.origin })
     }
     if (data['dialogSave'])
       void toggleSave(data['dialogSave'], button.getAttribute('aria-pressed') !== 'true')
