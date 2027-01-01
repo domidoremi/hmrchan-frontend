@@ -4,6 +4,7 @@ import { postService, type PostDetailResponse } from '@/api/postService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { publicIdKey } from '@/types/publicId'
+import { subscribePostEntityInvalidation } from '@/utils/cache/postEntityRefresh'
 import { favoriteModel, type JournalPost } from './models'
 
 const INACTIVE_DETAIL_LIMIT = 300
@@ -35,12 +36,19 @@ function savedPost(item: FavoriteResponse, detail?: PostDetailResponse): Journal
   )
 }
 
-export function useJournalFavoritePosts(enabled: Ref<boolean>) {
+export type FavoriteDetails = Map<
+  string,
+  { summaryKey: string | undefined; detail: PostDetailResponse }
+>
+
+export function useJournalFavoritePosts(
+  enabled: Ref<boolean>,
+  details: FavoriteDetails = new Map()
+) {
   const auth = useAuthStore(),
     favorites = useFavoritesStore()
   const posts = ref<JournalPost[]>([])
-  const details = new Map<string, { summaryKey: string | undefined; detail: PostDetailResponse }>()
-  let owner: string | undefined
+  let owner = auth.user?.id
   const positions = new Map<
     string,
     {
@@ -71,6 +79,22 @@ export function useJournalFavoritePosts(enabled: Ref<boolean>) {
     posts.value = []
   }
   const unregister = registerPrivateSessionReset(reset)
+  onScopeDispose(
+    subscribePostEntityInvalidation((id) => {
+      // A preview can invalidate a detail before we leave for the full post.
+      for (const worker of workers) {
+        if (worker.id === id) {
+          cancel(worker)
+          void loadDetails(worker)
+        }
+      }
+      if (!details.delete(id)) return
+      const position = positions.get(id)
+      if (!position) return
+      for (const { index, item } of position.entries) rows[index] = savedPost(item)
+      posts.value = rows.slice()
+    })
+  )
   onScopeDispose(() => {
     unregister()
     for (const worker of workers) worker.controller.abort()

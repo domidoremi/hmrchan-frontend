@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import { assertUuidV7String } from '@/types/publicId'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import { invalidatePostEntityRefresh } from '@/utils/cache/postEntityRefresh'
 import { useJournalFavoritePosts } from '../useJournalFavoritePosts'
 
 const photoId = assertUuidV7String('0195fe30-6f9d-7f31-9e6f-c9a5c478a003')
@@ -61,6 +62,28 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal favorite detail loading', () => {
+  it('drops invalidated preview details and lets the worker continue with other saves', async () => {
+    const pending = Promise.withResolvers<{ title: string }>()
+    const second = Promise.withResolvers<{ title: string }>()
+    mocks.favorites.items = [item(photoId), item(postIds.second), item(postIds.third)]
+    mocks.getPost
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce({ title: 'Third' })
+    const posts = start()
+    const signal = mocks.getPost.mock.calls[0]![1].signal as AbortSignal
+    invalidatePostEntityRefresh(photoId.toUpperCase())
+    expect(signal.aborted).toBe(true)
+    expect(mocks.getPost.mock.lastCall?.[0]).toBe(postIds.third)
+    pending.resolve({ title: 'Stale' })
+    second.resolve({ title: 'Second' })
+    await flushPromises()
+    expect(posts.value.map(({ title }) => title)).toEqual(['summary', 'Second', 'Third'])
+    invalidatePostEntityRefresh(postIds.second)
+    expect(posts.value.map(({ title }) => title)).toEqual(['summary', 'summary', 'Third'])
+    expect(mocks.getPost).toHaveBeenCalledTimes(3)
+  })
+
   it('shares and reuses detail across UUID spellings while preserving each row identity', async () => {
     const id = assertUuidV7String('019abcde-0000-7000-8000-000000000001')
     const alias = assertUuidV7String(id.toUpperCase())

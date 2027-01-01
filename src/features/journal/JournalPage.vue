@@ -152,6 +152,7 @@ import JournalFavoriteFilters from './JournalFavoriteFilters.vue'
 import JournalFavoriteEditor from './JournalFavoriteEditor.vue'
 import { useJournalData } from './useJournalData'
 import { useExploreReturnState } from './exploreReturnState'
+import { useFavoriteReturnState } from './favoriteReturnState'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, journalSavesKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
@@ -211,6 +212,8 @@ const collectionFilterKey = computed(() =>
     ? JSON.stringify(favoriteFilters.value)
     : ''
 )
+const favoriteReturn =
+  route.name === 'profile-favorites' ? useFavoriteReturnState(router, root) : undefined
 const initialFeed =
   route.name === 'explore'
     ? useExploreReturnState(
@@ -234,11 +237,14 @@ const {
   retryHome,
   fixture,
   month,
-} = useJournalData(page, initialFeed)
+} = useJournalData(page, initialFeed, favoriteReturn)
 const browseState = computed<JournalResourceState>(() =>
   loading.value ? 'loading' : error.value ? 'error' : resourceStates.value.posts
 )
-const browseContinuationStarted = ref(false)
+// The store keeps the cursor even if the last visible save was removed in the detail.
+const browseContinuationStarted = ref(
+  Boolean(favoriteReturn?.restored && (favorites.hasPaginationError || favorites.isLoading))
+)
 const browseHasMore = computed(
   () =>
     hasMore.value &&
@@ -248,7 +254,7 @@ watch(hasMore, (available) => {
   if (!available) browseContinuationStarted.value = false
 })
 async function retryBrowse() {
-  const more = posts.value.length > 0 && hasMore.value
+  const more = browseHasMore.value
   if (!more && page.value === 'home') await retryHome('posts')
   else await load(more)
 }
