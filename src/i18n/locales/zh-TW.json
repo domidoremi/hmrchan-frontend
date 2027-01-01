@@ -934,6 +934,7 @@
       "descriptionFallback": "暫無詳情",
       "copyLinkAction": "複製連結",
       "shareAction": "分享",
+      "downloadCalendar": "下載行事曆檔案 (.ics)",
       "copySuccess": "已複製日程連結",
       "copyFailed": "目前無法複製日程連結",
       "shareFailed": "目前無法開啟分享面板",

@@ -852,10 +852,6 @@
     white-space: normal;
   }
 
-  .schedule-detail-actions {
-    grid-template-columns: 1fr;
-  }
-
   .schedule-detail-shell,
   .detail-loading,
   .schedule-detail-state {
@@ -995,13 +991,15 @@
 }
 
 .schedule-detail-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--spacing-2);
 }
 
 .schedule-detail-action {
-  inline-size: 100%;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  white-space: normal;
 }
 
 .schedule-detail-facts {

@@ -934,6 +934,7 @@
       "descriptionFallback": "No additional schedule notes are available yet.",
       "copyLinkAction": "Copy link",
       "shareAction": "Share",
+      "downloadCalendar": "Download calendar (.ics)",
       "copySuccess": "Schedule link copied",
       "copyFailed": "Could not copy the schedule link",
       "shareFailed": "Could not open the share sheet",

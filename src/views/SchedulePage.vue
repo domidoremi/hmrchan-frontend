@@ -547,6 +547,19 @@
                   </template>
                   <span>{{ $t('schedule.detail.shareAction') }}</span>
                 </ControlButton>
+
+                <ControlButton
+                  v-if="calendarDownload"
+                  tag="a"
+                  v-bind="calendarDownload"
+                  class="schedule-detail-action"
+                  size="compact"
+                >
+                  <template #start>
+                    <Download :size="14" />
+                  </template>
+                  <span>{{ $t('schedule.detail.downloadCalendar') }}</span>
+                </ControlButton>
               </div>
 
               <div class="schedule-detail-facts">
@@ -713,13 +726,14 @@
 <script setup lang="ts">
 defineOptions({ name: 'SchedulePage' })
 
-import { ref, computed, nextTick, onMounted, onScopeDispose, watch, useTemplateRef } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, computed, nextTick, onMounted, watch, useTemplateRef } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Link2,
   MapPin,
   ExternalLink,
@@ -733,7 +747,6 @@ import { scheduleService, type ScheduleCalendarItem } from '@/api/scheduleServic
 import type { ScheduleCategory } from '@/api/scheduleService'
 import type { PlannerView } from '@/types'
 import { useScheduleStore } from '@/stores/schedule'
-import { useToastStore } from '@/stores'
 import { ApiError } from '@/api'
 import { getFallbackScheduleCalendar } from '@/fallbacks/scheduleFallback'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
@@ -760,8 +773,6 @@ import {
   buildCategoryBreakdown,
   buildEventsByDate,
   buildWeekDays,
-  buildScheduleDetailSharePayload,
-  canShareScheduleDetail,
   filterScheduleEvents,
   formatEventDateLabel,
   formatEventDateTimeLabel,
@@ -779,8 +790,6 @@ import {
   resolveScheduleDayAriaLabel,
   resolveScheduleDetailHostLabel,
   resolveScheduleDetailLinks,
-  resolveScheduleDetailLead,
-  resolveScheduleDetailPermalink,
   resolveScheduleEventMetaLabel,
   resolveScheduleEventTitleLabel,
   resolveScheduleMonthSwipeDirection,
@@ -793,6 +802,7 @@ import {
   type ScheduleDescriptionSection,
 } from './schedule/schedulePageModel'
 import { useScheduleRouteDetail } from './schedule/useScheduleRouteDetail'
+import { useScheduleDetailActions } from './schedule/useScheduleDetailActions'
 import { useScheduleCalendarRequest } from './schedule/useScheduleCalendarRequest'
 import { useScheduleClock } from './schedule/useScheduleClock'
 import { useScheduleDateNavigation } from './schedule/useScheduleDateNavigation'
@@ -801,9 +811,7 @@ import { categories, plannerViews } from './schedule/schedulePageOptions'
 
 const { t, locale, getLocaleMessage } = useI18n()
 const route = useRoute()
-const router = useRouter()
 const scheduleStore = useScheduleStore()
-const toastStore = useToastStore()
 const { now: currentTime, today } = useScheduleClock()
 
 const events = ref<ScheduleCalendarItem[]>([])
@@ -818,6 +826,7 @@ const { currentYear, currentMonth, activeCategory, selectedDay, plannerView, con
 const calendarRef = useTemplateRef<HTMLElement>('calendarRef')
 const detailPanelRef = useTemplateRef<HTMLElement>('detailPanelRef')
 const monthTransition = ref<ScheduleMonthTransitionName>('month-slide-left')
+const isLiveDetail = ref(false)
 
 const {
   detailEvent,
@@ -833,6 +842,7 @@ const {
   connectRoute,
 } = useScheduleRouteDetail({
   onReady(source) {
+    isLiveDetail.value = source === 'live'
     eventsSource.value = source
     syncSelectedDayWithDetail()
   },
@@ -840,12 +850,11 @@ const {
   getErrorMessage: () => t('common.error'),
 })
 let latestFetchId = 0
-let detailFeedbackVersion = 0
-function invalidateDetailFeedback() {
-  detailFeedbackVersion += 1
-}
-watch(routeScheduleId, invalidateDetailFeedback, { flush: 'sync' })
-onScopeDispose(invalidateDetailFeedback)
+const { canShareDetail, copyDetailLink, shareDetail, calendarDownload } = useScheduleDetailActions(
+  detailEvent,
+  routeScheduleId,
+  isLiveDetail
+)
 
 const SCHEDULE_CALENDAR_SNAPSHOT_SCOPE = 'schedule/calendar'
 
@@ -1180,72 +1189,7 @@ function syncSelectedDayWithDetail() {
 const safeDetailLinks = computed(() => resolveScheduleDetailLinks(detailEvent.value))
 const hasDetailLinks = computed(() => Object.values(safeDetailLinks.value).some(Boolean))
 
-const detailLead = computed(() => resolveScheduleDetailLead(detailEvent.value))
-
 const detailHostLabel = computed(() => resolveScheduleDetailHostLabel(detailEvent.value))
-
-const detailPermalink = computed(() => {
-  const eventId = detailEvent.value?.id || routeScheduleId.value
-  if (!eventId) return ''
-  return resolveScheduleDetailPermalink({
-    href: router.resolve({ name: 'schedule-detail', params: { id: eventId } }).href,
-    origin: typeof window === 'undefined' ? null : window.location.origin,
-  })
-})
-
-const canShareDetail = computed(() =>
-  canShareScheduleDetail({
-    hasDetail: Boolean(detailEvent.value),
-    permalink: detailPermalink.value,
-    shareAvailable: typeof navigator !== 'undefined' && typeof navigator.share === 'function',
-  })
-)
-
-async function copyDetailLink() {
-  if (
-    !detailPermalink.value ||
-    typeof navigator === 'undefined' ||
-    !navigator.clipboard?.writeText
-  ) {
-    toastStore.error(t('schedule.detail.copyFailed'))
-    return
-  }
-
-  const version = detailFeedbackVersion
-  try {
-    await navigator.clipboard.writeText(detailPermalink.value)
-    if (version === detailFeedbackVersion) toastStore.success(t('schedule.detail.copySuccess'))
-  } catch {
-    if (version === detailFeedbackVersion) toastStore.error(t('schedule.detail.copyFailed'))
-  }
-}
-
-async function shareDetail() {
-  if (!detailEvent.value || !detailPermalink.value || typeof navigator === 'undefined') return
-
-  if (typeof navigator.share !== 'function') {
-    await copyDetailLink()
-    return
-  }
-
-  const version = detailFeedbackVersion
-  try {
-    await navigator.share(
-      buildScheduleDetailSharePayload({
-        title: detailEvent.value.title,
-        lead: detailLead.value,
-        venue: detailEvent.value.venue,
-        url: detailPermalink.value,
-      })
-    )
-  } catch (error) {
-    if (version !== detailFeedbackVersion) return
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      return
-    }
-    toastStore.error(t('schedule.detail.shareFailed'))
-  }
-}
 
 function formatDetailTime(dateStr: string): string {
   const d = new Date(dateStr)
