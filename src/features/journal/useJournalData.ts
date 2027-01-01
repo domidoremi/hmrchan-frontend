@@ -11,7 +11,7 @@ import { publicIdKey } from '@/types/publicId'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import { useTaipeiToday } from './useTaipeiToday'
-import { journalFavoriteFilters } from './journalRoute'
+import { journalBrowseFilters, journalFavoriteFilters } from './journalRoute'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
   postModel,
@@ -96,6 +96,18 @@ export function useJournalData(page: Ref<string>) {
   const query = computed(() =>
     typeof route.query['q'] === 'string' ? route.query['q'].trim() : ''
   )
+  const exploreFilters = computed(() =>
+    page.value === 'explore' && !fixture.value
+      ? journalBrowseFilters(route.query, page.value)
+      : undefined
+  )
+  const feedPlatform = computed(() => {
+    const platform = exploreFilters.value?.platform
+    if (!platform || platform === 'all') return undefined
+    return platform === 'x' ? 'twitter' : platform
+  })
+  // Search supports a platform constraint but owns its own result order.
+  const byLikes = computed(() => !query.value && exploreFilters.value?.sort === 'popular')
   const today = useTaipeiToday()
   const month = computed(() => {
     const value = route.query['month']
@@ -204,10 +216,20 @@ export function useJournalData(page: Ref<string>) {
       if (homeSection('posts') || page.value === 'explore')
         jobs.push(
           track('posts', async (config) => {
-            const cursor = feedCursor.value
+            const params = {
+              limit: 24,
+              cursor: feedCursor.value,
+              ...(feedPlatform.value ? { platform: feedPlatform.value } : {}),
+            }
             const response = query.value
-              ? await searchService.searchPosts({ q: query.value, limit: 24, cursor }, config)
-              : await postService.listPosts({ limit: 24, cursor }, config)
+              ? await searchService.searchPosts({ q: query.value, ...params }, config)
+              : await postService.listPosts(
+                  {
+                    ...params,
+                    ...(byLikes.value ? { sort_by: 'like_count' } : {}),
+                  },
+                  config
+                )
             if (config.signal.aborted) return
             const next = readFeedCursor(response, feedCursors)
             posts.value = mergeById(
@@ -342,6 +364,8 @@ export function useJournalData(page: Ref<string>) {
       privateSessionGeneration,
       () => (liveFavorites.value ? favoriteFilters.value.folder : undefined),
       () => (liveFavorites.value ? favoriteFilters.value.tag : undefined),
+      feedPlatform,
+      byLikes,
     ],
     ([view, q, calendar, reference], [lastView, lastQ, lastCalendar, lastReference]) => {
       const sameHome = view === 'home' && lastView === 'home' && !reference && !lastReference

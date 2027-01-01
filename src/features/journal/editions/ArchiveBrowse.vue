@@ -23,6 +23,7 @@
     <slot name="organize" />
     <NextCollection
       v-bind="collectionProps"
+      :explore="!favorites"
       :eager-first-image="!favorites"
       show-type
       @change="changeFilter"

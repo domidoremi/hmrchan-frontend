@@ -1764,6 +1764,8 @@
       "index": "動態列表",
       "loadingHint": "正在載入動態，目前搜尋與篩選會保留。",
       "loadingKicker": "正在讀取",
+      "loadedSortHint": "只有已載入的搜尋結果會依按讚數排序。",
+      "moreMatchesHint": "已載入的內容中沒有符合的項目。可以繼續載入，篩選條件會保留。",
       "moreRetryHint": "下一批內容暫未載入。可以繼續瀏覽已有內容，或重試。",
       "postAuthor": "貼文 / 作者",
       "retryHint": "請重新載入。目前搜尋與篩選會保留，你可以從這裡繼續。",
@@ -1871,6 +1873,7 @@
       "unavailable": "讀取完成後可預覽"
     },
     "sources": {
+      "memberPosts": "站內投稿",
       "official": "官方"
     },
     "states": {

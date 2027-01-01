@@ -133,6 +133,13 @@
         {{ filter.label }}<JournalIcon name="x" />
       </button>
     </div>
+    <p
+      v-if="explore && query && sort === 'popular' && hasMore && posts.length"
+      class="browse-more-hint"
+      role="status"
+    >
+      {{ t('journal.browse.loadedSortHint') }}
+    </p>
     <div
       v-if="view === 'grid'"
       ref="gallery"
@@ -198,7 +205,11 @@
         <JournalFavoriteEditButton v-if="post.favoriteId" :post="post" />
       </article>
     </div>
-    <div v-else class="next-index-browser" @keydown="browseByKey">
+    <div
+      v-else-if="posts.length || !loadMore || !hasMore"
+      class="next-index-browser"
+      @keydown="browseByKey"
+    >
       <section class="archive-results">
         <ArchiveNavigationHint
           v-if="posts.length"
@@ -285,6 +296,7 @@
     <slot v-else-if="readState !== 'ready' && $slots['state']" name="state" />
     <JournalBrowseState
       v-else
+      :key="`state:${exploreKey}`"
       :state="readState"
       :has-posts="posts.length > 0"
       :has-any-posts="allPosts.length > 0"
@@ -300,7 +312,7 @@
     />
     <JournalBrowsePagination
       v-if="loadMore"
-      :key="query"
+      :key="`more:${exploreKey || query}`"
       :has-more="hasMore"
       :state="readState"
       :posts="posts"
@@ -342,7 +354,8 @@ import { useI18n } from 'vue-i18n'
 import { journalKey, useFavoriteCard, useSaveButtonState } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
-import { sourceGroups } from '../presentation'
+import { collectionSources } from '../presentation'
+import { exploreFeedKey } from '../journalRoute'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 import { currentArchiveDensity } from '../displayPreferences'
@@ -370,6 +383,7 @@ const props = withDefaults(
     contentType?: string
     collectionFiltered?: boolean | undefined
     showType?: boolean
+    explore?: boolean
     heading?: string
     favorites?: boolean
     eagerFirstImage?: boolean
@@ -384,6 +398,7 @@ const props = withDefaults(
     query: '',
     contentType: '全部',
     showType: false,
+    explore: false,
     favorites: false,
     eagerFirstImage: false,
     loading: false,
@@ -411,16 +426,10 @@ const collection = ref<HTMLElement>()
 usePhotoMasonry(useTemplateRef<HTMLElement>('gallery'), () => props.posts)
 const view = ref(props.layout === 'list' ? 'list' : 'grid')
 const compact = ref(currentArchiveDensity() === 'compact')
-const sources = computed(() => {
-  const values = sourceGroups(props.allPosts)
-  if (props.platform !== 'all' && !values.some((source) => source.key === props.platform))
-    values.push({
-      key: props.platform,
-      label: platforms[props.platform] || props.platform,
-      count: 0,
-    })
-  return values
-})
+const sources = computed(() => collectionSources(props.allPosts, props.platform, props.explore))
+const exploreKey = computed(() =>
+  props.explore ? exploreFeedKey(props.query, props.platform, props.sort) : ''
+)
 const readState = computed(() => (props.loading ? 'loading' : props.state))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const activeFilters = computed(() => [
@@ -567,6 +576,10 @@ async function focusResults(trigger: HTMLButtonElement) {
     (document.activeElement !== trigger && document.activeElement !== document.body)
   )
     return
+  if (!props.posts.length) {
+    collection.value.querySelector<HTMLButtonElement>('.load-more button')?.focus()
+    return
+  }
   collection.value
     .querySelector<HTMLButtonElement>(
       view.value === 'list' ? '[data-select-post][aria-pressed="true"]' : '[data-select-post]'

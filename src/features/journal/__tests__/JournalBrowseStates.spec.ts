@@ -99,7 +99,11 @@ describe.each([
   ['editorial', EditorialBrowse],
   ['archive', ArchiveBrowse],
 ] as const)('%s Browse state ownership and focus', (edition, component) => {
-  it('lets a new search paginate before the previous continuation settles', async () => {
+  it.each([
+    ['search', { query: 'new' }],
+    ['source', { platform: 'instagram' }],
+    ['feed order', { sort: 'popular' }],
+  ] as const)('can page a new %s while an old page is pending', async (_label, changes) => {
     const previous = deferred()
     const current = deferred()
     const loadMore = vi
@@ -117,8 +121,8 @@ describe.each([
 
     const input = wrapper.get<HTMLInputElement>('#explore-input').element
     input.focus()
-    data.query = 'new'
     Object.assign(data, {
+      ...changes,
       loading: true,
       state: 'loading',
       hasMore: false,
@@ -222,6 +226,32 @@ describe.each([
     expect(wrapper.get('.consumer-empty').text()).toBe('Consumer empty view')
     expect(wrapper.get('.consumer-state').text()).toBe('Consumer resource view')
     expect(wrapper.find('.journal-browse-state').exists()).toBe(false)
+  })
+
+  it('lets a new source retry before the previous retry settles', async () => {
+    const previous = deferred()
+    const current = deferred()
+    const retry = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValueOnce(current.promise)
+    const { wrapper, data } = mountBrowse(component, { retry })
+    await wrapper.get('.browse-state-action').trigger('click')
+    expect(retry).toHaveBeenCalledOnce()
+    Object.assign(data, { platform: 'instagram', state: 'loading', loading: true })
+    await nextTick()
+    Object.assign(data, { state: 'error', loading: false })
+    await nextTick()
+    const button = wrapper.get('.browse-state-action')
+    expect(button.attributes('aria-disabled')).toBe('false')
+    await button.trigger('click')
+    expect(retry).toHaveBeenCalledTimes(2)
+    previous.resolve()
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBe('true')
+    current.resolve()
+    await flushPromises()
+    expect(button.attributes('aria-disabled')).toBe('false')
   })
 
   it('moves focus from an owned retry to a real result after an immediate ready callback', async () => {

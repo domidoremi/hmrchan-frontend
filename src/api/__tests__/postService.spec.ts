@@ -73,6 +73,21 @@ describe('postService', () => {
     })
   })
 
+  it('keeps the default feed unchanged and carries platform and popularity through pagination', async () => {
+    const page = { items: [], next_cursor: null, has_more: false }
+    clientMocks.get.mockResolvedValueOnce(page).mockResolvedValueOnce(page)
+
+    await postService.listPosts()
+    await postService.listPosts({ platform: 'youtube', sort_by: 'like_count', cursor: 'p+/=' })
+
+    expect(clientMocks.get).toHaveBeenNthCalledWith(1, '/posts?limit=20', undefined)
+    expect(clientMocks.get).toHaveBeenNthCalledWith(
+      2,
+      '/posts?limit=20&cursor=p%2B%2F%3D&platform=youtube&sort_by=like_count',
+      undefined
+    )
+  })
+
   it('preserves cursor pagination fields from the normalized post list response', async () => {
     vi.mocked(clientMocks.get).mockResolvedValueOnce({
       items: [

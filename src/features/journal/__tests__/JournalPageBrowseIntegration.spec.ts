@@ -307,7 +307,17 @@ async function renderRoutedBrowse(edition: Edition, path: string) {
   data.posts.value = [post('first')]
   finishRequest(data, 'ready')
   const { wrapper, i18n } = await renderPage(edition, path, data, router)
-  return { router, wrapper, i18n }
+  return { router, wrapper, i18n, data }
+}
+
+function sourceButtons(wrapper: VueWrapper) {
+  return wrapper.findAll<HTMLButtonElement>('.browse-filter-row .chips .chip, .stream-tabs .chip')
+}
+
+function selectOfficialSource(wrapper: VueWrapper) {
+  return sourceButtons(wrapper)
+    .find((button) => button.text() === 'Official')!
+    .trigger('click')
 }
 
 async function holdSearch(edition: Edition, path: string) {
@@ -3213,6 +3223,89 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     }
   )
 
+  it('restores old Explore links and removes aliases when changing the source and layout', async () => {
+    const { router, wrapper, data, i18n } = await renderRoutedBrowse(edition, '/explore')
+    data.posts.value = [
+      { ...post('first'), platform: 'x' },
+      { ...post('second'), platform: 'youtube' },
+    ]
+    await router.push('/explore?source=youtube&layout=list&sort=popular&q=Stage&ref=share#results')
+    await flushPromises()
+    expectCount(wrapper, edition, i18n, 1)
+    expect(wrapper.text()).toContain('Original title second')
+    expect(wrapper.text()).not.toContain('Original title first')
+    expect(wrapper.find('.layout-list, .next-index-browser').exists()).toBe(true)
+    const active = () =>
+      sourceButtons(wrapper).find((button) => button.attributes('aria-pressed') === 'true')
+    expect(active()?.text()).toBe('YouTube')
+    await sourceButtons(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    expectCount(wrapper, edition, i18n, 2)
+    expect(router.currentRoute.value.query).toEqual({
+      layout: 'list',
+      sort: 'popular',
+      q: 'Stage',
+      ref: 'share',
+    })
+    await wrapper.findAll('.browse-views button, .next-view-toggle button')[0]!.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({
+      view: 'grid',
+      sort: 'popular',
+      q: 'Stage',
+      ref: 'share',
+    })
+    expect(router.currentRoute.value.hash).toBe('#results')
+
+    await router.push('/explore?platform=twitter&source=youtube&view=list&layout=grid&sort=unknown')
+    await flushPromises()
+    expect(active()?.text()).toBe('X')
+    expect(wrapper.text()).toContain('Original title first')
+    expect(wrapper.text()).not.toContain('Original title second')
+    expect(wrapper.find('.layout-list, .next-index-browser').exists()).toBe(true)
+    expect(
+      wrapper.get<HTMLSelectElement>('select:has(option[value="popular"])').element.value
+    ).toBe('latest')
+    await wrapper
+      .get('.browse-filter-row .text-button, .next-filter-selects .text-button')
+      .trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list', layout: 'grid' })
+    expectCount(wrapper, edition, i18n, 2)
+  })
+
+  it('keeps Explore sources available and focused while their posts load', async () => {
+    const { router, wrapper, data } = await renderRoutedBrowse(edition, '/explore')
+    data.posts.value = []
+    await nextTick()
+    const labels = () => sourceButtons(wrapper).map((source) => source.text())
+    const before = labels()
+    expect(before).toEqual(expect.arrayContaining(['X', 'Instagram', 'YouTube', 'TikTok']))
+    const button = sourceButtons(wrapper).find((source) => source.text() === 'Instagram')!
+    button.element.focus()
+    await button.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ view: 'list', platform: 'instagram' })
+    data.posts.value = [{ ...post('second'), platform: 'instagram' }]
+    await nextTick()
+    expect(labels()).toEqual(before)
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(button.element)
+  })
+
+  it.each(routes)('preserves unrelated source metadata when clearing %s filters', async (path) => {
+    const { router, wrapper } = await renderRoutedBrowse(edition, path)
+    const source = path === '/explore' ? 'newsletter' : 'youtube'
+    await router.push({ path, query: { platform: 'official', source, layout: 'custom' } })
+    await flushPromises()
+    await wrapper
+      .get('.browse-filter-row .text-button, .next-filter-selects .text-button')
+      .trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ source, layout: 'custom' })
+    expect(wrapper.text()).toContain('Original title first')
+  })
+
   it.each(routes)('preserves searches matching filter defaults on %s', async (path) => {
     reflectQueryChanges()
     mocks.route.query = { view: 'list', sort: 'popular' }
@@ -3314,13 +3407,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     router.afterEach((to, _from, failure) => {
       if (isNavigationFailure(failure, NavigationFailureType.cancelled)) cancelled(to.query)
     })
-    const sourceFilter =
-      edition === 'archive'
-        ? '.next-collection-filters .chips .chip'
-        : '.browse-filter-row .chips .chip'
-
     try {
-      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await selectOfficialSource(wrapper)
       await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('platform'))
       await wrapper.get('select:has(option[value="popular"])').setValue('popular')
       await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledWith('sort'))
@@ -3361,12 +3449,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
         }
       )
       const { wrapper } = await renderPage(edition, path, data)
-      const sourceFilter =
-        edition === 'archive'
-          ? '.next-collection-filters .chips .chip'
-          : '.browse-filter-row .chips .chip'
-
-      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await selectOfficialSource(wrapper)
       mocks.route.hash = '#section'
       await wrapper.get('select:has(option[value="popular"])').setValue('popular')
 
@@ -3394,13 +3477,8 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
         }
         return undefined
       })
-      const sourceFilter =
-        edition === 'archive'
-          ? '.next-collection-filters .chips .chip'
-          : '.browse-filter-row .chips .chip'
-
       try {
-        await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+        await selectOfficialSource(wrapper)
         await vi.waitFor(() => expect(guardEntered).toHaveBeenCalledOnce())
         await router.push({ path, query: { view: 'list', q: 'external' } })
         await wrapper.get('select:has(option[value="popular"])').setValue('popular')
@@ -3427,12 +3505,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       router.afterEach((_to, _from, failure) => {
         if (isNavigationFailure(failure, NavigationFailureType.aborted)) aborted()
       })
-      const sourceFilter =
-        edition === 'archive'
-          ? '.next-collection-filters .chips .chip'
-          : '.browse-filter-row .chips .chip'
-
-      await wrapper.findAll(sourceFilter)[1]!.trigger('click')
+      await selectOfficialSource(wrapper)
       await vi.waitFor(() => expect(aborted).toHaveBeenCalledOnce())
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({ view: 'list' })
@@ -3580,10 +3653,9 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
     finishRequest(data, 'ready')
     request.complete()
     await flushPromises()
-    expect(wrapper.find('.load-more button').exists()).toBe(true)
-    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(
-      path === '/explore'
-    )
+    expect(document.activeElement).toBe(wrapper.get('.load-more button').element)
+    expect(wrapper.find('.journal-browse-state[data-state="empty"]').exists()).toBe(false)
+    expect(wrapper.find('.browse-more-hint').exists()).toBe(path === '/explore')
     data.hasMore.value = false
     await nextTick()
     expect(wrapper.get('.journal-browse-state').attributes('data-state')).toBe('empty')
@@ -3934,6 +4006,21 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       finishRequest(data, 'ready')
       request.complete()
       await flushPromises()
+      expect(wrapper.text()).not.toContain(i18n.global.t('common.noResults'))
+      expect(wrapper.find('.preview-empty').exists()).toBe(false)
+      expect(wrapper.get('.browse-more-hint[role="status"]').text()).toBe(
+        i18n.global.t('journal.browse.moreMatchesHint')
+      )
+      expect(wrapper.findAll('.load-more button')).toHaveLength(1)
+      expect(wrapper.find('.browse-state-action').exists()).toBe(false)
+      expect(mocks.route.query).toEqual(originalQuery)
+
+      await wrapper.get('.load-more button').trigger('click')
+      expect(mocks.load).toHaveBeenNthCalledWith(2, true)
+      data.hasMore.value = false
+      finishRequest(data, 'ready')
+      await flushPromises()
+      expect(wrapper.find('.browse-more-hint, .load-more button').exists()).toBe(false)
       expect(wrapper.get('.browse-state-copy h2').text()).toBe(i18n.global.t('common.noResults'))
       expect(mocks.route.query).toEqual(originalQuery)
     }

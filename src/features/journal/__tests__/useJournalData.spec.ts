@@ -75,6 +75,67 @@ beforeEach(() => {
 afterEach(() => scope?.stop())
 
 describe('journal live data', () => {
+  it('requests the chosen Explore source and popularity for every page, discarding stale cursors', async () => {
+    const late = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.route.query = { source: 'x', sort: 'popular' }
+    mocks.posts
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'x-2' })
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce({ ...response('video'), has_more: true, next_cursor: 'video-2' })
+    const data = start('explore')
+    await flushPromises()
+    const pending = data.load(true)
+    const filter = { limit: 24, platform: 'twitter', sort_by: 'like_count' }
+    expect(mocks.posts.mock.calls.map(([params]) => params)).toEqual([
+      { ...filter, cursor: null },
+      { ...filter, cursor: 'x-2' },
+    ])
+
+    mocks.route.query = { platform: 'youtube', sort: 'popular' }
+    await flushPromises()
+    expect(mocks.posts.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    expect(mocks.posts.mock.lastCall?.[0]).toEqual({ ...filter, platform: 'youtube', cursor: null })
+    late.resolve(response('stale'))
+    await pending
+    expect(data.posts.value.map(({ id }) => id)).toEqual(['video'])
+
+    mocks.route.query = { platform: 'youtube', sort: 'latest' }
+    await flushPromises()
+    expect(mocks.posts.mock.lastCall?.[0]).toEqual({ limit: 24, platform: 'youtube', cursor: null })
+    expect(data.hasMore.value).toBe(false)
+  })
+
+  it('filters Explore search at the source without restarting it for local-only changes', async () => {
+    mocks.route.query = { q: ' live ', platform: 'twitter' }
+    mocks.search.mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: 'p2' })
+    const data = start('explore')
+    await flushPromises()
+    mocks.route.query = { q: 'live', platform: 'x', view: 'list', sort: 'popular', type: '文字' }
+    await flushPromises()
+    await data.load(true)
+    const params = { limit: 24, q: 'live', platform: 'twitter' }
+    expect(mocks.search.mock.calls.map(([params]) => params)).toEqual([
+      { ...params, cursor: null },
+      { ...params, cursor: 'p2' },
+    ])
+    mocks.route.query = { q: 'live', sort: 'popular' }
+    await flushPromises()
+    expect(mocks.search.mock.lastCall?.[0]).toEqual({ limit: 24, q: 'live', cursor: null })
+    expect(mocks.posts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the home recommendation feed independent of local browsing controls', async () => {
+    mocks.route.query = { platform: 'x', sort: 'popular' }
+    start('home')
+    await flushPromises()
+    mocks.route.query = { platform: 'instagram', sort: 'latest' }
+    await flushPromises()
+    expect(mocks.posts).toHaveBeenCalledExactlyOnceWith(
+      { limit: 24, cursor: null },
+      expect.any(Object)
+    )
+  })
+
   it('retries one failed home section without restarting the others or losing their errors', async () => {
     const calendar = Promise.withResolvers<ReturnType<typeof response>>()
     const retry = Promise.withResolvers<ReturnType<typeof response>>()

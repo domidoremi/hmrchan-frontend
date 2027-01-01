@@ -56,6 +56,18 @@ describe('searchService', () => {
     })
   })
 
+  it('encodes the search term and cursor with the platform but omits feed sorting', async () => {
+    clientMocks.get.mockResolvedValueOnce({ items: [], next_cursor: null, has_more: false })
+    const filters = { q: 'Stage & photos', cursor: 'p+/=', platform: 'x', sort_by: 'like_count' }
+
+    await searchService.searchPosts(filters)
+
+    expect(clientMocks.get).toHaveBeenCalledWith(
+      '/search/posts?q=Stage+%26+photos&limit=20&cursor=p%2B%2F%3D&platform=x',
+      undefined
+    )
+  })
+
   it.each([{ avatar_url: 12 }, { is_verified: 'false' }, { username: [] }])(
     'rejects malformed fields on sparse author search results: %j',
     async (fields) => {

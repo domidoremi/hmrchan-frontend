@@ -32,6 +32,7 @@ export function journalSourceLabel(
   translate: TranslateControl
 ): string {
   if (key === 'all') return translate('common.all')
+  if (key === 'hmrchan') return translate('journal.sources.memberPosts')
   if (key === 'official') return translate('journal.sources.official')
   return label
 }

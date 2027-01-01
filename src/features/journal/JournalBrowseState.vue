@@ -1,5 +1,13 @@
 <template>
-  <div v-if="visible" class="journal-browse-state" :data-state="phase" :data-has-posts="hasPosts">
+  <p v-if="visible && continuation && phase === 'empty'" class="browse-more-hint" role="status">
+    {{ t('journal.browse.moreMatchesHint') }}
+  </p>
+  <div
+    v-else-if="visible"
+    class="journal-browse-state"
+    :data-state="phase"
+    :data-has-posts="hasPosts"
+  >
     <p class="sr-only" role="status" aria-atomic="true">{{ title }} {{ description }}</p>
     <section class="browse-state-panel" :aria-labelledby="titleId" :aria-busy="busy">
       <div class="browse-state-visual" aria-hidden="true">
@@ -147,7 +155,7 @@ async function settleRetry() {
   if (eventPending.value && (props.state === 'idle' || props.state === 'loading')) return
   if (
     props.state === 'ready' &&
-    props.hasPosts &&
+    (props.hasPosts || props.continuation) &&
     !retryFailed.value &&
     action.value &&
     document.activeElement === action.value

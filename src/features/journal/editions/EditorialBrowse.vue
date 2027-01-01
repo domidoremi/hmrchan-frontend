@@ -81,6 +81,13 @@
         {{ t('common.clear') }} <JournalIcon name="x" />
       </button>
     </div>
+    <p
+      v-if="!favorites && query && sort === 'popular' && hasMore && posts.length"
+      class="browse-more-hint"
+      role="status"
+    >
+      {{ t('journal.browse.loadedSortHint') }}
+    </p>
     <div
       ref="grid"
       class="editorial-gallery editorial-grid"
@@ -103,6 +110,7 @@
     <slot v-else-if="readState !== 'ready' && $slots['state']" name="state" />
     <JournalBrowseState
       v-else
+      :key="`state:${exploreKey}`"
       :state="readState"
       :has-posts="posts.length > 0"
       :has-any-posts="allPosts.length > 0"
@@ -118,7 +126,7 @@
     />
     <JournalBrowsePagination
       v-if="loadMore"
-      :key="query"
+      :key="`more:${exploreKey || query}`"
       :has-more="hasMore"
       :state="readState"
       :posts="posts"
@@ -137,7 +145,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed, inject, ref, watch, nextTick } from 'vue'
-import { platforms, type JournalPost } from '../models'
+import type { JournalPost } from '../models'
 import JournalIcon from '../JournalIcon.vue'
 import JournalPostCard from '../JournalPostCard.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
@@ -145,7 +153,8 @@ import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import type { JournalResourceState } from '../resourceState'
 import { favoriteCardKey, useJournal } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
-import { sourceGroups } from '../presentation'
+import { collectionSources } from '../presentation'
+import { exploreFeedKey } from '../journalRoute'
 import { useBrowseFilterFocus } from '../useBrowseFilterFocus'
 import { useBrowseSearch } from '../useBrowseSearch'
 const { t } = useI18n({ useScope: 'global' })
@@ -194,6 +203,9 @@ function savePost(post: JournalPost, event: MouseEvent) {
   if (!pageManagesSaveFocus) rememberSaveFocus(event)
   emit('save', post, event)
 }
+const exploreKey = computed(() =>
+  props.favorites ? '' : exploreFeedKey(props.query, props.platform, props.sort)
+)
 const readState = computed(() => props.state ?? (props.loading ? 'loading' : 'ready'))
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(
@@ -211,7 +223,10 @@ function resetFilters(event: MouseEvent) {
 async function focusResults(trigger: HTMLButtonElement) {
   await nextTick()
   if (document.activeElement !== trigger && document.activeElement !== document.body) return
-  grid.value?.querySelector<HTMLButtonElement>('button[data-open]')?.focus()
+  const target = props.posts.length
+    ? grid.value?.querySelector<HTMLButtonElement>('button[data-open]')
+    : grid.value?.parentElement?.querySelector<HTMLButtonElement>('.load-more button')
+  target?.focus()
 }
 function focusPost(id: string) {
   const button = Array.from(
@@ -235,17 +250,8 @@ watch(
 )
 const sourceOptions = computed(() => [
   ['all', t('common.all')] as [string, string],
-  ...sourceGroups(props.allPosts).map((source): [string, string] => [
-    source.key,
-    journalSourceLabel(source.key, source.label, t),
-  ]),
-  ...(props.platform !== 'all' && !props.allPosts.some((post) => post.platform === props.platform)
-    ? [
-        [
-          props.platform,
-          journalSourceLabel(props.platform, platforms[props.platform] || props.platform, t),
-        ] as [string, string],
-      ]
-    : []),
+  ...collectionSources(props.allPosts, props.platform, !props.favorites).map(
+    (source): [string, string] => [source.key, journalSourceLabel(source.key, source.label, t)]
+  ),
 ])
 </script>

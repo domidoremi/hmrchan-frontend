@@ -19,6 +19,8 @@ export interface PostExternalLink {
 export interface ListPostsParams {
   limit?: number
   cursor?: string | null
+  platform?: string
+  sort_by?: 'like_count'
 }
 
 /**
@@ -430,6 +432,8 @@ export const postService = {
     const query = buildQuery({
       limit: params.limit ?? DEFAULT_LIST_PARAMS.limit,
       cursor: params.cursor,
+      platform: params.platform,
+      sort_by: params.sort_by,
     })
 
     const response = await apiClient.get<RawPostListResponse>(`/posts${query}`, config)

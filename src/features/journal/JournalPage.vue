@@ -139,7 +139,12 @@ import EditorialHome from './editions/EditorialHome.vue'
 import ArchiveHome from './editions/ArchiveHome.vue'
 import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
-import { journalFavoriteFilters, resolveJournalPage } from './journalRoute'
+import {
+  clearExploreAlias,
+  journalBrowseFilters,
+  journalFavoriteFilters,
+  resolveJournalPage,
+} from './journalRoute'
 import JournalFavoriteFilters from './JournalFavoriteFilters.vue'
 import JournalFavoriteEditor from './JournalFavoriteEditor.vue'
 import { useJournalData } from './useJournalData'
@@ -344,16 +349,16 @@ function param(key: string) {
   const value = route.query[key]
   return typeof value === 'string' ? value : (queryDefaults[key] ?? '')
 }
+const browseFilters = computed(() => journalBrowseFilters(route.query, page.value))
 const query = computed(() => param('q').trim()),
-  platform = computed(() => param('platform')),
-  sort = computed(() => param('sort'))
-const defaultLayout = computed(
-  () => getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
+  platform = computed(() => browseFilters.value.platform),
+  sort = computed(() => browseFilters.value.sort)
+const layout = computed(
+  () =>
+    browseFilters.value.layout ??
+    getAppearancePresetSpec(settings.settings.appearancePreset).browseLayout
 )
-const contentType = computed(() => param('type')),
-  layout = computed(() =>
-    ['grid', 'list', 'wall'].includes(param('view')) ? param('view') : defaultLayout.value
-  )
+const contentType = computed(() => param('type'))
 const visiblePosts = computed(() => {
   const values = posts.value.filter(
     (post) =>
@@ -510,6 +515,7 @@ watch(
 )
 function change(key: string, value: string) {
   replaceQuery((query) => {
+    if (page.value === 'explore') clearExploreAlias(query, key)
     if (key === 'folder') delete query['uncategorized']
     if (key === 'uncategorized') delete query['folder']
     if (!value || value === queryDefaults[key]) delete query[key]
@@ -520,6 +526,7 @@ function change(key: string, value: string) {
 }
 function resetFilters() {
   replaceQuery((query) => {
+    if (page.value === 'explore') clearExploreAlias(query, 'platform')
     for (const key of [
       'q',
       'platform',

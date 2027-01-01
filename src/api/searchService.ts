@@ -30,6 +30,7 @@ export interface SearchPostsParams {
   q: string
   cursor?: string | null
   limit?: number
+  platform?: string
 }
 
 export interface SearchAuthorsParams {
@@ -47,6 +48,7 @@ export const searchService = {
       q: params.q,
       limit: params.limit ?? 20,
       cursor: params.cursor ?? null,
+      platform: params.platform,
     })
 
     const response = await apiClient.get<CursorCollectionResponse<PostListItem>>(

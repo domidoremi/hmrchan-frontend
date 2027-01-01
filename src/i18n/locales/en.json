@@ -1764,6 +1764,8 @@
       "index": "Posts",
       "loadingHint": "Loading posts. Your search and filters will stay in place.",
       "loadingKicker": "Loading",
+      "loadedSortHint": "Only the search results loaded so far are sorted by likes.",
+      "moreMatchesHint": "No matches in the posts loaded so far. Load more to keep looking.",
       "moreRetryHint": "The next set of records could not load. You can keep browsing the current results or retry.",
       "postAuthor": "Post / author",
       "retryHint": "Try loading again. Your search and filters stay in place so you can continue here.",
@@ -1871,6 +1873,7 @@
       "unavailable": "Preview will be available after records load"
     },
     "sources": {
+      "memberPosts": "Member posts",
       "official": "Official"
     },
     "states": {

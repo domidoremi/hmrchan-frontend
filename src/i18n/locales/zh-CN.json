@@ -1764,6 +1764,8 @@
       "index": "动态列表",
       "loadingHint": "正在加载动态，当前搜索与筛选会保留。",
       "loadingKicker": "正在读取",
+      "loadedSortHint": "仅对已加载的搜索结果按赞数排序。",
+      "moreMatchesHint": "已加载的内容中没有匹配项。可以继续加载，筛选条件会保留。",
       "moreRetryHint": "下一批内容暂未载入。可以继续浏览已有内容，或重试。",
       "postAuthor": "动态 / 作者",
       "retryHint": "请重新加载。当前搜索与筛选会保留，你可以从这里继续。",
@@ -1871,6 +1873,7 @@
       "unavailable": "读取完成后可预览"
     },
     "sources": {
+      "memberPosts": "站内投稿",
       "official": "官方"
     },
     "states": {
