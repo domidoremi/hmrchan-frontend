@@ -1,11 +1,12 @@
 import { createJournalTestI18n } from './journalTestI18n'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import { createMemoryHistory, createRouter, createWebHistory, type Router } from 'vue-router'
 import { backOrReplace } from '@/router/backEntry'
 import { postMediaLinkOpened } from '@/utils/postMediaLink'
+import { subscribePostEntityInvalidation } from '@/utils/cache/postEntityRefresh'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { useJournalSaveScope } from '../context'
@@ -632,12 +633,15 @@ describe('journal dialog requests and real media', () => {
   it.each([401, 403, 404, 410])(
     'does not reopen stale media after an HTTP %i response and lets the reader retry',
     async (status) => {
+      const invalidated = vi.fn()
+      onTestFinished(subscribePostEntityInvalidation(invalidated))
       await dialogs.openPost(post())
       mocks.getPost.mockRejectedValueOnce(new ApiError('Unavailable', status))
       document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
       await flushPromises()
       expect(document.querySelector('.journal-real-gallery')).toBeNull()
       expect(document.querySelector('.detail-unavailable #dialog-title')).not.toBeNull()
+      expect(invalidated).toHaveBeenCalledExactlyOnceWith(id)
       expect(document.querySelector('.detail-photo')).toBeNull()
       // A temporary failure on retry must not re-enable the old preview.
       mocks.getPost.mockRejectedValueOnce(new ApiError('Unavailable', 503))
@@ -655,6 +659,7 @@ describe('journal dialog requests and real media', () => {
         getMediaStreamUrl('new')
       )
       expect(mocks.getPost).toHaveBeenCalledTimes(4)
+      expect(invalidated).toHaveBeenCalledTimes(1)
     }
   )
   it('keeps a failed video identifiable and lets the reader retry or move to the next photo', async () => {

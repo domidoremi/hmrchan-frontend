@@ -14,7 +14,10 @@ import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
-import { shouldDiscardPostDetail } from '@/utils/cache/postEntityRefresh'
+import {
+  notifyPostEntityInvalidation,
+  shouldDiscardPostDetail,
+} from '@/utils/cache/postEntityRefresh'
 import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { postMediaLinkOpened, postMediaPath } from '@/utils/postMediaLink'
 import {
@@ -437,6 +440,7 @@ export function useJournalDialogs(
   function handleReadFailure(id: string, album: boolean, error: unknown) {
     pendingDetail = undefined
     if (shouldDiscardPostDetail(error)) {
+      notifyPostEntityInvalidation(id)
       renderUnavailable(id, album)
       return
     }

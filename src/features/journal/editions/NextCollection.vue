@@ -219,7 +219,7 @@
           :title="selected?.title"
           :state="readState"
         />
-        <div class="archive-result-list" :aria-busy="readState === 'loading'">
+        <div ref="resultList" class="archive-result-list" :aria-busy="readState === 'loading'">
           <button
             v-for="(post, postIndex) in posts"
             :key="post.id"
@@ -356,6 +356,7 @@ import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
 import { collectionSources } from '../presentation'
 import { exploreFeedKey } from '../journalRoute'
+import { exploreListPositionKey } from '../exploreReturnState'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 import { currentArchiveDensity } from '../displayPreferences'
@@ -496,6 +497,14 @@ const {
       ? { scope: props.collectionFilterKey ?? '', allPosts: props.allPosts }
       : undefined
 )
+const resultList = useTemplateRef<HTMLElement>('resultList')
+const position = inject(exploreListPositionKey, null)
+if (props.explore && position && props.posts.some((post) => post.id === position.selectedId)) {
+  select(position.selectedId)
+  onMounted(() => {
+    if (resultList.value) resultList.value.scrollTop = position.scrollTop
+  })
+}
 const scrollSelection = ref<string>()
 function choosePost(id: string) {
   scrollSelection.value = undefined
