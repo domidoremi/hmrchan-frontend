@@ -388,7 +388,7 @@
     "animationsDesc": "頁面過渡與介面動效",
     "reducedMotionNotice": "系統已開啟「減少動態效果」，動畫會保持在最低限度。",
     "toggleSwipeNavigation": "滑動導航",
-    "swipeNavigationDesc": "在貼文頁左右滑動切換內容",
+    "swipeNavigationDesc": "在圖集相片或貼文詳情上左右滑動切換內容。貼文詳情也支援觸控板水平捲動。",
     "openAdvanced": "進階設定",
     "animationIntensity": "動效強度",
     "animationIntensityDesc": "調整動畫速度與數量",

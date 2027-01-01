@@ -2,6 +2,7 @@ import { createPinia } from 'pinia'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
+import { useSettingsStore } from '@/stores/settings'
 import JournalDisplaySettings from '../JournalDisplaySettings.vue'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
 
@@ -20,14 +21,7 @@ vi.mock('@/i18n', async () => {
 vi.mock('@/stores', async () => {
   const { defineStore } = await import('pinia')
   return {
-    useSettingsStore: defineStore('journal-language-settings', {
-      state: () => ({ appearancePreset: 'minimal-editorial' }),
-      actions: {
-        setAppearancePreset(value: string) {
-          this.appearancePreset = value
-        },
-      },
-    }),
+    useSettingsStore: (await import('@/stores/settings')).useSettingsStore,
     useThemeStore: defineStore('journal-language-theme', {
       state: () => ({ theme: 'dark' }),
       actions: {
@@ -66,6 +60,63 @@ afterEach(() => {
   wrapper = undefined
   document.body.innerHTML = ''
   delete document.body.dataset['motion']
+})
+
+describe('swipe navigation preference', () => {
+  it.each(['en', 'ja', 'zh-CN', 'zh-TW'] as const)(
+    'labels the checkbox and describes its scope in %s',
+    (locale) => {
+      start(locale)
+      const box = wrapper!.get<HTMLInputElement>('input[type="checkbox"]')
+      const label = box.attributes('aria-labelledby')
+      const hint = box.attributes('aria-describedby')
+      expect(wrapper!.get('#' + label).text()).toBe(i18n.global.t('settings.toggleSwipeNavigation'))
+      expect(wrapper!.get('#' + hint).text()).toBe(i18n.global.t('settings.swipeNavigationDesc'))
+      expect(box.element.checked).toBe(true)
+    }
+  )
+
+  it('shares changes between both surfaces and resets only display preferences', async () => {
+    const pinia = createPinia()
+    const store = useSettingsStore(pinia)
+    store.updateSetting('cookieConsent', false)
+    const before = store.exportPreferences()
+    const host = mount(
+      {
+        components: { JournalDisplaySettings },
+        template: '<JournalDisplaySettings /><JournalDisplaySettings />',
+      },
+      {
+        attachTo: document.body,
+        global: {
+          plugins: [pinia, createJournalTestI18n()],
+          stubs: { AppearancePresetPicker: true },
+        },
+      }
+    )
+    wrapper = host
+    const [first, second] = host.findAllComponents(JournalDisplaySettings)
+    const box = (panel: VueWrapper) => panel.get<HTMLInputElement>('input[type="checkbox"]')
+    expect(box(first!).attributes('aria-describedby')).not.toBe(
+      box(second!).attributes('aria-describedby')
+    )
+    box(first!).element.labels![0]!.click()
+    await nextTick()
+    expect(store.settings.enableSwipeNavigation).toBe(false)
+    expect(box(second!).element.checked).toBe(false)
+    expect(store.exportPreferences()).toEqual(before)
+    try {
+      second!.vm.reset()
+      await nextTick()
+      expect(box(first!).element.checked).toBe(true)
+      expect(store.exportPreferences()).toEqual(before)
+    } finally {
+      delete document.body.dataset['textSize']
+      delete document.body.dataset['archiveDensity']
+      localStorage.removeItem('momichan-journal:text-size')
+      localStorage.removeItem('momichan-journal:archive-density')
+    }
+  })
 })
 
 describe('public display language', () => {

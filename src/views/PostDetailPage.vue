@@ -430,6 +430,7 @@ import {
   getMediaThumbnailUrl,
   resolveMediaSources,
 } from '@/utils/mediaOptimizer'
+import { revealActiveThumbnail } from '@/utils/mediaGallery'
 import { createResizeObserver, shouldPrefetch } from '@/utils/modernAPIs'
 import { postMediaLinkOpened } from '@/utils/postMediaLink'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
@@ -1268,18 +1269,7 @@ function restoreLightboxSelection(media: GalleryMediaIdentity | null) {
 }
 
 function revealSelectedThumbnail() {
-  if (!hasMultipleMedia.value) return
-  // Reveal only the thumbnail, without moving the page away from the viewer.
-  const rail = thumbnailRail.value
-  const selected = rail?.querySelector('.thumbnail-btn.active')?.getBoundingClientRect()
-  if (!rail || !selected) return
-  const bounds = rail.getBoundingClientRect()
-  if (!bounds.width) return
-  // The entry animation scales both rectangles, but scrollLeft uses layout pixels.
-  const toLayout = rail.offsetWidth / bounds.width
-  if (selected.left < bounds.left) rail.scrollLeft += (selected.left - bounds.left) * toLayout
-  else if (selected.right > bounds.right)
-    rail.scrollLeft += (selected.right - bounds.right) * toLayout
+  if (hasMultipleMedia.value) revealActiveThumbnail(thumbnailRail.value)
 }
 
 function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {

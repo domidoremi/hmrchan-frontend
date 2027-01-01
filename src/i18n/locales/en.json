@@ -388,7 +388,7 @@
     "animationsDesc": "Page transitions and interface motion",
     "reducedMotionNotice": "Reduced motion is active in your system. Animations stay minimal.",
     "toggleSwipeNavigation": "Swipe Navigation",
-    "swipeNavigationDesc": "Swipe on post pages to move between posts",
+    "swipeNavigationDesc": "Swipe left or right on gallery photos or post details. On posts, you can also scroll sideways with a trackpad.",
     "openAdvanced": "Advanced Settings",
     "animationIntensity": "Animation Intensity",
     "animationIntensityDesc": "Set animation speed and amount",

@@ -30,3 +30,16 @@ export function getAdjacentMediaPreloadIndexes(
   const next = (activeMediaIndex + 1) % mediaCount
   return mediaCount === 2 ? [next] : [next, (activeMediaIndex - 1 + mediaCount) % mediaCount]
 }
+
+// scrollIntoView also scrolls the dialog or page, moving the photo out of view.
+export function revealActiveThumbnail(rail: HTMLElement | null) {
+  const selected = rail?.querySelector('button[aria-pressed="true"]')?.getBoundingClientRect()
+  if (!rail || !selected) return
+  const bounds = rail.getBoundingClientRect()
+  if (!bounds.width) return
+  // Entry animations scale both rectangles, but scrollLeft uses layout pixels.
+  const toLayout = rail.offsetWidth / bounds.width
+  if (selected.left < bounds.left) rail.scrollLeft += (selected.left - bounds.left) * toLayout
+  else if (selected.right > bounds.right)
+    rail.scrollLeft += (selected.right - bounds.right) * toLayout
+}

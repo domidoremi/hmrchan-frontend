@@ -388,7 +388,7 @@
     "animationsDesc": "ページ遷移と画面モーション",
     "reducedMotionNotice": "システムのモーション軽減が有効です。アニメーションは最小限になります。",
     "toggleSwipeNavigation": "スワイプナビ",
-    "swipeNavigationDesc": "投稿ページを左右にスワイプして移動",
+    "swipeNavigationDesc": "ギャラリーの写真や投稿の詳細画面を左右にスワイプして移動できます。投稿の詳細画面ではトラックパッドの横スクロールも使えます。",
     "openAdvanced": "詳細設定",
     "animationIntensity": "アニメーション強度",
     "animationIntensityDesc": "速度と量を調整",
