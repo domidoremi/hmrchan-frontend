@@ -431,6 +431,7 @@ import {
   resolveMediaSources,
 } from '@/utils/mediaOptimizer'
 import { createResizeObserver, shouldPrefetch } from '@/utils/modernAPIs'
+import { postMediaLinkOpened } from '@/utils/postMediaLink'
 import { shouldUseStalePostDetailOnError, useCachedPost } from '@/composables/useCachedPosts'
 import { trackPostView } from '@/composables/useViewTracking'
 import {
@@ -1505,6 +1506,10 @@ function updateLinkedMedia(target: string) {
   activeMediaIndex.value = index
   hintPostMedia()
 }
+
+postMediaLinkOpened.on((href) => {
+  if (postId.value && route.fullPath === href) updateLinkedMedia(mediaQuery.value)
+})
 
 watch([postId, mediaQuery], ([nextId, target], [prevId, previousTarget]) => {
   if (nextId === prevId) {

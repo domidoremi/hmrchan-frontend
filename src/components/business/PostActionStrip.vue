@@ -84,6 +84,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { notifyFavoriteChange } from '@/features/journal/feedback'
 import { copyToClipboard } from '@/utils/modernAPIs'
 import { normalizeMediaKind, type MediaSourceLike } from '@/utils/mediaOptimizer'
+import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { postMediaPath } from '@/utils/postMediaLink'
 import {
   captureAuthSessionSnapshot,
@@ -143,17 +144,6 @@ const normalizedExternalLinks = computed(() =>
 
 function externalLinkLabel(platform: PostExternalLinkPlatform): string {
   return t(platform === 'tiktok' ? 'post.viewOnTikTok' : 'post.viewOnYouTube')
-}
-
-function isUnmodifiedPrimaryClick(event: MouseEvent): boolean {
-  return (
-    event.button === 0 &&
-    !event.defaultPrevented &&
-    !event.metaKey &&
-    !event.altKey &&
-    !event.ctrlKey &&
-    !event.shiftKey
-  )
 }
 
 function syncConfirmedFavoriteStatus(
