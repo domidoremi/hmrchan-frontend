@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
 import type { LocationQuery } from 'vue-router'
@@ -2059,6 +2059,268 @@ describe('PostDetailPage', () => {
     await wrapper.get('.media-lightbox-stub').trigger('click')
     expect(player.props('suspended')).toBe(false)
     expect(wrapper.get('.media-viewer video').element).toBe(video)
+  })
+
+  describe('video position within a post', () => {
+    const clips = ['first', 'second'].map((id) => ({
+      id,
+      file_type: 'video',
+      stream_url: '/media/clip.mp4',
+    }))
+    async function openClips() {
+      vi.useFakeTimers()
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: { ...basePost, media_count: clips.length, media_files: clips },
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage({ realLightbox: true, attachToBody: true })
+      await flushPromises()
+      const inline = () => wrapper.get<HTMLVideoElement>('.media-viewer video')
+      const expanded = () => wrapper.get<HTMLVideoElement>('.lightbox-content video')
+      async function expand() {
+        await wrapper.get('.media-viewer-expand--video').trigger('click')
+        await vi.waitFor(() => expect(wrapper.find('.lightbox-content video').exists()).toBe(true))
+      }
+      async function close() {
+        await wrapper.get('.lightbox-shell').trigger('keydown', { key: 'Escape' })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      return { wrapper, inline, expanded, expand, close }
+    }
+
+    function ready(video: Pick<DOMWrapper<HTMLVideoElement>, 'element' | 'trigger'>, length = 120) {
+      Object.defineProperty(video.element, 'duration', { configurable: true, value: length })
+      return video.trigger('loadedmetadata')
+    }
+
+    it('hands off the latest seek in both directions without starting playback', async () => {
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+      const { wrapper, inline, expanded, expand, close } = await openClips()
+      const original = inline().element
+      await ready(inline())
+      original.currentTime = 25
+      await inline().trigger('timeupdate')
+      original.currentTime = 37.5
+      await expand()
+      expect(expanded().element.currentTime).toBe(0)
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(37.5)
+      expanded().element.currentTime = 55
+      await expanded().trigger('timeupdate')
+      // Pausing the hidden player can dispatch a late timeupdate.
+      await inline().trigger('timeupdate')
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(55)
+      expanded().element.currentTime = 60
+      const outgoing = expanded().element
+      const pause = vi.spyOn(outgoing, 'pause').mockImplementation(() => {})
+      Object.defineProperty(outgoing, 'paused', { value: false })
+      await close()
+      expect(pause).toHaveBeenCalledOnce()
+      expect(inline().element).toBe(original)
+      expect(original.currentTime).toBe(60)
+      expect(wrapper.get('.media-viewer [role="slider"]').attributes('aria-valuenow')).toBe('60')
+      expect(play).not.toHaveBeenCalled()
+    })
+
+    it('keeps clips with the same URL separate, even after closing on another video', async () => {
+      const { wrapper, inline, expanded, expand, close } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 17
+      await expand()
+      await ready(expanded())
+      await wrapper.get('.lightbox-nav.next').trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(0)
+      expanded().element.currentTime = 68
+      await close()
+      expect(inline().attributes('preload')).toBe('none')
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(68)
+      await wrapper.findAll('.thumbnail-btn')[0]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(17)
+    })
+
+    it('waits for metadata in an unloaded inline player and does not seek beyond a shorter file', async () => {
+      const { inline, expanded, expand, close } = await openClips()
+      const load = vi.spyOn(inline().element, 'load')
+      await expand()
+      await ready(expanded())
+      expanded().element.currentTime = 42
+      await close()
+      expect(load).not.toHaveBeenCalled()
+      expect(inline().element.currentTime).toBe(0)
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(42)
+      await expand()
+      // durationchange can precede loadedmetadata. The new view has no playback time yet.
+      Object.defineProperty(expanded().element, 'duration', { value: 120 })
+      await expanded().trigger('durationchange')
+      await close()
+      expect(inline().element.currentTime).toBe(42)
+      await expand()
+      await ready(expanded(), 36)
+      expect(expanded().element.currentTime).toBe(0)
+    })
+
+    it.each([0, 7])(
+      'waits for a finite duration without overriding a new seek to %s',
+      async (seek) => {
+        const { inline, expanded, expand, close } = await openClips()
+        await ready(inline())
+        inline().element.currentTime = 42
+        await expand()
+        await ready(expanded(), Infinity)
+        expect(expanded().element.currentTime).toBe(0)
+        if (seek) expanded().element.currentTime = seek
+        Object.defineProperty(expanded().element, 'duration', { configurable: true, value: 120 })
+        await expanded().trigger('durationchange')
+        expect(expanded().element.currentTime).toBe(seek || 42)
+        expanded().element.currentTime = 51
+        await expanded().trigger('durationchange')
+        expect(expanded().element.currentTime).toBe(51)
+        await close()
+        expect(inline().element.currentTime).toBe(51)
+      }
+    )
+
+    it('can restart from the beginning after watching to the end in the lightbox', async () => {
+      const { inline, expanded, expand, close } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 74
+      await expand()
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(74)
+      expanded().element.currentTime = 120
+      await expanded().trigger('ended')
+      await close()
+      expect(inline().element.currentTime).toBe(0)
+    })
+
+    it.each([
+      { url: '/media/clip.mp4', expected: 22 },
+      { url: '/media/replaced.mp4', expected: 0 },
+    ])('matches a reordered clip by UUID and source ($url)', async ({ url, expected }) => {
+      const id = '01900000-0000-7000-8000-00000000a001'
+      const first = { ...clips[0]!, id }
+      const gallery = { ...basePost, media_count: 2, media_files: [first, clips[1]!] }
+      const refresh = createDeferred<MockPostLoadResult>()
+      mockCachedPost(gallery, () => refresh.promise)
+      const { wrapper, inline } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 22
+      await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      refresh.resolve({
+        data: {
+          ...gallery,
+          media_files: [clips[1]!, { ...first, id: id.toUpperCase(), stream_url: url }],
+        },
+        fromCache: false,
+      })
+      await flushPromises()
+      await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(inline().attributes('src')).toBe(url)
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(expected)
+    })
+
+    it('does not carry the time into another post with the same media', async () => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const { inline, expanded, expand } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 34
+      await expand()
+      await ready(expanded())
+      expanded().element.currentTime = 89
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: { ...basePost, id: nextPostId, media_count: clips.length, media_files: clips },
+        fromCache: false,
+      })
+      mocks.mockedRoute.params.id = nextPostId
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(100)
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(0)
+    })
+
+    it('does not restore a position from a previous session after switching slides', async () => {
+      const { wrapper, inline } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 38
+      await wrapper.findAll('.thumbnail-btn')[1]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      transitionAuthSessionScope('other')
+      await wrapper.findAll('.thumbnail-btn')[0]!.trigger('click')
+      await vi.advanceTimersByTimeAsync(100)
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(0)
+    })
+
+    it('starts both views afresh when switching accounts with the video expanded', async () => {
+      const { inline, expanded, expand, close } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 39
+      await expand()
+      await ready(expanded())
+      expanded().element.currentTime = 78
+      transitionAuthSessionScope('other')
+      await flushPromises()
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(0)
+      expanded().element.currentTime = 16
+      await close()
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(16)
+    })
+
+    it('does not let an interrupted inline retry roll back progress in the lightbox', async () => {
+      const { wrapper, inline, expanded, expand, close } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 11
+      await inline().trigger('timeupdate')
+      await inline().trigger('error')
+      vi.spyOn(inline().element, 'play').mockResolvedValue(undefined)
+      vi.spyOn(inline().element, 'pause').mockImplementation(() => {})
+      vi.spyOn(inline().element, 'load').mockImplementation(() => {
+        inline().element.currentTime = 0
+      })
+      await wrapper.get('.media-viewer .vp__retry').trigger('click')
+      await expand()
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(11)
+      expanded().element.currentTime = 62
+      await close()
+      await expand()
+      await ready(expanded())
+      expect(expanded().element.currentTime).toBe(62)
+      await close()
+      await wrapper.get('.media-viewer .vp__retry').trigger('click')
+      await ready(inline())
+      expect(inline().element.currentTime).toBe(62)
+    })
+
+    it('carries a settled position back when closing during a failed seek and retry', async () => {
+      const { inline, expanded, expand, close, wrapper } = await openClips()
+      await ready(inline())
+      inline().element.currentTime = 11
+      await expand()
+      await ready(expanded())
+      expanded().element.currentTime = 31
+      await expanded().trigger('timeupdate')
+      await expanded().trigger('error')
+      vi.spyOn(expanded().element, 'play').mockResolvedValue(undefined)
+      vi.spyOn(expanded().element, 'load').mockImplementation(() => {
+        expanded().element.currentTime = 0
+      })
+      await wrapper.get('.lightbox-content .vp__retry').trigger('click')
+      await close()
+      expect(inline().element.currentTime).toBe(31)
+    })
   })
 
   async function mountAutoPlayGallery() {

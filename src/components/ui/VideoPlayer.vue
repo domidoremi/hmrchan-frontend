@@ -685,7 +685,7 @@ import {
 import SafeHtml from '@/components/ui/SafeHtml.vue'
 import { useVideoSettings } from '@/composables/useVideoSettings'
 import { useVideoGestures } from '@/composables/useVideoGestures'
-import { useVideoPlayback } from './video-player/useVideoPlayback'
+import { useVideoPlayback, type VideoPosition } from './video-player/useVideoPlayback'
 import { useVideoPanels } from './video-player/useVideoPanels'
 import { useSubtitleFallback } from './video-player/useSubtitleFallback'
 import { useVideoSeekDrag } from './video-player/useVideoSeekDrag'
@@ -714,6 +714,7 @@ import {
 
 interface Props {
   src: string
+  position?: VideoPosition | undefined
   suspended?: boolean
   poster?: string | undefined
   playsinline?: boolean
@@ -759,7 +760,7 @@ const {
   togglePlay,
   retryPlayback,
 } = useVideoPlayback({
-  source: () => props.src,
+  source: props,
   suspended: () => props.suspended || (deactivated.value && !isPiP.value),
   video: videoRef,
   player: playerElement,

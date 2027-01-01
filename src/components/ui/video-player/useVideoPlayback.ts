@@ -2,8 +2,18 @@ import { nextTick, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 
 const RETRY_TIMEOUT_MS = 30_000
 
+export interface VideoPosition {
+  take(src: string): number | undefined
+  save(src: string, time: number): void
+}
+
+export interface VideoPlaybackBinding {
+  key: symbol
+  position: VideoPosition
+}
+
 interface VideoPlaybackOptions {
-  source: () => string
+  source: Readonly<{ src: string; position?: VideoPosition | undefined }>
   suspended: () => boolean
   video: Readonly<Ref<HTMLVideoElement | null>>
   player: Readonly<Ref<HTMLElement | null>>
@@ -37,17 +47,17 @@ export function useVideoPlayback({
   const duration = ref(0)
   const bufferedPercent = ref(0)
   let playAttempt = 0
-  let lastPlaybackTime = 0
+  let lastPlaybackTime: number | undefined
+  let metadataReady = false
+
+  function isCurrent(element: HTMLVideoElement) {
+    return !element.currentSrc || element.currentSrc === element.src
+  }
 
   function forCurrentSource(handler: () => void) {
     return (event: Event) => {
       const element = video.value
-      if (
-        !element ||
-        event.currentTarget !== element ||
-        (element.currentSrc && element.currentSrc !== element.src)
-      )
-        return
+      if (!element || event.currentTarget !== element || !isCurrent(element)) return
       handler()
     }
   }
@@ -62,6 +72,7 @@ export function useVideoPlayback({
   }
 
   function resetProgress() {
+    metadataReady = false
     currentTime.value = 0
     duration.value = 0
     bufferedPercent.value = 0
@@ -136,19 +147,44 @@ export function useVideoPlayback({
     updateBufferedPercent()
   }
 
-  function onLoadedMetadata() {
+  function savePosition() {
     const element = video.value
-    if (!element) return
+    if (!source.position || !element || !isCurrent(element)) return
+    // durationchange can arrive before this view is ready to take the old position.
+    if (!recovery.value && (!metadataReady || !duration.value)) return
+    // A final seek may not have emitted timeupdate yet. A failed seek, on the
+    // other hand, must not replace the last known playable position.
+    const time = recovery.value ? lastPlaybackTime : element.currentTime
+    if (time === undefined || !Number.isFinite(time) || time < 0) return
+    const finished = element.ended || (duration.value > 0 && time >= duration.value)
+    source.position.save(source.src, finished ? 0 : time)
+  }
+
+  function restorePosition(lateDuration = false) {
+    const element = video.value
+    if (!metadataReady || !duration.value || !element || suspended() || !isCurrent(element)) return
+    const time =
+      source.position?.take(source.src) ??
+      (recovery.value === 'retrying' ? lastPlaybackTime : undefined)
+    if (time === undefined || time < 0 || time >= duration.value) return
+    if (lateDuration && element.currentTime > 0) return
+    lastPlaybackTime = time
+    if (recovery.value === 'failed') return
+    if (element.currentTime !== time) element.currentTime = time
+    currentTime.value = element.currentTime
+  }
+
+  function onLoadedMetadata() {
+    metadataReady = true
     updateDuration()
-    if (
-      recovery.value === 'retrying' &&
-      lastPlaybackTime > 0 &&
-      lastPlaybackTime < duration.value
-    ) {
-      element.currentTime = lastPlaybackTime
-      currentTime.value = element.currentTime
-    }
+    restorePosition()
     playbackEvents.ready()
+  }
+
+  function onDurationChange() {
+    const unknown = !duration.value
+    updateDuration()
+    if (unknown && duration.value) restorePosition(true)
   }
 
   function onTimeUpdate() {
@@ -171,15 +207,18 @@ export function useVideoPlayback({
     playbackEvents.canplay()
   }
 
-  watch(source, () => {
-    playAttempt += 1
-    lastPlaybackTime = 0
-    isPlaying.value = false
-    isBuffering.value = false
-    recovery.value = null
-    resetProgress()
-    resetView()
-  })
+  watch(
+    () => source.src,
+    () => {
+      playAttempt += 1
+      lastPlaybackTime = undefined
+      isPlaying.value = false
+      isBuffering.value = false
+      recovery.value = null
+      resetProgress()
+      resetView()
+    }
+  )
 
   // A stalled stream may never settle play() or emit a media error.
   watch(
@@ -196,6 +235,7 @@ export function useVideoPlayback({
   )
   watch(suspended, (inactive) => {
     if (!inactive) return
+    savePosition()
     playAttempt += 1
     const element = video.value
     if (element && (isPlaying.value || !element.paused || recovery.value === 'retrying')) {
@@ -206,6 +246,15 @@ export function useVideoPlayback({
     if (recovery.value === 'retrying') recovery.value = 'failed'
     resetView()
   })
+
+  // Let the closing lightbox save its final position before resuming the inline player.
+  watch(
+    suspended,
+    (inactive) => {
+      if (!inactive) restorePosition()
+    },
+    { flush: 'post' }
+  )
 
   watch(recovery, async (state, previous) => {
     const active = document.activeElement
@@ -225,6 +274,16 @@ export function useVideoPlayback({
   })
 
   onBeforeUnmount(() => {
+    if (!suspended()) savePosition()
+    // A leave transition may keep the outgoing video in the DOM for another frame.
+    const element = video.value
+    if (
+      source.position &&
+      element &&
+      !element.paused &&
+      element !== document.pictureInPictureElement
+    )
+      element.pause()
     playAttempt += 1
   })
 
@@ -245,7 +304,7 @@ export function useVideoPlayback({
       pause: forCurrentSource(onPause),
       ended: forCurrentSource(onEnded),
       loadedmetadata: forCurrentSource(onLoadedMetadata),
-      durationchange: forCurrentSource(updateDuration),
+      durationchange: forCurrentSource(onDurationChange),
       timeupdate: forCurrentSource(onTimeUpdate),
       waiting: forCurrentSource(onWaiting),
       canplay: forCurrentSource(onCanPlay),
