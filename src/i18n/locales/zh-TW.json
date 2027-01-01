@@ -1832,14 +1832,20 @@
     },
     "gallery": {
       "imageUnavailable": "暫時無法顯示圖片",
-      "next": "下一張圖片",
-      "noImages": "暫無圖片",
+      "next": "下一項",
+      "noImages": "暫無圖片或影片",
       "open": "檢視大圖",
+      "openCollection": "瀏覽圖集（{count} 項）",
       "openInPost": "在動態中開啟這張圖片",
+      "openVideoInPost": "在動態中開啟這段影片",
+      "postUnavailable": "這則動態可能已移除，或你暫時無法存取。",
       "previewPost": "預覽動態",
-      "previous": "上一張圖片",
-      "thumbnails": "圖片縮圖",
-      "viewIndex": "查看第 {index} 張圖片"
+      "previous": "上一項",
+      "refreshFailed": "無法重新整理圖集，正在顯示本次已載入的內容。",
+      "thumbnails": "圖集縮圖",
+      "videoUnavailable": "暫時無法播放影片",
+      "viewIndex": "檢視第 {index} 項（圖片）",
+      "viewVideoIndex": "檢視第 {index} 項（影片）"
     },
     "nav": {
       "accountNavigation": "帳號導覽",

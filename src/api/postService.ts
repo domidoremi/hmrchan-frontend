@@ -1,5 +1,6 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { normalizePostPage } from '@/utils/postList'
+import { auxiliaryFileRole } from '@/utils/mediaGallery'
 import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
@@ -304,7 +305,8 @@ export function normalizePostExternalLinks(
 }
 
 function resolveFileType(file: RawFile): string {
-  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
+  const role = auxiliaryFileRole(file.file_type)
+  if (role) return role
   const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
   return kind === 'unknown' ? (file.file_type ?? 'image') : kind
 }
@@ -353,7 +355,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
   }
 
   const mediaFiles: MediaFile[] | undefined = raw.files
-    ?.filter((f) => f.file_type !== 'metadata')
+    ?.filter((f) => auxiliaryFileRole(f.file_type) !== 'metadata')
     .map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { normalizePostDetailGallery } from '@/utils/mediaGallery'
 
 const clientMocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -118,9 +119,15 @@ describe('postService', () => {
       { id: 'cover', file_type: 'thumbnail' },
     ])
     expect(post.media_files?.slice(2).every((file) => !file.subtitles)).toBe(true)
+    expect(normalizePostDetailGallery(post).media_files?.map((file) => file.id)).toEqual([
+      'clip',
+      'movie',
+      'photo',
+      'legacy',
+    ])
   })
 
-  it('keeps per-video captions when merging post subtitles into media_files', async () => {
+  it('preserves auxiliary roles and per-video captions in mixed media_files', async () => {
     const local = { language: 'en', url: '/local.vtt' }
     const extra = { language: 'fr', url: '/fr.vtt' }
     const video = {
@@ -137,12 +144,28 @@ describe('postService', () => {
       view_count: 0,
       like_count: 0,
       comment_count: 0,
-      media_files: [video],
+      media_files: [
+        { id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' },
+        { id: 'photo', file_type: 'upload', media_type: ' IMAGE/PNG ' },
+        { id: 'captions', file_type: 'subtitle', media_type: 'video/mp4' },
+        { id: 'meta', file_type: ' Metadata ', media_type: 'image/jpeg' },
+        video,
+      ],
       subtitles: [{ language: 'en', url: '/global.vtt' }, extra],
     })
 
     const post = await postService.getPost('post-1')
-    expect(post.media_files).toMatchObject([{ file_type: 'video', subtitles: [local, extra] }])
+    expect(post.media_files?.map((file) => file.file_type)).toEqual([
+      'thumbnail',
+      'image',
+      'subtitle',
+      'metadata',
+      'video',
+    ])
+    expect(normalizePostDetailGallery(post).media_files).toMatchObject([
+      { id: 'photo', file_type: 'image' },
+      { id: 'clip', file_type: 'video', subtitles: [local, extra] },
+    ])
     expect(video.subtitles).toEqual([local])
   })
 

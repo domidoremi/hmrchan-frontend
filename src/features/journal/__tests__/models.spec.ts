@@ -145,7 +145,124 @@ describe('journal video sources', () => {
     })
   })
 
-  it('uses the displayed stream rather than the first file when there is no representative ID', () => {
+  it('falls back to the first current item when the featured video has disappeared', () => {
+    const album = {
+      ...detail,
+      media_count: 2,
+      media_files: [{ ...video, id: ' ' }, photo, video],
+      media_id: 'removed',
+      media_type: 'video',
+      stream_url: '/api/v1/media/removed/stream',
+      thumbnail_url: '/uploads/removed.jpg',
+    }
+    expect(postModel(album)).toMatchObject({
+      mediaId: photo.id,
+      type: '写真',
+      image: expect.stringContaining(poster),
+      originalImage: `/api/v1/media/${photo.id}/stream`,
+      videoSrc: null,
+    })
+    const saved = favoriteModel(favorite, { ...album, media_id: video.id.toUpperCase() })
+    expect(saved).toMatchObject({
+      mediaId: video.id,
+      type: '节目',
+      image: expect.stringContaining(`/media/${video.id}/thumbnail`),
+      videoSrc,
+      originalImage: null,
+    })
+  })
+
+  it('ignores the old stream and poster when the selected file has changed type', () => {
+    const model = postModel({
+      ...detail,
+      media_count: 2,
+      media_files: [video, photo],
+      media_id: photo.id,
+      media_type: 'video',
+      stream_url: '/uploads/old.mp4',
+      thumbnail_url: '/uploads/old.jpg',
+    })
+    expect(model).toMatchObject({
+      mediaId: photo.id,
+      image: expect.stringContaining(poster),
+      originalImage: `/api/v1/media/${photo.id}/stream`,
+      videoSrc: null,
+    })
+  })
+
+  it('keeps an ID-less upload when a current item matches its declared type', () => {
+    const model = postModel({
+      ...detail,
+      media_count: 2,
+      media_files: [photo, video],
+      media_type: 'video/mp4',
+      stream_url: 'uploads/featured.mp4',
+      thumbnail_url: 'uploads/featured.jpg',
+    })
+    expect(model).toMatchObject({
+      mediaId: video.id,
+      videoSrc: '/uploads/featured.mp4',
+      image: '/uploads/featured.jpg',
+      originalImage: null,
+    })
+  })
+
+  it('uses the selected video stream and poster unless the post provides its own', () => {
+    const recording = {
+      ...video,
+      stream_url: 'uploads/live.mp4?clip=2',
+      file_path: '/uploads/legacy.mp4',
+      thumbnail_url: 'uploads/live.jpg',
+    }
+    const album = {
+      ...detail,
+      media_id: video.id.toUpperCase(),
+      media_count: 2,
+      media_files: [photo, recording],
+    }
+    expect(postModel(album)).toMatchObject({
+      videoSrc: '/uploads/live.mp4?clip=2',
+      image: '/uploads/live.jpg',
+      originalImage: null,
+      mediaId: video.id,
+    })
+    const saved = favoriteModel(favorite, {
+      ...album,
+      stream_url: '/uploads/featured.mp4',
+      thumbnail_url: '/uploads/featured.jpg',
+    })
+    expect(saved).toMatchObject({
+      videoSrc: '/uploads/featured.mp4',
+      image: '/uploads/featured.jpg',
+    })
+  })
+
+  it('uses the legacy photo URL and its own thumbnail instead of a generated source', () => {
+    const picture = {
+      ...photo,
+      file_path: 'uploads/portrait.jpg',
+      thumbnail_path: '/uploads/preview.jpg',
+    }
+    const model = postModel({ ...detail, media_id: photo.id, media_files: [video, picture] })
+    expect(model).toMatchObject({
+      originalImage: '/uploads/portrait.jpg',
+      image: '/uploads/preview.jpg',
+      videoSrc: null,
+    })
+  })
+
+  it.each([
+    ['uploads/legacy.mp4', '/uploads/legacy.mp4'],
+    [poster, videoSrc],
+    ['recording.mp4', videoSrc],
+  ] as const)('never plays a thumbnail even with legacy file path %s', (path, expected) => {
+    const file = { ...video, stream_url: poster, file_path: path }
+    const model = postModel({ ...detail, stream_url: poster, media_files: [file] })
+    expect(model.videoSrc).toBe(expected)
+    expect(model.originalImage).toBeNull()
+  })
+
+  it('prefers a matching stream over the first file or a conflicting representative ID', () => {
     const stream = '/api/v1/media/' + photo.id.toUpperCase() + '/stream?size=original'
     const album = {
       ...detail,
@@ -154,7 +271,10 @@ describe('journal video sources', () => {
       media_files: [{ ...photo, id: 'first' }, photo],
       stream_url: stream,
     }
-    for (const preview of [postModel(album), favoriteModel(favorite, album)]) {
+    for (const preview of [
+      postModel(album),
+      favoriteModel(favorite, { ...album, media_id: 'first' }),
+    ]) {
       expect(preview.originalImage).toBe(stream)
       expect(preview.mediaId).toBe(photo.id)
       expect(preview.image).toContain('/media/' + photo.id + '/thumbnail')

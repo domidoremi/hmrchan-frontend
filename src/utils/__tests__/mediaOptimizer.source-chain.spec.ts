@@ -5,6 +5,7 @@ import {
   getThumbnailSrcset,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  resolveMediaSources,
 } from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
@@ -40,6 +41,64 @@ describe('mediaOptimizer srcset helpers', () => {
     expect(isMediaThumbnailUrl('/api/v1/media/media-123/thumbnail?size=medium')).toBe(true)
     expect(isMediaThumbnailUrl('https://momichan.com/api/v1/media/media-123/stream')).toBe(false)
     expect(isMediaThumbnailUrl('/api/v1/posts')).toBe(false)
+  })
+})
+
+describe('visual file sources', () => {
+  const poster = '/api/v1/media/cover/thumbnail?size=large'
+
+  it('keeps the original photo by ID ahead of a stale file when the stream is a cover', () => {
+    const original = '/api/v1/media/item/stream'
+    expect(
+      resolveMediaSources({
+        media_id: 'item',
+        media_type: 'image',
+        stream_url: poster,
+        file_path: 'uploads/old.jpg',
+      })
+    ).toMatchObject({
+      streamUrl: original,
+      displayUrl: original,
+      imageCandidates: [original, '/uploads/old.jpg'],
+    })
+  })
+
+  it('skips a thumbnail in a video stream slot before trying the file URL and ID', () => {
+    const file = { media_id: 'item', media_type: 'video', stream_url: poster }
+    expect(resolveMediaSources({ ...file, file_path: 'uploads/original' }).streamUrl).toBe(
+      '/uploads/original'
+    )
+    expect(resolveMediaSources({ ...file, file_path: poster }).streamUrl).toBe(
+      '/api/v1/media/item/stream'
+    )
+  })
+
+  it.each(['stream_url', 'file_path', 'thumbnail_url'])(
+    'never infers a playable video from the cover ID in %s',
+    (key) => {
+      expect(resolveMediaSources({ media_type: 'video/mp4', [key]: poster })).toMatchObject({
+        mediaId: null,
+        streamUrl: null,
+        posterUrl: poster,
+        displayUrl: poster,
+      })
+    }
+  )
+
+  it('keeps a playable video URL ahead of its fallback and its independent cover', () => {
+    const stream = '/api/v1/media/movie/stream?version=2'
+    expect(
+      resolveMediaSources({
+        media_type: 'video',
+        stream_url: stream,
+        thumbnail_url: poster,
+        file_path: '/uploads/original.mp4',
+      })
+    ).toMatchObject({
+      mediaId: 'movie',
+      streamUrl: stream,
+      posterUrl: poster,
+    })
   })
 })
 

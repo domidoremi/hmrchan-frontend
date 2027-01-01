@@ -1832,14 +1832,20 @@
     },
     "gallery": {
       "imageUnavailable": "Image unavailable",
-      "next": "Next image",
-      "noImages": "No images",
+      "next": "Next item",
+      "noImages": "No photos or videos",
       "open": "View large image",
+      "openCollection": "View all {count} items",
       "openInPost": "Open this photo in the post",
+      "openVideoInPost": "Open this video in the post",
+      "postUnavailable": "This post may have been removed or you may no longer have access.",
       "previewPost": "Preview post",
-      "previous": "Previous image",
-      "thumbnails": "Image thumbnails",
-      "viewIndex": "View image {index}"
+      "previous": "Previous item",
+      "refreshFailed": "Couldn’t refresh the gallery. Showing the items already loaded.",
+      "thumbnails": "Gallery thumbnails",
+      "videoUnavailable": "Video unavailable",
+      "viewIndex": "View photo {index}",
+      "viewVideoIndex": "View video {index}"
     },
     "nav": {
       "accountNavigation": "Account navigation",

@@ -1,4 +1,3 @@
-import type { PostDetailResponse } from '@/api/postService'
 import type { SubtitleTrack } from '@/types'
 import { matchesPublicId } from '@/types/publicId'
 import { getAdjacentMediaPreloadIndexes } from '@/utils/mediaGallery'
@@ -37,26 +36,7 @@ export interface PostDetailLike {
   media_files?: PostDetailMediaLike[] | null | undefined
 }
 
-function resolveVisualType(type: string | null | undefined): 'image' | 'video' | null {
-  if (typeof type !== 'string') return null
-  const normalized = type.trim().toLowerCase()
-  if (normalized === 'image' || normalized.startsWith('image/')) return 'image'
-  if (normalized === 'video' || normalized.startsWith('video/')) return 'video'
-  return null
-}
-
-export function normalizePostDetailGallery(post: PostDetailResponse): PostDetailResponse {
-  if (!post.media_files?.length) return post
-
-  const mediaFiles = post.media_files.flatMap((file) => {
-    const id = typeof file?.id === 'string' ? file.id.trim() : ''
-    if (!id) return []
-    const type = resolveVisualType(file.media_type ?? file.file_type)
-    if (!type) return []
-    return [id === file.id && type === file.file_type ? file : { ...file, id, file_type: type }]
-  })
-  return { ...post, media_files: mediaFiles }
-}
+export { normalizePostDetailGallery } from '@/utils/mediaGallery'
 
 export type PostDetailMediaUrlResolver = {
   getMediaThumbnailUrl: (mediaId: string, size: MediaThumbnailSize) => string

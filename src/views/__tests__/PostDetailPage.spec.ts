@@ -1461,6 +1461,31 @@ describe('PostDetailPage', () => {
     expect(video.file_type).toBe('video/mp4')
   })
 
+  it('links to the second visual item without counting a cover or captions as media', async () => {
+    mocks.mockedRoute.query = { mediaId: 'clip' }
+    mocks.loadCachedPostMock.mockResolvedValueOnce({
+      data: {
+        ...basePost,
+        media_count: 4,
+        media_files: [
+          { id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' },
+          { id: 'photo', file_type: 'image/png' },
+          { id: 'captions', file_type: 'subtitle', media_type: 'video/mp4' },
+          { id: 'clip', file_type: 'video/mp4' },
+        ],
+      },
+      fromCache: false,
+    })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+
+    expect(wrapper.findAll('.thumbnail-btn')).toHaveLength(2)
+    expect(wrapper.get('.thumbnail-btn.active').attributes('aria-label')).toBe(
+      'media.videoPosition:2/2'
+    )
+    expect(wrapper.getComponent(VideoPlayer).props('src')).toBe('/media/clip/stream')
+  })
+
   it('keeps numbered thumbnails selectable when their previews fail', async () => {
     vi.useFakeTimers()
     mocks.loadCachedPostMock.mockResolvedValueOnce({

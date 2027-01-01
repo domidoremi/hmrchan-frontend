@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { useJournalSaveScope } from '../context'
@@ -49,11 +50,11 @@ vi.mock('@/api/searchService', () => ({
 vi.mock('@/api/authorService', () => ({
   authorService: { getAuthor: mocks.getAuthor, listAuthorPosts: mocks.listAuthorPosts },
 }))
-vi.mock('@/utils/mediaOptimizer', () => ({
-  getMediaStreamUrl: (id: string) => `/media/${id}/stream`,
-  getMediaThumbnailUrl: (id: string) => `/media/${id}/thumbnail`,
+vi.mock('../models', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../models')>()),
+  postModel: (post: JournalPost) => post,
+  platforms: { x: 'X' },
 }))
-vi.mock('../models', () => ({ postModel: (post: JournalPost) => post, platforms: { x: 'X' } }))
 vi.mock('@/utils/modernAPIs', () => ({
   createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
 }))
@@ -589,7 +590,7 @@ describe('gallery opening while post details load', () => {
       expect(document.querySelector('#dialog-title')!.textContent).toBe('Full gallery')
       expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
       expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
-        '/media/one/stream'
+        getMediaStreamUrl('one')
       )
     }
   )
@@ -959,6 +960,99 @@ describe('imperative dialog language changes', () => {
     expect(runtime.UI.toast).not.toHaveBeenCalled()
   })
 
+  it('keeps keyboard focus on the same player when the full post arrives', async () => {
+    const preview = { ...post(), image: null, mediaId: 'clip', videoSrc: getMediaStreamUrl('clip') }
+    mocks.getPost.mockResolvedValueOnce({
+      ...preview,
+      title: 'Loaded',
+      media_files: [{ id: 'clip', file_type: 'video' }],
+    })
+    const loading = dialogs.openPost(preview)
+    const player = dialog.querySelector<HTMLVideoElement>('video')!
+    player.tabIndex = 0
+    player.focus()
+    await loading
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe('Loaded')
+    expect(document.activeElement).toBe(player)
+  })
+
+  it('returns to the updated post when opening its gallery loads a newer revision', async () => {
+    await dialogs.openPost(post())
+    mocks.getPost.mockResolvedValueOnce({
+      ...post('Revised'),
+      media_files: [
+        { id: 'new', file_type: 'image' },
+        { id: 'extra', file_type: 'video' },
+        { id: 'last', file_type: 'image' },
+      ],
+    })
+    const album = () => dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!
+    album().focus()
+    album().click()
+    await flushPromises()
+    expect(dialog.querySelector('.gallery-counter')?.textContent).toBe('01 / 03')
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe('Revised')
+    expect(album().textContent).toContain(
+      i18n.global.t('journal.gallery.openCollection', { count: 3 })
+    )
+    expect(document.activeElement).toBe(album())
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps video playing across locales and restores the album button on Back', async () => {
+    const videoSrc = getMediaStreamUrl('clip')
+    const lead = { ...post(), image: null, mediaId: 'clip', videoSrc }
+    mocks.getPost.mockResolvedValue({
+      ...lead,
+      media_files: [
+        { id: 'clip', file_type: 'video/mp4' },
+        { id: 'photo', file_type: 'image/jpeg' },
+      ],
+    })
+    await dialogs.openPost(lead)
+    const album = () => dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!
+    const albumLabel = () => i18n.global.t('journal.gallery.openCollection', { count: 2 })
+    expect(album().textContent).toContain(albumLabel())
+    await language('ja')
+    expect(album().textContent).toContain(albumLabel())
+    album().click()
+    await flushPromises()
+
+    const player = dialog.querySelector<HTMLVideoElement>('.gallery-stage video')!
+    expect(player.getAttribute('src')).toBe(videoSrc)
+    expect(player.controls).toBe(true)
+    expect(dialog.querySelector('[data-gallery-zoom]')).toBeNull()
+    Object.defineProperty(player, 'paused', { value: false })
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    await language('zh-TW')
+    expect(dialog.querySelector('.gallery-stage video')).toBe(player)
+    expect(pause).not.toHaveBeenCalled()
+    const link = dialog.querySelector<HTMLAnchorElement>('.gallery-toolbar a')!
+    expect(link.search).toBe('?mediaId=clip')
+    expect(link.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.openVideoInPost'))
+    expect(link.title).toBe(i18n.global.t('journal.gallery.openVideoInPost'))
+    expect(dialog.querySelector('[data-real-gallery-index="0"]')!.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.gallery.viewVideoIndex', { index: 1 })
+    )
+    const next = dialog.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!
+    expect(next.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.next'))
+    expect(dialog.querySelector('[data-real-gallery-step="-1"]')!.getAttribute('aria-label')).toBe(
+      i18n.global.t('journal.gallery.previous')
+    )
+    next.click()
+    expect(pause).toHaveBeenCalledOnce()
+    expect(dialog.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('photo')
+    )
+
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(album().textContent).toContain(albumLabel())
+    album().click()
+    await flushPromises()
+    expect(dialog.querySelectorAll('[data-real-gallery-index]')).toHaveLength(2)
+  })
+
   it('keeps the current gallery image and localized labels for later zoom and step operations', async () => {
     await dialogs.openPost(post())
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
@@ -970,7 +1064,7 @@ describe('imperative dialog language changes', () => {
     zoom.click()
     await language('ja')
     expect(document.querySelector('.gallery-image')).toBe(image)
-    expect(image.getAttribute('src')).toBe('/media/two/stream')
+    expect(image.getAttribute('src')).toBe(getMediaStreamUrl('two'))
     expect(next.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.next'))
     const link = document.querySelector<HTMLAnchorElement>('.gallery-toolbar a')!
     expect(link.getAttribute('aria-label')).toBe(i18n.global.t('journal.gallery.openInPost'))
@@ -982,7 +1076,9 @@ describe('imperative dialog language changes', () => {
       i18n.global.t('journal.actions.backTo', { label: i18n.global.t('nav.postDetail') })
     )
     next.click()
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
     expect(
       document.querySelector('[data-real-gallery-index="0"]')!.getAttribute('aria-label')
     ).toBe(i18n.global.t('journal.gallery.viewIndex', { index: 1 }))
@@ -1016,7 +1112,7 @@ describe('imperative dialog language changes', () => {
     expect(zoom.getAttribute('aria-pressed')).toBe('false')
     expect(zoom.getAttribute('aria-label')).toBe(i18n.global.t('common.zoomIn'))
     expect(document.querySelector('.gallery-image')).toBe(image)
-    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(image.getAttribute('src')).toBe(getMediaStreamUrl('one'))
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
   })
 
