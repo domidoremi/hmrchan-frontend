@@ -191,31 +191,38 @@ export function resolveMediaSources(
   const legacyFileUrl = normalizeMediaUrl(media?.file_path)
   const explicitPosterUrl = normalizeMediaUrl(media?.thumbnail_url ?? media?.thumbnail_path)
   const fallbackUrl = explicitPosterUrl || legacyFileUrl
+  // A legacy record may put a cover in either source slot. Its ID need not be
+  // the video ID, so never turn it into a playable stream.
+  const stream =
+    kind === 'video' && isMediaThumbnailUrl(explicitStreamUrl) ? null : explicitStreamUrl
   const mediaId =
     (typeof media?.media_id === 'string' && media.media_id.trim()) ||
-    extractMediaIdFromUrl(explicitStreamUrl) ||
-    extractMediaIdFromUrl(explicitPosterUrl) ||
-    null
+    extractMediaIdFromUrl(stream) ||
+    (kind === 'video' ? null : extractMediaIdFromUrl(explicitPosterUrl))
   const generatedStreamUrl = mediaId ? getMediaStreamUrl(mediaId) : null
-  const generatedPosterUrl = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null
-  const streamUrl =
-    explicitStreamUrl || (kind !== 'unknown' ? legacyFileUrl : null) || generatedStreamUrl
 
   if (kind === 'image') {
-    const imageStreamUrl =
-      streamUrl && !isMediaThumbnailUrl(streamUrl) ? streamUrl : generatedStreamUrl
+    const source = stream || legacyFileUrl
+    const streamUrl = source && !isMediaThumbnailUrl(source) ? source : generatedStreamUrl
     return {
       kind,
       mediaId,
-      streamUrl: imageStreamUrl,
+      streamUrl,
       posterUrl: explicitPosterUrl,
-      displayUrl: imageStreamUrl || explicitPosterUrl || legacyFileUrl,
-      imageCandidates: uniqueMediaUrls([imageStreamUrl, explicitPosterUrl, legacyFileUrl]),
+      displayUrl: streamUrl || explicitPosterUrl || legacyFileUrl,
+      imageCandidates: uniqueMediaUrls([streamUrl, explicitPosterUrl, legacyFileUrl]),
     }
   }
 
   if (kind === 'video') {
-    const posterUrl = explicitPosterUrl || generatedPosterUrl
+    const legacyStream = isMediaThumbnailUrl(legacyFileUrl) ? null : legacyFileUrl
+    const streamUrl = stream || legacyStream || generatedStreamUrl
+    const generatedPosterUrl = mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null
+    const posterUrl =
+      explicitPosterUrl ||
+      generatedPosterUrl ||
+      [explicitStreamUrl, legacyFileUrl].find(isMediaThumbnailUrl) ||
+      null
     return {
       kind,
       mediaId,

@@ -10,11 +10,12 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { authorService } from '@/api/authorService'
+import { ApiError } from '@/api/client'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
-import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
+import { shouldDiscardPostDetail } from '@/utils/cache/postEntityRefresh'
 import { postMediaPath } from '@/utils/postMediaLink'
 import {
   AUTHOR_AVATAR_FALLBACK,
@@ -25,6 +26,12 @@ import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { createSearchComposition } from './searchComposition'
 import type { useJournalSaveScope } from './context'
+import {
+  createDialogMedia,
+  resolveDetail,
+  type DialogDetail,
+  type GalleryItem,
+} from './dialogMedia'
 import { postModel, platforms, type JournalPost } from './models'
 import {
   announceFavorite,
@@ -39,11 +46,21 @@ import type { JournalRuntime } from './runtime'
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
   Symbol('journal-dialogs')
 
+function temporaryFailure(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    ((error.status === 0 && error.messageKey === 'error.networkError') ||
+      error.status === 408 ||
+      error.status === 429 ||
+      (error.status >= 500 && error.status < 600))
+  )
+}
 export function useJournalDialogs(
   runtime: ShallowRef<JournalRuntime | null>,
   saves: ReturnType<typeof useJournalSaveScope>
 ) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const { videoPlayer, bindDialogImage, bindThumbnails } = createDialogMedia(t)
   const { now, timeLabel: journalPostTimeLabel } = useJournalPostTime()
   const route = useRoute(),
     router = useRouter(),
@@ -76,9 +93,9 @@ export function useJournalDialogs(
   let searchRequest: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
   let resumeSearch: (() => void) | undefined
   let dialogRead: AbortController | undefined,
-    galleryPost: JournalPost | undefined,
+    visibleDetail: DialogDetail | undefined,
+    gallery: DialogDetail | undefined,
     galleryIndex = 0
-  let galleryImages: { src: string; thumb: string; mediaId: string | null }[] = []
   let pendingDetail: { id: string; showGallery: boolean } | undefined
   const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
@@ -340,90 +357,29 @@ export function useJournalDialogs(
       if (label) label.textContent = t(value ? 'journal.actions.saved' : 'post.favorite')
     }
   }
-  function detailVideo(src: string, poster: string | null) {
-    const current = document.querySelector<HTMLVideoElement>('#app-dialog[open] .detail-video')
-    // openDialog replaces the contents even when the same post's detail arrives.
-    const video = current?.getAttribute('src') === src ? current : document.createElement('video')
-    if (video === current) video.remove()
-    else {
-      video.className = 'detail-video'
-      video.setAttribute('aria-labelledby', 'dialog-title')
-      video.controls = true
-      video.playsInline = true
-      video.preload = 'none'
-      video.src = src
-    }
-    if (poster) video.poster = poster
-    else video.removeAttribute('poster')
-    return video
-  }
   function likeButton(post: JournalPost) {
     if (post.likes === null) return ''
     const state = liked.get(post.id)
     const busy = pendingLikes.has(post.id) ? ' aria-busy="true"' : ''
     return `<button class="button button-outline button-small" data-dialog-like="${esc(post.id)}"${busy} aria-label="${esc(t('journal.actions.likePost'))}" aria-describedby="dialog-like-count" aria-pressed="${state?.active ?? post.liked ?? false}">${icon('heart')}<span id="dialog-like-count">${state?.count ?? post.communityLikes ?? post.likes}</span></button>`
   }
-  function bindDialogImage(image: HTMLImageElement, source: string, preview: string) {
-    const container = image.closest<HTMLElement>('.detail-media, .gallery-image-area')!
-    const zoom = container
-      .closest('#app-dialog')
-      ?.querySelector<HTMLButtonElement>('[data-gallery-zoom]')
-    const fallback = new URL(preview, document.baseURI).href
-    function handleError() {
-      const dialog = image.closest('#app-dialog[open]')
-      if (!dialog) return
-      if (image.src !== fallback) {
-        image.addEventListener('error', handleError, { once: true })
-        image.src = preview
-        return
-      }
-      // Place retry beside the photo opener, never inside another button.
-      const panel = document.createElement('div')
-      panel.className = 'dialog-image-error'
-      const message = document.createElement('span')
-      message.setAttribute('role', 'status')
-      message.textContent = t('journal.gallery.imageUnavailable')
-      const retry = document.createElement('button')
-      retry.type = 'button'
-      retry.className = 'button button-outline button-small'
-      retry.textContent = t('common.retry')
-      panel.append(message, retry)
-      container.append(panel)
-      image.classList.add('dialog-image-failed')
-      if (zoom) {
-        if (document.activeElement === zoom) retry.focus({ preventScroll: true })
-        zoom.disabled = true
-        zoom.setAttribute('aria-pressed', 'false')
-        zoom.setAttribute('aria-label', t('common.zoomIn'))
-        dialog.classList.remove('gallery-zoomed')
-      }
-      retry.addEventListener(
-        'click',
-        () => {
-          if (!panel.closest('#app-dialog[open]')) return
-          if (zoom) zoom.disabled = false
-          if (document.activeElement === retry) {
-            const target =
-              zoom ?? container.querySelector<HTMLButtonElement>('[data-dialog-gallery]')
-            target?.focus({ preventScroll: true })
-          }
-          panel.remove()
-          image.classList.remove('dialog-image-failed')
-          image.addEventListener('error', handleError, { once: true })
-          image.src = source
-        },
-        { once: true }
-      )
-    }
-    image.addEventListener('error', handleError, { once: true })
+  function albumLabel(count: number) {
+    return count > 1 ? t('journal.gallery.openCollection', { count }) : t('journal.gallery.open')
   }
-  function renderPost(post: JournalPost, restore?: () => void) {
+  function renderPost(detail: DialogDetail, restore?: () => void) {
+    const { post, items } = detail
     remember([post])
-    const video = post.videoSrc ? detailVideo(post.videoSrc, post.image) : null
-    const media =
-      !video && post.image
-        ? `<button class="detail-photo-open" data-dialog-gallery="${esc(post.id)}" aria-label="${esc(t('journal.gallery.open'))}"><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${icon('expand')} <span class="detail-photo-label">${esc(t('journal.gallery.open'))}</span></span></button>`
-        : ''
+    const focused = document.activeElement
+    const video = post.videoSrc ? videoPlayer(post.videoSrc, post.image, post.id) : null
+    const label = esc(albumLabel(items.length))
+    const opener = `data-dialog-gallery="${esc(post.id)}" aria-label="${label}"`
+    const caption = `${icon('expand')} <span class="detail-photo-label">${label}</span>`
+    let media = video ? '<div class="detail-video-area"></div>' : ''
+    if (!video && post.image) {
+      media = `<button class="detail-photo-open" ${opener}><img class="detail-photo" src="${esc(post.originalImage || post.image)}" alt="${esc(post.title)}" width="400" height="500"><span>${caption}</span></button>`
+    } else if (items.length > 1) {
+      media += `<button class="detail-album-open button button-outline button-small" ${opener}>${caption}</button>`
+    }
     const copy =
       post.text.trim() && post.text.trim() !== post.title.trim()
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
@@ -434,152 +390,197 @@ export function useJournalDialogs(
       {
         key: `post:${post.id}`,
         labelKey: 'nav.postDetail',
-        render: restore ?? (() => renderPost(post)),
+        render: restore ?? (() => renderPost(detail)),
       }
     )
-    if (video) document.querySelector('#app-dialog .detail-media')?.append(video)
+    visibleDetail = detail
+    if (video) {
+      document.querySelector('#app-dialog .detail-video-area')?.append(video)
+      if (video === focused) video.focus({ preventScroll: true })
+    }
     const photo = document.querySelector<HTMLImageElement>('#app-dialog .detail-photo')
     if (photo && post.image) bindDialogImage(photo, post.originalImage || post.image, post.image)
     dialogPosts.set(post.id, post)
     hydratePortraits()
   }
+  function renderUnavailable(id: string, album: boolean) {
+    let full: DialogDetail | undefined
+    ui().openDialog(
+      `<div class="detail-copy detail-unavailable">
+        <h2 id="dialog-title">${esc(t('journal.gallery.postUnavailable'))}</h2>
+        <button class="button button-outline" data-detail-retry>${esc(t('common.retry'))}</button>
+      </div>`,
+      'detail-dialog detail-dialog--text',
+      {
+        key: `post:${id}`,
+        labelKey: 'nav.postDetail',
+        render: () => (full ? renderPost(full) : renderUnavailable(id, album)),
+      }
+    )
+    document.querySelector('#app-dialog [data-detail-retry]')?.addEventListener('click', () => {
+      void readDetail(id, album, (detail) => {
+        full = detail
+      })
+    })
+  }
   async function openPost(post: JournalPost) {
-    const likeSnapshot = liked.get(post.id)
-    let full: JournalPost | undefined
-    renderPost(post, () => {
+    let full: DialogDetail | undefined
+    renderPost({ post, items: [] }, () => {
       if (full) renderPost(full)
       else void openPost(post)
     })
-    if (!isUuidV7String(post.id)) return
-    const request = readConfig()
-    const loading = { id: post.id, showGallery: false }
-    pendingDetail = loading
-    try {
-      const response = await postService.getPost(post.id, request)
-      if (request.signal.aborted || !active('detail-dialog')) return
-      full = postModel(response)
-      // A read started before a confirmed mutation must not replace that result.
-      const currentLike = liked.get(full.id)
-      if (currentLike && currentLike !== likeSnapshot) {
-        full.liked = currentLike.active
-        full.communityLikes = currentLike.count
-      } else if (full.liked !== undefined) {
-        liked.set(full.id, { active: full.liked, count: full.communityLikes })
-      }
-      if (loading.showGallery) showGallery(full, response.media_files)
-      else renderPost(full)
-      if (auth.isAuthenticated) {
-        const currentSession = operations.capture()
-        const key = publicIdKey(post.id)
-        const snapshot = confirmed.get(key)
-        const value = await favorites.getFavoriteStatus(post.id)
-        if (currentSession() && value !== undefined && confirmed.get(key) === snapshot) {
-          notifyFavoriteStatus(post.id, value)
-        }
-      }
-    } catch {
-      if (request.signal.aborted) return
-      pendingDetail = undefined
-      ui().toast(t('journal.toast.postFailed'))
-      if (loading.showGallery) showGallery(post)
+    if (isUuidV7String(post.id))
+      await readDetail(post.id, false, (detail) => {
+        full = detail
+      })
+  }
+  function handleReadFailure(id: string, album: boolean, error: unknown) {
+    pendingDetail = undefined
+    if (shouldDiscardPostDetail(error)) {
+      renderUnavailable(id, album)
+      return
+    }
+    const prior = album && visibleDetail?.post.id === id ? visibleDetail : undefined
+    if (prior?.items.length && temporaryFailure(error)) {
+      ui().toast(t('journal.gallery.refreshFailed'))
+      return showGallery(prior)
+    }
+    ui().toast(t('journal.toast.postFailed'))
+    if (prior && !prior.items.length && (!(error instanceof ApiError) || temporaryFailure(error))) {
+      showGallery(prior)
     }
   }
-  function galleryLinkLabel(post: JournalPost, mediaId: string | null) {
-    return mediaId
-      ? t('journal.gallery.openInPost')
-      : t('journal.actions.openPostNamed', { title: post.title })
+  async function readDetail(id: string, album: boolean, loaded?: (detail: DialogDetail) => void) {
+    if (pendingDetail?.id === id) {
+      pendingDetail.showGallery ||= album
+      return
+    }
+    const request = readConfig()
+    const likeSnapshot = liked.get(id)
+    const loading = { id, showGallery: album }
+    pendingDetail = loading
+    let response: PostDetailResponse
+    try {
+      response = await postService.getPost(id, request)
+    } catch (error) {
+      if (!request.signal.aborted) handleReadFailure(id, loading.showGallery, error)
+      return
+    }
+    if (request.signal.aborted || !active('detail-dialog')) return
+    const full = resolveDetail(response)
+    const hydrated = full.post
+    // A read started before a confirmed mutation must not replace that result.
+    const currentLike = liked.get(hydrated.id)
+    if (currentLike && currentLike !== likeSnapshot) {
+      hydrated.liked = currentLike.active
+      hydrated.communityLikes = currentLike.count
+    } else if (hydrated.liked !== undefined) {
+      liked.set(hydrated.id, { active: hydrated.liked, count: hydrated.communityLikes })
+    }
+    loaded?.(full)
+    if (loading.showGallery) {
+      // Back must restore the same revision as the just-refreshed album.
+      if (visibleDetail) Object.assign(visibleDetail, full)
+      showGallery(full)
+    } else renderPost(full)
+    if (!album && auth.isAuthenticated) {
+      const currentSession = operations.capture()
+      const key = publicIdKey(id)
+      const snapshot = confirmed.get(key)
+      const value = await favorites.getFavoriteStatus(id)
+      if (currentSession() && value !== undefined && confirmed.get(key) === snapshot) {
+        notifyFavoriteStatus(id, value)
+      }
+    }
   }
-  function renderGallery(index: number, focus?: string) {
-    if (!galleryPost || !galleryImages.length) return
-    galleryIndex = (index + galleryImages.length) % galleryImages.length
-    const post = galleryPost,
-      item = galleryImages[galleryIndex]!,
-      current = galleryIndex,
-      images = galleryImages
-    const linkLabel = galleryLinkLabel(post, item.mediaId)
+  function galleryLinkLabel(post: JournalPost, item: GalleryItem) {
+    if (!item.mediaId) return t('journal.actions.openPostNamed', { title: post.title })
+    return t(item.video ? 'journal.gallery.openVideoInPost' : 'journal.gallery.openInPost')
+  }
+  function thumbnailLabel(item: GalleryItem, index: number) {
+    return t(item.video ? 'journal.gallery.viewVideoIndex' : 'journal.gallery.viewIndex', {
+      index: index + 1,
+    })
+  }
+  function thumbnailButton(item: GalleryItem, index: number, current: number) {
+    const play = item.video
+      ? `<span class="gallery-video-badge" aria-hidden="true">${icon('play')}</span>`
+      : ''
+    return `<button data-real-gallery-index="${index}" class="${index === current ? 'active' : ''}" aria-pressed="${index === current}" aria-label="${esc(thumbnailLabel(item, index))}"><img src="${esc(item.thumb)}" alt="" width="35" height="44">${play}</button>`
+  }
+  function renderGallery(index: number, focus?: string, album = gallery) {
+    if (!album?.items.length) return
+    const { post, items } = album
+    const current = (index + items.length) % items.length
+    const item = items[current]!
+    const linkLabel = esc(galleryLinkLabel(post, item))
+    const zoom = item.video
+      ? ''
+      : `<button class="icon-button" data-gallery-zoom aria-label="${esc(t('common.zoomIn'))}" aria-pressed="false">${icon('expand')}</button>`
+    const photo = item.video
+      ? ''
+      : `<img class="gallery-image" src="${esc(item.src)}" alt="${esc(post.title)}" width="900" height="1200">`
+    const disabled = items.length < 2 ? 'disabled' : ''
     ui().openDialog(
-      `<div class="gallery-toolbar"><div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div><div><button class="icon-button" data-gallery-zoom aria-label="${esc(t('common.zoomIn'))}" aria-pressed="false">${icon('expand')}</button>${saveButton(post, false)}<a class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${esc(linkLabel)}" aria-label="${esc(linkLabel)}">${icon('arrow-up-right')}</a></div></div><div class="gallery-stage"><button class="gallery-arrow gallery-arrow-prev icon-button" data-real-gallery-step="-1" aria-label="${esc(t('journal.gallery.previous'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow-left')}</button><div class="gallery-image-area"><img class="gallery-image" src="${esc(item.src)}" alt="${esc(post.title)}" width="900" height="1200"></div><button class="gallery-arrow gallery-arrow-next icon-button" data-real-gallery-step="1" aria-label="${esc(t('journal.gallery.next'))}" ${images.length < 2 ? 'disabled' : ''}>${icon('arrow')}</button></div><div class="gallery-footer"><div class="gallery-counter" aria-live="polite">${String(current + 1).padStart(2, '0')}<span> / ${String(images.length).padStart(2, '0')}</span></div><div class="gallery-filmstrip" aria-label="${esc(t('journal.gallery.thumbnails'))}">${images.map((image, i) => `<button data-real-gallery-index="${i}" class="${i === current ? 'active' : ''}" aria-pressed="${i === current}" aria-label="${esc(t('journal.gallery.viewIndex', { index: i + 1 }))}"><img src="${esc(image.thumb)}" alt="" width="35" height="44"></button>`).join('')}</div><button class="text-button" data-dialog-post="${esc(post.id)}"><span class="gallery-details-label">${esc(t('journal.gallery.previewPost'))}</span> ${icon('arrow')}</button></div>`,
+      `<div class="gallery-toolbar">
+        <div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div>
+        <div>${zoom}${saveButton(post, false)}<a class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${linkLabel}" aria-label="${linkLabel}">${icon('arrow-up-right')}</a></div>
+      </div>
+      <div class="gallery-stage">
+        <div class="gallery-image-area">${photo}</div>
+      </div>
+      <div class="gallery-footer">
+        <button class="gallery-arrow gallery-arrow-prev icon-button" data-real-gallery-step="-1" aria-label="${esc(t('journal.gallery.previous'))}" ${disabled}>${icon('arrow-left')}</button>
+        <div class="gallery-counter" aria-live="polite">${String(current + 1).padStart(2, '0')}<span> / ${String(items.length).padStart(2, '0')}</span></div>
+        <button class="gallery-arrow gallery-arrow-next icon-button" data-real-gallery-step="1" aria-label="${esc(t('journal.gallery.next'))}" ${disabled}>${icon('arrow')}</button>
+        <div class="gallery-filmstrip" role="group" aria-label="${esc(t('journal.gallery.thumbnails'))}">${items.map((entry, i) => thumbnailButton(entry, i, current)).join('')}</div>
+        <button class="text-button" data-dialog-post="${esc(post.id)}"><span class="gallery-details-label">${esc(t('journal.gallery.previewPost'))}</span> ${icon('arrow')}</button>
+      </div>`,
       'gallery-dialog journal-real-gallery',
       {
         key: 'real-gallery',
         labelKey: 'journal.views.gallery',
-        render: () => {
-          galleryPost = post
-          galleryImages = images
-          renderGallery(current)
-        },
+        render: () => renderGallery(current, undefined, album),
       }
     )
+    gallery = album
+    galleryIndex = current
     dialogPosts.set(post.id, post)
-    const img = document.querySelector<HTMLImageElement>('#app-dialog .gallery-image')
-    if (img) bindDialogImage(img, item.src, item.thumb)
-    for (const thumb of document.querySelectorAll<HTMLImageElement>(
-      '#app-dialog .gallery-filmstrip img'
-    )) {
-      thumb.addEventListener(
-        'error',
-        () => {
-          const button = thumb.parentElement
-          if (button) button.textContent = String(Number(button.dataset['realGalleryIndex']) + 1)
-        },
-        { once: true }
-      )
+    if (item.video) {
+      document
+        .querySelector('#app-dialog .gallery-image-area')
+        ?.append(videoPlayer(item.src, item.thumb))
+    } else {
+      const img = document.querySelector<HTMLImageElement>('#app-dialog .gallery-image')
+      if (img) bindDialogImage(img, item.src, item.thumb)
     }
+    bindThumbnails()
     if (focus) document.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true })
     document
       .querySelector('.gallery-filmstrip .active')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
-  async function openGallery(post: JournalPost) {
-    if (!post.image) return
-    if (pendingDetail?.id === post.id) {
-      pendingDetail.showGallery = true
-      return
+  function showGallery(detail: DialogDetail) {
+    const { post } = detail
+    if (post.videoSrc && detail.items.length < 2) return renderPost(detail)
+    let items = detail.items
+    if (!items.length && post.image) {
+      items = [
+        {
+          src: post.originalImage || post.image,
+          thumb: post.image,
+          mediaId: post.mediaId ?? null,
+          video: false,
+        },
+      ]
     }
-    if (isUuidV7String(post.id)) {
-      const request = readConfig()
-      pendingDetail = { id: post.id, showGallery: true }
-      try {
-        const response = await postService.getPost(post.id, request)
-        if (request.signal.aborted) return
-        return showGallery(postModel(response), response.media_files)
-      } catch {
-        if (request.signal.aborted) return
-        ui().toast(t('common.imageLoadFailed'))
-      }
-    }
-    showGallery(post)
-  }
-  function showGallery(current: JournalPost, media: PostDetailResponse['media_files'] = []) {
-    if (current.videoSrc) return renderPost(current)
-    const images: typeof galleryImages = media
-      .filter((file) => /^image(?:\/|$)/i.test(file.file_type))
-      .map((file) => ({
-        mediaId: file.id,
-        src: getMediaStreamUrl(file.id),
-        thumb: getMediaThumbnailUrl(file.id, 'large'),
-      }))
-    if (!images.length && current.image) {
-      images.push({
-        src: current.originalImage || current.image,
-        thumb: current.image,
-        mediaId: current.mediaId ?? null,
-      })
-    }
-    if (!images.length) {
+    if (!items.length) {
       ui().toast(t('journal.gallery.noImages'))
-      if (active('detail-dialog')) renderPost(current)
-      return
+      return renderPost(detail)
     }
-    remember([current])
-    galleryPost = current
-    galleryImages = images
-    renderGallery(
-      Math.max(
-        0,
-        images.findIndex(({ mediaId }) => matchesPublicId(mediaId, current.mediaId))
-      )
-    )
+    remember([post])
+    const selected = items.findIndex(({ mediaId }) => matchesPublicId(mediaId, post.mediaId))
+    renderGallery(Math.max(0, selected), undefined, { post, items })
   }
   // The full detail can replace the clicked button while the same post stays open.
   const account = (id: string) =>
@@ -765,7 +766,8 @@ export function useJournalDialogs(
     }
     if (data['dialogGallery']) {
       const post = findPost(data['dialogGallery'])
-      if (post) void openGallery(post)
+      if (post && isUuidV7String(post.id)) void readDetail(post.id, true)
+      else if (post) showGallery({ post, items: [] })
     }
     if (data['dialogSave'])
       void toggleSave(data['dialogSave'], button.getAttribute('aria-pressed') !== 'true')
@@ -778,7 +780,7 @@ export function useJournalDialogs(
         galleryIndex + Number(data['realGalleryStep']),
         `[data-real-gallery-step="${data['realGalleryStep']}"]`
       )
-    if (data['realGalleryIndex'] !== undefined)
+    if (data['realGalleryIndex'] !== undefined && Number(data['realGalleryIndex']) !== galleryIndex)
       renderGallery(
         Number(data['realGalleryIndex']),
         `[data-real-gallery-index="${data['realGalleryIndex']}"]`
@@ -823,14 +825,19 @@ export function useJournalDialogs(
     refreshPostTimes(root)
     refreshSaves()
     text('.dialog-image-error [role="status"]', t('journal.gallery.imageUnavailable'))
-    text('.dialog-image-error button', t('common.retry'))
+    text('.dialog-video-error [role="status"]', t('journal.gallery.videoUnavailable'))
+    text(
+      '.dialog-image-error button, .dialog-video-error button, [data-detail-retry]',
+      t('common.retry')
+    )
+    text('.detail-unavailable #dialog-title', t('journal.gallery.postUnavailable'))
     if (active('detail-dialog')) {
-      text('.detail-photo-label', t('journal.gallery.open'))
+      const label = albumLabel(visibleDetail?.items.length ?? 0)
+      text('.detail-photo-label', label)
       root
         .querySelector('[data-dialog-like]')
         ?.setAttribute('aria-label', t('journal.actions.likePost'))
-      const photo = root.querySelector('[data-dialog-gallery]')
-      if (photo) photo.setAttribute('aria-label', t('journal.gallery.open'))
+      root.querySelector('[data-dialog-gallery]')?.setAttribute('aria-label', label)
       const platform = root.querySelector<HTMLElement>('.detail-platform-label')
       if (platform) {
         const key = platform.dataset['platform']!
@@ -840,7 +847,7 @@ export function useJournalDialogs(
       const title = root.querySelector('#dialog-title')?.textContent ?? ''
       if (link) link.setAttribute('aria-label', t('journal.actions.openPostNamed', { title }))
     }
-    if (active('journal-real-gallery')) {
+    if (active('journal-real-gallery') && gallery) {
       text('.gallery-toolbar .eyebrow', t('journal.views.gallery'))
       for (const [step, key] of [
         ['-1', 'journal.gallery.previous'],
@@ -851,17 +858,16 @@ export function useJournalDialogs(
       }
       const filmstrip = root.querySelector('.gallery-filmstrip')
       if (filmstrip) filmstrip.setAttribute('aria-label', t('journal.gallery.thumbnails'))
-      for (const button of root.querySelectorAll<HTMLElement>('[data-real-gallery-index]'))
-        button.setAttribute(
-          'aria-label',
-          t('journal.gallery.viewIndex', {
-            index: Number(button.dataset['realGalleryIndex']) + 1,
-          })
-        )
+      for (const button of root.querySelectorAll<HTMLElement>('[data-real-gallery-index]')) {
+        const index = Number(button.dataset['realGalleryIndex'])
+        const item = gallery.items[index]
+        if (item) button.setAttribute('aria-label', thumbnailLabel(item, index))
+      }
       text('.gallery-details-label', t('journal.gallery.previewPost'))
       const link = root.querySelector<HTMLAnchorElement>('.gallery-toolbar a')
-      if (link && galleryPost) {
-        link.title = galleryLinkLabel(galleryPost, galleryImages[galleryIndex]?.mediaId ?? null)
+      const item = gallery.items[galleryIndex]
+      if (link && item) {
+        link.title = galleryLinkLabel(gallery.post, item)
         link.setAttribute('aria-label', link.title)
       }
     }
@@ -872,13 +878,18 @@ export function useJournalDialogs(
         count.textContent = t('author.postCount', { count: Number(count.dataset['count']) })
     }
   }
-  const changed = () => {
-    const video = document.querySelector<HTMLVideoElement>('#app-dialog .detail-video')
-    if (video && !video.paused) video.pause()
+  function cancelReads() {
     dialogRead?.abort()
     dialogRead = undefined
     pendingDetail = undefined
     cancelSearch()
+  }
+  const changed = () => {
+    const video = document.querySelector<HTMLVideoElement>('#app-dialog video')
+    if (video && !video.paused) video.pause()
+    visibleDetail = undefined
+    gallery = undefined
+    cancelReads()
   }
   onMounted(() => {
     document.addEventListener('click', click, { signal: lifetime.signal })
@@ -918,7 +929,8 @@ export function useJournalDialogs(
       (event) => {
         if (
           !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
-          galleryImages.length < 2 ||
+          !gallery ||
+          gallery.items.length < 2 ||
           event.defaultPrevented ||
           event.isComposing ||
           event.keyCode === 229 ||
@@ -927,7 +939,7 @@ export function useJournalDialogs(
           event.metaKey ||
           event.shiftKey ||
           !active('journal-real-gallery') ||
-          (event.target instanceof Element && event.target.closest('input,textarea,select'))
+          (event.target instanceof Element && event.target.closest('input,textarea,select,video'))
         )
           return
         event.preventDefault()
@@ -950,10 +962,14 @@ export function useJournalDialogs(
         next && !previous && active('search-dialog') && (timer || searchRequest)
           ? resumeSearch
           : undefined
-      changed()
       searches.clear()
-      if (previous) runtime.value?.UI.closeDialog(true)
-      else restoreSearch?.()
+      if (previous) {
+        changed()
+        runtime.value?.UI.closeDialog(true)
+      } else {
+        cancelReads()
+        restoreSearch?.()
+      }
     },
     { flush: 'sync' }
   )

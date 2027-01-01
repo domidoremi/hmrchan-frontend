@@ -2,6 +2,8 @@ import { createJournalTestI18n } from './journalTestI18n'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
+import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { useJournalSaveScope } from '../context'
 import type { JournalRuntime } from '../runtime'
@@ -47,11 +49,11 @@ vi.mock('@/api/postService', () => ({
 }))
 vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.searchPosts } }))
 vi.mock('@/api/authorService', () => ({ authorService: {} }))
-vi.mock('@/utils/mediaOptimizer', () => ({
-  getMediaStreamUrl: (id: string) => `/media/${id}/stream`,
-  getMediaThumbnailUrl: (id: string) => `/media/${id}/thumbnail`,
+vi.mock('../models', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../models')>()),
+  postModel: (post: JournalPost) => post,
+  platforms: { x: 'X' },
 }))
-vi.mock('../models', () => ({ postModel: (post: JournalPost) => post, platforms: { x: 'X' } }))
 
 const id = '019ab001-0000-7000-8000-000000000001'
 const post = (title = 'A photo'): JournalPost => ({
@@ -135,7 +137,6 @@ beforeEach(() => {
     ...post(),
     media_files: [
       { id: 'one', file_type: 'image/jpeg' },
-      { id: 'video', file_type: 'video/mp4' },
       { id: 'two', file_type: 'image/png' },
     ],
   })
@@ -175,7 +176,9 @@ describe('journal dialog requests and real media', () => {
     expect(document.querySelector('.dialog-image-error button')).not.toBeNull()
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await flushPromises()
-    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
     expect(document.querySelector('.dialog-image-error')).toBeNull()
   })
 
@@ -187,20 +190,22 @@ describe('journal dialog requests and real media', () => {
     thumb.querySelector('img')!.dispatchEvent(new Event('error'))
     expect(thumb.textContent).toBe('2')
     image.dispatchEvent(new Event('error'))
-    expect(image.getAttribute('src')).toBe('/media/one/thumbnail')
+    expect(image.getAttribute('src')).toBe(getMediaThumbnailUrl('one', 'large'))
     image.dispatchEvent(new Event('error'))
     expect(zoom.disabled).toBe(true)
     expect(document.activeElement).toBe(next)
     expect(document.querySelector('.dialog-image-error [role="status"]')).not.toBeNull()
     document.querySelector<HTMLButtonElement>('.dialog-image-error button')!.click()
-    expect(image.getAttribute('src')).toBe('/media/one/stream')
+    expect(image.getAttribute('src')).toBe(getMediaStreamUrl('one'))
     expect(zoom.disabled).toBe(false)
     expect(document.querySelector('.dialog-image-error')).toBeNull()
     thumb.click()
     image.dispatchEvent(new Event('error'))
     image.dispatchEvent(new Event('error'))
     expect(document.querySelector('.dialog-image-error')).toBeNull()
-    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/two/stream')
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
+      getMediaStreamUrl('two')
+    )
     expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
     expect(mocks.getPost).toHaveBeenCalledTimes(2)
   })
@@ -284,7 +289,7 @@ describe('journal dialog requests and real media', () => {
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await flushPromises()
     expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
-      '/media/updated-image/stream'
+      getMediaStreamUrl('updated-image')
     )
   })
 
@@ -322,19 +327,28 @@ describe('journal dialog requests and real media', () => {
     await opening
     await flushPromises()
     expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
-      '/media/updated/stream'
+      getMediaStreamUrl('updated')
     )
     expect(mocks.getPost).toHaveBeenCalledOnce()
     expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledWith(id)
   })
-  it('opens the representative picture and links each gallery image by file ID across a mixed album', async () => {
+  it('opens the representative picture and links each item by file ID across a mixed album', async () => {
     const mediaId = '019ab001-0000-7000-8000-000000000002'
     mocks.getPost.mockResolvedValue({
       ...post(),
       mediaId: mediaId.toUpperCase(),
       media_files: [
         { id: 'first', file_type: 'image/jpeg' },
-        { id: 'movie', file_type: 'video/mp4' },
+        { id: 'thumb', file_type: 'thumbnail' },
+        { id: '  ', file_type: 'image' },
+        {
+          id: ' movie ',
+          file_type: 'file',
+          media_type: ' Video/MP4 ',
+          stream_url: 'uploads/clip.mp4?quality=hd&start=0',
+          thumbnail_url: '/uploads/movie.webp',
+        },
+        { id: 'captions', file_type: 'subtitle' },
         { id: mediaId, file_type: 'image' },
       ],
     })
@@ -346,12 +360,192 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     const destination = () => document.querySelector('.gallery-toolbar a')?.getAttribute('href')
     expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
-      '/media/' + mediaId + '/stream'
+      getMediaStreamUrl(mediaId)
     )
     expect(destination()).toBe('/post/' + id + '?mediaId=' + mediaId)
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('03 / 03')
     document.querySelector<HTMLElement>('[data-real-gallery-step="-1"]')!.click()
+    expect(destination()).toBe('/post/' + id + '?mediaId=movie')
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 03')
+    const player = document.querySelector<HTMLVideoElement>('.gallery-stage video')!
+    expect(player.getAttribute('src')).toBe('/uploads/clip.mp4?quality=hd&start=0')
+    expect(player.getAttribute('poster')).toBe('/uploads/movie.webp')
+    expect(player.controls).toBe(true)
+    expect(player.autoplay).toBe(false)
+    expect(player.playsInline).toBe(true)
+    expect(player.preload).toBe('none')
+    expect(document.querySelector('[data-gallery-zoom]')).toBeNull()
+    const current = document.querySelector<HTMLElement>('[data-real-gallery-index="1"]')!
+    expect(current.getAttribute('aria-pressed')).toBe('true')
+    expect(current.querySelector('svg')).not.toBeNull()
+    current.click()
+    expect(document.querySelector('video')).toBe(player)
+    for (const key of ['ArrowLeft', 'ArrowRight']) {
+      const scrub = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      player.dispatchEvent(scrub)
+      expect(scrub.defaultPrevented).toBe(false)
+      expect(document.querySelector('video')).toBe(player)
+    }
+    Object.defineProperty(player, 'paused', { value: false })
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    document.querySelector<HTMLElement>('[data-real-gallery-step="-1"]')!.click()
+    expect(pause).toHaveBeenCalledOnce()
+    expect(document.querySelector('video')).toBeNull()
+    expect(document.querySelector('[data-gallery-zoom]')).not.toBeNull()
     expect(destination()).toBe('/post/' + id + '?mediaId=first')
     expect(document.querySelector('[data-dialog-post]')).not.toBeNull()
+  })
+
+  it('opens a video-led album without a poster and keeps the representative clip after a reorder', async () => {
+    const clipId = '019ab001-0000-7000-8000-000000000003'
+    const clip = {
+      ...post(),
+      mediaId: clipId.toUpperCase(),
+      image: null,
+      videoSrc: getMediaStreamUrl(clipId),
+    }
+    const files = [
+      { id: clipId, file_type: 'video', stream_url: getMediaThumbnailUrl(clipId) },
+      { id: 'photo', file_type: 'image' },
+    ]
+    mocks.getPost
+      .mockResolvedValueOnce({ ...clip, media_files: files })
+      .mockResolvedValueOnce({ ...clip, media_files: [...files].reverse() })
+    const opening = dialogs.openPost(clip)
+    const player = document.querySelector('video')!
+    Object.defineProperty(player, 'paused', { value: false })
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+    await opening
+    expect(document.querySelector('video')).toBe(player)
+    expect(pause).not.toHaveBeenCalled()
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(pause).toHaveBeenCalledOnce()
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
+    expect(document.querySelector('.gallery-stage video')!.getAttribute('src')).toBe(clip.videoSrc)
+    expect(document.querySelector('.gallery-toolbar a')!.getAttribute('href')).toBe(
+      '/post/' + id + '?mediaId=' + clipId
+    )
+    const event = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+    document.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('photo')
+    )
+    expect(document.activeElement?.getAttribute('data-real-gallery-step')).toBe('1')
+  })
+
+  it.each([
+    new ApiError('Service unavailable', 503),
+    new ApiError('Network error', 0, undefined, undefined, 'error.networkError'),
+    new ApiError('Timeout', 408),
+  ])('keeps the displayed album when refreshing fails temporarily: %s', async (failure) => {
+    mocks.getPost
+      .mockResolvedValueOnce({
+        ...post(),
+        media_files: [
+          { id: 'one', file_type: 'image' },
+          { id: 'clip', file_type: 'video', file_path: '/uploads/old.mp4' },
+        ],
+      })
+      .mockRejectedValueOnce(failure)
+    const next = await openRealGallery()
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
+    next.click()
+    expect(document.querySelector('video')!.getAttribute('src')).toBe('/uploads/old.mp4')
+    expect(mocks.toast).toHaveBeenCalled()
+    expect(mocks.getPost).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([401, 403, 404, 410])(
+    'does not reopen stale media after an HTTP %i response and lets the reader retry',
+    async (status) => {
+      await dialogs.openPost(post())
+      mocks.getPost.mockRejectedValueOnce(new ApiError('Unavailable', status))
+      document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+      await flushPromises()
+      expect(document.querySelector('.journal-real-gallery')).toBeNull()
+      expect(document.querySelector('.detail-unavailable #dialog-title')).not.toBeNull()
+      expect(document.querySelector('.detail-photo')).toBeNull()
+      // A temporary failure on retry must not re-enable the old preview.
+      mocks.getPost.mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      document.querySelector<HTMLElement>('[data-detail-retry]')!.click()
+      await flushPromises()
+      expect(document.querySelector('.journal-real-gallery')).toBeNull()
+      expect(document.querySelector('.detail-photo')).toBeNull()
+      mocks.getPost.mockResolvedValueOnce({
+        ...post('Recovered'),
+        media_files: [{ id: 'new', file_type: 'image' }],
+      })
+      document.querySelector<HTMLElement>('[data-detail-retry]')!.click()
+      await flushPromises()
+      expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+        getMediaStreamUrl('new')
+      )
+      expect(mocks.getPost).toHaveBeenCalledTimes(4)
+    }
+  )
+  it('keeps a failed video identifiable and lets the reader retry or move to the next photo', async () => {
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      media_files: [
+        { id: 'one', file_type: 'image' },
+        { id: 'clip', file_type: 'video' },
+      ],
+    })
+    const next = await openRealGallery()
+    next.click()
+    const player = document.querySelector<HTMLVideoElement>('video')!
+    const thumb = document.querySelector<HTMLElement>('.gallery-filmstrip .active')!
+    thumb.querySelector('img')!.dispatchEvent(new Event('error'))
+    expect(thumb.querySelector('svg')).not.toBeNull()
+    const reload = vi.spyOn(player, 'load').mockImplementation(() => {})
+    player.tabIndex = 0
+    player.focus()
+    player.dispatchEvent(new Event('error'))
+    player.dispatchEvent(new Event('error'))
+    expect(document.querySelectorAll('.dialog-video-error [role="status"]')).toHaveLength(1)
+    const retry = document.querySelector<HTMLButtonElement>('.dialog-video-error button')!
+    expect(document.activeElement).toBe(retry)
+    retry.click()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(player)
+    expect(document.querySelector('.dialog-video-error')).toBeNull()
+    expect(document.querySelector('video')).toBe(player)
+    const advance = document.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!
+    advance.focus()
+    player.dispatchEvent(new Event('error'))
+    expect(document.querySelector('.dialog-video-error')).not.toBeNull()
+    expect(document.activeElement).toBe(advance)
+    advance.click()
+    player.dispatchEvent(new Event('error'))
+    expect(document.querySelector('.dialog-video-error')).toBeNull()
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
+  })
+
+  it('does not show a preview when the pending detail reports that the post was removed', async () => {
+    mocks.getPost.mockRejectedValueOnce(new ApiError('No longer available', 404))
+    const opening = dialogs.openPost(post())
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await opening
+    expect(document.querySelector('.journal-real-gallery')).toBeNull()
+    expect(mocks.getPost).toHaveBeenCalledOnce()
+  })
+
+  it('never reuses a previously loaded album when reopening the same post offline', async () => {
+    await dialogs.openPost(post())
+    mocks.getPost.mockRejectedValue(new ApiError('Service unavailable', 503))
+    await dialogs.openPost(post('Reopened'))
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 01')
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/preview.webp')
   })
 
   it('keeps detail and gallery navigation working when the feed replaces cached posts', async () => {
@@ -359,7 +553,9 @@ describe('journal dialog requests and real media', () => {
     fillPostCache()
     document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
     await flushPromises()
-    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')?.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
 
     fillPostCache(120)
     document.querySelector<HTMLElement>('[data-dialog-post]')!.click()
@@ -446,6 +642,34 @@ describe('journal dialog requests and real media', () => {
     await flushPromises()
     expect(document.querySelector('#app-dialog')!.hasAttribute('open')).toBe(true)
     expect(mocks.listPosts).toHaveBeenCalledOnce()
+  })
+  it('keeps an already open public gallery navigable on initial sign-in but closes on account switch', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    const next = await openRealGallery()
+    mocks.auth.user.id = 'first'
+    mocks.auth.isAuthenticated = true
+    mocks.auth.isInitialized = true
+    next.click()
+    expect(document.querySelector('.gallery-counter')!.textContent).toBe('02 / 02')
+    mocks.auth.user.id = 'second'
+    expect(document.querySelector('#app-dialog[open]')).toBeNull()
+  })
+  it('ignores a late gallery refresh after an account switch even when the same post reopens', async () => {
+    await dialogs.openPost(post())
+    const stale = Promise.withResolvers<unknown>()
+    mocks.getPost.mockReturnValueOnce(stale.promise)
+    document.querySelector<HTMLElement>('[data-dialog-gallery]')!.click()
+    mocks.auth.user.id = 'second'
+    expect(mocks.getPost.mock.calls[1]![1].signal.aborted).toBe(true)
+    mocks.getPost.mockResolvedValueOnce({ ...post('Other session'), image: '/new.webp' })
+    await dialogs.openPost(post())
+    stale.resolve({ ...post('Previous session'), media_files: [{ id: 'old', file_type: 'video' }] })
+    await flushPromises()
+    expect(document.querySelector('#dialog-title')!.textContent).toBe('Other session')
+    expect(document.querySelector('.detail-photo')?.getAttribute('src')).toBe('/new.webp')
+    expect(document.querySelector('video')).toBeNull()
   })
   it('retries an in-flight recent-post search after initial account restoration', async () => {
     vi.useFakeTimers()
@@ -907,10 +1131,12 @@ describe('journal dialog requests and real media', () => {
     expect(document.activeElement).toBe(zoom)
     expect(event.defaultPrevented).toBe(false)
   })
-  it('uses all real photos, excludes video, and preserves keyboard navigation', async () => {
+  it('cycles through a photo album and preserves keyboard navigation', async () => {
     await openRealGallery()
     expect(document.querySelectorAll('.gallery-filmstrip button')).toHaveLength(2)
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
     for (const [key, image, counter, index, step] of [
       ['ArrowRight', 'two', '02 / 02', 1, '1'],
       ['ArrowRight', 'one', '01 / 02', 0, '1'],
@@ -921,7 +1147,7 @@ describe('journal dialog requests and real media', () => {
       document.activeElement!.dispatchEvent(event)
       expect(event.defaultPrevented).toBe(true)
       expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
-        `/media/${image}/stream`
+        getMediaStreamUrl(image)
       )
       expect(document.querySelector('.gallery-counter')!.textContent).toBe(counter)
       expect(
@@ -952,7 +1178,9 @@ describe('journal dialog requests and real media', () => {
     })
     button.dispatchEvent(event)
     expect(document.querySelector('.gallery-image')).toBe(image)
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
     expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
     expect(
       [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>
@@ -977,7 +1205,9 @@ describe('journal dialog requests and real media', () => {
     expect(bubbled).toHaveBeenCalledWith(event)
     expect(event.defaultPrevented).toBe(true)
     expect(document.querySelector('.gallery-image')).toBe(image)
-    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe('/media/one/stream')
+    expect(document.querySelector('.gallery-image')!.getAttribute('src')).toBe(
+      getMediaStreamUrl('one')
+    )
     expect(document.querySelector('.gallery-counter')!.textContent).toBe('01 / 02')
     expect(
       [...document.querySelectorAll('.gallery-filmstrip button')].map((thumbnail) =>

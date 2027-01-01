@@ -1832,14 +1832,20 @@
     },
     "gallery": {
       "imageUnavailable": "画像を表示できません",
-      "next": "次の画像",
-      "noImages": "画像はありません",
+      "next": "次の項目",
+      "noImages": "画像や動画はありません",
       "open": "画像を大きく表示",
+      "openCollection": "全{count}件を見る",
       "openInPost": "投稿でこの画像を開く",
+      "openVideoInPost": "投稿でこの動画を開く",
+      "postUnavailable": "この投稿は削除されたか、閲覧できなくなった可能性があります。",
       "previewPost": "投稿をプレビュー",
-      "previous": "前の画像",
-      "thumbnails": "画像のサムネイル",
-      "viewIndex": "{index}枚目の画像を見る"
+      "previous": "前の項目",
+      "refreshFailed": "ギャラリーを更新できないため、読み込み済みの内容を表示しています。",
+      "thumbnails": "ギャラリーのサムネイル",
+      "videoUnavailable": "動画を再生できません",
+      "viewIndex": "{index}件目の画像を見る",
+      "viewVideoIndex": "{index}件目の動画を見る"
     },
     "nav": {
       "accountNavigation": "アカウントナビゲーション",

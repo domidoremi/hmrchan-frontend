@@ -1832,14 +1832,20 @@
     },
     "gallery": {
       "imageUnavailable": "图片暂不可用",
-      "next": "下一张图片",
-      "noImages": "暂无图片",
+      "next": "下一项",
+      "noImages": "暂无图片或视频",
       "open": "查看大图",
+      "openCollection": "浏览图集（{count} 项）",
       "openInPost": "在动态中打开这张图片",
+      "openVideoInPost": "在动态中打开这段视频",
+      "postUnavailable": "这条动态可能已被移除，或你暂时无法访问。",
       "previewPost": "预览动态",
-      "previous": "上一张图片",
-      "thumbnails": "图片缩略图",
-      "viewIndex": "查看第 {index} 张图片"
+      "previous": "上一项",
+      "refreshFailed": "无法刷新图集，正在显示本次已加载的内容。",
+      "thumbnails": "图集缩略图",
+      "videoUnavailable": "视频暂时无法播放",
+      "viewIndex": "查看第 {index} 项（图片）",
+      "viewVideoIndex": "查看第 {index} 项（视频）"
     },
     "nav": {
       "accountNavigation": "账号导航",

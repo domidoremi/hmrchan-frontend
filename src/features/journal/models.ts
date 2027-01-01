@@ -1,4 +1,4 @@
-import type { PostListItem, PostDetailResponse } from '@/api/postService'
+import type { MediaFile, PostListItem, PostDetailResponse } from '@/api/postService'
 import type { FavoriteResponse } from '@/api/favoriteService'
 import type { Discussion } from '@/api/discussionService'
 import type { ScheduleResponse } from '@/api/scheduleService'
@@ -10,8 +10,11 @@ import {
   getMediaStreamUrl,
   getMediaThumbnailUrl,
   isMediaThumbnailUrl,
+  normalizeMediaKind,
   normalizeToThumbnailUrl,
+  resolveMediaSources,
 } from '@/utils/mediaOptimizer'
+import { normalizePostDetailGallery } from '@/utils/mediaGallery'
 import { normalizeHttpUrl } from '@/utils/security'
 import { normalizeToProxyPath } from '@/utils/url'
 import { matchesPublicId } from '@/types/publicId'
@@ -77,35 +80,49 @@ export const platforms: Record<string, string> = {
 }
 export const contentTypes = ['全部', '写真', '文字', '节目', '出演', '应援']
 
-function mediaKind(type?: string | null) {
-  return /^(image|video)(?:\/|$)/i.exec(type?.trim() || '')?.[1]?.toLowerCase()
+export function journalFileSources(file: MediaFile) {
+  const sources = resolveMediaSources({ ...file, media_id: file.id })
+  return {
+    streamUrl: sources.streamUrl ?? getMediaStreamUrl(file.id),
+    posterUrl: sources.posterUrl ?? getMediaThumbnailUrl(file.id, 'large'),
+  }
 }
 
 function journalMedia(post: PostListItem | PostDetailResponse | FavoriteResponse['post']) {
-  const files = post && 'media_files' in post ? post.media_files : undefined
-  const primaryKind = mediaKind(post?.media_type)
+  const files =
+    post && 'media_files' in post ? normalizePostDetailGallery(post).media_files : undefined
+  const primaryKind = normalizeMediaKind(post?.media_type)
   const stream = normalizeHttpUrl(normalizeToProxyPath(post?.stream_url))
   const sourceStream = stream && !isMediaThumbnailUrl(stream) ? stream : null
-  const requestedId = extractMediaIdFromUrl(sourceStream) || post?.media_id?.trim()
-  const file = files?.find((candidate) => {
-    const kind = mediaKind(candidate.file_type)
-    return (
-      kind &&
-      (!requestedId || matchesPublicId(candidate.id, requestedId)) &&
-      (!primaryKind || kind === primaryKind)
-    )
-  })
-  const kind = primaryKind || mediaKind(file?.file_type)
+  const streamId = extractMediaIdFromUrl(sourceStream)
+  const declaredId = post?.media_id?.trim()
+  const requestedId = streamId || declaredId
+  // A refreshed album may no longer contain the item advertised by its summary.
+  const file =
+    (streamId && files?.find(({ id }) => matchesPublicId(id, streamId))) ||
+    (declaredId && files?.find(({ id }) => matchesPublicId(id, declaredId))) ||
+    (!requestedId && files?.find((item) => item.file_type === primaryKind)) ||
+    files?.[0]
+  const kind = file?.file_type ?? primaryKind
   const mediaId = file?.id || requestedId
+  const sources = file && journalFileSources(file)
+  const matchesSummary =
+    !file ||
+    ((!requestedId || matchesPublicId(file.id, requestedId)) &&
+      (primaryKind === 'unknown' || primaryKind === kind))
   // A standalone thumbnail can have its own ID unrelated to any video file.
   const sourceId = mediaId || (kind === 'image' ? extractMediaIdFromUrl(post?.thumbnail_url) : null)
-  const source = sourceStream || (sourceId ? getMediaStreamUrl(sourceId) : null)
+  const source =
+    (matchesSummary && sourceStream) ||
+    sources?.streamUrl ||
+    (sourceId ? getMediaStreamUrl(sourceId) : null)
   const image =
-    normalizeToThumbnailUrl(post?.thumbnail_url, 'large') ||
+    (matchesSummary && normalizeToThumbnailUrl(post?.thumbnail_url, 'large')) ||
+    sources?.posterUrl ||
     (mediaId ? getMediaThumbnailUrl(mediaId, 'large') : null)
   return {
     image,
-    mediaId: kind && mediaId ? mediaId : null,
+    mediaId: kind !== 'unknown' && mediaId ? mediaId : null,
     originalImage: kind === 'image' ? source : null,
     videoSrc: kind === 'video' ? source : null,
     type: kind === 'video' ? '节目' : image ? '写真' : '文字',
