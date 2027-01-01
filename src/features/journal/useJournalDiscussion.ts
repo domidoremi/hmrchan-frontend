@@ -1,5 +1,6 @@
 import { onBeforeUnmount, onMounted, reactive, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { defaultWindow, useEventListener } from '@vueuse/core'
 import { ApiError } from '@/api/client'
 import { discussionService, type DiscussionComment } from '@/api/discussionService'
@@ -11,9 +12,11 @@ import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalResourceState } from './resourceState'
 import type { JournalRuntime } from './runtime'
 import { useJournalAccount } from './useJournalAccount'
+import { useDialogLink } from './dialogNavigation'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
+  const pushLink = useDialogLink(useRouter())
   const lifetime = new AbortController()
   const failedReplies = reactive(new Map<symbol, Set<string>>())
   const protectedReplies = reactive(new Set<symbol>())
@@ -31,7 +34,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   let changingView: (() => void) | undefined
   let rendering = false
   let version = 0
-  let refreshLoadControls: (() => void) | undefined
+  let refreshControls: (() => void) | undefined
   function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
     if (!ui) return
@@ -131,9 +134,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     function syncReplyState() {
       const input = isCurrent() ? replyField() : undefined
+      const guest = operations.isGuest()
+      const loginOnly = guest && !closed && !input?.value && !composing
       if (
         !discarded &&
-        (pending || composing || Boolean((input?.value ?? savedDraft?.value)?.trim()))
+        ((pending && !loginOnly) ||
+          composing ||
+          Boolean((input?.value ?? savedDraft?.value)?.trim()))
       )
         protectedReplies.add(protection)
       else protectedReplies.delete(protection)
@@ -143,7 +150,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         submit.disabled = pending || composing
         submit.toggleAttribute('aria-busy', pending)
         if (pending) submit.setAttribute('aria-busy', 'true')
-        submit.textContent = t(pending ? 'common.loading' : 'comment.reply')
+        submit.textContent = t(
+          pending ? 'common.loading' : guest ? 'comment.loginRequiredTitle' : 'comment.reply'
+        )
+      }
+      if (input && !closed) {
+        if (loginOnly && input === document.activeElement) submit?.focus({ preventScroll: true })
+        input.hidden = loginOnly
+        input.disabled = loginOnly
       }
       for (const edit of failures?.querySelectorAll<HTMLButtonElement>('[data-edit-reply]') ?? []) {
         edit.disabled = !canRestore()
@@ -151,6 +165,18 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     function canRestore() {
       return !closed && !pending && !composing && replyField()?.value === ''
+    }
+    function canLeaveForLogin() {
+      if (
+        !composing &&
+        (!hasProtectedReplies() ||
+          window.confirm(
+            t('comment.loginRequiredTitle') + '\n\n' + t('journal.community.discardReplies')
+          ))
+      )
+        return true
+      replyField()?.focus({ preventScroll: true })
+      return false
     }
     function removeFailure(content: string) {
       const saved = failedReplies.get(protection)
@@ -210,7 +236,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     }
     const replyArea = () => {
       if (!closed)
-        return `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`
+        return `<form id="comment-form" class="comment-form"><input name="comment" placeholder="${esc(t('comment.placeholder'))}" aria-label="${esc(t('journal.community.replyLabel'))}" maxlength="500" required><button id="discussion-submit" type="submit" class="button button-dark button-small">${esc(t('comment.reply'))}</button></form>`
       const draft = savedDraft?.value.trim()
         ? `<label class="comment-form" data-closed-draft><span>${esc(t('journal.community.draft'))}</span><input name="comment" aria-label="${esc(t('journal.community.replyLabel'))}" aria-describedby="discussion-closed" readonly></label>`
         : ''
@@ -248,7 +274,10 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         restored.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined)
       }
       savedDraft = undefined
-      refreshLoadControls = updateLoadControls
+      refreshControls = () => {
+        updateLoadControls()
+        syncReplyState()
+      }
       updateLoadControls()
       document.querySelector('[data-retry-discussion]')?.addEventListener('click', () => {
         if (details === 'error') void loadDetails()
@@ -256,7 +285,6 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       document.querySelector('[data-more-comments]')?.addEventListener('click', () => {
         if (replies === 'error' || cursor) void loadReplies()
       })
-      document.querySelector('#comment-form button')?.toggleAttribute('disabled', pending)
       const form = document.querySelector<HTMLFormElement>('#comment-form')
       form?.addEventListener('input', edited)
       const input = replyField()
@@ -297,24 +325,36 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       form?.addEventListener('submit', (event) => {
         event.preventDefault()
         const input = form.elements.namedItem('comment') as HTMLInputElement
-        const button = form.querySelector('button')!
         const submitted = input.value
         const content = submitted.trim()
-        if (!content || pending || composing || closed || !isCurrent() || !isUuidV7String(item.id))
+        const signingIn = operations.isGuest()
+        if (
+          (!content && !signingIn) ||
+          pending ||
+          composing ||
+          closed ||
+          !isCurrent() ||
+          !isUuidV7String(item.id)
+        )
           return
         const submittedRevision = draftRevision
         const submittedVisit = visit
         const hadReplyFocus = form.contains(document.activeElement)
         pending = true
-        button.disabled = true
         syncReplyState()
         void (async () => {
           let validSession: (() => boolean) | undefined
           try {
             validSession = await operations.requireAccount(
-              () => isCurrent() && !closed && submittedVisit === visit
+              () => isCurrent() && !closed && submittedVisit === visit,
+              {
+                redirect: '/community/discussions/' + item.id,
+                canLeave: canLeaveForLogin,
+                push: pushLink,
+              }
             )
             if (
+              signingIn ||
               !validSession ||
               !validSession() ||
               !isCurrent() ||
@@ -352,6 +392,16 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
           } finally {
             pending = false
             syncReplyState()
+            if (
+              signingIn &&
+              hadReplyFocus &&
+              isCurrent() &&
+              document.activeElement === document.body
+            ) {
+              const field = replyField()
+              const target = field?.hidden ? field.form?.querySelector('button') : field
+              target?.focus({ preventScroll: true })
+            }
           }
         })()
       })
@@ -444,7 +494,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
     if (!root) return
     const category = root.querySelector<HTMLElement>('.discussion-category')
     if (category) category.textContent = journalCategoryLabel(category.dataset['category']!, t)
-    refreshLoadControls?.()
+    refreshControls?.()
     const closed = root.querySelector('.discussion-closed')
     if (closed) closed.textContent = t('journal.community.closed')
     const draft = root.querySelector('[data-closed-draft] span')
@@ -454,9 +504,6 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       input.placeholder = t('comment.placeholder')
       input.setAttribute('aria-label', t('journal.community.replyLabel'))
     }
-    const submit = root.querySelector('#comment-form button[type="submit"]')
-    if (submit)
-      submit.textContent = t(submit.hasAttribute('aria-busy') ? 'common.loading' : 'comment.reply')
     for (const label of root.querySelectorAll('[data-failed-reply] b'))
       label.textContent = t('comment.error.addFailed')
     for (const edit of root.querySelectorAll('[data-edit-reply]'))
@@ -465,6 +512,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       clear.textContent = t('spatial.clearDraft')
   }
   watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch(operations.isGuest, () => refreshControls?.())
   onMounted(() => {
     document.querySelector('#app-dialog')?.addEventListener(
       'journalbeforeclose',
@@ -478,7 +526,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       'dialogwillchange',
       () => {
         version++
-        refreshLoadControls = undefined
+        refreshControls = undefined
         if (!rendering) {
           changingView?.()
           changingView = undefined

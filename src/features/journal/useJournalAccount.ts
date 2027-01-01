@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ensureAuthStoreLoaded } from '@/services/authSurface'
 import { useAuthStore } from '@/stores'
+import type { useDialogLink } from './dialogNavigation'
 import type { JournalRuntime } from './runtime'
 import { useJournalOperationScope } from './useJournalOperationScope'
 
@@ -19,7 +20,10 @@ export function useJournalAccount(
   const unavailable = () =>
     runtime.value?.UI.toast(t('journal.toast.connectFailed'), undefined, { type: 'error' })
 
-  async function requireAccount(available: () => boolean) {
+  async function requireAccount(
+    available: () => boolean,
+    login?: { redirect: string; canLeave: () => boolean; push: ReturnType<typeof useDialogLink> }
+  ) {
     const path = route.path
     // The first check can establish a session. Later checks must stay in the same one.
     const restoring = !auth.isInitialized && !auth.user?.id
@@ -38,17 +42,24 @@ export function useJournalAccount(
       return
     }
     session ??= capture()
+    const target = { path: '/login', query: { redirect: login?.redirect ?? route.fullPath } }
+    let declined = false
     let failed: boolean
     try {
-      const failure = await router.push({ path: '/login', query: { redirect: route.fullPath } })
+      const failure = login
+        ? await login.push(target, () => {
+            declined = !active() || !login.canLeave()
+            return !declined
+          })
+        : await router.push(target)
       failed = Boolean(failure)
     } catch {
       failed = true
     }
-    if (!active()) return
+    if (declined || !active()) return
     if (failed) unavailable()
     else if (surface === 'dialog') runtime.value?.UI.closeDialog(true)
     return undefined
   }
-  return { capture, requireAccount }
+  return { capture, requireAccount, isGuest: () => auth.isInitialized && !auth.isAuthenticated }
 }
