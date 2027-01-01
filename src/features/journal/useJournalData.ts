@@ -12,6 +12,7 @@ import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { useJournalFavoritePosts } from './useJournalFavoritePosts'
 import { useTaipeiToday } from './useTaipeiToday'
 import { journalBrowseFilters, journalFavoriteFilters } from './journalRoute'
+import { currentExploreGeneration, type ExploreFeed } from './exploreReturnState'
 import type { JournalResource, JournalResourceStates } from './resourceState'
 import {
   postModel,
@@ -43,25 +44,28 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
   return next
 }
 
-export function useJournalData(page: Ref<string>) {
+export function useJournalData(page: Ref<string>, initialFeed?: ExploreFeed) {
   const route = useRoute(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
-  const posts = ref<JournalPost[]>([]),
+  const restored = Boolean(initialFeed)
+  const posts = ref<JournalPost[]>(initialFeed?.posts ?? []),
     events = ref<JournalEvent[]>([]),
     discussions = ref<JournalDiscussion[]>([])
   const requestStates = ref<JournalResourceStates>({
-    posts: 'idle',
+    // If a continuation was aborted on leave, resume from its cursor without a busy state.
+    posts: initialFeed ? (initialFeed.failed ? 'error' : 'ready') : 'idle',
     events: 'idle',
     discussions: 'idle',
   })
   const fixtureLoading = ref(false),
     requestFailed = ref(false),
-    feedCursor = ref<string | null>(null)
+    feedCursor = ref<string | null>(initialFeed?.cursor ?? null)
   const discussionRevision = ref(0)
   let controller: AbortController | undefined
   let calendarController: AbortController | undefined
-  const feedCursors = new Set<string>()
+  const feedCursors = initialFeed?.cursors ?? new Set<string>()
+  let feedGeneration = initialFeed?.generation ?? currentExploreGeneration()
   const privateSessionGeneration = ref(0)
   const fixture = computed(
     () => import.meta.env.DEV && route.query['journal-fixture'] === 'reference'
@@ -119,6 +123,15 @@ export function useJournalData(page: Ref<string>) {
     if (next) feedCursors.add(next)
     feedCursor.value = next
   }
+  function snapshotFeed(): ExploreFeed {
+    return {
+      generation: feedGeneration,
+      posts: posts.value,
+      cursor: feedCursor.value,
+      cursors: new Set(feedCursors),
+      failed: requestStates.value.posts === 'error',
+    }
+  }
   function load(more = false) {
     return request({ more })
   }
@@ -171,6 +184,8 @@ export function useJournalData(page: Ref<string>) {
     fixtureLoading.value = fixture.value
     requestFailed.value = false
     if (refresh) {
+      // Only a full reload makes the feed reusable after a session or result was invalidated.
+      feedGeneration = currentExploreGeneration()
       // Publishing can replace the list even when the search term stays the same.
       if (page.value === 'community') discussionRevision.value++
       feedCursors.clear()
@@ -386,7 +401,7 @@ export function useJournalData(page: Ref<string>) {
       // A post search doesn't change the calendar or discussions. Restart unfinished requests only.
       void request({ keepHomePanels: sameHome && q !== lastQ && calendar === lastCalendar })
     },
-    { immediate: true }
+    { immediate: !restored }
   )
   watch(favoritePosts, (items) => {
     if (page.value === 'favorites' && !fixture.value)
@@ -406,6 +421,7 @@ export function useJournalData(page: Ref<string>) {
     error,
     hasMore,
     load,
+    snapshotFeed,
     retryHome,
     fixture,
     month,

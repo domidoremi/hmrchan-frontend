@@ -151,6 +151,7 @@ import {
 import JournalFavoriteFilters from './JournalFavoriteFilters.vue'
 import JournalFavoriteEditor from './JournalFavoriteEditor.vue'
 import { useJournalData } from './useJournalData'
+import { useExploreReturnState } from './exploreReturnState'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, journalSavesKey, useJournal } from './context'
 import { journalDialogsKey } from './useJournalDialogs'
@@ -210,6 +211,8 @@ const collectionFilterKey = computed(() =>
     ? JSON.stringify(favoriteFilters.value)
     : ''
 )
+const initialFeed =
+  route.name === 'explore' ? useExploreReturnState(router, root, () => snapshotFeed()) : undefined
 const {
   posts,
   events,
@@ -220,10 +223,11 @@ const {
   error,
   hasMore,
   load,
+  snapshotFeed,
   retryHome,
   fixture,
   month,
-} = useJournalData(page)
+} = useJournalData(page, initialFeed)
 const browseState = computed<JournalResourceState>(() =>
   loading.value ? 'loading' : error.value ? 'error' : resourceStates.value.posts
 )
@@ -852,7 +856,7 @@ watch(
     await nextTick()
     if (root.value) runtime.value?.mount(root.value)
   },
-  { deep: false }
+  { immediate: Boolean(initialFeed) }
 )
 onMounted(() => {
   document.addEventListener('click', documentClick)

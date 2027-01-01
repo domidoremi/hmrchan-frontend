@@ -19,6 +19,20 @@ interface PostEntityRefreshState {
 }
 
 const refreshStates = new Map<string, PostEntityRefreshState>()
+const invalidationListeners = new Set<(id: string) => void>()
+
+export function subscribePostEntityInvalidation(listener: (id: string) => void) {
+  invalidationListeners.add(listener)
+  return () => {
+    invalidationListeners.delete(listener)
+  }
+}
+
+// An uncached preview can rule out reusing a result without owning a newer cache refresh.
+export function notifyPostEntityInvalidation(id: string): void {
+  const key = publicIdKey(id)
+  for (const notify of invalidationListeners) notify(key)
+}
 
 export function trackPostEntityRefresh(id: string) {
   const uuid = publicIdKey(id)
@@ -47,4 +61,5 @@ export function trackPostEntityRefresh(id: string) {
 
 export function invalidatePostEntityRefresh(id: string): void {
   refreshStates.delete(publicIdKey(id))
+  notifyPostEntityInvalidation(id)
 }

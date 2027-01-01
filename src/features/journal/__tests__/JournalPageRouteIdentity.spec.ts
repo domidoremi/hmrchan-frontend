@@ -40,6 +40,7 @@ vi.mock('../useJournalData', () => ({
     posts: ref([]),
     events: ref([]),
     discussions: ref([]),
+    discussionRevision: ref(0),
     resourceStates: ref({ posts: 'ready', events: 'ready', discussions: 'ready' }),
     loading: ref(false),
     error: ref(''),
