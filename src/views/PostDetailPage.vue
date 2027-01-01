@@ -120,6 +120,7 @@
                   <VideoPlayer
                     class="media-viewer-item is-loaded"
                     :src="activeVideoSrc"
+                    v-bind="videoPlayback(activeMedia.id)"
                     :poster="activeVideoPoster"
                     :style="activeMediaElementStyle"
                     playsinline
@@ -372,6 +373,7 @@
       v-model:is-open="isLightboxOpen"
       :media-list="post?.media_files ?? []"
       :initial-index="lightboxInitialIndex"
+      :video-playback="videoPlayback"
       :alt="post?.title || ''"
       @close="restoreLightboxSelection"
     />
@@ -462,6 +464,7 @@ import { defineAsyncComponent } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { usePostDetailTextModal } from './post-detail/usePostDetailTextModal'
+import { usePostVideoPositions } from './post-detail/usePostVideoPositions'
 import {
   buildActiveMediaElementStyle,
   buildActiveMediaViewerStyle,
@@ -535,6 +538,7 @@ const { isAuthenticated, isInitialized } = storeToRefs(authStore)
 const { settings } = storeToRefs(settingsStore)
 
 const postId = computed(() => (route.name === 'post-detail' ? (route.params['id'] as string) : ''))
+const videoPlayback = usePostVideoPositions(postId)
 const post = ref<PostDetailResponse | null>(null)
 const isLoading = ref(false)
 const error = ref<{ message: string | null } | null>(null)

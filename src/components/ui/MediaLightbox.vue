@@ -96,6 +96,7 @@
                   v-else-if="currentMediaSources.kind === 'video'"
                   class="lightbox-media is-loaded"
                   :src="fullSizeUrl"
+                  v-bind="videoPlayback?.(currentMedia.id)"
                   :poster="currentMediaSources.posterUrl || undefined"
                   :subtitles="currentMedia?.subtitles ?? null"
                   playsinline
@@ -195,6 +196,7 @@ import { shouldPrefetch } from '@/utils/modernAPIs'
 import { isFocusTrapCovered, useFocusTrap } from '@/composables/useFocusTrap'
 import { warmDecodedImage } from '@/utils/performance'
 import VideoPlayer from './VideoPlayer.vue'
+import type { VideoPlaybackBinding } from './video-player/useVideoPlayback'
 import Button from './Button.vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { lockBodyScroll, unlockBodyScroll } from '@/utils/bodyScrollLock'
@@ -227,6 +229,7 @@ const props = withDefaults(
   defineProps<{
     isOpen: boolean
     mediaList: MediaItem[]
+    videoPlayback?: (id: string) => VideoPlaybackBinding
     initialIndex?: number
     alt?: string
     allowDownload?: boolean
