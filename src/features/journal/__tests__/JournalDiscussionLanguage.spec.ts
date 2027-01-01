@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
@@ -17,14 +18,16 @@ const mocks = vi.hoisted(() => ({
   auth: { user: { id: 'owner' as string | undefined }, isAuthenticated: true, isInitialized: true },
   ensureAccount: vi.fn(),
   push: vi.fn(),
+  beforeResolve: vi.fn<Router['beforeResolve']>(),
   get: vi.fn(),
   getComments: vi.fn(),
   addComment: vi.fn(),
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => mocks.auth }))
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ fullPath: '/community' }),
-  useRouter: () => ({ push: mocks.push }),
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRoute: () => ({ path: '/community', fullPath: '/community?q=summer#threads' }),
+  useRouter: () => ({ push: mocks.push, beforeResolve: mocks.beforeResolve }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/discussionService', () => ({
@@ -86,6 +89,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true, isInitialized: true })
   mocks.ensureAccount.mockReset().mockResolvedValue(undefined)
+  mocks.push.mockReset()
+  mocks.beforeResolve.mockReset().mockReturnValue(() => {})
   mocks.get.mockReset().mockResolvedValue({ ...item(), is_closed: false })
   mocks.addComment.mockReset()
   mocks.getComments
@@ -921,7 +926,7 @@ describe('discussion dialog language', () => {
       const check = Promise.withResolvers<void>()
       mocks.ensureAccount.mockReturnValueOnce(check.promise)
       const form = document.querySelector<HTMLFormElement>('#comment-form')!
-      form.querySelector('input')!.value = '旧回复'
+      if (change !== 'guest') form.querySelector('input')!.value = '旧回复'
       form.dispatchEvent(new Event('submit', { cancelable: true }))
       expect(mocks.ensureAccount).toHaveBeenCalledOnce()
 
@@ -982,6 +987,10 @@ describe('discussion dialog language', () => {
   async function startGuestRedirect() {
     mocks.auth.user.id = undefined
     mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    mocks.ensureAccount.mockImplementation(async () => {
+      mocks.auth.isInitialized = true
+    })
     const navigation = Promise.withResolvers<unknown>()
     mocks.push.mockReturnValueOnce(navigation.promise)
     discussion.open(item())
@@ -1029,10 +1038,6 @@ describe('discussion dialog language', () => {
   it.each(['dialog replacement', 'session reset'])(
     'ignores a late login navigation result after %s',
     async (change) => {
-      mocks.auth.isInitialized = false
-      mocks.ensureAccount.mockImplementationOnce(async () => {
-        mocks.auth.isInitialized = true
-      })
       const { navigation } = await startGuestRedirect()
       if (change === 'dialog replacement') {
         runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog')
@@ -1049,21 +1054,239 @@ describe('discussion dialog language', () => {
     }
   )
 
-  it('still redirects a guest submitting from the current dialog', async () => {
+  async function loginRouter() {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/community', component: {} },
+        { path: '/login', name: 'login', component: {} },
+        { path: '/community/discussions/:id', name: 'discussion-detail', component: {} },
+      ],
+    })
+    await router.push('/community?q=summer#threads')
+    mocks.push.mockImplementation(router.push)
+    mocks.beforeResolve.mockImplementation(router.beforeResolve)
+    return router
+  }
+
+  it('offers guests a localized login action and returns directly to the selected discussion', async () => {
+    const router = await loginRouter()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     mocks.auth.user.id = undefined
     mocks.auth.isAuthenticated = false
     discussion.open(item())
     await flushPromises()
     const form = document.querySelector<HTMLFormElement>('#comment-form')!
-    form.querySelector('input')!.value = '回复'
-    form.dispatchEvent(new Event('submit', { cancelable: true }))
+    const input = form.querySelector('input')!
+    const button = form.querySelector('button')!
+    expect(input.hidden).toBe(true)
+    expect(input.disabled).toBe(true)
+    expect(button.textContent).toBe(i18n.global.t('comment.loginRequiredTitle'))
+    i18n.global.locale.value = 'ja'
+    await nextTick()
+    expect(button.textContent).toBe(i18n.global.t('comment.loginRequiredTitle'))
+    button.click()
+    button.click()
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     await flushPromises()
+    const redirect = '/community/discussions/' + id
     expect(mocks.push).toHaveBeenCalledExactlyOnceWith({
       path: '/login',
-      query: { redirect: '/community' },
+      query: { redirect },
     })
+    expect(router.currentRoute.value.query).toEqual({ redirect })
+    expect(router.resolve(redirect)).toMatchObject({ name: 'discussion-detail', params: { id } })
+    expect(host.dialog.open).toBe(false)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('keeps an edited draft and focus when the author declines to leave for login', async () => {
+    const router = await loginRouter()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const ready = Promise.withResolvers<void>()
+    router.beforeEach(() => ready.promise)
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    mocks.ensureAccount.mockImplementationOnce(async () => {
+      mocks.auth.isInitialized = true
+    })
+    discussion.open(item())
+    await flushPromises()
+    const input = await setReplyDraft('第一版')
+    const submit = input.form!.querySelector('button')!
+    submit.click()
+    await flushPromises()
+    expect(confirm).not.toHaveBeenCalled()
+    await setReplyDraft('补充后 & 私人回复', input)
+    input.setSelectionRange(2, 4)
+    ready.resolve()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(confirm.mock.calls[0]![0]).toContain(i18n.global.t('journal.community.discardReplies'))
+    expect(router.currentRoute.value.path).toBe('/community')
+    expect(host.dialog.open).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('补充后 & 私人回复')
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4])
+    expect(input.disabled).toBe(false)
+    expect(submit.textContent).toBe(i18n.global.t('comment.loginRequiredTitle'))
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    submit.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.query).toEqual({ redirect: '/community/discussions/' + id })
+    expect(getActiveUpdateBlockerIds()).toEqual([])
     expect(host.dialog.open).toBe(false)
     expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('lets a guest sign in elsewhere and reply without reopening the dialog', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(input.disabled).toBe(true)
+    mocks.auth.user.id = 'owner'
+    mocks.auth.isAuthenticated = true
+    await nextTick()
+    expect(input.hidden).toBe(false)
+    expect(input.disabled).toBe(false)
+    const submit = input.form!.querySelector('button')!
+    expect(submit.textContent).toBe(i18n.global.t('comment.reply'))
+    await setReplyDraft('新回复', input)
+    mocks.addComment.mockResolvedValueOnce(reply('新回复'))
+    submit.click()
+    await flushPromises()
+    expect(mocks.addComment).toHaveBeenCalledExactlyOnceWith(id, { content: '新回复' })
+    expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it('also protects a draft in a previous discussion when signing in from a new one', async () => {
+    const router = await loginRouter()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    discussion.open(item())
+    await flushPromises()
+    await setReplyDraft('上一条讨论的回复')
+    mocks.auth.isInitialized = true
+    const next = { ...item('新讨论'), id: '019ab001-0000-7000-8000-000000000002' }
+    mocks.get.mockResolvedValueOnce({ ...next, is_closed: false })
+    discussion.open(next)
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('#comment-form button')!.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.path).toBe('/community')
+    host.dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    expect(input.hidden).toBe(false)
+    expect(input.value).toBe('上一条讨论的回复')
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+  })
+
+  it('does not navigate away from a replacement dialog while login is loading', async () => {
+    const router = await loginRouter()
+    const ready = Promise.withResolvers<void>()
+    router.beforeEach(() => ready.promise)
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('#comment-form button')!.click()
+    await flushPromises()
+    expect(mocks.push).toHaveBeenCalledOnce()
+    runtime.UI.openDialog('<h2 id="dialog-title">新弹窗</h2>', 'other-dialog')
+    ready.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/community')
+    expect(host.dialog.open).toBe(true)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('allows a new login attempt in the same discussion while an old navigation finishes', async () => {
+    const router = await loginRouter()
+    const first = Promise.withResolvers<void>()
+    router.beforeEach(vi.fn().mockReturnValueOnce(first.promise))
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) runtime.UI.closeDialog()
+      discussion.open(item())
+      await flushPromises()
+      document.querySelector<HTMLButtonElement>('#comment-form button')!.click()
+      await flushPromises()
+    }
+    first.resolve()
+    await flushPromises()
+    expect(mocks.push).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(host.dialog.open).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('allows retry from the keyboard after a blocked guest login', async () => {
+    const router = await loginRouter()
+    const allow = router.beforeEach(() => false)
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    await flushPromises()
+    const login = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    login.focus()
+    login.click()
+    // A browser drops focus when the submit button is disabled.
+    login.blur()
+    await flushPromises()
+    expect(document.activeElement).toBe(login)
+    expect(login.disabled).toBe(false)
+    expect(login.textContent).toBe(i18n.global.t('comment.loginRequiredTitle'))
+    expect(getActiveUpdateBlockerIds()).toEqual([])
+    expect(host.dialog.open).toBe(true)
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(
+      i18n.global.t('journal.toast.connectFailed'),
+      undefined,
+      { type: 'error' }
+    )
+    allow()
+    login.click()
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(host.dialog.open).toBe(false)
+    expect(mocks.addComment).not.toHaveBeenCalled()
+  })
+
+  it('keeps a live composition when the account settles as a guest and focuses login when cleared', async () => {
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    mocks.auth.isInitialized = false
+    discussion.open(item())
+    await flushPromises()
+    const input = document.querySelector<HTMLInputElement>('#comment-form input')!
+    const login = input.form!.querySelector('button')!
+    input.focus()
+    input.dispatchEvent(new Event('compositionstart'))
+    mocks.auth.isInitialized = true
+    await nextTick()
+    expect(input.disabled).toBe(false)
+    expect(login.disabled).toBe(true)
+    expect(getActiveUpdateBlockerIds()).toEqual(['journal-discussion'])
+    await setReplyDraft('想留下的文字', input)
+    input.dispatchEvent(new Event('compositionend'))
+    expect(input.hidden).toBe(false)
+    expect(input.value).toBe('想留下的文字')
+    expect(login.textContent).toBe(i18n.global.t('comment.loginRequiredTitle'))
+    await setReplyDraft('', input)
+    expect(document.activeElement).toBe(login)
+    expect(input.hidden).toBe(true)
+    expect(getActiveUpdateBlockerIds()).toEqual([])
   })
 
   it('allows initial account restoration but ignores a reply after a later session reset', async () => {
@@ -1434,6 +1657,20 @@ describe('discussion dialog loading', () => {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     return { input, button }
   }
+
+  it('preserves keyboard focus on guest sign-in when the full discussion loads', async () => {
+    const finishDetails = delayDetails()
+    mocks.auth.user.id = undefined
+    mocks.auth.isAuthenticated = false
+    discussion.open(item())
+    const login = document.querySelector<HTMLButtonElement>('#comment-form button')!
+    login.focus()
+    finishDetails()
+    await flushPromises()
+    expect(login.isConnected).toBe(false)
+    expect(document.activeElement).toBe(document.querySelector('#comment-form button'))
+    expect(document.querySelector<HTMLInputElement>('#comment-form input')!.hidden).toBe(true)
+  })
 
   it('respects the closed list entry until the full discussion confirms it reopened', async () => {
     const finishDetails = delayDetails()
