@@ -55,7 +55,7 @@
       @change="change"
       @reset="resetFilters"
       @save="save"
-      @open="dialogs.openPost($event)"
+      @open="openCard"
       @explore="router.push('/explore')"
     >
       <template v-if="page === 'favorites' && auth.isAuthenticated && !fixture" #organize>
@@ -212,7 +212,14 @@ const collectionFilterKey = computed(() =>
     : ''
 )
 const initialFeed =
-  route.name === 'explore' ? useExploreReturnState(router, root, () => snapshotFeed()) : undefined
+  route.name === 'explore'
+    ? useExploreReturnState(
+        router,
+        root,
+        () => snapshotFeed(),
+        () => visiblePosts.value
+      )
+    : undefined
 const {
   posts,
   events,
@@ -700,6 +707,13 @@ async function save(post: JournalPost, event: MouseEvent) {
     if (currentSession()) pendingSaves.delete(key)
   }
 }
+function openCard(post: JournalPost) {
+  if (route.name === 'explore') {
+    const { position } = router.options.history.state
+    if (typeof position === 'number') return dialogs.openPost(post, { exploreFrom: position })
+  }
+  return dialogs.openPost(post)
+}
 function handleClick(event: MouseEvent) {
   const target =
     event.target instanceof Element
@@ -712,7 +726,7 @@ function handleClick(event: MouseEvent) {
   if (data['action'] === 'edit-favorite') editFavorite(target)
   if (data['open'] && (fixture.value || isUuidV7String(data['open']))) {
     const post = posts.value.find((item) => item.id === data['open'])
-    if (post) void dialogs.openPost(post)
+    if (post) void openCard(post)
   }
   if (data['discussion']) {
     const item = discussions.value.find((entry) => entry.id === data['discussion'])

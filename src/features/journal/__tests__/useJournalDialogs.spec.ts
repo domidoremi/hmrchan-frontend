@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   unlikePost: vi.fn(),
   savedFeedback: vi.fn(),
   push: vi.fn(),
+  resolve: vi.fn<Router['resolve']>(),
   beforeResolve: vi.fn<Router['beforeResolve']>(),
   route: { query: {}, fullPath: '/' },
   toast: vi.fn<JournalRuntime['UI']['toast']>(),
@@ -41,7 +42,11 @@ vi.mock('@/stores', () => ({
 vi.mock('vue-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => mocks.route,
-  useRouter: () => ({ push: mocks.push, beforeResolve: mocks.beforeResolve }),
+  useRouter: () => ({
+    push: mocks.push,
+    resolve: mocks.resolve,
+    beforeResolve: mocks.beforeResolve,
+  }),
 }))
 vi.mock('@/services/authSurface', () => ({
   ensureAuthStoreLoaded: mocks.loadAuth,
@@ -135,6 +140,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   swipeEnabled = true
   mocks.push.mockReset()
+  mocks.resolve.mockReset()
   mocks.beforeResolve.mockReset().mockReturnValue(() => {})
   mocks.route.fullPath = '/'
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
@@ -585,9 +591,47 @@ describe('journal dialog requests and real media', () => {
     })
     await router.push(origin)
     mocks.push.mockImplementation((href: string) => router.push(href))
+    mocks.resolve.mockImplementation(router.resolve)
     mocks.beforeResolve.mockImplementation((guard) => router.beforeResolve(guard))
     return router
   }
+
+  it.each(['preview', 'gallery', 'back to preview', 'retry'])(
+    'keeps the Explore origin and selected media through the %s link without changing its shareable URL',
+    async (source) => {
+      const router = await startDetailNavigation('/explore?view=list&platform=twitter#results')
+      if (source === 'retry')
+        mocks.getPost
+          .mockRejectedValueOnce(new ApiError('Unavailable', 404))
+          .mockRejectedValueOnce(new ApiError('Unavailable', 404))
+      const origin = { exploreFrom: 0 }
+      await dialogs.openPost(post(), origin)
+      const dialog = document.querySelector('dialog')!
+      if (source === 'retry') {
+        dialog.querySelector<HTMLButtonElement>('[data-detail-retry]')!.click()
+        await flushPromises()
+        dialog.querySelector<HTMLButtonElement>('[data-detail-retry]')!.click()
+        await flushPromises()
+      }
+      if (source === 'gallery' || source === 'back to preview') {
+        dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+        await flushPromises()
+        dialog.querySelector<HTMLButtonElement>('[data-real-gallery-index="1"]')!.click()
+        if (source === 'back to preview') {
+          dialog.querySelector<HTMLButtonElement>('[data-dialog-post]')!.click()
+          await flushPromises()
+        }
+      }
+      const link = dialog.querySelector<HTMLAnchorElement>('a[data-dialog-detail]')!
+      const href = link.getAttribute('href')!
+      expect(href).toBe('/post/' + id + (source === 'gallery' ? '?mediaId=two' : ''))
+      expect(followsInApp(link)).toBe(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(href)
+      expect(router.options.history.state).toMatchObject(origin)
+      expect(dialog.open).toBe(false)
+    }
+  )
 
   it('returns from a gallery link to the filtered feed and leaves a blocked dialog focused', async () => {
     const origin = '/explore?view=list&platform=twitter#results'
@@ -632,6 +676,7 @@ describe('journal dialog requests and real media', () => {
       expect(dialog.open).toBe(false)
       expect(opened).toHaveBeenCalledTimes(2)
       expect(browser.history.state).toMatchObject({ back: origin })
+      expect(browser.history.state).not.toHaveProperty('exploreFrom')
       backOrReplace(router, '/')
       await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(origin))
     } finally {
