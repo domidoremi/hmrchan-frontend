@@ -48,6 +48,38 @@ describe('router scroll preservation', () => {
     }
   })
 
+  it.each(['#issue-film', '', '#issue-latest'])(
+    'returns keyboard focus to the saved reading position on home history navigation to "%s"',
+    async (hash) => {
+      document.body.innerHTML =
+        '<main class="immersive-home"><section class="immersive-chapter" id="issue-film" tabindex="-1"></section><section class="immersive-chapter" id="issue-calendar" tabindex="-1"><button>Event</button></section></main>'
+      const film = document.getElementById('issue-film')!
+      const calendar = document.getElementById('issue-calendar')!
+      const control = document.querySelector('button')!
+      vi.stubGlobal('scrollY', 1500)
+      vi.stubGlobal('innerHeight', 600)
+      vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockReturnValue(2600)
+      vi.spyOn(film, 'getBoundingClientRect').mockReturnValue({ top: -750 } as DOMRect)
+      vi.spyOn(calendar, 'getBoundingClientRect').mockReturnValue({ top: 60 } as DOMRect)
+      const focus = vi.spyOn(film, 'focus')
+      const scroll = createScrollBehavior()
+      const restore = () =>
+        scroll(route('/', hash), route('/', '#issue-calendar'), { left: 0, top: 900 })
+
+      calendar.focus()
+      await expect(restore()).resolves.toEqual({ left: 0, top: 900, behavior: 'auto' })
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true })
+      expect(document.activeElement).toBe(film)
+
+      calendar.focus()
+      const pending = restore()
+      control.focus()
+      await pending
+      expect(document.activeElement).toBe(control)
+      expect(focus).toHaveBeenCalledOnce()
+    }
+  )
+
   it('waits for an asynchronous home chapter only on the requesting navigation', () => {
     vi.useFakeTimers()
     const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
@@ -76,7 +108,7 @@ describe('router scroll preservation', () => {
     }
   })
 
-  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'navigation'])(
+  it.each(['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate', 'navigation'])(
     'does not jump to a late home chapter after %s cancels the request',
     (cancellation) => {
       vi.useFakeTimers()

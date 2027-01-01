@@ -18,6 +18,12 @@ export function useHomeChapterSettle(home: Ref<HTMLElement | undefined>) {
     direction = 0
   }
 
+  function cancelIntent() {
+    clearTimeout(timer)
+    touching = false
+    intent = false
+  }
+
   function settle() {
     clearTimeout(timer)
     if (!intent || touching || !direction) return
@@ -86,14 +92,8 @@ export function useHomeChapterSettle(home: Ref<HTMLElement | undefined>) {
       },
       options
     )
-    window.addEventListener(
-      'touchcancel',
-      () => {
-        touching = false
-        intent = false
-      },
-      options
-    )
+    window.addEventListener('touchcancel', cancelIntent, options)
+    window.addEventListener('popstate', cancelIntent, options)
     window.addEventListener(
       'keydown',
       (event) => {

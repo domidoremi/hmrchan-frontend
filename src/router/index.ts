@@ -20,6 +20,7 @@ import { resolveCommentAnchor } from '@/composables/useCommentAnchor'
 import {
   isHomeSectionRoute,
   requestHomeSectionAnchor,
+  restoreHomeChapterFocus,
 } from '@/features/journal/editions/homeAnchor'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import {
@@ -623,6 +624,7 @@ export function createScrollBehavior(): RouterScrollBehavior {
           const waitedTooLong = Date.now() - startTime > maxWaitMs
 
           if (maxScrollable >= targetTop || waitedTooLong) {
+            if (to.path === from.path && to.hash !== from.hash) restoreHomeChapterFocus(targetTop)
             finish({ left: targetLeft, top: targetTop, behavior: 'auto' })
             return
           }
