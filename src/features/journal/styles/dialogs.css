@@ -421,6 +421,23 @@ body.site-body.app-dialog-open {
   margin: 0 auto 20px;
   border-radius: 50%;
 }
+.site-body #app-dialog.author-dialog .home-resource-state {
+  min-height: 0;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.site-body #app-dialog .profile-summary .home-resource-state {
+  justify-content: center;
+}
+.site-body #app-dialog .author-posts-title {
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  font-weight: 500;
+}
+.site-body #app-dialog .author-posts-title::first-letter {
+  text-transform: uppercase;
+}
 .site-body #app-dialog .profile-stats {
   display: flex;
   gap: 40px;

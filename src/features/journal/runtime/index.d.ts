@@ -23,7 +23,7 @@ export interface JournalRuntimeOptions {
 export interface JournalRuntime {
   UI: {
     openDialog(
-      content: string,
+      content: string | HTMLElement,
       className?: string,
       view?: {
         key: string
@@ -32,6 +32,7 @@ export interface JournalRuntime {
         saveFields?(): void
         restoreFields?: boolean
         render(): void
+        unmount?(): void
         onDiscard?(): void
       }
     ): void

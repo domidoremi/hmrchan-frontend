@@ -9,7 +9,6 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { authorService } from '@/api/authorService'
 import { ApiError } from '@/api/client'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
@@ -41,6 +40,7 @@ import {
   notifyFavoriteStatus,
 } from './feedback'
 import { useJournalAccount } from './useJournalAccount'
+import { useJournalAuthor } from './useJournalAuthor'
 import type { JournalRuntime } from './runtime'
 
 export const journalDialogsKey: InjectionKey<ReturnType<typeof useJournalDialogs>> =
@@ -123,7 +123,7 @@ export function useJournalDialogs(
     const source = publicAuthorAvatar(post.avatar)
     return `<img data-author-avatar="${esc(post.authorId ?? '')}"${source ? ` src="${esc(source)}"` : ''} alt="" width="${size}" height="${size}" decoding="async" referrerpolicy="no-referrer">`
   }
-  function hydratePortraits(excludedAuthorIds: ReadonlySet<string> = new Set()) {
+  function hydratePortraits() {
     for (const image of document.querySelectorAll<HTMLImageElement>(
       '#app-dialog img[data-author-avatar]'
     )) {
@@ -131,7 +131,6 @@ export function useJournalDialogs(
         if (image.isConnected) image.src = AUTHOR_AVATAR_FALLBACK
       }
       image.addEventListener('error', fallback, { once: true })
-      if (excludedAuthorIds.has(image.dataset['authorAvatar'] ?? '')) continue
       if (image.getAttribute('src')) continue
       void loadPublicAuthorAvatar(image.dataset['authorAvatar']).then((source) => {
         if (image.isConnected) image.src = source ?? AUTHOR_AVATAR_FALLBACK
@@ -149,11 +148,11 @@ export function useJournalDialogs(
     dialogRead ??= new AbortController()
     return config(dialogRead.signal)
   }
-  function resultRows(items: JournalPost[], time = false) {
+  function resultRows(items: JournalPost[]) {
     return items
       .map(
         (post) =>
-          `<button class="search-result" data-dialog-post="${esc(post.id)}">${post.image ? `<img src="${esc(post.image)}" alt="" width="44" height="50">` : icon('file')}<span>${esc(post.title)}<small>${time ? `<span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span>` : `${esc(platforms[post.platform] || post.platform)} · ${esc(post.author)}`}</small></span>${icon('chevron')}</button>`
+          `<button class="search-result" data-dialog-post="${esc(post.id)}">${post.image ? `<img src="${esc(post.image)}" alt="" width="44" height="50">` : icon('file')}<span>${esc(post.title)}<small>${esc(platforms[post.platform] || post.platform)} · ${esc(post.author)}</small></span>${icon('chevron')}</button>`
       )
       .join('')
   }
@@ -696,64 +695,20 @@ export function useJournalDialogs(
       }
     }
   }
-  async function openAuthor(id: string, name: string) {
-    const viewKey = `author:${id || name}`
-    let items = [...posts.values()].filter((post) =>
-      id ? post.authorId === id : post.author === name
-    )
-    let avatar = id ? items.find((item) => item.avatar)?.avatar : undefined,
-      count: number | null = null
-    const render = (loaded = false) => {
-      const visible = items.map((item) => posts.get(item.id) ?? item)
-      for (const item of visible) posts.delete(item.id)
-      remember(visible)
-      ui().openDialog(
-        `<div class="profile-summary">${portrait({ avatar, authorId: id }, 85)}<h2 id="dialog-title">${esc(name || t('search.type.author'))}</h2>${count !== null ? `<p class="author-post-count" data-count="${count}">${esc(t('author.postCount', { count }))}</p>` : ''}${isUuidV7String(id) ? `<a class="button button-dark" href="/author/${esc(id)}"><span class="author-profile-label">${esc(t('nav.authorDetail'))}</span> ${icon('arrow-up-right')}</a>` : ''}</div><div class="search-results">${resultRows(visible, true)}</div>`,
-        'author-dialog',
-        {
-          key: viewKey,
-          labelKey: 'search.type.author',
-          render: loaded ? () => render(true) : () => void openAuthor(id, name),
-        }
-      )
-      for (const post of visible) dialogPosts.set(post.id, post)
-      hydratePortraits(id ? new Set([id]) : undefined)
-    }
-    render()
-    const request = readConfig()
-    try {
-      if (!id) {
-        if (fixture.value) return
-        const found = await searchService.searchAuthors({ q: name, limit: 6 }, request)
-        if (request.signal.aborted) return
-        const matches = found.items.filter((author) =>
-          [author.display_name, author.username, author.name].includes(name)
-        )
-        if (matches.length !== 1 || !matches[0]) return
-        id = matches[0].id
+  const author = useJournalAuthor(runtime, {
+    posts,
+    readConfig,
+    showPosts(items) {
+      dialogPosts.clear()
+      for (const item of items) {
+        posts.delete(item.id)
+        dialogPosts.set(item.id, item)
       }
-      const [profile, recent] = await Promise.allSettled([
-        authorService.getAuthor(id, request),
-        authorService.listAuthorPosts(id, { limit: 12 }, request),
-      ])
-      if (request.signal.aborted || !active('author-dialog')) return
-      if (recent.status === 'fulfilled') {
-        items = recent.value.items.map(postModel)
-        remember(items)
-      }
-      if (profile.status === 'fulfilled' && profile.value.id === id) {
-        const author = profile.value
-        avatar = publicAuthorAvatar(author.avatar_url) ?? avatar ?? AUTHOR_AVATAR_FALLBACK
-        name = author.display_name || author.name || author.username || name
-        count = author.post_count ?? null
-      } else avatar ??= AUTHOR_AVATAR_FALLBACK
-      render(true)
-      if (profile.status === 'rejected' && recent.status === 'rejected') {
-        ui().toast(t('journal.toast.authorFailed'))
-      }
-    } catch {
-      if (!request.signal.aborted) ui().toast(t('journal.toast.authorFailed'))
-    }
+      remember(items)
+    },
+  })
+  function openAuthor(id: string, name: string) {
+    return author.openAuthor(id, name, fixture.value)
   }
   function click(event: MouseEvent) {
     const button =
@@ -797,6 +752,7 @@ export function useJournalDialogs(
       void search(document.querySelector<HTMLInputElement>('#global-search')?.value || '')
   }
   function refreshPostTimes(root: Element) {
+    if (active('author-dialog')) return
     for (const node of root.querySelectorAll<HTMLElement>('[data-post-time]')) {
       const post = findPost(node.dataset['postTime']!)
       if (post) node.textContent = journalPostTimeLabel(post, t, locale.value)
@@ -871,12 +827,6 @@ export function useJournalDialogs(
         link.setAttribute('aria-label', link.title)
       }
     }
-    if (active('author-dialog')) {
-      text('.author-profile-label', t('nav.authorDetail'))
-      const count = root.querySelector<HTMLElement>('.author-post-count')
-      if (count)
-        count.textContent = t('author.postCount', { count: Number(count.dataset['count']) })
-    }
   }
   function cancelReads() {
     dialogRead?.abort()
@@ -885,6 +835,7 @@ export function useJournalDialogs(
     cancelSearch()
   }
   const changed = () => {
+    author.deactivateAuthor()
     const video = document.querySelector<HTMLVideoElement>('#app-dialog video')
     if (video && !video.paused) video.pause()
     visibleDetail = undefined
@@ -954,7 +905,8 @@ export function useJournalDialogs(
     const root = runtime.value && document.querySelector('#app-dialog[open] #dialog-content')
     if (root) refreshPostTimes(root)
   })
-  watch(() => route.fullPath, changed)
+  // The shell keeps dialogs open when only filters or the hash change.
+  watch(() => route.path, changed)
   watch(
     () => auth.user?.id,
     (next, previous) => {
@@ -964,11 +916,15 @@ export function useJournalDialogs(
           : undefined
       searches.clear()
       if (previous) {
+        // The author preview may reuse favorites, including the previous reader's notes and tags.
+        posts.clear()
+        dialogPosts.clear()
         changed()
         runtime.value?.UI.closeDialog(true)
       } else {
         cancelReads()
         restoreSearch?.()
+        void author.resumeAuthor()
       }
     },
     { flush: 'sync' }

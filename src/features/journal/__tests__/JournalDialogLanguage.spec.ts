@@ -1,6 +1,7 @@
 import { defineComponent, h, nextTick, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { getMediaStreamUrl } from '@/utils/mediaOptimizer'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
@@ -10,6 +11,7 @@ import type { JournalPost } from '../models'
 import { createJournalTestI18n, type JournalTestLocale } from './journalTestI18n'
 
 const mocks = vi.hoisted(() => ({
+  route: { path: '/explore', fullPath: '/explore', query: {} },
   auth: { user: { id: 'owner' }, isAuthenticated: true },
   favorites: {
     items: [] as { post_id: string }[],
@@ -33,7 +35,7 @@ vi.mock('@/stores', () => ({
   useFavoritesStore: () => mocks.favorites,
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, fullPath: '/explore' }),
+  useRoute: () => mocks.route,
   useRouter: () => ({ push: mocks.routerPush }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
@@ -107,6 +109,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-11-11T12:00:00Z'))
   originalDocumentLanguage = document.documentElement.lang
   document.documentElement.lang = 'en'
+  mocks.route = reactive({ path: '/explore', fullPath: '/explore', query: {} })
   mocks.auth = reactive({ user: { id: 'owner' }, isAuthenticated: true })
   mocks.favorites.items = []
   mocks.favorites.getFavoriteStatus.mockReset().mockResolvedValue(false)
@@ -124,8 +127,9 @@ beforeEach(() => {
   })
   mocks.listPosts.mockResolvedValue({ items: [post()], has_more: false })
   mocks.searchPosts.mockResolvedValue({ items: [post()], has_more: false })
-  mocks.getAuthor.mockResolvedValue({ id, avatar_url: '/author.webp', post_count: 3 })
-  mocks.listAuthorPosts.mockResolvedValue({ items: [post()] })
+  mocks.searchAuthors.mockReset()
+  mocks.getAuthor.mockReset().mockResolvedValue({ id, avatar_url: '/author.webp', post_count: 3 })
+  mocks.listAuthorPosts.mockReset().mockResolvedValue({ items: [post()] })
   document.body.innerHTML =
     '<main id="main-content"></main><dialog id="app-dialog"><div class="dialog-head"><button data-close>Close</button></div><div id="dialog-content"></div></dialog><div id="toast"></div>'
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
@@ -490,6 +494,335 @@ describe('cached search results', () => {
       }
     }
   )
+})
+
+describe('independent author preview requests', () => {
+  const profile = { id, display_name: 'Live author', post_count: 12 }
+  const recent = { ...post('Latest update'), authorId: id }
+  const heading = () => dialog.querySelector('.profile-summary #dialog-title')?.textContent
+  const row = () => dialog.querySelector<HTMLButtonElement>('.search-results .search-result')!
+
+  it('shows the profile before recent posts settle and retries only the failed list', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[] }>()
+    dialogs.remember([{ ...post('Cached update'), id: favoriteId, authorId: id }])
+    mocks.getAuthor.mockResolvedValueOnce(profile)
+    mocks.listAuthorPosts.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      items: [recent],
+    })
+    const opening = dialogs.openAuthor(id, 'Preview')
+    await flushPromises()
+    expect(heading()).toBe(profile.display_name)
+    expect(row().textContent).toContain('Cached update')
+
+    pending.reject(new Error('Posts unavailable'))
+    await opening
+    await flushPromises()
+    expect(heading()).toBe(profile.display_name)
+    expect(row().textContent).toContain('Cached update')
+    dialog.querySelector<HTMLButtonElement>('.search-results .home-resource-state button')!.click()
+    await flushPromises()
+
+    expect(mocks.getAuthor).toHaveBeenCalledOnce()
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
+    expect(dialog.querySelector('.search-results .home-resource-state')).toBeNull()
+    expect(dialog.querySelectorAll('.search-result')).toHaveLength(1)
+    expect(row().textContent).toContain(recent.title)
+  })
+
+  it('still opens a cached post when the recent list fails', async () => {
+    const cached = { ...post('Cached update'), id: favoriteId, authorId: id }
+    dialogs.remember([cached])
+    mocks.listAuthorPosts.mockRejectedValueOnce(new Error('Posts unavailable'))
+    mocks.getPost.mockResolvedValueOnce(cached)
+    await dialogs.openAuthor(id, 'Preview')
+    row().click()
+    await flushPromises()
+    expect(mocks.getPost).toHaveBeenCalledExactlyOnceWith(cached.id, expect.any(Object))
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(cached.title)
+  })
+
+  it('shows recent posts before the profile settles and retries only the failed profile', async () => {
+    const pending = Promise.withResolvers<typeof profile>()
+    mocks.getAuthor.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(profile)
+    mocks.listAuthorPosts.mockResolvedValueOnce({ items: [recent] })
+    const opening = dialogs.openAuthor(id, 'Preview')
+    await flushPromises()
+    expect(row().textContent).toContain(recent.title)
+
+    pending.reject(new Error('Profile unavailable'))
+    await opening
+    await flushPromises()
+    expect(row().textContent).toContain(recent.title)
+    dialog.querySelector<HTMLButtonElement>('.profile-summary .home-resource-state button')!.click()
+    await flushPromises()
+
+    expect(mocks.getAuthor).toHaveBeenCalledTimes(2)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+    expect(dialog.querySelector('.profile-summary .home-resource-state')).toBeNull()
+    expect(heading()).toBe(profile.display_name)
+    expect(row().textContent).toContain(recent.title)
+  })
+
+  it('localizes both failures and keeps focus on retry until the empty list is ready', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[] }>()
+    mocks.getAuthor.mockRejectedValueOnce(new Error('Offline'))
+    mocks.listAuthorPosts
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(pending.promise)
+    await dialogs.openAuthor(id, 'Preview')
+    const profileRetry = dialog.querySelector<HTMLButtonElement>('.profile-summary button')!
+    const postsRetry = dialog.querySelector<HTMLButtonElement>('.search-results button')!
+    postsRetry.focus()
+    for (const locale of ['ja', 'zh-CN', 'zh-TW', 'en'] as const) {
+      await language(locale)
+      const t = i18n.global.t
+      expect(profileRetry.getAttribute('aria-label')).toBe(
+        t('journal.states.retryNamed', { label: t('journal.authorPreview.profile') })
+      )
+      expect(postsRetry.getAttribute('aria-label')).toBe(
+        t('journal.states.retryNamed', { label: t('journal.authorPreview.recent') })
+      )
+      expect(document.activeElement).toBe(postsRetry)
+    }
+    postsRetry.click()
+    postsRetry.click()
+    await nextTick()
+    expect(postsRetry.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(postsRetry)
+    pending.resolve({ items: [] })
+    await flushPromises()
+    const empty = dialog.querySelector('.search-results [role="status"]')
+    expect(empty?.textContent).toBe(i18n.global.t('journal.states.noPosts'))
+    expect(document.activeElement).toBe(empty)
+    expect(profileRetry.isConnected).toBe(true)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.getAuthor).toHaveBeenCalledOnce()
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('keeps profile retry focus after another error and does not take it from a post on success', async () => {
+    const pending = Promise.withResolvers<typeof profile>()
+    mocks.getAuthor
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockReturnValueOnce(pending.promise)
+    await dialogs.openAuthor(id, 'Preview')
+    const retry = dialog.querySelector<HTMLButtonElement>('.profile-summary button')!
+    retry.focus()
+    retry.click()
+    await flushPromises()
+    expect(document.activeElement).toBe(retry)
+    expect(retry.getAttribute('aria-disabled')).toBe('false')
+    retry.click()
+    const selected = row()
+    selected.focus()
+    pending.resolve(profile)
+    await flushPromises()
+    expect(heading()).toBe(profile.display_name)
+    expect(document.activeElement).toBe(selected)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+  })
+
+  it('retries a failed name lookup without mixing in cached posts by a namesake', async () => {
+    const recentPage = Promise.withResolvers<{ items: JournalPost[] }>()
+    dialogs.remember([{ ...post('Other author'), id: favoriteId, authorId: favoriteId }])
+    mocks.searchAuthors.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({
+      items: [
+        { id, name: post().author },
+        { id: favoriteId, name: 'Different' },
+      ],
+    })
+    mocks.listAuthorPosts.mockReturnValueOnce(recentPage.promise)
+    await dialogs.openAuthor('', post().author)
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(mocks.listAuthorPosts).not.toHaveBeenCalled()
+    expect(row()).toBeNull()
+    const retry = dialog.querySelector<HTMLButtonElement>('.profile-summary button')!
+    retry.focus()
+    retry.click()
+    await flushPromises()
+    expect(mocks.searchAuthors).toHaveBeenCalledTimes(2)
+    expect(mocks.getAuthor).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.activeElement).toBe(dialog.querySelector('#dialog-title'))
+    expect(row()).toBeNull()
+    expect(dialog.querySelector('a')?.getAttribute('href')).toBe('/author/' + id)
+    recentPage.resolve({ items: [recent] })
+    await flushPromises()
+    expect(row().textContent).toContain(recent.title)
+  })
+
+  it('keeps the preview usable on same-page filter and hash changes', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[] }>()
+    mocks.listAuthorPosts.mockReturnValueOnce(pending.promise)
+    const opening = dialogs.openAuthor(id, 'Preview')
+    mocks.route.fullPath = '/explore?platform=x#latest'
+    await nextTick()
+    const aborted = mocks.listAuthorPosts.mock.calls[0]![2].signal.aborted
+    pending.resolve({ items: [recent] })
+    await opening
+    expect(aborted).toBe(false)
+    expect(row().textContent).toContain(recent.title)
+    expect(row().closest('[inert]')).toBeNull()
+    row().click()
+    await flushPromises()
+    expect(dialog.querySelector('[data-dialog-back]')?.hasAttribute('hidden')).toBe(false)
+  })
+
+  it('does not assume the first page contains every author with this name', async () => {
+    mocks.searchAuthors.mockResolvedValueOnce({
+      items: [{ id, display_name: 'Same' }],
+      has_more: true,
+      next_cursor: 'more-authors',
+    })
+    await dialogs.openAuthor('', 'Same')
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+      i18n.global.t('journal.authorPreview.noMatch')
+    )
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(mocks.listAuthorPosts).not.toHaveBeenCalled()
+    expect(dialog.querySelector('a')).toBeNull()
+  })
+
+  it('never guesses which author to open for an ambiguous name', async () => {
+    dialogs.remember([{ ...post('Namesake'), author: 'Same', authorId: favoriteId }])
+    mocks.searchAuthors.mockResolvedValueOnce({
+      items: [
+        { id, display_name: 'Same' },
+        { id: favoriteId, username: 'Same' },
+      ],
+    })
+    await dialogs.openAuthor('', 'Same')
+    expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+      i18n.global.t('journal.authorPreview.noMatch')
+    )
+    expect(dialog.querySelector('a')).toBeNull()
+    expect(row()).toBeNull()
+    expect(mocks.getAuthor).not.toHaveBeenCalled()
+    expect(mocks.listAuthorPosts).not.toHaveBeenCalled()
+  })
+
+  it('hands focus back to the list title when refreshed rows replace a cached post', async () => {
+    const pending = Promise.withResolvers<{ items: JournalPost[] }>()
+    dialogs.remember([{ ...post('Cached update'), id: favoriteId, authorId: id.toUpperCase() }])
+    mocks.listAuthorPosts.mockReturnValueOnce(pending.promise)
+    const opening = dialogs.openAuthor(id, 'Preview')
+    row().focus()
+    expect(dialog.querySelector('.author-posts-title')?.textContent).toBe(
+      i18n.global.t('journal.authorPreview.cached')
+    )
+    pending.resolve({ items: [recent] })
+    await opening
+    await flushPromises()
+    expect(row().textContent).toContain(recent.title)
+    expect(document.activeElement).toBe(dialog.querySelector('.author-posts-title'))
+  })
+
+  it('does not show cached posts again after access was denied and a retry fails', async () => {
+    dialogs.remember([{ ...post('Cached update'), id: favoriteId, authorId: id }])
+    mocks.listAuthorPosts
+      .mockRejectedValueOnce(new ApiError('Denied', 403))
+      .mockRejectedValueOnce(new ApiError('Offline', 503))
+    await dialogs.openAuthor(id, 'Preview')
+    expect(row()).toBeNull()
+    dialog.querySelector<HTMLButtonElement>('.search-results button')!.click()
+    await flushPromises()
+    expect(row()).toBeNull()
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
+    runtime.UI.closeDialog(true)
+    mocks.listAuthorPosts.mockRejectedValueOnce(new ApiError('Offline', 503))
+    const reopening = dialogs.openAuthor(id, 'Preview')
+    expect(row()).toBeNull()
+    await reopening
+    expect(row()).toBeNull()
+  })
+
+  it.each(['sign out', 'switch account'])(
+    'forgets the previous reader’s favorite previews on %s even if the new list fails',
+    async (change) => {
+      dialogs.remember([
+        {
+          ...post('Saved update'),
+          authorId: id,
+          favoriteId,
+          text: 'Personal note',
+          tags: ['Trip'],
+        },
+      ])
+      mocks.listAuthorPosts.mockRejectedValue(new ApiError('Offline', 503))
+      await dialogs.openAuthor(id, 'Preview')
+      expect(row().textContent).toContain('Saved update')
+
+      if (change === 'sign out') Object.assign(mocks.auth, { user: null, isAuthenticated: false })
+      else mocks.auth.user = { id: 'next' }
+      expect(dialog.open).toBe(false)
+      const opening = dialogs.openAuthor(id, 'Preview')
+      expect(row()).toBeNull()
+      await opening
+      expect(row()).toBeNull()
+      expect(dialog.querySelector('.search-results .home-resource-state button')).not.toBeNull()
+    }
+  )
+
+  it('keeps a confirmed empty author list empty when reopening offline', async () => {
+    dialogs.remember([{ ...post('Previous post'), authorId: id }])
+    mocks.listAuthorPosts
+      .mockResolvedValueOnce({ items: [] })
+      .mockRejectedValueOnce(new ApiError('Offline', 503))
+    await dialogs.openAuthor(id, 'Preview')
+    expect(row()).toBeNull()
+    runtime.UI.closeDialog(true)
+    await dialogs.openAuthor(id, 'Preview')
+    expect(row()).toBeNull()
+  })
+
+  it('restarts unfinished posts on sign-in and ignores the result after switching accounts', async () => {
+    Object.assign(mocks.auth, { user: null, isAuthenticated: false })
+    const before = Promise.withResolvers<{ items: JournalPost[] }>()
+    const after = Promise.withResolvers<{ items: JournalPost[] }>()
+    mocks.getAuthor.mockResolvedValueOnce(profile)
+    mocks.listAuthorPosts.mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise)
+    const opening = dialogs.openAuthor(id, 'Preview')
+    await flushPromises()
+    Object.assign(mocks.auth, { user: { id: 'owner' }, isAuthenticated: true })
+    expect(mocks.listAuthorPosts.mock.calls[0]![2].signal.aborted).toBe(true)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledTimes(2)
+    expect(mocks.getAuthor).toHaveBeenCalledOnce()
+    before.resolve({ items: [post('Stale post')] })
+    await opening
+    expect(heading()).toBe(profile.display_name)
+    expect(row()).toBeNull()
+    mocks.auth.user = { id: 'next' }
+    expect(mocks.listAuthorPosts.mock.calls[1]![2].signal.aborted).toBe(true)
+    expect(dialog.open).toBe(false)
+    after.resolve({ items: [post('Stale session')] })
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
+
+  it('resumes only the interrupted profile on Back from a loaded author post', async () => {
+    const pending = Promise.withResolvers<typeof profile>()
+    mocks.getAuthor.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(profile)
+    mocks.listAuthorPosts.mockResolvedValueOnce({ items: [recent] })
+    mocks.getPost.mockResolvedValueOnce(recent)
+    const opening = dialogs.openAuthor(id, 'Preview')
+    await flushPromises()
+    const signal = mocks.getAuthor.mock.calls[0]![1].signal as AbortSignal
+    row().click()
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(dialog.querySelector('#dialog-title')?.textContent).toBe(recent.title)
+    dialog.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    await flushPromises()
+    pending.resolve({ ...profile, display_name: 'Stale author' })
+    await opening
+    await flushPromises()
+
+    expect(heading()).toBe(profile.display_name)
+    expect(row().textContent).toContain(recent.title)
+    expect(mocks.getAuthor).toHaveBeenCalledTimes(2)
+    expect(mocks.listAuthorPosts).toHaveBeenCalledOnce()
+  })
 })
 
 describe('cached author results', () => {
