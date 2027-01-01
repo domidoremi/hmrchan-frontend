@@ -256,6 +256,7 @@ async function renderPage(
   mocks.data = data
   const i18n = createJournalTestI18n('en')
   const reminders = shallowRef(new Set<string>())
+  const openPost = vi.fn()
   const wrapper = mount(JournalPage, {
     attachTo: document.body,
     global: {
@@ -273,7 +274,7 @@ async function renderPage(
                 }
               : null)
         ),
-        [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
+        [journalDialogsKey as symbol]: { remember: vi.fn(), openPost },
         [journalEventsKey as symbol]: {
           remember: vi.fn(),
           reminders,
@@ -294,7 +295,7 @@ async function renderPage(
   await vi.dynamicImportSettled()
   await flushPromises()
   expect(wrapper.find(`.${edition}-${section}`).exists()).toBe(true)
-  return { wrapper, i18n, reminders }
+  return { wrapper, i18n, reminders, openPost }
 }
 
 async function renderRoutedBrowse(edition: Edition, path: string) {
@@ -444,15 +445,34 @@ beforeEach(() => {
 describe('JournalPage → archive Home search pagination', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('opens the current spotlight photo once per action even outside the feed filter', async () => {
+    mocks.route.query = { platform: 'x' }
+    const data = controlledData()
+    const first = { ...post('019ab001-0000-7000-8000-000000000001'), image: '/one.webp' }
+    const second = { ...post('019ab001-0000-7000-8000-000000000002'), image: '/two.webp' }
+    const feed = { ...post('019ab001-0000-7000-8000-000000000003'), platform: 'x' }
+    data.posts.value = [first, second, feed]
+    finishRequest(data, 'ready')
+    const { wrapper, openPost } = await renderPage('archive', '/', data)
+    expect(wrapper.get('.next-gallery-card').attributes('data-post')).toBe(feed.id)
+
+    await wrapper.get('.idol-photo-open').trigger('click')
+    await wrapper.get('.idol-feature-frame[aria-pressed="false"]').trigger('click')
+    await wrapper.get('.idol-feature-title').trigger('click')
+    expect(openPost.mock.calls).toEqual([[first], [second]])
+  })
+
   it('matches the home search field to the spotlight for a blank URL search', async () => {
     mocks.route.query = { q: '  \u3000' }
     const data = controlledData()
     data.posts.value = [post('first')]
     finishRequest(data, 'ready')
-    const { wrapper } = await renderPage('archive', '/', data)
+    const { wrapper, openPost } = await renderPage('archive', '/', data)
     const input = wrapper.get<HTMLInputElement>('input[type="search"]')
     expect(input.element.value).toBe('')
     expect(wrapper.find('.idol-feature').exists()).toBe(true)
+    await wrapper.get('.idol-story-open').trigger('click')
+    expect(openPost).toHaveBeenCalledExactlyOnceWith(data.posts.value[0])
     mocks.route.query['q'] = '  Original  '
     await nextTick()
     expect(input.element.value).toBe('Original')
