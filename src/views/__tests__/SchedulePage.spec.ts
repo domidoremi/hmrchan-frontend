@@ -2207,6 +2207,82 @@ describe('SchedulePage', () => {
     }
   })
 
+  describe('calendar download', () => {
+    const create = vi.fn<(file: Blob) => string>()
+    const revoke = vi.fn()
+
+    beforeEach(() => {
+      create.mockReset().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second')
+      revoke.mockReset()
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static override createObjectURL = create
+          static override revokeObjectURL = revoke
+        }
+      )
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('downloads only the open detail and releases each file on navigation and unmount', async () => {
+      const { wrapper, router } = await mountSchedule('/schedule/event-1?category=live#notes')
+      try {
+        const link = wrapper.get('a.schedule-detail-action[download]')
+        expect(link.text()).toBe('schedule.detail.downloadCalendar')
+        expect(link.attributes('download')).toMatch(/^momichan-\d{8}\.ics$/)
+        expect(link.attributes('href')).toBe('blob:first')
+        const file = create.mock.calls[0]![0]
+        expect(file.type).toBe('text/calendar;charset=utf-8')
+        const contents = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result))
+          reader.onerror = () => reject(reader.error)
+          reader.readAsText(file)
+        })
+        expect(contents).toContain('SUMMARY:Morning live\r\n')
+        expect(contents).toContain('URL:' + window.location.origin + '/schedule/event-1\r\n')
+
+        const next = Promise.withResolvers<ScheduleResponse>()
+        scheduleApi.getById.mockReturnValueOnce(next.promise)
+        await router.push('/schedule/event-2')
+        await flushPromises()
+        expect(wrapper.find('a[download]').exists()).toBe(false)
+        expect(revoke).toHaveBeenCalledWith('blob:first')
+        next.resolve(raceDetail('event-2', 'Second event', 19))
+        await flushPromises()
+        expect(wrapper.get('a[download]').attributes('href')).toBe('blob:second')
+      } finally {
+        wrapper.unmount()
+      }
+      expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:second']])
+    })
+
+    it.each(['cached', 'fallback'] as const)(
+      'never exports a %s event after a live one',
+      async (source) => {
+        const { wrapper, router } = await mountSchedule()
+        try {
+          expect(wrapper.find('a[download]').exists()).toBe(true)
+          const recovered = raceDetail('event-2', 'Offline copy', 22)
+          scheduleApi.getById.mockRejectedValueOnce(new ApiError('unavailable', 503))
+          vi.mocked(isServiceUnavailableError).mockReturnValue(true)
+          if (source === 'cached') vi.mocked(getPublicSnapshot).mockResolvedValueOnce(recovered)
+          else vi.mocked(getFallbackScheduleById).mockReturnValueOnce(recovered)
+          await router.push('/schedule/event-2')
+          await flushPromises()
+          expect(wrapper.get('.schedule-detail-article__title').text()).toBe(recovered.title)
+          expect(wrapper.find('a[download]').exists()).toBe(false)
+          expect(create).toHaveBeenCalledOnce()
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+  })
+
   describe('detail action feedback', () => {
     const writeText = vi.fn<(text: string) => Promise<void>>()
     const share = vi.fn<(data?: ShareData) => Promise<void>>()

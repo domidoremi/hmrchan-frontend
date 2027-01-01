@@ -934,6 +934,7 @@
       "descriptionFallback": "この予定にはまだ補足説明がありません。",
       "copyLinkAction": "リンクをコピー",
       "shareAction": "共有",
+      "downloadCalendar": "カレンダーをダウンロード (.ics)",
       "copySuccess": "予定リンクをコピーしました",
       "copyFailed": "予定リンクをコピーできませんでした",
       "shareFailed": "共有シートを開けませんでした",
