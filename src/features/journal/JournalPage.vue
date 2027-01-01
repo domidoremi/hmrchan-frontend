@@ -93,11 +93,14 @@
     <JournalCommunity
       v-else
       :discussions="visibleDiscussions"
+      :query="query"
+      :pagination-key="discussionRevision"
       :category="param('category')"
       :loading="loading"
       :error="error"
       :has-more="hasMore"
       :load-more="loadCommunityMore"
+      @search="change('q', $event)"
       @category="change('category', $event)"
       @compose="compose"
     >
@@ -210,6 +213,7 @@ const {
   posts,
   events,
   discussions,
+  discussionRevision,
   resourceStates,
   loading,
   error,
@@ -291,9 +295,15 @@ async function loadBrowseMore() {
   )
 }
 async function loadCommunityMore() {
+  const revision = discussionRevision.value
   const knownIds = new Set(discussions.value.map(({ id }) => id))
   await load(true)
-  if (page.value !== 'community' || resourceStates.value.discussions !== 'ready') return
+  if (
+    page.value !== 'community' ||
+    discussionRevision.value !== revision ||
+    resourceStates.value.discussions !== 'ready'
+  )
+    return
   return new Set(discussions.value.filter(({ id }) => !knownIds.has(id)).map(({ id }) => id))
 }
 const queryDefaults: Readonly<Record<string, string>> = {
@@ -378,7 +388,8 @@ const visibleDiscussions = computed(() =>
   discussions.value.filter(
     (item) =>
       (param('category') === '全部' || item.category === param('category')) &&
-      (!query.value ||
+      (!fixture.value ||
+        !query.value ||
         `${item.title} ${item.text}`.toLowerCase().includes(query.value.toLowerCase()))
   )
 )

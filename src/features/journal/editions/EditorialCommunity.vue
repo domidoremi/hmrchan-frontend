@@ -13,6 +13,7 @@
         </button>
       </div>
     </header>
+    <JournalCommunitySearch :query="query" @search="$emit('search', $event)" />
     <section v-if="featured" class="community-cover" data-reveal>
       <div class="community-cover-index" aria-hidden="true">
         <span>01</span><JournalIcon name="messages" /><i />
@@ -94,12 +95,15 @@
     <slot name="state" />
     <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
       <JournalIcon name="messages" />
-      <h3 tabindex="-1">{{ t('journal.states.noDiscussions') }}</h3>
+      <h3 tabindex="-1">
+        {{ query ? t('search.noResults', { query }) : t('journal.states.noDiscussions') }}
+      </h3>
       <button class="text-button" @click="$emit('compose')">
         {{ t('community.newDiscussion') }} <JournalIcon name="plus" />
       </button>
     </div>
     <JournalCommunityPagination
+      :key="paginationKey"
       :has-more="hasMore"
       :loading="loading"
       :error="error"
@@ -114,17 +118,20 @@ import { journalCategoryLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
 import JournalIcon from '../JournalIcon.vue'
 import JournalCommunityPagination from '../JournalCommunityPagination.vue'
+import JournalCommunitySearch from '../JournalCommunitySearch.vue'
 import type { JournalDiscussion } from '../models'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   discussions: JournalDiscussion[]
+  query: string
+  paginationKey: number
   category: string
   loading: boolean
   error: string
   hasMore: boolean
   loadMore: () => Promise<ReadonlySet<string> | undefined>
 }>()
-defineEmits<{ category: [value: string]; compose: [] }>()
+defineEmits<{ category: [value: string]; search: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈']
 const featured = computed(
   () => props.discussions.find((item) => item.pinned) || props.discussions[0]

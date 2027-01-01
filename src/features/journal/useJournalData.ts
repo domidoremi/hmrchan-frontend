@@ -58,6 +58,7 @@ export function useJournalData(page: Ref<string>) {
   const fixtureLoading = ref(false),
     requestFailed = ref(false),
     feedCursor = ref<string | null>(null)
+  const discussionRevision = ref(0)
   let controller: AbortController | undefined
   let calendarController: AbortController | undefined
   const feedCursors = new Set<string>()
@@ -170,6 +171,8 @@ export function useJournalData(page: Ref<string>) {
     fixtureLoading.value = fixture.value
     requestFailed.value = false
     if (refresh) {
+      // Publishing can replace the list even when the search term stays the same.
+      if (page.value === 'community') discussionRevision.value++
       feedCursors.clear()
       feedCursor.value = null
       posts.value = liveFavorites.value ? favoritePosts.value : []
@@ -315,12 +318,13 @@ export function useJournalData(page: Ref<string>) {
         jobs.push(
           track('discussions', async (config) => {
             const cursor = feedCursor.value
-            const response = await discussionService.list(
-              { limit: 20, ...(more && cursor ? { cursor } : {}) },
-              config
-            )
-            if (config.signal.aborted) return
+            const params = { limit: 20, ...(more && cursor ? { cursor } : {}) }
             const paginated = page.value === 'community'
+            const response =
+              paginated && query.value
+                ? await discussionService.search(query.value, params, config)
+                : await discussionService.list(params, config)
+            if (config.signal.aborted) return
             const next = paginated ? readFeedCursor(response, feedCursors) : null
             discussions.value = mergeById(
               more ? discussions.value : [],
@@ -356,7 +360,7 @@ export function useJournalData(page: Ref<string>) {
   watch(
     [
       page,
-      () => (['home', 'explore'].includes(page.value) ? query.value : ''),
+      () => (['home', 'explore', 'community'].includes(page.value) ? query.value : ''),
       () => (['home', 'schedule'].includes(page.value) ? month.value : ''),
       fixture,
       () => (page.value === 'favorites' && !fixture.value ? auth.user?.id : undefined),
@@ -396,6 +400,7 @@ export function useJournalData(page: Ref<string>) {
     posts,
     events,
     discussions,
+    discussionRevision,
     resourceStates,
     loading,
     error,

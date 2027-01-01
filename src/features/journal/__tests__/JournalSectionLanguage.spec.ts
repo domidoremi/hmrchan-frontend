@@ -361,6 +361,8 @@ describe.each([
       attachTo: document.body,
       props: {
         discussions: [discussion],
+        query: 'Sakura',
+        paginationKey: 1,
         category: '提问',
         loading: false,
         error: '',
@@ -381,6 +383,14 @@ describe.each([
       expect(category.text()).toBe(i18n.global.t('journal.community.question'))
       expect(wrapper.text()).toContain(i18n.global.t('community.newDiscussion'))
       expect(wrapper.text()).toContain(i18n.global.t('journal.community.more'))
+      expect(wrapper.get('input[type="search"]').attributes('placeholder')).toBe(
+        i18n.global.t('community.searchPlaceholder')
+      )
+      expect(wrapper.get('.active-query-summary button').attributes('aria-label')).toBe(
+        i18n.global.t('journal.filters.remove', {
+          filter: i18n.global.t('journal.filters.querySummary', { query: 'Sakura' }),
+        })
+      )
       expect(wrapper.text()).toContain(discussion.title)
       expect(wrapper.text()).toContain(discussion.text)
       expect(wrapper.emitted('category')).toBeUndefined()
@@ -396,6 +406,8 @@ it('uses the full available Archive column for an empty discussion state', async
     attachTo: document.body,
     props: {
       discussions: [],
+      query: '',
+      paginationKey: 1,
       category: '全部',
       loading: false,
       error: '',

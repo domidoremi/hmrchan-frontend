@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   schedules: vi.fn(),
   discussions: vi.fn(),
+  searchDiscussions: vi.fn(),
 }))
 vi.mock('vue-router', () => ({ useRoute: () => mocks.route }))
 vi.mock('@/stores', () => ({
@@ -33,7 +34,9 @@ vi.mock('@/api/postService', () => ({
 }))
 vi.mock('@/api/searchService', () => ({ searchService: { searchPosts: mocks.search } }))
 vi.mock('@/api/scheduleService', () => ({ scheduleService: { list: mocks.schedules } }))
-vi.mock('@/api/discussionService', () => ({ discussionService: { list: mocks.discussions } }))
+vi.mock('@/api/discussionService', () => ({
+  discussionService: { list: mocks.discussions, search: mocks.searchDiscussions },
+}))
 vi.mock('../models', () => ({
   postModel: (v: unknown) => v,
   eventModel: (v: unknown) => v,
@@ -71,6 +74,7 @@ beforeEach(() => {
   mocks.search.mockResolvedValue(response('search'))
   mocks.schedules.mockResolvedValue(response('event'))
   mocks.discussions.mockResolvedValue(response('discussion'))
+  mocks.searchDiscussions.mockReset()
 })
 afterEach(() => scope?.stop())
 
@@ -122,6 +126,66 @@ describe('journal live data', () => {
     await flushPromises()
     expect(mocks.search.mock.lastCall?.[0]).toEqual({ limit: 24, q: 'live', cursor: null })
     expect(mocks.posts).not.toHaveBeenCalled()
+  })
+
+  it('keeps the trimmed discussion query and its cursor when retrying a community page', async () => {
+    const cursor = 'discussion-2+/='
+    mocks.route.query = { q: '  live  show\u3000' }
+    mocks.searchDiscussions
+      .mockResolvedValueOnce({ ...response('first'), has_more: true, next_cursor: cursor })
+      .mockRejectedValueOnce(new Error('Next page unavailable'))
+      .mockResolvedValueOnce(response('second'))
+    const data = start('community')
+    await flushPromises()
+    await data.load(true)
+    expect(data.resourceStates.value.discussions).toBe('error')
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['first'])
+    expect(data.hasMore.value).toBe(true)
+
+    await data.load(true)
+    expect(mocks.searchDiscussions.mock.calls.map(([q, params]) => [q, params])).toEqual([
+      ['live  show', { limit: 20 }],
+      ['live  show', { limit: 20, cursor }],
+      ['live  show', { limit: 20, cursor }],
+    ])
+    expect(mocks.discussions).not.toHaveBeenCalled()
+    expect(mocks.search).not.toHaveBeenCalled()
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['first', 'second'])
+    expect(data.hasMore.value).toBe(false)
+    expect(data.error.value).toBe('')
+  })
+
+  it('discards a superseded discussion search and resets to the first list page on clear', async () => {
+    const late = Promise.withResolvers<ReturnType<typeof response>>()
+    mocks.route.query = { q: 'old' }
+    mocks.searchDiscussions
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce({ ...response('current'), has_more: true, next_cursor: 'search-2' })
+    const data = start('community')
+    await flushPromises()
+    expect(mocks.searchDiscussions).toHaveBeenCalledOnce()
+    const signal = mocks.searchDiscussions.mock.calls[0]![2].signal as AbortSignal
+    mocks.route.query = { q: 'new' }
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(mocks.searchDiscussions).toHaveBeenLastCalledWith(
+      'new',
+      { limit: 20 },
+      expect.any(Object)
+    )
+    late.resolve(response('stale'))
+    await flushPromises()
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['current'])
+    expect(data.hasMore.value).toBe(true)
+
+    mocks.route.query = { q: ' \u3000' }
+    await flushPromises()
+    mocks.route.query = {}
+    await flushPromises()
+    expect(mocks.discussions).toHaveBeenCalledExactlyOnceWith({ limit: 20 }, expect.any(Object))
+    expect(mocks.searchDiscussions).toHaveBeenCalledTimes(2)
+    expect(data.discussions.value.map(({ id }) => id)).toEqual(['discussion'])
+    expect(data.hasMore.value).toBe(false)
   })
 
   it('keeps the home recommendation feed independent of local browsing controls', async () => {
@@ -295,6 +359,7 @@ describe('journal live data', () => {
     expect(data.events.value).toBe(events)
     expect(mocks.search.mock.calls[1]?.[1].signal.aborted).toBe(true)
     expect(mocks.discussions.mock.calls[0]?.[1].signal.aborted).toBe(true)
+    expect(mocks.searchDiscussions).not.toHaveBeenCalled()
     continuation.resolve(response('stale post'))
     discussions.reject(new Error('stale error'))
     await pending
