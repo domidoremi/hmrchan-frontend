@@ -3,10 +3,17 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FavoriteCheckResponse, FavoriteResponse } from '@/api/favoriteService'
+import ToastContainer from '@/components/ui/ToastContainer.vue'
 import { useFavoritesStore } from '@/stores/favorites'
+import { useToastStore } from '@/stores/toast'
 import { assertUuidV7String } from '@/types/publicId'
 import { useJournalSaveScope } from '../context'
-import { journalFavoriteFeedback, notifyFavoriteChange, notifyFavoriteStatus } from '../feedback'
+import {
+  createJournalFeedbackAdapter,
+  journalFavoriteFeedback,
+  notifyFavoriteChange,
+  notifyFavoriteStatus,
+} from '../feedback'
 import type { JournalPost } from '../models'
 import type { JournalRuntime } from '../runtime'
 import { useJournalDialogs } from '../useJournalDialogs'
@@ -27,6 +34,12 @@ vi.mock('@/api/favoriteService', () => ({ favoriteService: mocks.favoriteApi }))
 vi.mock('@/stores', () => ({
   useFavoritesStore: () => useFavoritesStore(),
   useAuthStore: () => mocks.auth,
+  useToastStore: () => useToastStore(),
+  useThemeStore: () => ({ resolvedTheme: shallowRef('light') }),
+  useSettingsStore: () => ({
+    settings: shallowRef({ appearancePreset: 'apple-native' }),
+    motionMode: shallowRef('full'),
+  }),
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, fullPath: '/explore' }),
@@ -66,6 +79,7 @@ let wrapper: VueWrapper | undefined
 let dialogs: ReturnType<typeof useJournalDialogs>
 let saves: ReturnType<typeof useJournalSaveScope>
 let favorites: ReturnType<typeof useFavoritesStore>
+let feedback: ReturnType<typeof createJournalFeedbackAdapter>
 let favoriteChanges: Array<{ id: string; saved: boolean }>
 const toast = vi.fn<JournalRuntime['UI']['toast']>()
 const recordFavoriteChange = (event: Event) => {
@@ -90,6 +104,7 @@ beforeEach(() => {
   pinia = createPinia()
   setActivePinia(pinia)
   favorites = useFavoritesStore()
+  feedback = createJournalFeedbackAdapter(useToastStore())
   favoriteChanges = []
   const { dialog, content } = prepareJournalDialogHost()
   const runtime = {
@@ -110,7 +125,7 @@ beforeEach(() => {
   wrapper = mount(
     defineComponent({
       setup() {
-        saves = useJournalSaveScope(() => mocks.auth.user?.id)
+        saves = useJournalSaveScope(() => mocks.auth.user?.id, feedback.dismissFavorite)
         dialogs = useJournalDialogs(shallowRef(runtime), saves)
         return () => h('div')
       },
@@ -123,6 +138,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = undefined
+  feedback.dispose()
   disposePinia(pinia)
   document.removeEventListener('journalfavoritechange', recordFavoriteChange)
   document.body.innerHTML = ''
@@ -135,6 +151,43 @@ function saveButton() {
 }
 
 describe('journal dialog favorite request ordering', () => {
+  it.each([false, true])(
+    'returns focus after undo unless the reader moved it (moved: %s)',
+    async (moved) => {
+      const presenter = mount(ToastContainer, {
+        global: { plugins: [pinia, createJournalTestI18n()] },
+      })
+      try {
+        toast.mockImplementationOnce(feedback.show)
+        favorites.items = [favorite]
+        mocks.favoriteApi.check.mockResolvedValue({ is_favorited: true })
+        await dialogs.openPost(post)
+        const source = saveButton()
+        source.getClientRects = () => [new DOMRect(0, 0, 48, 48)] as unknown as DOMRectList
+        source.focus()
+        source.click()
+        await flushPromises()
+        const undo = document.querySelector<HTMLButtonElement>('dialog .toast-card__action')!
+        const restore = Promise.withResolvers<FavoriteResponse>()
+        mocks.favoriteApi.create.mockReturnValueOnce(restore.promise)
+        undo.focus()
+        undo.click()
+        await flushPromises()
+        expect(mocks.favoriteApi.create).toHaveBeenCalledOnce()
+        const close = document.querySelector<HTMLButtonElement>('dialog [data-close]')!
+        if (moved) close.focus()
+        restore.resolve(favorite)
+        await flushPromises()
+
+        expect(useToastStore().toasts).toHaveLength(0)
+        expect(saveButton().getAttribute('aria-pressed')).toBe('true')
+        expect(document.activeElement).toBe(moved ? close : source)
+      } finally {
+        presenter.unmount()
+      }
+    }
+  )
+
   async function removeFromDialog() {
     favorites.items = [{ ...favorite, notes: 'Earlier note' }]
     mocks.favoriteApi.check.mockResolvedValue({ is_favorited: true })

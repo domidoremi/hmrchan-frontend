@@ -1,14 +1,15 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch, useId, type Ref } from 'vue'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
-import { usePostSelection } from '../presentation'
+import { usePostSelection, type RemovalContext } from '../presentation'
 import type { JournalPost } from '../models'
 
 export function useArchiveNavigation(
   posts: Readonly<Ref<JournalPost[]>>,
-  open?: (post: JournalPost) => void
+  open?: (post: JournalPost) => void,
+  removalContext?: RemovalContext
 ) {
   const previewId = `archive-preview-${useId()}`
-  const selection = usePostSelection(posts)
+  const selection = usePostSelection(posts, removalContext)
   const root = ref<HTMLElement>(),
     preview = ref<HTMLElement>(),
     rootVisible = ref(false),

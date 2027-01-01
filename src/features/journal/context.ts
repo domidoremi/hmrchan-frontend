@@ -8,7 +8,7 @@ import {
 import type { JournalRuntime } from './runtime'
 import { defaultDocument, useEventListener } from '@vueuse/core'
 import { isUuidV7String, publicIdKey } from '@/types/publicId'
-import type { FavoriteChange } from './feedback'
+import { announceFavorite, type FavoriteChange } from './feedback'
 import { useJournalOperationScope } from './useJournalOperationScope'
 export const journalKey: InjectionKey<ShallowRef<JournalRuntime | null>> = Symbol('journal')
 export const favoriteCardKey: InjectionKey<ObjectDirective<HTMLElement, string>> =
@@ -29,14 +29,34 @@ export function useJournalSaveScope(
     pending.clear()
     latestChanges.clear()
   })
+  let undoing: FavoriteChange | undefined
+  function invalidateRemoval(key: string) {
+    // The list can confirm a newer save without a write event, e.g. after a folder change.
+    if (pending.has(key) || latestChanges.get(key)?.saved !== false) return
+    latestChanges.delete(key)
+    dismissFavorite?.(key)
+  }
+  function announceUndo(original: FavoriteChange) {
+    // Only the synchronous confirmation belongs to the toast that is still handling its action.
+    undoing = original
+    try {
+      announceFavorite(original.id, !original.saved)
+    } finally {
+      undoing = undefined
+    }
+  }
   useEventListener(defaultDocument, 'journalfavoritechange', (event: Event) => {
     const change = (event as CustomEvent<FavoriteChange>).detail
     if (!isUuidV7String(change?.id) || typeof change.saved !== 'boolean' || change.observed) return
-    latestChanges.set(publicIdKey(change.id), change)
+    const key = publicIdKey(change.id)
+    const previous = latestChanges.get(key)
+    latestChanges.set(key, change)
+    // Let the toast restore focus before removing itself on successful undo.
+    if (undoing && undoing === previous && undoing.saved !== change.saved) return
     // Detail and offline writes can supersede an undo without showing another one.
     dismissFavorite?.(change.id)
   })
-  return { pending, capture, latestChanges }
+  return { pending, capture, latestChanges, announceUndo, invalidateRemoval }
 }
 
 export const journalSavesKey: InjectionKey<ReturnType<typeof useJournalSaveScope>> =

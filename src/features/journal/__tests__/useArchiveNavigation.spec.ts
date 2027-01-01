@@ -236,10 +236,19 @@ describe('archive keyboard navigation', () => {
     wrapper.unmount()
   })
 
-  it.each(['row', 'preview', 'last row', 'last preview', 'outside'])(
-    'keeps focus usable after removing a selected favorite (%s)',
-    async (focused) => {
-      const posts = [post('one'), post('two')]
+  it.each([
+    ['row', 'three', 'four'],
+    ['preview', 'three', 'four'],
+    ['preview', 'four', 'three'],
+    ['outside', 'three', 'four'],
+    ['filter', 'three', 'one'],
+    ['reorder', 'three', 'two'],
+    ['last row', 'one', ''],
+    ['last preview', 'one', ''],
+  ] as const)(
+    'keeps the favorite list selection and focus in sync (%s, removing %s)',
+    async (focused, selected, expectedId) => {
+      const posts = (expectedId ? ['one', 'two', 'three', 'four'] : ['one']).map(post)
       const wrapper = mount(NextCollection, {
         attachTo: document.body,
         props: {
@@ -257,13 +266,21 @@ describe('archive keyboard navigation', () => {
         },
       })
       Element.prototype.scrollIntoView = vi.fn()
+      const row = `[data-select-post="${selected}"]`
+      await wrapper.get(row).trigger('click')
       const action = wrapper.get<HTMLButtonElement>(
-        focused.endsWith('row') ? '[data-select-post="one"]' : '.preview-actions [aria-pressed]'
+        focused.endsWith('row') ? row : '.preview-actions [aria-pressed]'
       ).element
       action.focus()
 
-      const remaining = focused.startsWith('last') ? [] : [posts[1]!]
-      const updated = wrapper.setProps({ posts: remaining, allPosts: remaining })
+      const remaining =
+        focused === 'reorder'
+          ? ['two', 'one', 'four'].map(post)
+          : posts.filter((item) => item.id !== selected)
+      const updated = wrapper.setProps({
+        posts: remaining,
+        allPosts: focused === 'filter' ? posts : remaining,
+      })
       const outside = document.createElement('button')
       if (focused === 'outside') {
         document.body.append(outside)
@@ -272,13 +289,13 @@ describe('archive keyboard navigation', () => {
       await updated
       await nextTick()
 
-      const expected =
-        focused === 'outside'
-          ? outside
-          : focused.startsWith('last')
-            ? wrapper.get('.browse-state-action').element
-            : wrapper.get('[data-select-post="two"]').element
-      expect(document.activeElement).toBe(expected)
+      const target = expectedId
+        ? wrapper.get(`[data-select-post="${expectedId}"][aria-pressed="true"][tabindex="0"]`)
+        : wrapper.get('.browse-state-action')
+      const preview = wrapper.get<HTMLButtonElement>('[data-preview-open]')
+      expect(preview.attributes('data-open')).toBe(expectedId || undefined)
+      expect(preview.element.disabled).toBe(!expectedId)
+      expect(document.activeElement).toBe(focused === 'outside' ? outside : target.element)
       wrapper.unmount()
     }
   )

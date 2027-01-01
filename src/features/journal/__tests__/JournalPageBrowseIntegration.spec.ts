@@ -3081,7 +3081,7 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
       await flushPromises()
       expect(source!.isConnected).toBe(false)
     }
-    return { wrapper, buttons, source, finish }
+    return { wrapper, buttons, source, finish, ids }
   }
 
   it.each([
@@ -3106,14 +3106,60 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (e
   )
 
   describe.runIf(edition === 'archive')('favorite list preview', () => {
-    it('returns focus to the selected result after removing a preview', async () => {
-      const { wrapper, source, finish } = await startRemoval(3, 1, { view: 'list' })
+    it.each(['folder', 'tag'])(
+      'starts at the first matching row when switching %s',
+      async (key) => {
+        const { wrapper, ids, data } = await openSavedCards(4, 'list')
+        mocks.route.query = { view: 'list', [key]: 'travel' }
+        await flushPromises()
+        await wrapper.get(`[data-select-post="${ids[2]}"]`).trigger('click')
+        expect(wrapper.get('[data-preview-open]').attributes('data-open')).toBe(ids[2])
+
+        // The store drops nonmatching rows before loading the new folder or tag.
+        mocks.route.query = { view: 'list', [key]: 'summer' }
+        data.posts.value = data.posts.value.filter((item) => item.id !== ids[2])
+        await flushPromises()
+        expect(wrapper.get('[data-preview-open]').attributes('data-open')).toBe(ids[0])
+      }
+    )
+
+    it.each([
+      [2, 3],
+      [3, 2],
+    ] as const)('offers undo from the neighbor of removed preview %i', async (index, neighbor) => {
+      const { wrapper, source, finish, ids } = await startRemoval(4, index, { view: 'list' })
       expect(source.getAttribute('aria-disabled')).toBe('true')
       expect(source.getAttribute('aria-busy')).toBe('true')
+      let origin: Element | null = null
+      mocks.ui.toast.mockImplementationOnce(() => {
+        origin = document.activeElement
+      })
       await finish()
       const row = wrapper.get('.archive-result-row[aria-pressed="true"]')
+      expect(row.attributes('data-select-post')).toBe(ids[neighbor])
       expect(document.activeElement).toBe(row.element)
+      expect(origin).toBe(row.element)
       expect(row.attributes('data-post')).toBe(wrapper.get('.preview-face').attributes('data-post'))
+      const undo = mocks.ui.toast.mock.lastCall?.[1]
+      expect(undo?.favoritePostId).toBe(ids[index])
+      await undo!.run()
+      expect(mocks.favorites.restoreFavorite).toHaveBeenCalledExactlyOnceWith(
+        { post_id: ids[index] },
+        index,
+        journalFavoriteFeedback
+      )
+      expect(saves.latestChanges.get(ids[index]!)).toEqual({ id: ids[index], saved: true })
+    })
+
+    it('keeps a different selection made while removing a preview', async () => {
+      const { wrapper, finish, ids } = await startRemoval(4, 2, { view: 'list' })
+      const row = wrapper.get<HTMLButtonElement>(`[data-select-post="${ids[1]}"]`)
+      row.element.focus()
+      await row.trigger('click')
+      await finish()
+      expect(document.activeElement).toBe(row.element)
+      expect(row.attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('.preview-face').attributes('data-post')).toBe(ids[1])
     })
 
     it('requires a new Enter press to open the selected result', async () => {
