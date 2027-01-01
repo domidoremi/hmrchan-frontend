@@ -242,7 +242,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  close: []
+  close: [selectedIndex?: number]
   'update:isOpen': [value: boolean]
 }>()
 
@@ -261,6 +261,7 @@ function normalizeMediaIndex(index: number) {
   return Math.max(0, Math.min(integerIndex, props.mediaList.length - 1))
 }
 
+let hasNavigated = false
 const currentIndex = ref(normalizeMediaIndex(props.initialIndex))
 const isLoaded = ref(false)
 const hasError = ref(false)
@@ -350,6 +351,7 @@ watch(
           )
         : normalizeMediaIndex(initialIndex)
     if (previousKeys) return
+    hasNavigated = false
     bindGlobalEvents()
     lockBodyScroll()
     ownsBodyScrollLock = true
@@ -393,17 +395,21 @@ function handleEscape() {
 
 function close() {
   emit('update:isOpen', false)
-  emit('close')
+  // Merely dismissing a cached slide must not cancel a pending deep link.
+  if (hasNavigated && currentMedia.value) emit('close', currentIndex.value)
+  else emit('close')
 }
 
 function prev() {
   if (!hasMultiple.value) return
+  hasNavigated = true
   transitionName.value = 'lightbox-slide-right'
   currentIndex.value = (currentIndex.value - 1 + props.mediaList.length) % props.mediaList.length
 }
 
 function next() {
   if (!hasMultiple.value) return
+  hasNavigated = true
   transitionName.value = 'lightbox-slide-left'
   currentIndex.value = (currentIndex.value + 1) % props.mediaList.length
 }

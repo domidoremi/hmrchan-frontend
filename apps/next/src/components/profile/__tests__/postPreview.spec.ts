@@ -2,6 +2,30 @@ import { describe, expect, it } from 'vitest'
 import { buildFavoritePostPreview, buildHistoryPostPreview } from '../postPreview'
 
 describe('profile post preview adapters', () => {
+  it('gallery links keep opaque file IDs in one parameter and do not target a video cover', () => {
+    const history = {
+      id: '7',
+      content_type: 'post' as const,
+      content_uuid: 'post-7',
+      created_at: '2026-04-14T12:00:00Z',
+      post_media_type: 'video',
+      post_thumbnail_url: '/api/v1/media/cover/thumbnail',
+    }
+    expect(buildHistoryPostPreview(history).preview).toMatchObject({
+      target: '/post/post-7',
+      mediaId: null,
+      thumbnailUrl: expect.stringContaining('/media/cover/thumbnail'),
+    })
+    const linked = buildHistoryPostPreview({
+      ...history,
+      post_stream_url: '/api/v1/media/film%2B1%26part%232/stream',
+    })
+    expect(linked.preview).toMatchObject({
+      mediaId: 'film+1&part#2',
+      target: '/post/post-7?mediaId=film%2B1%26part%232',
+    })
+  })
+
   it('prefers favorite post thumbnail metadata and derives mediaId target hints', () => {
     const preview = buildFavoritePostPreview({
       id: 'fav-1',

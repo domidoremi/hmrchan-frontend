@@ -568,10 +568,8 @@
   block-size: 100%;
 }
 
-.media-clickable:hover .media-viewer-expand,
-.media-clickable:focus-visible .media-viewer-expand,
-.media-item-container--viewer:hover .media-viewer-expand,
-.media-item-container--viewer:focus-within .media-viewer-expand {
+.media-viewer:hover .media-viewer-expand,
+.media-viewer:focus-within .media-viewer-expand {
   opacity: 1;
 }
 

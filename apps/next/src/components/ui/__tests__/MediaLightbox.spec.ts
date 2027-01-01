@@ -219,6 +219,18 @@ describe('MediaLightbox', () => {
     document.body.innerHTML = ''
   })
 
+  it('returns the chosen slide only if the reader navigated in this opening', async () => {
+    const wrapper = createWrapper()
+    await wrapper.get('.lightbox-nav.next').trigger('click')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(wrapper.emitted('close')).toEqual([[1]])
+
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true, initialIndex: 1 })
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(wrapper.emitted('close')).toEqual([[1], []])
+  })
+
   it('locks body scroll on open, supports navigation, and closes from UI / keyboard', async () => {
     const wrapper = createWrapper()
 

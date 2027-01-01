@@ -33,9 +33,11 @@ function buildPostTarget(
   media: MediaSourceLike
 ): Pick<PostPreviewModel, 'target' | 'mediaId' | 'mediaType' | 'streamUrl' | 'thumbnailUrl'> {
   const resolved = resolveMediaSources(media)
+  const { mediaId } = resolved
+  const query = mediaId ? '?' + new URLSearchParams({ mediaId }).toString() : ''
   return {
-    target: resolved.mediaId ? `/post/${postId}?mediaId=${resolved.mediaId}` : `/post/${postId}`,
-    mediaId: resolved.mediaId,
+    target: `/post/${postId}${query}`,
+    mediaId,
     mediaType: media.media_type ?? null,
     streamUrl: resolved.streamUrl,
     thumbnailUrl: resolved.displayUrl,

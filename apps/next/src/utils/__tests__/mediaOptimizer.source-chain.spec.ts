@@ -60,8 +60,13 @@ describe('mediaOptimizer srcset helpers', () => {
     (field) => {
       const poster = '/api/v1/media/cover/thumbnail?size=medium'
       const video = { media_type: 'video', [field]: poster }
-      expect(resolveMediaSources(video)).toMatchObject({ streamUrl: null, posterUrl: poster })
+      expect(resolveMediaSources(video)).toMatchObject({
+        mediaId: null,
+        streamUrl: null,
+        posterUrl: poster,
+      })
       expect(resolveMediaSources({ ...video, media_id: 'clip' })).toMatchObject({
+        mediaId: 'clip',
         streamUrl: '/api/v1/media/clip/stream',
         posterUrl: poster,
       })
