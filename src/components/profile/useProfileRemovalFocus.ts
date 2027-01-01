@@ -21,6 +21,11 @@ export function useProfileRemovalFocus(root: Readonly<Ref<HTMLElement | null>>, 
   function prepareRemoval() {
     const source = opener
     const container = root.value
+    // A reconciliation request can render the new list before it resolves.
+    const buttons =
+      source && container?.contains(source)
+        ? Array.from(container.querySelectorAll<HTMLElement>(selector))
+        : null
     const dialog = getTopFocusTrap()?.container
     opener = null
     let userMovedFocus = false
@@ -51,9 +56,7 @@ export function useProfileRemovalFocus(root: Readonly<Ref<HTMLElement | null>>, 
 
     const restore = async (index: number, isCurrent: () => boolean, failed = false) => {
       try {
-        if (!source || !container?.contains(source) || index < 0 || !isCurrent() || !ownsFocus())
-          return
-        const buttons = Array.from(container.querySelectorAll<HTMLElement>(selector))
+        if (!source || !container || !buttons || index < 0 || !isCurrent() || !ownsFocus()) return
         const sourceIndex = buttons.indexOf(source)
         const candidates = failed
           ? [source]

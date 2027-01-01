@@ -1,8 +1,17 @@
 import { apiClient, type CursorCollectionResponse, type RequestConfig } from './client'
-import type { PublicResourceId } from '@/types/publicId'
+import {
+  assertUuidV7String,
+  isUuidV7String,
+  matchesPublicId,
+  type PublicResourceId,
+} from '@/types/publicId'
 import { captureAuthSessionSnapshot, createAuthSessionOperation } from '@/services/authSessionScope'
-import { withHistoryMutation, type HistoryMutation } from '@/services/historyViewTracking'
-import { invalidateViewRecords } from '@/utils/cache/viewRecords'
+import {
+  withHistoryMutation,
+  type HistoryMutation,
+  type HistoryPostTarget,
+} from '@/services/historyViewTracking'
+import { invalidateViewRecord, invalidateViewRecords } from '@/utils/cache/viewRecords'
 
 export type SearchHistoryType = 'posts' | 'authors' | 'post' | 'author' | 'tag' | 'keyword'
 
@@ -152,7 +161,17 @@ async function mutateHistory(
       change,
       async () => {
         await send({ ...config, signal })
-        if (change.kind === 'clear' && change.scope !== 'search') {
+        if (change.kind === 'remove') {
+          signal.throwIfAborted()
+          if (change.post) {
+            await invalidateViewRecord(
+              principalId,
+              change.post.id,
+              change.historyId,
+              change.post.latest
+            )
+          }
+        } else if (change.kind === 'clear' && change.scope !== 'search') {
           await invalidateViewRecords(principalId)
         }
       },
@@ -227,8 +246,8 @@ export const historyService = {
       duration_seconds?: number
     },
     config?: RequestConfig
-  ): Promise<void> {
-    await apiClient.post(
+  ): Promise<PublicResourceId | undefined> {
+    const receipt = await apiClient.post<BrowsingHistoryItem>(
       '/history/browsing',
       {
         content_type: contentType,
@@ -240,6 +259,14 @@ export const historyService = {
       },
       { ...config, skipErrorToast: true }
     )
+    if (
+      receipt?.content_type === contentType &&
+      matchesPublicId(receipt.content_uuid, contentUuid) &&
+      isUuidV7String(receipt.id)
+    ) {
+      return receipt.id
+    }
+    return undefined
   },
 
   async getBrowsingHistory(
@@ -260,8 +287,17 @@ export const historyService = {
     )
   },
 
-  async deleteBrowsingHistory(historyId: string): Promise<void> {
-    return apiClient.delete(`/history/browsing/${historyId}`)
+  async deleteBrowsingHistory(
+    historyId: string,
+    config?: RequestConfig,
+    post?: HistoryPostTarget
+  ): Promise<void> {
+    const id = assertUuidV7String(historyId, 'browsing history id')
+    return mutateHistory(
+      { kind: 'remove', scope: 'browsing', historyId: id, post },
+      config,
+      (requestConfig) => apiClient.delete(`/history/browsing/${id}`, requestConfig)
+    )
   },
 
   async clearBrowsingHistory(config?: RequestConfig): Promise<void> {

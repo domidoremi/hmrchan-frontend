@@ -62,7 +62,7 @@ describe('post browsing history tracking', () => {
   it('coalesces visits through marker reads, uploads, and durable writes', async () => {
     transitionAuthSessionScope('account-a')
     const read = Promise.withResolvers<ViewRecord | undefined>()
-    const upload = Promise.withResolvers<void>()
+    const upload = Promise.withResolvers<undefined>()
     const write = Promise.withResolvers<void>()
     mocks.get.mockReturnValueOnce(read.promise)
     mocks.recordBrowsing.mockReturnValueOnce(upload.promise)
@@ -75,7 +75,7 @@ describe('post browsing history tracking', () => {
     await flushPromises()
     await trackPostView('post-1', true)
     expect(mocks.recordBrowsing).toHaveBeenCalledTimes(1)
-    upload.resolve()
+    upload.resolve(undefined)
     await flushPromises()
     await trackPostView('post-1', true)
     expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
@@ -90,8 +90,8 @@ describe('post browsing history tracking', () => {
 
   it('does not let an old upload release a new session for the same user', async () => {
     transitionAuthSessionScope('account-a')
-    const oldUpload = Promise.withResolvers<void>()
-    const newUpload = Promise.withResolvers<void>()
+    const oldUpload = Promise.withResolvers<undefined>()
+    const newUpload = Promise.withResolvers<undefined>()
     mocks.recordBrowsing
       .mockReturnValueOnce(oldUpload.promise)
       .mockReturnValueOnce(newUpload.promise)
@@ -104,12 +104,12 @@ describe('post browsing history tracking', () => {
     await flushPromises()
     expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
     expect(mocks.recordBrowsing.mock.calls[1]?.[3]?.signal?.aborted).toBe(false)
-    oldUpload.resolve()
+    oldUpload.resolve(undefined)
     await previous
     expect(mocks.beforeWrite).not.toHaveBeenCalled()
     await trackPostView('post-1', true)
     expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    newUpload.resolve()
+    newUpload.resolve(undefined)
     await current
     expect(mocks.beforeWrite).toHaveBeenCalledTimes(1)
     expect([...mocks.records.keys()]).toEqual(['viewed:account-a:post-1'])
@@ -193,12 +193,12 @@ describe('post browsing history tracking', () => {
 
   it('coalesces repeat visits while the first request is still pending', async () => {
     transitionAuthSessionScope('account-a')
-    const response = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<undefined>()
     mocks.recordBrowsing.mockReturnValueOnce(response.promise)
     const first = trackPostView('post-1', true)
     await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
     const repeat = trackPostView('post-1', true)
-    response.resolve()
+    response.resolve(undefined)
     await Promise.all([first, repeat])
 
     expect(mocks.recordBrowsing).toHaveBeenCalledOnce()
@@ -292,8 +292,8 @@ describe('post browsing history tracking', () => {
 
   it('prevents a late response from recreating a cleared marker or releasing a new visit', async () => {
     transitionAuthSessionScope('account-a')
-    const response = Promise.withResolvers<void>()
-    const retry = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<undefined>()
+    const retry = Promise.withResolvers<undefined>()
     mocks.recordBrowsing.mockReturnValueOnce(response.promise).mockReturnValueOnce(retry.promise)
     const first = trackPostView('post-1', true)
     await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
@@ -302,12 +302,12 @@ describe('post browsing history tracking', () => {
 
     const revisit = trackPostView('post-1', true)
     await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2))
-    response.resolve()
+    response.resolve(undefined)
     await first
     expect(mocks.records.size).toBe(0)
     await trackPostView('post-1', true)
     expect(mocks.recordBrowsing).toHaveBeenCalledTimes(2)
-    retry.resolve()
+    retry.resolve(undefined)
     await revisit
     expect(mocks.records.size).toBe(1)
   })
@@ -350,13 +350,13 @@ describe('post browsing history tracking', () => {
 
   it('aborts an active recording on account change without persisting success', async () => {
     transitionAuthSessionScope('account-a')
-    const response = Promise.withResolvers<void>()
+    const response = Promise.withResolvers<undefined>()
     mocks.recordBrowsing.mockReturnValueOnce(response.promise)
     const pending = trackPostView('post-1', true)
     await vi.waitFor(() => expect(mocks.recordBrowsing).toHaveBeenCalledOnce())
     const config = mocks.recordBrowsing.mock.calls[0]?.[3]
     transitionAuthSessionScope('account-b')
-    response.resolve()
+    response.resolve(undefined)
     await pending
 
     expect(config?.signal?.aborted).toBe(true)

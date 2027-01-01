@@ -44,35 +44,40 @@ export async function trackPostView(postId: string, isAuthenticated: boolean): P
   if (!principalId) return
 
   const scope = captureViewRecordScope(principalId)
-  const key = `${session.epoch}:${scope.generation}:${principalId}:${publicIdKey(postId)}`
-  if (pendingViews.get(key)?.isCurrent()) return
-
-  const operation = createAuthSessionOperation(principalId)
-  pendingViews.set(key, operation)
   try {
-    const clearing = pendingClears.get(principalId)
-    if (clearing) {
-      await clearing
-      if (!operation.isCurrent()) return
-    }
     await withHistoryViewTracking(principalId, async () => {
-      if (!operation.isCurrent() || !isAuthSessionSnapshotCurrent(session)) return
-      if (
-        (await hasViewedPost(scope, postId)) ||
-        !operation.isCurrent() ||
-        !isViewRecordScopeCurrent(scope)
-      )
-        return
-      await historyService.recordBrowsing('post', postId, undefined, { signal: operation.signal })
-      if (operation.isCurrent() && isViewRecordScopeCurrent(scope)) {
-        await markPostAsViewedAtomically(scope, postId, operation.isCurrent)
+      if (!isAuthSessionSnapshotCurrent(session) || !isViewRecordScopeCurrent(scope)) return
+      // Join concurrent visits only after any intervening removal has finished.
+      const key = `${session.epoch}:${scope.generation}:${principalId}:${publicIdKey(postId)}`
+      if (pendingViews.get(key)?.isCurrent()) return
+
+      const operation = createAuthSessionOperation(principalId)
+      pendingViews.set(key, operation)
+      try {
+        const clearing = pendingClears.get(principalId)
+        if (clearing) {
+          await clearing
+          if (!operation.isCurrent()) return
+        }
+        if (
+          (await hasViewedPost(scope, postId)) ||
+          !operation.isCurrent() ||
+          !isViewRecordScopeCurrent(scope)
+        )
+          return
+        const historyId = await historyService.recordBrowsing('post', postId, undefined, {
+          signal: operation.signal,
+        })
+        if (operation.isCurrent() && isViewRecordScopeCurrent(scope)) {
+          await markPostAsViewedAtomically(scope, postId, operation.isCurrent, historyId)
+        }
+      } finally {
+        if (pendingViews.get(key) === operation) pendingViews.delete(key)
+        operation.dispose()
       }
     })
   } catch {
     // Leave the visit unmarked so the next visit can retry.
-  } finally {
-    if (pendingViews.get(key) === operation) pendingViews.delete(key)
-    operation.dispose()
   }
 }
 
