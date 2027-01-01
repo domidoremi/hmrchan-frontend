@@ -286,6 +286,35 @@ describe('postService', () => {
     expect(post.media_files?.slice(2).every((file) => !file.subtitles)).toBe(true)
   })
 
+  it.each(['files', 'media_files'])(
+    'uses supported types without mistaking audio for an image in %s',
+    async (field) => {
+      const id = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+      const subtitles = [{ language: 'en', url: '/clip.vtt' }]
+      clientMocks.get.mockResolvedValueOnce({
+        id,
+        platform: 'twitter',
+        [field]: [
+          { id: 'clip', file_type: 'video/webm', media_type: '  ' },
+          { id: 'photo', file_type: 'media', media_type: 'unknown', mime_type: 'IMAGE/PNG' },
+          { id: 'audio', mime_type: 'audio/mpeg' },
+          { id: 'cover', file_type: 'thumbnail', mime_type: 'image/png' },
+        ],
+        subtitles,
+      })
+
+      const post = await postService.getPost(id)
+      expect(post.media_files?.map((file) => file.file_type)).toEqual([
+        'video',
+        'image',
+        'unknown',
+        'thumbnail',
+      ])
+      expect(post.media_files?.[0]?.subtitles).toEqual(subtitles)
+      expect(post.media_count).toBe(2)
+    }
+  )
+
   it('keeps per-video captions when merging post subtitles into media_files', async () => {
     const local = { language: 'en', url: '/local.vtt' }
     const extra = { language: 'fr', url: '/fr.vtt' }
@@ -332,6 +361,48 @@ describe('postService', () => {
       media_count: count,
       media_files: [],
       subtitles,
+    })
+  })
+
+  it.each(['files', 'media_files'])(
+    'keeps auxiliary roles distinct from MIME types in %s and counts only visual items',
+    async (field) => {
+      const id = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+      clientMocks.get.mockResolvedValueOnce({
+        id,
+        [field]: [
+          { id: 'cover', file_type: ' Thumbnail ', media_type: 'image/jpeg' },
+          { id: 'captions', file_type: 'SUBTITLE', media_type: 'video/mp4' },
+          { id: 'meta', file_type: 'metadata', media_type: 'image/jpeg' },
+          { id: 'photo', media_type: 'image/jpeg' },
+        ],
+        subtitles: [{ language: 'en', url: '/captions.vtt' }],
+      })
+
+      const post = await postService.getPost(id)
+      expect(post.media_files?.map((file) => file.file_type)).toEqual(
+        field === 'files'
+          ? ['thumbnail', 'subtitle', 'image']
+          : ['thumbnail', 'subtitle', 'metadata', 'image']
+      )
+      expect(post.media_files?.every((file) => !file.subtitles)).toBe(true)
+      expect(post.media_count).toBe(1)
+    }
+  )
+
+  it('preserves a top-level video when media_files only contains its cover', async () => {
+    const id = '01890f47-6a35-7cc4-8a2d-7f5b56c9e001'
+    clientMocks.get.mockResolvedValueOnce({
+      id,
+      media_type_legacy: 'video/mp4',
+      stream_url: '/uploads/clip.mp4',
+      media_files: [{ id: 'cover', file_type: 'thumbnail', media_type: 'image/jpeg' }],
+    })
+
+    await expect(postService.getPost(id)).resolves.toMatchObject({
+      media_type: 'video/mp4',
+      stream_url: '/uploads/clip.mp4',
+      media_count: 1,
     })
   })
 

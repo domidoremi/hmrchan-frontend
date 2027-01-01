@@ -256,6 +256,17 @@ describe('MediaLightbox', () => {
     }
   )
 
+  it.each(['stream_url', 'thumbnail_url'])(
+    'keeps a direct image selected by %s on reorder when no file id is available',
+    async (key) => {
+      const direct = { id: '', file_type: 'image', [key]: '/uploads/photo.jpg' }
+      const wrapper = createWrapper({ mediaList: [direct, ...mediaList] })
+      await wrapper.setProps({ mediaList: [...mediaList, direct] })
+      expect(wrapper.get('.lightbox-count').text()).toBe('3 / 3')
+      expect(wrapper.get('img.lightbox-media').attributes('src')).toBe('/uploads/photo.jpg')
+    }
+  )
+
   it('honors an explicit index update even if the previous selection moved', async () => {
     const wrapper = createWrapper()
     await wrapper.get('.lightbox-nav.next').trigger('click')

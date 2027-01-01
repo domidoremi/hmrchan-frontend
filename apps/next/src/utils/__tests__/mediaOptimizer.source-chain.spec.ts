@@ -5,6 +5,7 @@ import {
   getThumbnailSrcset,
   hasRenderableMedia,
   isMediaThumbnailUrl,
+  resolveMediaSources,
 } from '../mediaOptimizer'
 
 describe('mediaOptimizer srcset helpers', () => {
@@ -41,6 +42,31 @@ describe('mediaOptimizer srcset helpers', () => {
     expect(isMediaThumbnailUrl('https://momichan.com/api/v1/media/media-123/stream')).toBe(false)
     expect(isMediaThumbnailUrl('/api/v1/posts')).toBe(false)
   })
+
+  it('resolves a file when media_type is unusable and skips non-gallery attachments', () => {
+    const clip = { media_type: '  ', file_type: 'video/webm', media_id: 'clip' }
+    expect(resolveMediaSources(clip)).toMatchObject({
+      kind: 'video',
+      streamUrl: '/api/v1/media/clip/stream',
+    })
+    expect(hasRenderableMedia(clip)).toBe(true)
+    const cover = { ...clip, file_type: ' Thumbnail ', media_type: 'image/jpeg' }
+    expect(hasRenderableMedia(cover)).toBe(false)
+    expect(resolveMediaSources(cover).kind).toBe('unknown')
+  })
+
+  it.each(['thumbnail_url', 'stream_url', 'file_path'])(
+    'does not play a standalone cover supplied as %s',
+    (field) => {
+      const poster = '/api/v1/media/cover/thumbnail?size=medium'
+      const video = { media_type: 'video', [field]: poster }
+      expect(resolveMediaSources(video)).toMatchObject({ streamUrl: null, posterUrl: poster })
+      expect(resolveMediaSources({ ...video, media_id: 'clip' })).toMatchObject({
+        streamUrl: '/api/v1/media/clip/stream',
+        posterUrl: poster,
+      })
+    }
+  )
 })
 
 describe('hasRenderableMedia', () => {

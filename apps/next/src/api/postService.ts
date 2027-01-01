@@ -1,6 +1,6 @@
 import { apiClient, ApiError, type CursorCollectionResponse, type RequestConfig } from './client'
 import { normalizePostPage } from '@/utils/postList'
-import { hasRenderableMedia, normalizeMediaKind } from '@/utils/mediaOptimizer'
+import { hasRenderableMedia, normalizeMediaFileType } from '@/utils/mediaOptimizer'
 import { buildQuery } from '@/utils/queryBuilder'
 import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 
@@ -74,6 +74,7 @@ export interface MediaFile {
   file_path: string
   file_type: string
   media_type?: string | null
+  mime_type?: string | null
   stream_url?: string | null
   thumbnail_url?: string | null
   file_size?: number | null
@@ -302,16 +303,17 @@ export function normalizePostExternalLinks(
 }
 
 function resolveFileType(file: RawFile): string {
-  if (file.file_type === 'thumbnail' || file.file_type === 'subtitle') return file.file_type
-  const kind = normalizeMediaKind(file.media_type ?? file.mime_type ?? file.file_type)
-  return kind === 'unknown' ? (file.file_type ?? 'image') : kind
+  // Only untyped legacy files default to images, never explicit audio or documents.
+  if (file.file_type == null && file.media_type == null && file.mime_type == null) return 'image'
+  const kind = normalizeMediaFileType(file)
+  return kind === 'unknown' ? file.file_type || 'unknown' : kind
 }
 
 function normalizeMediaFile(file: MediaFile): MediaFile {
   return {
     ...file,
     file_type: resolveFileType(file),
-    media_type: file.media_type ?? file.file_type ?? null,
+    media_type: file.media_type ?? file.mime_type ?? file.file_type ?? null,
     stream_url: file.stream_url ?? null,
     thumbnail_url: file.thumbnail_url ?? file.thumbnail_path ?? null,
   }
@@ -329,13 +331,21 @@ function attachSubtitlesToVideos(files: MediaFile[] | undefined, subtitles: Medi
   }
 }
 
-function hasTopLevelRenderableMedia(raw: RawPostDetail): boolean {
-  return hasRenderableMedia({
+function resolveMediaCount(raw: RawPostDetail, files: MediaFile[] | undefined): number {
+  if (raw.media_count != null) return raw.media_count
+  const count = files?.filter(
+    (file) => file.file_type === 'image' || file.file_type === 'video'
+  ).length
+  if (count) return count
+
+  // file_count can include metadata, subtitles and covers even on text-only posts.
+  const hasMedia = hasRenderableMedia({
     media_id: raw.media_id,
     media_type: raw.media_type ?? raw.media_type_legacy,
     stream_url: raw.stream_url,
     thumbnail_url: raw.thumbnail_url,
   })
+  return hasMedia ? (raw.file_count ?? 1) : 0
 }
 
 function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
@@ -345,14 +355,15 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
     return {
       ...(raw as unknown as PostDetailResponse),
+      media_type: raw.media_type ?? raw.media_type_legacy ?? null,
+      media_count: resolveMediaCount(raw, mediaFiles),
       media_files: mediaFiles,
       external_links: externalLinks,
     }
   }
 
   const mediaFiles: MediaFile[] | undefined = raw.files
-    ?.filter((f) => f.file_type !== 'metadata')
-    .map((f) => ({
+    ?.map((f) => ({
       id: f.id,
       file_path: f.file_name ?? '',
       file_type: resolveFileType(f),
@@ -367,18 +378,9 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
       is_downloaded: true,
       created_at: raw.published_at ?? raw.created_at ?? '',
     }))
+    .filter((file) => file.file_type !== 'metadata')
 
   attachSubtitlesToVideos(mediaFiles, raw.subtitles ?? [])
-
-  // file_count alone does not imply renderable media: text-only posts can report a
-  // metadata record in file_count with no media files, so only trust it when a
-  // top-level media source actually resolves to a displayable URL.
-  const fallbackMediaCount =
-    mediaFiles && mediaFiles.length > 0
-      ? mediaFiles.length
-      : hasTopLevelRenderableMedia(raw)
-        ? (raw.file_count ?? 1)
-        : 0
 
   return {
     id: raw.id,
@@ -405,7 +407,7 @@ function normalizePostDetail(raw: RawPostDetail): PostDetailResponse {
     community_like_count: raw.community_like_count,
     comment_count: raw.comment_count,
     share_count: raw.share_count,
-    media_count: raw.media_count ?? fallbackMediaCount,
+    media_count: resolveMediaCount(raw, mediaFiles),
     duration: raw.duration ?? (raw.duration_sec != null ? raw.duration_sec : null),
     published_at: raw.published_at,
     created_at: raw.created_at ?? raw.published_at ?? '',
