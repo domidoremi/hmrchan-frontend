@@ -59,7 +59,7 @@ const props = defineProps<{
   platform: string
   sort: string
   contentType: string
-  collectionFiltered?: boolean
+  collectionFilterKey?: string
   layout?: string
   hasMore: boolean
   loading: boolean
@@ -86,7 +86,7 @@ const collectionProps = computed(() => ({
   platform: props.platform,
   sort: props.sort,
   contentType: props.contentType,
-  collectionFiltered: props.collectionFiltered,
+  collectionFilterKey: props.collectionFilterKey,
   layout: props.layout ?? 'grid',
   hasMore: props.hasMore,
   loading: props.loading,
@@ -99,7 +99,7 @@ const { search, searchInput, searchEvents, commitSearch } = useBrowseSearch(
   (value) => emit('change', 'q', value)
 )
 const rememberFilterFocus = useBrowseFilterFocus(
-  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFiltered],
+  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFilterKey],
   searchInput
 )
 // JournalPage's favorite-card directive coordinates neighboring result focus.

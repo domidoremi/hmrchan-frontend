@@ -167,7 +167,7 @@ const props = defineProps<{
   platform: string
   sort: string
   contentType: string
-  collectionFiltered?: boolean
+  collectionFilterKey?: string
   layout: string
   hasMore: boolean
   loading: boolean
@@ -190,7 +190,7 @@ const { search, searchInput, searchEvents, commitSearch } = useBrowseSearch(
 const grid = ref<HTMLElement>(),
   runtime = useJournal()
 const rememberFilterFocus = useBrowseFilterFocus(
-  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFiltered],
+  () => [props.query, props.platform, props.contentType, props.sort, props.collectionFilterKey],
   searchInput
 )
 const rememberSaveFocus = useBrowseFilterFocus(
@@ -210,7 +210,7 @@ const readState = computed(() => props.state ?? (props.loading ? 'loading' : 're
 const countUnknown = computed(() => !props.allPosts.length && readState.value !== 'ready')
 const hasFilters = computed(
   () =>
-    props.collectionFiltered ||
+    Boolean(props.collectionFilterKey) ||
     Boolean(props.query) ||
     props.platform !== 'all' ||
     props.contentType !== '全部' ||

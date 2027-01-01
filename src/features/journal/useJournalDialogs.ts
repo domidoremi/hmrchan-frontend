@@ -73,7 +73,7 @@ export function useJournalDialogs(
   // The feed can evict or replace posts while their dialog controls are still visible.
   const dialogPosts = new Map<string, JournalPost>()
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
-  const { pending: pendingSaves, latestChanges } = saves
+  const { pending: pendingSaves, latestChanges, announceUndo } = saves
   const pendingLikes = new Set<string>()
   const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, { saved: boolean }>()
@@ -649,7 +649,7 @@ export function useJournalDialogs(
                 : await favorites.removeFavoriteByPostId(id, journalFavoriteFeedback, receipt.id)
               if (!currentSession() || latestChanges.get(key) !== change) return
               if (!result.success) throw new Error('journal-action-failed')
-              announceFavorite(id, previous)
+              announceUndo(change)
             } finally {
               if (currentSession()) pendingSaves.delete(key)
             }

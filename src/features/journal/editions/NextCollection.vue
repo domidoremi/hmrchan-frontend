@@ -381,7 +381,7 @@ const props = withDefaults(
     layout?: string | undefined
     query?: string
     contentType?: string
-    collectionFiltered?: boolean | undefined
+    collectionFilterKey?: string | undefined
     showType?: boolean
     explore?: boolean
     heading?: string
@@ -472,7 +472,9 @@ const activeFilters = computed(() => [
       ]
     : []),
 ])
-const hasFilters = computed(() => props.collectionFiltered || activeFilters.value.length > 0)
+const hasFilters = computed(
+  () => Boolean(props.collectionFilterKey) || activeFilters.value.length > 0
+)
 const {
   selected,
   selectedId,
@@ -488,7 +490,11 @@ const {
   showPreview,
 } = useArchiveNavigation(
   computed(() => props.posts),
-  (post) => emit('open', post)
+  (post) => emit('open', post),
+  () =>
+    props.favorites && view.value === 'list'
+      ? { scope: props.collectionFilterKey ?? '', allPosts: props.allPosts }
+      : undefined
 )
 const scrollSelection = ref<string>()
 function choosePost(id: string) {

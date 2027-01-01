@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   addFavorite: vi.fn(),
   removeFavoriteByPostId: vi.fn(),
   restoreFavorite: vi.fn(),
+  dismissFavorite: vi.fn(),
   push: vi.fn(),
   toast: vi.fn(),
   openDialog: vi.fn(),
@@ -137,7 +138,7 @@ beforeEach(async () => {
     setup() {
       provide(
         journalSavesKey,
-        useJournalSaveScope(() => mocks.auth.user?.id)
+        useJournalSaveScope(() => mocks.auth.user?.id, mocks.dismissFavorite)
       )
       return () => h(JournalPage)
     },
@@ -297,9 +298,11 @@ describe('favorite undo', () => {
       return { success: true, data: removed }
     })
     const undo = await toggle(true)
+    mocks.dismissFavorite.mockClear()
     mocks.favorites.push({ post_id: id.toUpperCase(), notes: 'New notes' })
     await flushPromises()
 
+    expect(mocks.dismissFavorite).toHaveBeenCalledExactlyOnceWith(id)
     await undo.run()
     expect(mocks.restoreFavorite).not.toHaveBeenCalled()
   })
@@ -312,6 +315,7 @@ describe('favorite undo', () => {
       return { success: true, data: original }
     })
     const undo = await toggle(true)
+    mocks.dismissFavorite.mockClear()
     mocks.restoreFavorite.mockImplementationOnce(async () => {
       mocks.favorites.push(original)
       return { success: true }
@@ -320,6 +324,7 @@ describe('favorite undo', () => {
     document.addEventListener('journalfavoritechange', changed)
     try {
       await undo.run()
+      expect(mocks.dismissFavorite).not.toHaveBeenCalled()
       expect(changed).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ detail: { id, saved: true } })
       )

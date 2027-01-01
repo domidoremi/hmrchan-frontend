@@ -44,7 +44,7 @@
       :platform="platform"
       :sort="sort"
       :content-type="contentType"
-      :collection-filtered="collectionFiltered"
+      :collection-filter-key="collectionFilterKey"
       :layout="layout"
       :has-more="browseHasMore"
       :loading="loading"
@@ -204,10 +204,11 @@ function unmountComposer() {
 }
 const page = computed(() => resolveJournalPage(route) ?? 'home')
 const favoriteFilters = computed(() => journalFavoriteFilters(route.query))
-const collectionFiltered = computed(
-  () =>
-    page.value === 'favorites' &&
-    (favoriteFilters.value.folder !== undefined || Boolean(favoriteFilters.value.tag))
+const collectionFilterKey = computed(() =>
+  page.value === 'favorites' &&
+  (favoriteFilters.value.folder !== undefined || Boolean(favoriteFilters.value.tag))
+    ? JSON.stringify(favoriteFilters.value)
+    : ''
 )
 const {
   posts,
@@ -410,7 +411,7 @@ const savedPosts = computed(() => {
 })
 const saves = inject(journalSavesKey)
 if (!saves) throw new Error('Journal save scope is required')
-const { pending: pendingSaves, capture: captureSaveSession, latestChanges } = saves
+const { pending: pendingSaves, capture: captureSaveSession, latestChanges, announceUndo } = saves
 const favoriteControls =
   useTemplateRef<InstanceType<typeof JournalFavoriteFilters>>('favoriteControls')
 const editing = shallowRef<{
@@ -464,9 +465,9 @@ watch(
   favoriteKeys,
   (current, previous) => {
     for (const key of current) {
-      if (previous.has(key) || confirmedSaves.value.get(key) !== false) continue
-      confirmedSaves.value.delete(key)
-      if (!pendingSaves.has(key)) latestChanges.delete(key)
+      if (previous.has(key)) continue
+      if (confirmedSaves.value.get(key) === false) confirmedSaves.value.delete(key)
+      saves.invalidateRemoval(key)
     }
   },
   { flush: 'sync' }
@@ -650,9 +651,15 @@ async function save(post: JournalPost, event: MouseEvent) {
       runtime.value?.UI.toast(t('journal.toast.favoriteAdded'), undefined, { type: 'success' })
       return
     }
+    if (receipt && button && currentPage())
+      runtime.value?.Experience.savedFeedback(button, post.id, requested)
+    if (restoreFocus && currentPage()) {
+      // The undo action captures its return target when the toast is queued.
+      await nextTick()
+      if (currentPage()) restoreFocus()
+      if (!currentSession() || latestChanges.get(key) !== change) return
+    }
     if (receipt) {
-      if (button && currentPage())
-        runtime.value?.Experience.savedFeedback(button, post.id, requested)
       runtime.value?.UI.toast(
         t(wasSaved ? 'journal.toast.favoriteRemoved' : 'journal.toast.favoriteAdded'),
         {
@@ -676,7 +683,7 @@ async function save(post: JournalPost, event: MouseEvent) {
                   )
               if (!currentSession() || latestChanges.get(key) !== change) return
               if (!restored.success) throw new Error('journal-action-failed')
-              announceFavorite(post.id, wasSaved)
+              announceUndo(change)
             } finally {
               if (currentSession()) pendingSaves.delete(key)
             }
@@ -684,10 +691,6 @@ async function save(post: JournalPost, event: MouseEvent) {
         },
         { type: 'success' }
       )
-    }
-    if (restoreFocus && currentPage()) {
-      await nextTick()
-      if (currentPage()) restoreFocus()
     }
   } finally {
     if (currentSession()) pendingSaves.delete(key)

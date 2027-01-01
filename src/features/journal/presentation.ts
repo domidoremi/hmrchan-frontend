@@ -2,12 +2,34 @@ import { computed, ref, watch, type Ref } from 'vue'
 import { feedSources } from '@/utils/browseState'
 import { platforms, type JournalPost } from './models'
 
-export function usePostSelection(posts: Readonly<Ref<JournalPost[]>>) {
+function neighborAfterRemoval(items: JournalPost[], previous: JournalPost[], id: string) {
+  const removed = previous.findIndex((post) => post.id === id)
+  if (removed < 0 || !items.every((post, i) => post.id === previous[i < removed ? i : i + 1]?.id))
+    return
+  return (items[removed] ?? items.at(-1))?.id
+}
+
+export type RemovalContext = () => { scope: string; allPosts: JournalPost[] } | undefined
+
+export function usePostSelection(
+  posts: Readonly<Ref<JournalPost[]>>,
+  removalContext?: RemovalContext
+) {
   const selectedId = ref('')
   watch(
-    posts,
-    (items) => {
-      if (!items.some((post) => post.id === selectedId.value)) selectedId.value = items[0]?.id || ''
+    [posts, () => removalContext?.()],
+    ([items, context], [previous, previousContext]) => {
+      const id = selectedId.value
+      if (items.some((post) => post.id === id)) return
+      // A different folder can also shrink the underlying list by exactly one row.
+      const neighbor =
+        context &&
+        context.scope === previousContext?.scope &&
+        previous?.length === items.length + 1 &&
+        !context.allPosts.some((post) => post.id === id)
+          ? neighborAfterRemoval(items, previous, id)
+          : undefined
+      selectedId.value = neighbor ?? items[0]?.id ?? ''
     },
     { immediate: true }
   )
