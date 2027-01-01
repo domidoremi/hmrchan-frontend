@@ -101,8 +101,31 @@ describe.each([
       }
       expect(sourceLabel).toBe(i18n.global.t('journal.sources.official'))
       expect(wrapper.emitted('change')!.at(-1)).toEqual(['platform', 'official'])
+      const memberLabel = i18n.global.t('journal.sources.memberPosts')
+      const member = wrapper.findAll('button.chip').find((button) => button.text() === memberLabel)!
+      await member.trigger('click')
+      expect(wrapper.emitted('change')!.at(-1)).toEqual(['platform', 'hmrchan'])
     }
   )
+
+  it('explains the scope of popularity ordering only for partial Explore search results', async () => {
+    const i18n = createJournalTestI18n('en')
+    const wrapper = mount(component, {
+      props: { ...baseProps(), query: 'Stage', hasMore: true },
+      global: global(i18n),
+    })
+    wrappers.push(wrapper)
+    const hint = i18n.global.t('journal.browse.loadedSortHint')
+    expect(wrapper.text()).not.toContain(hint)
+    await wrapper.setProps({ sort: 'popular' })
+    expect(wrapper.text()).toContain(hint)
+    await wrapper.setProps({ hasMore: false })
+    expect(wrapper.text()).not.toContain(hint)
+    await wrapper.setProps({ hasMore: true, query: '' })
+    expect(wrapper.text()).not.toContain(hint)
+    await wrapper.setProps({ favorites: true, query: 'Stage' })
+    expect(wrapper.text()).not.toContain(hint)
+  })
 
   it('preserves the unfinished query, input node, focus and author data during a locale switch', async () => {
     const i18n = createJournalTestI18n('en')

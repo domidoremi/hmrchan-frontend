@@ -1,4 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
+import { feedSources } from '@/utils/browseState'
 import { platforms, type JournalPost } from './models'
 
 export function usePostSelection(posts: Readonly<Ref<JournalPost[]>>) {
@@ -31,6 +32,17 @@ export function sourceGroups(posts: JournalPost[]) {
   return [...counts]
     .map(([key, count]) => ({ key, count, label: platforms[key] || key }))
     .sort((a, b) => b.count - a.count)
+}
+
+const exploreSources = [...feedSources.filter((key) => key !== 'latest'), 'hmrchan']
+
+export function collectionSources(posts: JournalPost[], selected: string, explore: boolean) {
+  // Keep Explore buttons in place as a remote filter empties and repopulates the list.
+  const keys = new Set(explore ? exploreSources : [])
+  if (explore) posts.forEach((post) => keys.add(post.platform))
+  else sourceGroups(posts).forEach((source) => keys.add(source.key))
+  if (selected !== 'all') keys.add(selected)
+  return [...keys].map((key) => ({ key, label: platforms[key] || key }))
 }
 
 export function dateLabel(value?: string, locale = 'zh-CN') {

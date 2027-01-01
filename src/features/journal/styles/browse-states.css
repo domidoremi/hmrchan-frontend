@@ -1,3 +1,8 @@
+.site-body .journal-shell .browse-more-hint {
+  color: var(--muted);
+  text-align: center;
+  text-wrap: balance;
+}
 .site-body .journal-shell .journal-browse-state {
   color: var(--ink);
   padding-block: clamp(1.5rem, 4vw, 3.5rem);
