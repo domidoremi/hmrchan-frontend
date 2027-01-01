@@ -88,6 +88,16 @@ export const useFavoritesStore = defineStore('favorites', () => {
     })
   )
   const seenCursors = new Set<string>()
+  // The same filters can be revisited with a different first page. Keep the
+  // identity stable through continuations and edits, never across list resets.
+  let listGeneration = Symbol()
+  function currentListGeneration() {
+    return listGeneration
+  }
+  function restartPagination() {
+    listGeneration = Symbol()
+    seenCursors.clear()
+  }
   const hasMore = computed(() => nextCursor.value !== null)
   const isLoading = ref(false)
   const error = ref<string | null>(null)
@@ -177,7 +187,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
   async function fetchFavorites(reset = false): Promise<boolean> {
     if (reset) {
       abortFetchFavorites()
-      seenCursors.clear()
+      restartPagination()
     } else if (isLoading.value) {
       return false
     }
@@ -721,7 +731,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     if (filtersChanged) {
       items.value = items.value.filter(matchesCurrentFilters)
       nextCursor.value = null
-      seenCursors.clear()
+      restartPagination()
     }
     if (shouldFetch) void fetchFavorites(true)
   }
@@ -741,7 +751,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     tags.value = []
     total.value = null
     nextCursor.value = null
-    seenCursors.clear()
+    restartPagination()
     isLoading.value = false
     error.value = null
     hasPaginationError.value = false
@@ -772,7 +782,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   watch(pageSize, (nextPageSize, previousPageSize) => {
     if (nextPageSize === previousPageSize) return
-    if (items.value.length === 0 && !isLoading.value) return
+    if (items.value.length === 0 && !isLoading.value) return restartPagination()
     void fetchFavorites(true)
   })
 
@@ -788,6 +798,7 @@ export const useFavoritesStore = defineStore('favorites', () => {
     hasMore,
     currentFolder,
     currentTag,
+    currentListGeneration,
     fetchFavorites,
     loadMore,
     fetchFolders,

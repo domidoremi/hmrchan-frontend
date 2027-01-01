@@ -331,7 +331,7 @@
       :index="index"
       :total="posts.length"
       :visible="rootVisible && !previewVisible"
-      @step="step"
+      @step="stepPost"
       @preview="showPreview"
     />
   </section>
@@ -351,12 +351,13 @@ import {
   watch,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { matchesPublicId } from '@/types/publicId'
 import { journalKey, useFavoriteCard, useSaveButtonState } from '../context'
 import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
 import { collectionSources } from '../presentation'
 import { exploreFeedKey } from '../journalRoute'
-import { exploreListPositionKey } from '../exploreReturnState'
+import { listPositionKey, restoreListScroll } from '../listReturnState'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 import { currentArchiveDensity } from '../displayPreferences'
@@ -498,17 +499,57 @@ const {
       : undefined
 )
 const resultList = useTemplateRef<HTMLElement>('resultList')
-const position = inject(exploreListPositionKey, null)
-if (props.explore && position && props.posts.some((post) => post.id === position.selectedId)) {
-  select(position.selectedId)
-  onMounted(() => {
-    if (resultList.value) resultList.value.scrollTop = position.scrollTop
-  })
+const position = inject(listPositionKey, null)
+let cancelRestore: (() => void) | undefined
+if (position && view.value === 'list' && (props.explore || props.favorites)) {
+  const isOriginal = (post: JournalPost) => matchesPublicId(post.id, position.selectedId)
+  const match = props.posts.find(isOriginal)
+  const scroll = () => restoreListScroll(resultList.value, position, index.value)
+  // Earlier favorites may also have been removed, moving the next row up.
+  const row =
+    match ??
+    (props.favorites
+      ? (props.posts.find((post) => matchesPublicId(post.id, position.nextId)) ??
+        props.posts[Math.min(position.index, props.posts.length - 1)])
+      : undefined)
+  if (row) {
+    select(row.id)
+    onMounted(scroll)
+  }
+  if (props.favorites && !match && props.allPosts.some(isOriginal)) {
+    // Search may only match the detail body. Wait for that row to hydrate, but
+    // never override a selection or filter change made since returning.
+    const filters = activeFilters.value
+    const scope = props.collectionFilterKey
+    cancelRestore = watch(
+      () => {
+        if (
+          view.value !== 'list' ||
+          filters !== activeFilters.value ||
+          scope !== props.collectionFilterKey ||
+          !props.allPosts.some(isOriginal)
+        )
+          return false
+        return props.posts.find(isOriginal)?.id
+      },
+      (id) => {
+        if (!id) return
+        select(id)
+        scroll()
+      },
+      { once: true, flush: 'post' }
+    )
+  }
 }
 const scrollSelection = ref<string>()
 function choosePost(id: string) {
+  cancelRestore?.()
   scrollSelection.value = undefined
   select(id)
+}
+function stepPost(delta: number) {
+  cancelRestore?.()
+  step(delta)
 }
 function focusPost(id: string) {
   const button = Array.from(
@@ -522,6 +563,7 @@ function focusPost(id: string) {
 function browseByKey(event: KeyboardEvent) {
   if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) scrollSelection.value = undefined
   void keydown(event)
+  if (event.defaultPrevented) cancelRestore?.()
 }
 useCollectionScroll(
   collection,
@@ -530,6 +572,7 @@ useCollectionScroll(
   (next, followingScroll) => {
     const post = props.posts[next]
     if (!post) return
+    cancelRestore?.()
     scrollSelection.value = followingScroll ? post.id : undefined
     select(post.id)
   }

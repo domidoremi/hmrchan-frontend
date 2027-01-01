@@ -1,10 +1,17 @@
-import { onScopeDispose, provide, type InjectionKey, type Ref } from 'vue'
+import { onScopeDispose, provide, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { subscribeAuthSessionScope } from '@/services/authSessionScope'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { subscribePostEntityInvalidation } from '@/utils/cache/postEntityRefresh'
 import type { JournalPost } from './models'
+import {
+  isCurrentEntry,
+  listPositionKey,
+  readList,
+  returnLifetime,
+  type ListEntry,
+} from './listReturnState'
 
 export type ExploreFeed = {
   generation: symbol
@@ -14,22 +21,13 @@ export type ExploreFeed = {
   failed: boolean
 }
 
-type ListPosition = { selectedId: string; scrollTop: number }
-export const exploreListPositionKey: InjectionKey<ListPosition> = Symbol('explore-list-position')
-
-type ExploreReturn = {
-  path: string
-  detail: string
+type ExploreReturn = ListEntry & {
   unsubscribe: () => void
-  position: number
-  expires: number
   feed: ExploreFeed
   order: string[]
-  list: ListPosition | undefined
 }
 
 // Only the last Explore → post transition can be resumed. Never put results in history.
-const lifetime = 5 * 60 * 1000
 let saved: ExploreReturn | undefined
 let expiry: ReturnType<typeof setTimeout> | undefined
 let generation = Symbol()
@@ -69,13 +67,6 @@ export function explorePostNavigation(router: Router, id: string) {
   const ids = saved.order
   const index = ids.findIndex((item) => matchesPublicId(item, id))
   return index < 0 ? null : { ids, index, state: { exploreFrom } }
-}
-
-function readList(root: HTMLElement | undefined) {
-  const list = root?.querySelector<HTMLElement>('.archive-result-list')
-  const selectedId = list?.querySelector<HTMLElement>('[data-select-post][aria-pressed="true"]')
-    ?.dataset['selectPost']
-  return list && selectedId ? { selectedId, scrollTop: list.scrollTop } : undefined
 }
 
 export function useExploreReturnState(
@@ -151,23 +142,16 @@ export function useExploreReturnState(
           if (publicIdKey(id) === key || includesPost(feed, key)) clear()
         }),
         position: sourcePosition,
-        expires: Date.now() + lifetime,
+        expires: Date.now() + returnLifetime,
         feed,
         order: linked ? order : [],
         list: readList(root.value),
       }
-      expiry = setTimeout(clear, lifetime)
+      expiry = setTimeout(clear, returnLifetime)
     })
   )
-  if (
-    snapshot &&
-    snapshot.expires > Date.now() &&
-    snapshot.path === router.currentRoute.value.fullPath &&
-    snapshot.path === history.state['current'] &&
-    snapshot.position === history.state['position'] &&
-    snapshot.detail === history.state['forward']
-  ) {
-    if (snapshot.list) provide(exploreListPositionKey, snapshot.list)
+  if (snapshot && isCurrentEntry(snapshot, router)) {
+    if (snapshot.list) provide(listPositionKey, snapshot.list)
     return snapshot.feed
   }
   return undefined

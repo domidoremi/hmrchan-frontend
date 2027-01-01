@@ -9,7 +9,7 @@ import { readFeedCursor } from '@/utils/feedPagination'
 import { mergeById } from '@/utils/mergeById'
 import { publicIdKey } from '@/types/publicId'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
-import { useJournalFavoritePosts } from './useJournalFavoritePosts'
+import { useJournalFavoritePosts, type FavoriteDetails } from './useJournalFavoritePosts'
 import { useTaipeiToday } from './useTaipeiToday'
 import { journalBrowseFilters, journalFavoriteFilters } from './journalRoute'
 import { currentExploreGeneration, type ExploreFeed } from './exploreReturnState'
@@ -44,11 +44,14 @@ function checkSchedulePage(page: ScheduleListResponse, cursors: Set<string>) {
   return next
 }
 
-export function useJournalData(page: Ref<string>, initialFeed?: ExploreFeed) {
+export function useJournalData(
+  page: Ref<string>,
+  initialFeed?: ExploreFeed,
+  favoriteReturn?: { restored: boolean; details: FavoriteDetails }
+) {
   const route = useRoute(),
     auth = useAuthStore(),
     favorites = useFavoritesStore()
-  const restored = Boolean(initialFeed)
   const posts = ref<JournalPost[]>(initialFeed?.posts ?? []),
     events = ref<JournalEvent[]>([]),
     discussions = ref<JournalDiscussion[]>([])
@@ -73,7 +76,9 @@ export function useJournalData(page: Ref<string>, initialFeed?: ExploreFeed) {
   const liveFavorites = computed(
     () => page.value === 'favorites' && !fixture.value && auth.isAuthenticated
   )
-  const favoritePosts = useJournalFavoritePosts(liveFavorites)
+  const favoritePosts = useJournalFavoritePosts(liveFavorites, favoriteReturn?.details)
+  const restoredFavorites = liveFavorites.value && favoriteReturn?.restored
+  if (restoredFavorites) posts.value = favoritePosts.value
   const favoriteFilters = computed(() => journalFavoriteFilters(route.query))
   // A page-size change can replace the request started here. Follow the store's latest list.
   const loading = computed(() =>
@@ -401,7 +406,7 @@ export function useJournalData(page: Ref<string>, initialFeed?: ExploreFeed) {
       // A post search doesn't change the calendar or discussions. Restart unfinished requests only.
       void request({ keepHomePanels: sameHome && q !== lastQ && calendar === lastCalendar })
     },
-    { immediate: !restored }
+    { immediate: !initialFeed && !restoredFavorites }
   )
   watch(favoritePosts, (items) => {
     if (page.value === 'favorites' && !fixture.value)

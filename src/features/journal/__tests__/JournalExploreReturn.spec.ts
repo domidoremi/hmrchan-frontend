@@ -1,19 +1,12 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { createPinia } from 'pinia'
-import { h, provide, shallowRef } from 'vue'
-import { createRouter, createWebHistory, RouterView } from 'vue-router'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
+import { assert, expect, it, onTestFinished, vi } from 'vitest'
 import { searchService } from '@/api/searchService'
 import { postService, type PostListItem } from '@/api/postService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { invalidatePostEntityRefresh } from '@/utils/cache/postEntityRefresh'
-import JournalPage from '../JournalPage.vue'
 import { explorePostNavigation } from '../exploreReturnState'
-import { journalKey, journalSavesKey, useJournalSaveScope } from '../context'
-import { journalDialogsKey } from '../useJournalDialogs'
-import { journalEventsKey } from '../useJournalEvents'
-import { createJournalTestI18n } from './journalTestI18n'
+import { renderJournalList as render } from './journalListHistory'
 
 vi.mock('@/config/designEdition', () => ({ designEdition: 'archive' }))
 
@@ -38,75 +31,6 @@ function page(ids: string[], next: string | null = null) {
 
 const list = '/explore?view=list&platform=twitter&q=summer#results'
 const detail = '/post/second?mediaId=picture'
-async function render(path: string) {
-  const previous = { state: window.history.state, url: location.href }
-  window.history.replaceState(null, '', path)
-  const history = createWebHistory()
-  const router = createRouter({
-    history,
-    routes: [
-      { path: '/explore', name: 'explore', component: JournalPage },
-      { path: '/post/:id', name: 'post-detail', component: { template: '<main>Detail</main>' } },
-    ],
-  })
-  const remember = vi.fn()
-  const openPost = vi.fn()
-  const wrapper = mount(
-    {
-      setup() {
-        provide(
-          journalSavesKey,
-          useJournalSaveScope(() => undefined)
-        )
-        return () => h(RouterView)
-      },
-    },
-    {
-      attachTo: document.body,
-      global: {
-        plugins: [router, createPinia(), createJournalTestI18n('en')],
-        provide: {
-          [journalKey as symbol]: shallowRef(null),
-          [journalDialogsKey as symbol]: { remember, openPost },
-          [journalEventsKey as symbol]: { remember: vi.fn(), reminders: shallowRef(new Set()) },
-        },
-        stubs: { JournalIcon: true, JournalImage: true },
-      },
-    }
-  )
-  onTestFinished(() => {
-    wrapper.unmount()
-    history.destroy()
-    window.history.replaceState(previous.state, '', previous.url)
-    resetPrivateSessionState()
-    vi.restoreAllMocks()
-    document.body.innerHTML = ''
-  })
-  await router.isReady()
-  await vi.dynamicImportSettled()
-  await flushPromises()
-  async function traverse(target: string, delta: number) {
-    router.go(delta)
-    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(target))
-    await vi.dynamicImportSettled()
-    await flushPromises()
-  }
-  async function more() {
-    await wrapper.get('.load-more button').trigger('click')
-    await flushPromises()
-  }
-  return {
-    router,
-    wrapper,
-    remember,
-    openPost,
-    traverse,
-    back: (target = path) => traverse(target, -1),
-    forward: (target: string) => traverse(target, 1),
-    more,
-  }
-}
-
 it.each(['list', 'grid'])(
   'continues through the visible %s results, including loaded pages, across Back and Forward',
   async (view) => {
@@ -140,6 +64,7 @@ it.each(['list', 'grid'])(
     expect(openPost).toHaveBeenCalledOnce()
     const [post, state] = openPost.mock.calls[0]!
     expect(post.id).toBe(third)
+    assert.isDefined(state)
     expect(state).toEqual({ exploreFrom: history.state.position })
     const entry = '/post/' + third.toUpperCase()
     const next = '/post/' + first
