@@ -14,6 +14,7 @@ import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client'
 import { scheduleService } from '@/api/scheduleService'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
+import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
@@ -445,15 +446,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         if (target?.dataset['remind'])
           toggle(target.dataset['remind'], target.getAttribute('aria-pressed'))
         const detailId = target?.dataset['eventDetail']
-        if (
-          detailId &&
-          !event.defaultPrevented &&
-          event.button === 0 &&
-          !event.ctrlKey &&
-          !event.metaKey &&
-          !event.shiftKey &&
-          !event.altKey
-        ) {
+        if (detailId && isUnmodifiedPrimaryClick(event)) {
           event.preventDefault()
           void router.push(detailLocation(detailId))
         }

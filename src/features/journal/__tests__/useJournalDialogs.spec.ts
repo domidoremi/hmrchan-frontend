@@ -3,6 +3,9 @@ import { defineComponent, h, reactive, shallowRef } from 'vue'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, afterEach, assert, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
+import { createMemoryHistory, createRouter, createWebHistory, type Router } from 'vue-router'
+import { backOrReplace } from '@/router/backEntry'
+import { postMediaLinkOpened } from '@/utils/postMediaLink'
 import { getMediaStreamUrl, getMediaThumbnailUrl } from '@/utils/mediaOptimizer'
 import { useJournalDialogs } from '../useJournalDialogs'
 import { useJournalSaveScope } from '../context'
@@ -25,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   unlikePost: vi.fn(),
   savedFeedback: vi.fn(),
   push: vi.fn(),
+  beforeResolve: vi.fn<Router['beforeResolve']>(),
+  route: { query: {}, fullPath: '/' },
   toast: vi.fn<JournalRuntime['UI']['toast']>(),
   loadAuth: vi.fn().mockResolvedValue(undefined),
 }))
@@ -32,9 +37,10 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
 }))
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {}, fullPath: '/' }),
-  useRouter: () => ({ push: mocks.push }),
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
+  useRoute: () => mocks.route,
+  useRouter: () => ({ push: mocks.push, beforeResolve: mocks.beforeResolve }),
 }))
 vi.mock('@/services/authSurface', () => ({
   ensureAuthStoreLoaded: mocks.loadAuth,
@@ -124,6 +130,9 @@ async function openRealGallery() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.push.mockReset()
+  mocks.beforeResolve.mockReset().mockReturnValue(() => {})
+  mocks.route.fullPath = '/'
   document.body.innerHTML = '<dialog id="app-dialog"><div id="dialog-content"></div></dialog>'
   HTMLElement.prototype.scrollIntoView = vi.fn()
   mocks.auth = reactive({ user: { id: 'first' }, isAuthenticated: true, isInitialized: true })
@@ -332,6 +341,165 @@ describe('journal dialog requests and real media', () => {
     expect(mocks.getPost).toHaveBeenCalledOnce()
     expect(mocks.favorites.getFavoriteStatus).toHaveBeenCalledWith(id)
   })
+  function followsInApp(link: HTMLElement, options: MouseEventInit = {}, canceled = false) {
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true, ...options })
+    if (canceled) click.preventDefault()
+    let intercepted = false
+    link.ownerDocument.defaultView!.addEventListener(
+      'click',
+      (event) => {
+        intercepted = event.defaultPrevented
+        event.preventDefault()
+      },
+      { once: true }
+    )
+    ;(link.querySelector('svg') ?? link).dispatchEvent(click)
+    return intercepted
+  }
+
+  async function startDetailNavigation(origin: string, history = createMemoryHistory()) {
+    const router = createRouter({
+      history,
+      routes: [
+        { path: '/explore', component: {} },
+        { path: '/post/:id', name: 'post-detail', component: {} },
+      ],
+    })
+    router.afterEach(() => {
+      mocks.route.fullPath = router.currentRoute.value.fullPath
+    })
+    await router.push(origin)
+    mocks.push.mockImplementation((href: string) => router.push(href))
+    mocks.beforeResolve.mockImplementation((guard) => router.beforeResolve(guard))
+    return router
+  }
+
+  it('returns from a gallery link to the filtered feed and leaves a blocked dialog focused', async () => {
+    const origin = '/explore?view=list&platform=twitter#results'
+    const frame = document.createElement('iframe')
+    frame.src = origin
+    document.body.append(frame)
+    const browser = frame.contentWindow!
+    vi.stubGlobal('window', browser)
+    vi.stubGlobal('history', browser.history)
+    vi.stubGlobal('location', browser.location)
+    const history = createWebHistory()
+    const opened = vi.fn()
+    const off = postMediaLinkOpened.on((path) => opened(path))
+    try {
+      const router = await startDetailNavigation(origin, history)
+      await dialogs.openPost(post())
+      const dialog = document.querySelector('dialog')!
+      const link = dialog.querySelector<HTMLAnchorElement>('.detail-actions a')!
+      link.focus()
+      const unblock = router.beforeEach(() => false)
+      expect(followsInApp(link)).toBe(true)
+      await flushPromises()
+      expect(mocks.push).toHaveBeenCalledExactlyOnceWith(link.getAttribute('href'))
+      expect(router.currentRoute.value.fullPath).toBe(origin)
+      expect(dialog.open).toBe(true)
+      expect(document.activeElement).toBe(link)
+      expect(opened).not.toHaveBeenCalled()
+      unblock()
+      dialog.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+      await flushPromises()
+      dialog.querySelector<HTMLButtonElement>('[data-real-gallery-index="1"]')!.click()
+      const target = '/post/' + id + '?mediaId=two'
+      expect(followsInApp(dialog.querySelector('.gallery-toolbar a')!)).toBe(true)
+      await flushPromises()
+      expect(router.currentRoute.value.fullPath).toBe(target)
+      expect(dialog.open).toBe(false)
+      expect(opened).toHaveBeenCalledExactlyOnceWith(target)
+      const next = await openRealGallery()
+      next.click()
+      expect(followsInApp(dialog.querySelector('.gallery-toolbar a')!)).toBe(true)
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(opened).toHaveBeenCalledTimes(2)
+      expect(browser.history.state).toMatchObject({ back: origin })
+      backOrReplace(router, '/')
+      await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(origin))
+    } finally {
+      off()
+      history.destroy()
+      vi.unstubAllGlobals()
+      frame.remove()
+    }
+  })
+
+  it('preserves native modified clicks and respects canceled post links', async () => {
+    await dialogs.openPost(post())
+    const link = document.querySelector<HTMLAnchorElement>('.detail-actions a')!
+    for (const modifiers of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { button: 1 },
+    ]) {
+      expect(followsInApp(link, modifiers)).toBe(false)
+    }
+    followsInApp(link, {}, true)
+    expect(mocks.push).not.toHaveBeenCalled()
+    expect(document.querySelector('dialog')!.open).toBe(true)
+  })
+
+  it('keeps a post open and allows retry after a navigation error', async () => {
+    await dialogs.openPost(post())
+    const link = document.querySelector<HTMLAnchorElement>('.detail-actions a')!
+    link.focus()
+    mocks.push.mockRejectedValueOnce(new Error('navigation failed'))
+    expect(followsInApp(link)).toBe(true)
+    await flushPromises()
+    expect(mocks.toast).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(link)
+    mocks.route.fullPath = link.getAttribute('href')!
+    expect(followsInApp(link)).toBe(true)
+    await flushPromises()
+    expect(document.querySelector('dialog')!.open).toBe(false)
+  })
+
+  it('closes the same post after its preview was refreshed during same-path navigation', async () => {
+    const router = await startDetailNavigation('/post/' + id + '?mediaId=one')
+    const navigation = Promise.withResolvers<void>()
+    router.beforeEach(() => navigation.promise)
+    const detail = Promise.withResolvers<JournalPost>()
+    mocks.getPost.mockReturnValueOnce(detail.promise)
+    const loading = dialogs.openPost({ ...post(), mediaId: 'two' })
+    const link = document.querySelector<HTMLAnchorElement>('.detail-actions a')!
+    expect(followsInApp(link)).toBe(true)
+    await flushPromises()
+    detail.resolve(post('Full post'))
+    await loading
+    expect(link.isConnected).toBe(false)
+    expect(document.querySelector('#app-dialog[open] h2')?.textContent).toBe('Full post')
+    navigation.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/post/' + id + '?mediaId=two')
+    expect(document.querySelector('dialog')!.open).toBe(false)
+  })
+
+  it('cancels a slow post navigation if the reader has opened a different dialog', async () => {
+    const origin = '/explore'
+    const router = await startDetailNavigation(origin)
+    const navigation = Promise.withResolvers<void>()
+    router.beforeEach(() => navigation.promise)
+    await dialogs.openPost(post())
+    const link = document.querySelector<HTMLAnchorElement>('.detail-actions a')!
+    expect(followsInApp(link)).toBe(true)
+    await flushPromises()
+    dialogs.openSearch()
+    const input = document.querySelector<HTMLInputElement>('#global-search')!
+    input.value = 'other author'
+    navigation.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(origin)
+    expect(document.querySelector('#app-dialog[open] #global-search')).toBe(input)
+    expect(input.value).toBe('other author')
+    await router.push(link.getAttribute('href')!)
+    expect(router.currentRoute.value.fullPath).toBe(link.getAttribute('href'))
+  })
+
   it('opens the representative picture and links each item by file ID across a mixed album', async () => {
     const mediaId = '019ab001-0000-7000-8000-000000000002'
     mocks.getPost.mockResolvedValue({

@@ -8,14 +8,15 @@ import {
   type ShallowRef,
 } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api/client'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { shouldDiscardPostDetail } from '@/utils/cache/postEntityRefresh'
-import { postMediaPath } from '@/utils/postMediaLink'
+import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
+import { postMediaLinkOpened, postMediaPath } from '@/utils/postMediaLink'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -384,7 +385,7 @@ export function useJournalDialogs(
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a class="text-button" href="${esc(postMediaPath(post.id, post.mediaId))}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a data-dialog-detail class="text-button" href="${esc(postMediaPath(post.id, post.mediaId))}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
       video || media ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
@@ -477,11 +478,10 @@ export function useJournalDialogs(
       liked.set(hydrated.id, { active: hydrated.liked, count: hydrated.communityLikes })
     }
     loaded?.(full)
-    if (loading.showGallery) {
-      // Back must restore the same revision as the just-refreshed album.
-      if (visibleDetail) Object.assign(visibleDetail, full)
-      showGallery(full)
-    } else renderPost(full)
+    // Keep the preview's identity across hydration and the same revision on Back from its album.
+    if (visibleDetail) Object.assign(visibleDetail, full)
+    if (loading.showGallery) showGallery(full)
+    else renderPost(visibleDetail ?? full)
     if (!album && auth.isAuthenticated) {
       const currentSession = operations.capture()
       const key = publicIdKey(id)
@@ -523,7 +523,7 @@ export function useJournalDialogs(
     ui().openDialog(
       `<div class="gallery-toolbar">
         <div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div>
-        <div>${zoom}${saveButton(post, false)}<a class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${linkLabel}" aria-label="${linkLabel}">${icon('arrow-up-right')}</a></div>
+        <div>${zoom}${saveButton(post, false)}<a data-dialog-detail class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${linkLabel}" aria-label="${linkLabel}">${icon('arrow-up-right')}</a></div>
       </div>
       <div class="gallery-stage">
         <div class="gallery-image-area">${photo}</div>
@@ -710,10 +710,46 @@ export function useJournalDialogs(
   function openAuthor(id: string, name: string) {
     return author.openAuthor(id, name, fixture.value)
   }
+  let linkAttempt = 0
+  async function followPostLink(link: HTMLAnchorElement, href: string) {
+    const attempt = ++linkAttempt
+    const preview = visibleDetail
+    const stillOpen = () =>
+      !lifetime.signal.aborted &&
+      (preview
+        ? preview === visibleDetail && active('detail-dialog')
+        : link.isConnected && active('journal-real-gallery'))
+    // A slow route change must not dismiss a different dialog opened while waiting.
+    const removeGuard = router.beforeResolve(
+      (to) => attempt !== linkAttempt || to.fullPath !== href || stillOpen()
+    )
+    try {
+      const failure = await router.push(href)
+      if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+    } catch {
+      if (attempt === linkAttempt && stillOpen()) ui().toast(t('toast.actionFailed'))
+      return
+    } finally {
+      removeGuard()
+    }
+    // A path change can already have dismissed the dialog. On the same path we must do it here.
+    if (attempt !== linkAttempt || lifetime.signal.aborted || route.fullPath !== href) return
+    postMediaLinkOpened.emit(href)
+    if (stillOpen()) ui().closeDialog(true)
+  }
   function click(event: MouseEvent) {
     const button =
       event.target instanceof Element ? event.target.closest<HTMLElement>('button,a') : null
     if (!button) return
+    if (
+      button instanceof HTMLAnchorElement &&
+      button.matches('#app-dialog[open] a[data-dialog-detail][href]') &&
+      isUnmodifiedPrimaryClick(event)
+    ) {
+      event.preventDefault()
+      void followPostLink(button, button.getAttribute('href')!)
+      return
+    }
     const data = button.dataset
     if (data['dialogPost']) {
       const post = findPost(data['dialogPost'])

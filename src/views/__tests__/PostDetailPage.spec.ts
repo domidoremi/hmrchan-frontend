@@ -10,6 +10,7 @@ import vClickOutside from '@/directives/clickOutside'
 import * as modernAPIs from '@/utils/modernAPIs'
 import { runWhenIdle, warmDecodedImage } from '@/utils/performance'
 import { trackPostView } from '@/composables/useViewTracking'
+import { postMediaLinkOpened, postMediaPath } from '@/utils/postMediaLink'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import { cancelPendingCommentScroll, getCommentScrollPosition } from '@/router/commentAnchor'
 import type { getPostNavigationContext, getPostNavigationSummary } from '@/utils/postNavigation'
@@ -75,6 +76,7 @@ const mocks = vi.hoisted(() => {
       query: { from: 'profile' } as LocationQuery,
       hash: '#comments',
       path: `/post/${DEFAULT_POST_ID}`,
+      fullPath: `/post/${DEFAULT_POST_ID}?from=profile#comments`,
     },
     createLazyObserver: vi.fn((callback: () => void) => {
       lazyObserverCallback = callback
@@ -510,6 +512,7 @@ describe('PostDetailPage', () => {
     }
     mocks.mockedRoute.params.id = '0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
     mocks.mockedRoute.path = '/post/0195fe30-6f9d-7f31-9e6f-c9a5c478a336'
+    mocks.mockedRoute.fullPath = mocks.mockedRoute.path + '?from=profile#comments'
     mocks.mockedRoute.query = { from: 'profile' }
     mocks.mockedRoute.hash = '#comments'
     mocks.replaceSpy.mockReset()
@@ -2106,6 +2109,33 @@ describe('PostDetailPage', () => {
       expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
       await vi.advanceTimersByTimeAsync(4500)
       expect(wrapper.get('.media-nav.next').attributes('disabled')).toBeDefined()
+    }
+  )
+
+  it.each([true, false])(
+    'reselects an explicitly reopened link after a manual choice (left detail: %s)',
+    async (leave) => {
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      const path = postMediaPath(mocks.mockedRoute.params.id, 'media-2')
+      Object.assign(mocks.mockedRoute, { query: { mediaId: 'media-2' }, hash: '', fullPath: path })
+      const wrapper = await mountAutoPlayGallery()
+      await wrapper.get('.media-nav.prev').trigger('click')
+      if (leave) {
+        mocks.mockedRoute.name = 'explore'
+        mocks.mockedRoute.query = {}
+        await flushPromises()
+        mocks.mockedRoute.name = 'post-detail'
+        mocks.mockedRoute.query = { mediaId: 'media-2' }
+        await flushPromises()
+      }
+      const loads = mocks.loadCachedPostMock.mock.calls.length
+      postMediaLinkOpened.emit('/post/other?mediaId=media-2')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-nav.prev').attributes('disabled')).toBeDefined()
+      postMediaLinkOpened.emit(path)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.get('.media-viewer-item').attributes('src')).toBe('/media/media-2/large.jpg')
+      expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(loads)
     }
   )
 
