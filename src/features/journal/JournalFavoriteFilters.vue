@@ -69,6 +69,7 @@ const retry = useTemplateRef<HTMLButtonElement>('retry')
 const loading = ref(false)
 const failedFilter = ref<'folder' | 'tag'>()
 const metadataVersion = ref(0)
+defineExpose({ refresh: () => metadataVersion.value++ })
 onScopeDispose(
   registerPrivateSessionReset(() => {
     failedFilter.value = undefined

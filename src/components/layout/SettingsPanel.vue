@@ -163,88 +163,7 @@
           <span class="settings-label">{{ $t('settings.display') }}</span>
         </div>
 
-        <div class="toggle-list">
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.showHeroSection"
-            :aria-labelledby="`${privacyId}-hero-title`"
-            :aria-describedby="`${privacyId}-hero-description`"
-            @click="toggleHeroSection"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="explore" :fallback-icon="Layers" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-hero-title`" class="toggle-btn-title">{{
-                  $t('settings.toggleHeroSection')
-                }}</span>
-                <span :id="`${privacyId}-hero-description`" class="toggle-btn-desc">{{
-                  $t('settings.heroSectionDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.showHeroSection }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.enableAnimations"
-            :aria-labelledby="`${privacyId}-animations-title`"
-            :aria-describedby="`${privacyId}-animations-description`"
-            @click="toggleAnimations"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="sparkle" :fallback-icon="Sparkles" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-animations-title`" class="toggle-btn-title">{{
-                  $t('settings.toggleAnimations')
-                }}</span>
-                <span :id="`${privacyId}-animations-description`" class="toggle-btn-desc">{{
-                  $t('settings.animationsDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.enableAnimations }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.enableSwipeNavigation"
-            :aria-labelledby="`${privacyId}-swipe-title`"
-            :aria-describedby="`${privacyId}-swipe-description`"
-            @click="toggleSwipeNavigation"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="explore" :fallback-icon="Smartphone" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-swipe-title`" class="toggle-btn-title">{{
-                  $t('settings.toggleSwipeNavigation')
-                }}</span>
-                <span :id="`${privacyId}-swipe-description`" class="toggle-btn-desc">{{
-                  $t('settings.swipeNavigationDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.enableSwipeNavigation }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-        </div>
+        <SettingsToggleList group="display" />
 
         <template v-if="settings.enableAnimations">
           <div class="slider-group">
@@ -343,88 +262,7 @@
           <span class="settings-label">{{ $t('settings.privacy') }}</span>
         </div>
 
-        <div class="toggle-list">
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.cookieConsent === true"
-            :aria-labelledby="`${privacyId}-cookies-title`"
-            :aria-describedby="`${privacyId}-cookies-description`"
-            @click="toggleCookieConsent"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="sparkle" :fallback-icon="ShieldCheck" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-cookies-title`" class="toggle-btn-title">{{
-                  $t('settings.cookieConsent')
-                }}</span>
-                <span :id="`${privacyId}-cookies-description`" class="toggle-btn-desc">{{
-                  $t('settings.cookieConsentDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.cookieConsent === true }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.analyticsEnabled"
-            :aria-labelledby="`${privacyId}-analytics-title`"
-            :aria-describedby="`${privacyId}-analytics-description`"
-            @click="toggleAnalyticsEnabled"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="explore" :fallback-icon="BarChart3" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-analytics-title`" class="toggle-btn-title">{{
-                  $t('settings.analyticsEnabled')
-                }}</span>
-                <span :id="`${privacyId}-analytics-description`" class="toggle-btn-desc">{{
-                  $t('settings.analyticsEnabledDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.analyticsEnabled }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            class="toggle-btn"
-            role="switch"
-            :aria-checked="settings.performanceCookiesEnabled"
-            :aria-labelledby="`${privacyId}-performance-title`"
-            :aria-describedby="`${privacyId}-performance-description`"
-            @click="togglePerformanceCookies"
-          >
-            <div class="toggle-btn-content">
-              <div class="toggle-btn-icon">
-                <AnimatedIcon name="explore" :fallback-icon="Gauge" size="sm" />
-              </div>
-              <div class="toggle-btn-text">
-                <span :id="`${privacyId}-performance-title`" class="toggle-btn-title">{{
-                  $t('settings.performanceCookies')
-                }}</span>
-                <span :id="`${privacyId}-performance-description`" class="toggle-btn-desc">{{
-                  $t('settings.performanceCookiesDesc')
-                }}</span>
-              </div>
-            </div>
-            <div class="toggle-switch" :class="{ active: settings.performanceCookiesEnabled }">
-              <span class="toggle-knob" />
-            </div>
-          </button>
-        </div>
+        <SettingsToggleList group="privacy" />
       </div>
 
       <!-- Video Settings -->
@@ -498,13 +336,10 @@ import {
   RotateCcw,
   RefreshCw,
   Layers,
-  Smartphone,
-  Sparkles,
   ShieldCheck,
-  BarChart3,
   Gauge,
 } from '@lucide/vue'
-import { computed, ref, useId } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -520,6 +355,7 @@ import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import AppearancePresetPicker from '@/components/appearance/AppearancePresetPicker.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 import ThemeModeSwitch from '@/components/appearance/ThemeModeSwitch.vue'
+import SettingsToggleList from './SettingsToggleList.vue'
 
 type SettingsCategory = 'appearance' | 'experience' | 'privacy' | 'system'
 
@@ -560,7 +396,6 @@ const {
 const { isAuthenticated } = storeToRefs(authStore)
 const { theme, resolvedTheme } = storeToRefs(themeStore)
 const { settings } = storeToRefs(settingsStore)
-const privacyId = useId()
 const visibleSettingsCategories = computed<{ id: SettingsCategory; label: string }[]>(() => {
   const allCategories = [
     { id: 'appearance' as SettingsCategory, label: t('settings.categoryAppearance') },
@@ -651,36 +486,12 @@ function setAppUpdateStrategy(value: AppUpdateStrategy) {
   settingsStore.setAppUpdateStrategy(value)
 }
 
-function toggleHeroSection() {
-  settingsStore.toggleSetting('showHeroSection')
-}
-
-function toggleAnimations() {
-  settingsStore.toggleSetting('enableAnimations')
-}
-
-function toggleSwipeNavigation() {
-  settingsStore.toggleSetting('enableSwipeNavigation')
-}
-
 function setAnimationIntensity(value: AnimationIntensity) {
   settingsStore.setAnimationIntensity(value)
 }
 
 function setPostsPerPage(value: number) {
   settingsStore.updateSetting('postsPerPage', value)
-}
-
-function toggleCookieConsent() {
-  settingsStore.setCookieConsent(settings.value.cookieConsent === true ? false : true)
-}
-
-function toggleAnalyticsEnabled() {
-  settingsStore.setAnalyticsEnabled(!settings.value.analyticsEnabled)
-}
-
-function togglePerformanceCookies() {
-  settingsStore.setPerformanceCookiesEnabled(!settings.value.performanceCookiesEnabled)
 }
 
 async function handleResetPreferences() {

@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import {
   favoriteService,
   type FavoriteResponse,
+  type FavoriteUpdateRequest,
   type FavoriteFolder,
   type FavoriteTagStats,
   type ListFavoritesParams,
@@ -649,7 +650,8 @@ export const useFavoritesStore = defineStore('favorites', () => {
 
   async function updateFavorite(
     favoriteId: string,
-    data: { folder_name?: string | null; notes?: string | null }
+    data: FavoriteUpdateRequest,
+    feedback?: FavoriteFeedbackConfig
   ) {
     const sessionVersion = restoreSessionVersion
     const folderAtStart = currentFolder.value
@@ -668,17 +670,25 @@ export const useFavoritesStore = defineStore('favorites', () => {
     pendingFavoriteUpdates.set(key, updates)
     let shouldRefresh = false
     try {
-      const res = await favoriteService.update(assertUuidV7String(favoriteId, 'favorite id'), data)
+      const id = assertUuidV7String(favoriteId, 'favorite id')
+      const config = feedbackRequestConfig(feedback)
+      const res = config
+        ? await favoriteService.update(id, data, config)
+        : await favoriteService.update(id, data)
       if (sessionVersion !== restoreSessionVersion) return { success: false }
       const idx = items.value.findIndex((f) => publicIdKey(f.id) === key)
       const current = items.value[idx]
       const expected = original ?? current
-      if (expected && !matchesPublicId(expected.post_id, res.post_id)) {
+      if (
+        expected &&
+        res.post_id !== undefined &&
+        !matchesPublicId(expected.post_id, res.post_id)
+      ) {
         return { success: false, error: 'favorite.error.updateFailed' }
       }
       if (updates.latest !== updateToken) return { success: true, data: res }
       if (current) {
-        const updated = { ...current, ...res, id: current.id, post_id: current.post_id }
+        const updated = { ...current, ...data, ...res, id: current.id, post_id: current.post_id }
         recordConfirmedFavorite(updated)
         if (matchesCurrentFilters(updated)) items.value[idx] = updated
         else items.value.splice(idx, 1)

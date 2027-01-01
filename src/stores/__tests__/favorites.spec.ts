@@ -160,6 +160,45 @@ describe('favorites store', () => {
     expect(await store.getFavoriteStatus(favorite.post_id)).toBe(false)
   })
 
+  it('merges a metadata-only patch without losing the post, tags or unrelated fields', async () => {
+    const store = useFavoritesStore()
+    const row = {
+      id: postId(1),
+      post_id: postId(2),
+      post: { id: postId(2), title: 'Favorite' },
+      created_at: '2026-11-07',
+      folder_name: 'Live',
+      tags: ['tour'],
+      notes: 'Old',
+    }
+    store.items = [row]
+    const receipt = { id: row.id, created_at: row.created_at, notes: 'Server value' }
+    favoriteServiceMocks.update.mockResolvedValueOnce(receipt)
+    const feedback = { skipErrorToast: true, idempotencyKey: 'edit-1' }
+    const result = await store.updateFavorite(row.id, { notes: 'New' }, feedback)
+    expect(result.success).toBe(true)
+    expect(favoriteServiceMocks.update).toHaveBeenCalledExactlyOnceWith(
+      row.id,
+      { notes: 'New' },
+      feedback
+    )
+    expect(store.items).toEqual([{ ...row, notes: 'Server value' }])
+  })
+
+  it('moves a favorite out of the selected folder without losing the next cursor or changing the global count', async () => {
+    const store = useFavoritesStore()
+    const row = { id: postId(1), post_id: postId(2), created_at: '2026-11-07', folder_name: 'Live' }
+    store.items = [row]
+    store.setFilter({ folder: 'Live' }, false)
+    store.nextCursor = 'page-2'
+    store.total = 12
+    favoriteServiceMocks.update.mockResolvedValueOnce({ id: row.id, created_at: row.created_at })
+    expect((await store.updateFavorite(row.id, { folder_name: null })).success).toBe(true)
+    expect(store.items).toEqual([])
+    expect(store.nextCursor).toBe('page-2')
+    expect(store.total).toBe(12)
+  })
+
   it('rejects an update that changes the saved post identity', async () => {
     const store = useFavoritesStore()
     const favorite = { id: postId(10), post_id: postId(1), created_at: '2026-11-07' }

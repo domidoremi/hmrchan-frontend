@@ -60,9 +60,17 @@
     >
       <template v-if="page === 'favorites' && auth.isAuthenticated && !fixture" #organize>
         <JournalFavoriteFilters
+          ref="favoriteControls"
           :folder="favoriteFilters.folder"
           :tag="favoriteFilters.tag"
           @change="change"
+        />
+        <JournalFavoriteEditor
+          v-if="editing"
+          :item="editing.item"
+          :title="editing.title"
+          @refresh-folders="favoriteControls?.refresh()"
+          @close="closeEditor"
         />
       </template>
     </JournalBrowse>
@@ -108,6 +116,8 @@ import {
   createVNode,
   render,
   ref,
+  shallowRef,
+  useTemplateRef,
   watch,
   nextTick,
   onMounted,
@@ -122,6 +132,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { getAppearancePresetSpec } from '@/config/appearance'
 import { createVisibilityObserver } from '@/utils/modernAPIs'
 import type { Discussion } from '@/api/discussionService'
+import type { FavoriteResponse } from '@/api/favoriteService'
 import { isUuidV7String, matchesPublicId, publicIdKey } from '@/types/publicId'
 import { designEdition } from '@/config/designEdition'
 import EditorialHome from './editions/EditorialHome.vue'
@@ -130,6 +141,7 @@ import JournalState from './JournalState.vue'
 import { journalAsyncView, useJournalModuleRecovery } from './asyncView'
 import { journalFavoriteFilters, resolveJournalPage } from './journalRoute'
 import JournalFavoriteFilters from './JournalFavoriteFilters.vue'
+import JournalFavoriteEditor from './JournalFavoriteEditor.vue'
 import { useJournalData } from './useJournalData'
 import { pendingSearchKey, type PendingSearch } from './useBrowseSearch'
 import { favoriteCardKey, journalSavesKey, useJournal } from './context'
@@ -383,6 +395,55 @@ const savedPosts = computed(() => {
 const saves = inject(journalSavesKey)
 if (!saves) throw new Error('Journal save scope is required')
 const { pending: pendingSaves, capture: captureSaveSession, latestChanges } = saves
+const favoriteControls =
+  useTemplateRef<InstanceType<typeof JournalFavoriteFilters>>('favoriteControls')
+const editing = shallowRef<{
+  item: FavoriteResponse
+  title: string
+  trigger: HTMLElement
+  index: number
+}>()
+watch([() => route.fullPath, () => auth.isAuthenticated, fixture], () => {
+  editing.value = undefined
+})
+function editFavorite(trigger: HTMLElement) {
+  const id = trigger.dataset['favoriteId']
+  if (!isUuidV7String(id) || !favoriteControls.value || editing.value) return
+  const item = favorites.items.find((row) => matchesPublicId(row.id, id))
+  if (!item || pendingSaves.has(publicIdKey(item.post_id))) return
+  const index = visiblePosts.value.findIndex(
+    (row) => matchesPublicId(row.favoriteId, id) && matchesPublicId(row.id, item.post_id)
+  )
+  const post = visiblePosts.value[index]
+  if (post) editing.value = { item, title: post.title, trigger, index }
+}
+async function closeEditor() {
+  const editor = editing.value
+  editing.value = undefined
+  if (!editor) return
+  await nextTick()
+  const { trigger, item, index } = editor
+  if (!root.value || !favoriteControls.value || editing.value) return
+  const { activeElement, body } = trigger.ownerDocument
+  if (activeElement !== trigger && activeElement !== body) return
+  if (
+    trigger.isConnected &&
+    visiblePosts.value.some((post) => matchesPublicId(post.favoriteId, item.id))
+  ) {
+    trigger.focus({ preventScroll: true })
+  } else {
+    // Moving a result out of the active folder can also remove the dialog opener.
+    const buttons = root.value.querySelectorAll<HTMLElement>(
+      '.post-card:not(.preview-face) .journal-favorite-edit'
+    )
+    const next =
+      root.value.querySelector<HTMLElement>('.archive-result-row[aria-pressed="true"]') ??
+      buttons[Math.min(index, buttons.length - 1)] ??
+      root.value.querySelector<HTMLElement>('.load-more button, .browse-state-action') ??
+      root.value.querySelector<HTMLElement>('#explore-input')
+    next?.focus()
+  }
+}
 watch(
   favoriteKeys,
   (current, previous) => {
@@ -401,6 +462,7 @@ const saveSession = ref(0)
 let saveObserver: IntersectionObserver | undefined
 const checkingSaves = new Set<string>()
 const operations = useJournalAccount(runtime, 'page', () => {
+  editing.value = undefined
   checkingSaves.clear()
   confirmedSaves.value.clear()
   saveSession.value++
@@ -480,7 +542,8 @@ function guardResultRepeat(event: KeyboardEvent) {
     target.matches(
       '.load-more button, [data-community-row], [data-select-post], .editorial-grid [data-open], [data-remind]'
     ) ||
-    (page.value === 'favorites' && target.matches(`${favoriteButton}, .browse-state-action`))
+    (page.value === 'favorites' &&
+      target.matches(`${favoriteButton}, .journal-favorite-edit, .browse-state-action`))
   ) {
     event.preventDefault()
     event.stopPropagation()
@@ -621,6 +684,7 @@ function handleClick(event: MouseEvent) {
       : null
   if (!target) return
   const data = target.dataset
+  if (data['action'] === 'edit-favorite') editFavorite(target)
   if (data['open'] && (fixture.value || isUuidV7String(data['open']))) {
     const post = posts.value.find((item) => item.id === data['open'])
     if (post) void dialogs.openPost(post)

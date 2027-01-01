@@ -361,12 +361,7 @@
                     </div>
                   </div>
 
-                  <SettingsPanel
-                    :compact="false"
-                    :embedded="true"
-                    :show-header="false"
-                    :allowed-categories="privacySettingsCategories"
-                  />
+                  <SettingsToggleList group="privacy" />
                 </section>
 
                 <section
@@ -620,7 +615,7 @@ import { defineAsyncComponent, shallowRef } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ProfileSubPageHeader from '@/components/profile/ProfileSubPageHeader.vue'
 import Dialog from '@/components/ui/Dialog.vue'
-import SettingsPanel from '@/components/layout/SettingsPanel.vue'
+import SettingsToggleList from '@/components/layout/SettingsToggleList.vue'
 import JournalDisplaySettings from '@/features/journal/JournalDisplaySettings.vue'
 import SketchDropUploader from '@/components/ui/SketchDropUploader.vue'
 import {
@@ -655,7 +650,6 @@ const error = computed(() => {
 })
 const exportController = shallowRef<AbortController | null>(null)
 const isRestoringAccount = ref(false)
-const privacySettingsCategories: Array<'privacy'> = ['privacy']
 
 let profileFetchController: AbortController | null = null
 let settingsSession = captureAuthSessionSnapshot()

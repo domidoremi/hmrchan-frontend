@@ -195,6 +195,7 @@
         >
           <JournalIcon name="bookmark" />
         </button>
+        <JournalFavoriteEditButton v-if="post.favoriteId" :post="post" />
       </article>
     </div>
     <div v-else class="next-index-browser" @keydown="browseByKey">
@@ -347,6 +348,7 @@ import type { JournalResourceState } from '../resourceState'
 import { currentArchiveDensity } from '../displayPreferences'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
+import JournalFavoriteEditButton from '../JournalFavoriteEditButton.vue'
 import JournalBrowseState from '../JournalBrowseState.vue'
 import JournalBrowsePagination from '../JournalBrowsePagination.vue'
 import ArchivePreview from './ArchivePreview.vue'

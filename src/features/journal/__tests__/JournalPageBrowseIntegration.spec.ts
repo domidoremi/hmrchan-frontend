@@ -1,5 +1,5 @@
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { nextTick, reactive, ref, shallowRef, type AsyncComponentLoader, type Ref } from 'vue'
 import {
   createMemoryHistory,
@@ -21,6 +21,7 @@ import {
 import { postService, type PostListItem } from '@/api/postService'
 import { searchService } from '@/api/searchService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
+import { getActiveUpdateBlockerIds } from '@/utils/app-update/updateBlockers'
 import { getConfig } from '../../../../scripts/generate-screenshots'
 import JournalPage from '../JournalPage.vue'
 import ArchiveHome from '../editions/ArchiveHome.vue'
@@ -82,7 +83,8 @@ const mocks = vi.hoisted(() => ({
   openDiscussion: vi.fn<(item: JournalDiscussion, onReplies?: (total: number) => void) => void>(),
   ui: { openDialog: vi.fn(), toast: vi.fn<JournalRuntime['UI']['toast']>() },
   favorites: {
-    items: [] as { post_id: string }[],
+    items: [] as { post_id: string; id?: string; folder_name?: string; notes?: string | null }[],
+    updateFavorite: vi.fn(),
     folders: [] as { folder_name: string; count: number }[],
     tags: [] as { tag: string; count: number }[],
     fetchFolders: vi.fn(),
@@ -242,7 +244,8 @@ async function renderPage(
   edition: Edition,
   path: string,
   data: ControlledData | null,
-  routerOrRuntime?: Router | JournalRuntime
+  routerOrRuntime?: Router | JournalRuntime,
+  realTransition = false
 ) {
   const router = routerOrRuntime && 'push' in routerOrRuntime ? routerOrRuntime : undefined
   const runtime = routerOrRuntime && !('push' in routerOrRuntime) ? routerOrRuntime : undefined
@@ -277,6 +280,7 @@ async function renderPage(
         },
       },
       stubs: {
+        ...(realTransition ? { transition: false } : {}),
         JournalIcon: true,
         JournalImage: true,
         HomeAtmosphere: true,
@@ -414,6 +418,7 @@ beforeEach(() => {
   mocks.ui.openDialog.mockClear()
   mocks.ui.toast.mockClear()
   mocks.favorites.items = []
+  mocks.favorites.updateFavorite.mockReset().mockResolvedValue({ success: true })
   mocks.favorites.folders = []
   mocks.favorites.tags = []
   mocks.favorites.fetchFolders.mockReset().mockResolvedValue(true)
@@ -2232,6 +2237,389 @@ describe.each(['editorial', 'archive'] as const)(
     })
   }
 )
+
+describe('JournalPage → editing a favorite', () => {
+  const id = '019ab001-0000-7000-8000-000000000001'
+  const postId = '019ab001-0000-7000-8000-000000000101'
+  const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+
+  beforeEach(() => {
+    const proto = HTMLDialogElement.prototype
+    for (const method of ['showModal', 'close'] as const) {
+      const original = Object.getOwnPropertyDescriptor(proto, method)
+      Object.defineProperty(proto, method, {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = method === 'showModal'
+          if (this.open) this.querySelector('input')?.focus()
+        },
+      })
+      onTestFinished(() => {
+        if (original) Object.defineProperty(proto, method, original)
+        else Reflect.deleteProperty(proto, method)
+      })
+    }
+    mocks.auth.user = { id: 'reader' }
+    mocks.auth.isAuthenticated = true
+    mocks.favorites.items = [{ id, post_id: postId, folder_name: 'Live' }]
+    mocks.favorites.folders = [
+      { folder_name: 'Live', count: 1 },
+      { folder_name: '', count: 2 },
+    ]
+    mocks.favorites.getFavoriteStatus.mockResolvedValue(true)
+  })
+
+  async function edit(edition: Edition = 'archive', view = 'list', realTransition = false) {
+    const path = '/profile/favorites'
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path, component: { template: '<div />' } }],
+    })
+    await router.push({ path, query: { view, folder: 'Live' } })
+    const data = controlledData()
+    data.posts.value = [{ ...post(postId), favoriteId: id }]
+    finishRequest(data, 'ready')
+    const { wrapper, i18n } = await renderPage(edition, path, data, router, realTransition)
+    const trigger = wrapper.get<HTMLButtonElement>('.journal-favorite-edit')
+    trigger.element.focus()
+    await trigger.trigger('click')
+    const dialog = wrapper.get('dialog[open]')
+    const folder = dialog.get<HTMLInputElement>('input')
+    const notes = dialog.get<HTMLTextAreaElement>('textarea')
+    const submit = () => dialog.get('form').trigger('submit')
+    return { wrapper, i18n, trigger, dialog, folder, notes, submit, data, router }
+  }
+
+  it.each(['editorial', 'archive'] as const)(
+    'saves only real favorite metadata from the %s preview and restores focus',
+    async (edition) => {
+      const { wrapper, i18n, trigger, dialog, folder, notes, submit } = await edit(edition)
+      expect(trigger.attributes('aria-label')).toContain(post(postId).title)
+      expect(folder.element.value).toBe('Live')
+      expect(dialog.findAll('datalist option').map((option) => option.attributes('value'))).toEqual(
+        ['Live']
+      )
+      expect(notes.element.value).toBe('')
+      expect(dialog.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+      await notes.setValue('  台北\n第二天  ')
+      await submit()
+      await flushPromises()
+      expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+        id,
+        { notes: '  台北\n第二天  ' },
+        { skipErrorToast: true, idempotencyKey: expect.any(String) }
+      )
+      expect(saves.latestChanges.get(postId)).toEqual({ id: postId, saved: true })
+      expect(mocks.ui.toast).toHaveBeenCalledWith(i18n.global.t('favorites.updated'), undefined, {
+        type: 'success',
+      })
+      expect(wrapper.find('dialog').exists()).toBe(false)
+      expect(document.activeElement).toBe(trigger.element)
+      expect(mocks.favorites.fetchFolders).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each(['editorial', 'archive'] as const)(
+    'refreshes %s folders and focuses recovery when a move empties the grid',
+    async (edition) => {
+      const { wrapper, folder, submit, data, router } = await edit(edition, 'grid')
+      mocks.favorites.updateFavorite.mockImplementationOnce(async () => {
+        mocks.favorites.items = []
+        data.posts.value = []
+        return { success: true }
+      })
+      await folder.setValue('')
+      await submit()
+      await flushPromises()
+      expect(mocks.favorites.updateFavorite).toHaveBeenCalledWith(
+        id,
+        { folder_name: null },
+        expect.any(Object)
+      )
+      expect(router.currentRoute.value.query).toEqual({ view: 'grid', folder: 'Live' })
+      expect(mocks.favorites.fetchFolders).toHaveBeenCalledTimes(2)
+      expect(document.activeElement).toBe(wrapper.get('.browse-state-action').element)
+    }
+  )
+
+  it('moves focus past the leaving preview after moving the last item out of a folder', async () => {
+    const motion = document.body.dataset['motion']
+    document.body.dataset['motion'] = 'full'
+    onTestFinished(() => {
+      vi.useRealTimers()
+      if (motion === undefined) delete document.body.dataset['motion']
+      else document.body.dataset['motion'] = motion
+    })
+    const { wrapper, data, folder, submit, trigger } = await edit('archive', 'list', true)
+    const face = wrapper.get<HTMLElement>('.preview-face').element
+    Object.assign(face.style, {
+      transitionProperty: 'opacity',
+      transitionDuration: '0.5s',
+      transitionDelay: '0s',
+    })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+    })
+    mocks.favorites.updateFavorite.mockImplementationOnce(async () => {
+      mocks.favorites.items = []
+      data.posts.value = []
+      return { success: true }
+    })
+    await folder.setValue('Tour')
+    await submit()
+    await flushPromises()
+    expect(face.classList.contains('archive-preview-leave-active')).toBe(true)
+    expect(trigger.element.isConnected).toBe(true)
+    const reset = wrapper.get('.browse-state-action').element
+    expect(document.activeElement).toBe(reset)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(trigger.element.isConnected).toBe(false)
+    expect(document.activeElement).toBe(reset)
+  })
+
+  it('does not submit a partial edit while Enter confirms a folder name', async () => {
+    const { folder, notes, dialog, submit } = await edit()
+    await notes.setValue('访谈笔记')
+    await folder.trigger('compositionstart')
+    folder.element.value = 'tai bei'
+    await folder.trigger('input', { isComposing: true })
+    await submit()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    // A change event can release Vue's v-model before the actual composition ends.
+    await folder.trigger('change')
+    expect(dialog.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    await submit()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    folder.element.value = '台北'
+    await folder.trigger('compositionend')
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { folder_name: '台北', notes: '访谈笔记' },
+      expect.any(Object)
+    )
+  })
+
+  it('protects uncommitted notes from leaving and captures the final text on blur', async () => {
+    const { notes, dialog, submit, router } = await edit()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    onTestFinished(() => {
+      confirm.mockRestore()
+    })
+    notes.element.focus()
+    await notes.trigger('compositionstart')
+    notes.element.value = 'hua'
+    await notes.trigger('input', { isComposing: true })
+    expect(unload()).toBe(false)
+    expect(getActiveUpdateBlockerIds()).toContain('journal-favorite-editor')
+    await dialog.trigger('cancel')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(
+      isNavigationFailure(
+        await router.push({ query: { view: 'grid' } }),
+        NavigationFailureType.aborted
+      )
+    ).toBe(true)
+    notes.element.value = '花'
+    notes.element.blur()
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { notes: '花' },
+      expect.any(Object)
+    )
+  })
+
+  it('checks the folder limit in code points and preserves legal whitespace', async () => {
+    const { dialog, folder, notes, submit, i18n } = await edit()
+    await folder.setValue('🎬'.repeat(101))
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.folderTooLong'))
+    await submit()
+    await folder.setValue('🎬'.repeat(100))
+    await notes.setValue('bad\u0000')
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.invalidText'))
+    await submit()
+    await notes.setValue('bad\ud800')
+    await submit()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    await notes.setValue('   ')
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { folder_name: '🎬'.repeat(100), notes: '   ' },
+      expect.any(Object)
+    )
+  })
+
+  it('checks the UTF-8 request size including JSON escaping, then lets the user shorten the note', async () => {
+    const { dialog, notes, submit, i18n } = await edit()
+    await notes.setValue('電'.repeat(349520) + '\n'.repeat(8))
+    await submit()
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.editTooLarge'))
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+    await notes.setValue('灯光')
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledExactlyOnceWith(
+      id,
+      { notes: '灯光' },
+      expect.any(Object)
+    )
+  })
+
+  it('keeps failed drafts and only reuses the retry key for an identical request', async () => {
+    mocks.favorites.items[0]!.notes = 'Old note'
+    const { dialog, notes, submit, i18n } = await edit()
+    mocks.favorites.updateFavorite.mockResolvedValue({ success: false })
+    expect(notes.element.value).toBe('Old note')
+    await notes.setValue('')
+    await submit()
+    await flushPromises()
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.updateFailed'))
+    expect(notes.element.value).toBe('')
+    await submit()
+    await flushPromises()
+    await notes.setValue('New note')
+    await submit()
+    await flushPromises()
+    const calls = mocks.favorites.updateFavorite.mock.calls
+    expect(calls.map((call) => call[1])).toEqual([
+      { notes: null },
+      { notes: null },
+      { notes: 'New note' },
+    ])
+    const keys = calls.map((call) => call[2].idempotencyKey)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+  })
+
+  it('reasserts a restored folder when a previous move may have committed before losing its response', async () => {
+    const { folder, notes, submit } = await edit()
+    mocks.favorites.updateFavorite.mockResolvedValueOnce({ success: false })
+    await folder.setValue('Tour')
+    await submit()
+    await flushPromises()
+    await folder.setValue('Live')
+    await notes.setValue('Still Live')
+    await submit()
+    await flushPromises()
+    const calls = mocks.favorites.updateFavorite.mock.calls
+    expect(calls.map((call) => call[1])).toEqual([
+      { folder_name: 'Tour' },
+      { folder_name: 'Live', notes: 'Still Live' },
+    ])
+    expect(calls[1]![2].idempotencyKey).not.toBe(calls[0]![2].idempotencyKey)
+  })
+
+  it.each(['', null, '  '])(
+    'can restore the exact original note %j after an unconfirmed edit',
+    async (original) => {
+      mocks.favorites.items[0]!.notes = original
+      const { notes, dialog, submit } = await edit()
+      mocks.favorites.updateFavorite.mockResolvedValueOnce({ success: false })
+      await notes.setValue('Draft')
+      await submit()
+      await flushPromises()
+      await notes.setValue(original ?? '')
+      expect(dialog.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(false)
+      await submit()
+      await flushPromises()
+      expect(mocks.favorites.updateFavorite).toHaveBeenLastCalledWith(
+        id,
+        { notes: original },
+        expect.any(Object)
+      )
+    }
+  )
+
+  it('preserves the draft without reporting success when a retry returns a newer edit', async () => {
+    const { dialog, notes, submit, i18n } = await edit()
+    mocks.favorites.updateFavorite.mockResolvedValueOnce({ success: false }).mockResolvedValueOnce({
+      success: true,
+      data: { id, notes: 'Newer edit', folder_name: 'Tour' },
+    })
+    await notes.setValue('My draft')
+    await submit()
+    await flushPromises()
+    await submit()
+    await flushPromises()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect(mocks.favorites.fetchFolders).toHaveBeenCalledTimes(2)
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.changed'))
+    expect(notes.element.value).toBe('My draft')
+    await submit()
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a local draft but refuses to overwrite a newer change to that favorite', async () => {
+    const { dialog, notes, submit, i18n } = await edit()
+    await notes.setValue('My draft')
+    document.dispatchEvent(
+      new CustomEvent('journalfavoritechange', { detail: { id: postId, saved: false } })
+    )
+    await submit()
+    expect(dialog.get('[role="alert"]').text()).toBe(i18n.global.t('favorites.changed'))
+    expect(notes.element.value).toBe('My draft')
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+  })
+
+  it('protects edits across updates, reload, Escape and route changes until discarded', async () => {
+    const { wrapper, notes, router, dialog } = await edit()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    onTestFinished(() => {
+      confirm.mockRestore()
+    })
+    expect(unload()).toBe(true)
+    await notes.setValue('draft')
+    expect(unload()).toBe(false)
+    expect(getActiveUpdateBlockerIds()).toContain('journal-favorite-editor')
+    await dialog.trigger('cancel')
+    expect(wrapper.find('dialog').exists()).toBe(true)
+    expect(
+      isNavigationFailure(
+        await router.push({ query: { view: 'grid' } }),
+        NavigationFailureType.aborted
+      )
+    ).toBe(true)
+    expect(notes.element.value).toBe('draft')
+    confirm.mockReturnValue(true)
+    await dialog.get('button[type="button"]').trigger('click')
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(unload()).toBe(true)
+    expect(getActiveUpdateBlockerIds()).not.toContain('journal-favorite-editor')
+    expect(await router.push({ query: { view: 'grid' } })).toBeUndefined()
+    expect(mocks.favorites.updateFavorite).not.toHaveBeenCalled()
+  })
+
+  it('blocks duplicate edits and drops a late result even after the same user signs back in', async () => {
+    const { wrapper, dialog, notes, submit, trigger, router } = await edit()
+    const save = Promise.withResolvers<{ success: boolean }>()
+    mocks.favorites.updateFavorite.mockReturnValueOnce(save.promise)
+    await notes.setValue('draft')
+    await submit()
+    await submit()
+    await dialog.trigger('cancel')
+    expect(
+      isNavigationFailure(
+        await router.push({ query: { view: 'grid' } }),
+        NavigationFailureType.aborted
+      )
+    ).toBe(true)
+    expect(mocks.favorites.updateFavorite).toHaveBeenCalledOnce()
+    expect(trigger.attributes('aria-busy')).toBe('true')
+    expect(notes.element.readOnly).toBe(true)
+    resetPrivateSessionState()
+    await nextTick()
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    saves.pending.add(postId)
+    save.resolve({ success: true })
+    await flushPromises()
+    expect(mocks.ui.toast).not.toHaveBeenCalled()
+    expect(saves.latestChanges.has(postId)).toBe(false)
+    expect(saves.pending.has(postId)).toBe(true)
+    expect(unload()).toBe(true)
+  })
+})
 
 describe.each(['editorial', 'archive'] as const)('JournalPage → %s Browse', (edition) => {
   it('keeps the requested save direction through an unknown status and an already-saved response', async () => {

@@ -126,6 +126,14 @@ const settingsPanelStyles = readFileSync(
   resolve(process.cwd(), 'src/styles/components/settings-panel.css'),
   'utf8'
 )
+const toggleListSource = readFileSync(
+  resolve(process.cwd(), 'src/components/layout/SettingsToggleList.vue'),
+  'utf8'
+)
+const toggleListStyles = readFileSync(
+  resolve(process.cwd(), 'src/styles/components/settings-toggles.css'),
+  'utf8'
+)
 const letterbookStyles = readFileSync(
   resolve(process.cwd(), 'src/styles/stage-letterbook.css'),
   'utf8'
@@ -240,7 +248,13 @@ describe('SettingsPanel', () => {
     expect(settingsPanelSource).not.toContain('<style scoped>\n')
     expect(settingsPanelStyles).toContain('.settings-panel {')
     expect(settingsPanelStyles).toContain('.settings-category-switcher {')
-    expect(settingsPanelStyles).toContain('.toggle-btn {')
+    expect(settingsPanelSource).toContain('<SettingsToggleList')
+    expect(toggleListSource).toContain(
+      '<style scoped src="../../styles/components/settings-toggles.css"></style>'
+    )
+    expect(toggleListStyles).toContain('.toggle-btn {')
+    expect(toggleListStyles).toContain('.toggle-switch.active .toggle-knob {')
+    expect(toggleListStyles).toContain('@media (max-width: 28rem)')
     expect(settingsPanelStyles).toContain('.reduced-motion-notice {')
     expect(settingsPanelStyles).toContain('@media (max-width: 28rem)')
     expect(settingsPanelSource).toContain('<ThemeModeSwitch')

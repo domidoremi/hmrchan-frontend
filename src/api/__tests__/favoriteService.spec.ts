@@ -238,6 +238,31 @@ describe('favoriteService', () => {
   describe('favorite response identities and linked summaries', () => {
     const unrelatedPost = { id: assertUuidV7String(other.id), title: 'Other post' }
 
+    it('sends only the changed field and accepts a metadata-only patch receipt', async () => {
+      const receipt = { id: favorite.id, created_at: favorite.created_at, notes: '  台北  ' }
+      const config = { skipErrorToast: true, idempotencyKey: 'edit-1' }
+      clientMocks.patch.mockResolvedValueOnce(receipt)
+      await expect(
+        favoriteService.update(favorite.id, { notes: receipt.notes }, config)
+      ).resolves.toEqual(receipt)
+      expect(clientMocks.patch).toHaveBeenCalledExactlyOnceWith(
+        '/favorites/' + favorite.id,
+        { notes: receipt.notes },
+        config
+      )
+    })
+
+    it.each([
+      { post_id: null },
+      { notes: [] },
+      { folder_name: 1 },
+      { created_at: '' },
+      { tags: [1] },
+    ])('rejects malformed metadata in a patch response: %j', async (invalid) => {
+      clientMocks.patch.mockResolvedValueOnce({ ...favorite, ...invalid })
+      await expect(favoriteService.update(favorite.id, { notes: 'Saved' })).rejects.toThrow()
+    })
+
     it('drops a mismatched summary without mutating the response or losing legacy rows', async () => {
       const mismatched = { ...favorite, post: unrelatedPost }
       const matching = { ...favorite, post: { id: postId, title: 'Saved post' } }

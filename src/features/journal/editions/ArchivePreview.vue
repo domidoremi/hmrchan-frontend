@@ -79,8 +79,10 @@
             >
               <JournalIcon name="bookmark" />{{
                 t(saved ? 'journal.actions.saved' : 'post.favorite')
-              }}</button
-            ><span v-if="post.likes !== null"><JournalIcon name="heart" />{{ post.likes }}</span>
+              }}
+            </button>
+            <JournalFavoriteEditButton v-if="post.favoriteId" :post="post" />
+            <span v-if="post.likes !== null"><JournalIcon name="heart" />{{ post.likes }}</span>
           </div>
         </div>
       </article>
@@ -109,6 +111,7 @@ import { useI18n } from 'vue-i18n'
 import PublicAuthorAvatar from '@/components/business/PublicAuthorAvatar.vue'
 import JournalIcon from '../JournalIcon.vue'
 import JournalImage from '../JournalImage.vue'
+import JournalFavoriteEditButton from '../JournalFavoriteEditButton.vue'
 import { useFavoriteCard, useSaveButtonState } from '../context'
 import { journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
