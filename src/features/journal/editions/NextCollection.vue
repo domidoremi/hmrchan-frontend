@@ -357,7 +357,7 @@ import { journalContentTypeLabel, journalSourceLabel } from '../controlLabels'
 import { useJournalPostTime } from '../useJournalPostTime'
 import { collectionSources } from '../presentation'
 import { exploreFeedKey } from '../journalRoute'
-import { listPositionKey } from '../listReturnState'
+import { listPositionKey, restoreListScroll } from '../listReturnState'
 import { platforms, type JournalPost } from '../models'
 import type { JournalResourceState } from '../resourceState'
 import { currentArchiveDensity } from '../displayPreferences'
@@ -504,9 +504,7 @@ let cancelRestore: (() => void) | undefined
 if (position && view.value === 'list' && (props.explore || props.favorites)) {
   const isOriginal = (post: JournalPost) => matchesPublicId(post.id, position.selectedId)
   const match = props.posts.find(isOriginal)
-  const scroll = () => {
-    if (resultList.value) resultList.value.scrollTop = position.scrollTop
-  }
+  const scroll = () => restoreListScroll(resultList.value, position, index.value)
   // Earlier favorites may also have been removed, moving the next row up.
   const row =
     match ??

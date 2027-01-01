@@ -169,11 +169,25 @@ it('applies unsaves and edits made during the trip instead of reinstating privat
   expect(wrapper.get('.preview-face').text()).toContain('Updated note')
 })
 
-it('keeps the selected post when saving it again changes the public ID spelling and order', async () => {
+// Simulate an internally scrolling, narrow list with one full row visible.
+function narrowList() {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this.matches('.archive-result-list')) return new DOMRect(0, 150, 320, 120)
+    if (!this.matches('[data-select-post]')) return new DOMRect()
+    const top = 150 + Number(this.dataset['index']) * 100 - this.parentElement!.scrollTop
+    return new DOMRect(0, top, 320, 100)
+  })
+}
+
+it('keeps the selected post visible when saving it again changes the ID spelling and order', async () => {
   const { favorites, wrapper, router, back, ids, read } = await setup(
     '/profile/favorites?view=list'
   )
+  narrowList()
   await wrapper.get('[data-select-post="' + id(3) + '"]').trigger('click')
+  wrapper.get('.archive-result-list').element.scrollTop = 180
   await router.push(detail)
   const receipt = assertUuidV7String(id(3).toUpperCase())
   vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(favorite(3))
@@ -189,6 +203,24 @@ it('keeps the selected post when saving it again changes the public ID spelling 
   expect(ids()).toEqual([receipt, id(1), id(2), id(4)])
   expect(wrapper.get(selected).attributes('data-post')).toBe(receipt)
   expect(wrapper.get('.preview-face').attributes('data-post')).toBe(receipt)
+  expect(wrapper.get('.archive-result-list').element.scrollTop).toBe(0)
+})
+
+it.each([
+  [180, 280],
+  [20, 20],
+])('anchors a moved row only if visible before leaving at offset %i', async (before, after) => {
+  const { favorites, wrapper, router, back, ids } = await setup('/profile/favorites?view=list')
+  narrowList()
+  await wrapper.get('[data-select-post="' + id(3) + '"]').trigger('click')
+  wrapper.get('.archive-result-list').element.scrollTop = before
+  await router.push(detail)
+  vi.spyOn(favoriteService, 'create').mockResolvedValue(favorite(6))
+  expect((await favorites.addFavorite(id(6))).success).toBe(true)
+  await back()
+  expect(ids()).toEqual([6, 1, 2, 3, 4].map(id))
+  expect(wrapper.get(selected).attributes('data-post')).toBe(id(3))
+  expect(wrapper.get('.archive-result-list').element.scrollTop).toBe(after)
 })
 
 it('previews the original next row after unsaving both the selection and an earlier post', async () => {
