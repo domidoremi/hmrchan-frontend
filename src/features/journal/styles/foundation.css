@@ -401,6 +401,7 @@ body.site-body::after {
 .site-body .journal-shell .empty-state h3 {
   margin: 16px 0;
   font-size: 15px;
+  overflow-wrap: anywhere;
 }
 .site-body .journal-shell .journal-state p {
   margin-bottom: 12px;

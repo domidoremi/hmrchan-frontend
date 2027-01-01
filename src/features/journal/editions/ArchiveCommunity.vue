@@ -8,6 +8,7 @@
         <JournalIcon name="plus" />{{ t('community.newDiscussion') }}
       </button>
     </header>
+    <JournalCommunitySearch :query="query" @search="$emit('search', $event)" />
     <div class="archive-forum" :class="{ 'is-empty': !discussions.length }">
       <div class="forum-categories" role="group" :aria-label="t('journal.community.categories')">
         <button
@@ -70,9 +71,12 @@
         <slot name="state" />
         <div v-if="!discussions.length && !hasMore && !loading && !error" class="empty-state">
           <JournalIcon name="messages" />
-          <h3 tabindex="-1">{{ t('journal.states.noDiscussions') }}</h3>
+          <h3 tabindex="-1">
+            {{ query ? t('search.noResults', { query }) : t('journal.states.noDiscussions') }}
+          </h3>
         </div>
         <JournalCommunityPagination
+          :key="paginationKey"
           :has-more="hasMore"
           :loading="loading"
           :error="error"
@@ -112,17 +116,20 @@ import { journalCategoryLabel } from '../controlLabels'
 import { journalDateLabel } from '../localizedDate'
 import JournalIcon from '../JournalIcon.vue'
 import JournalCommunityPagination from '../JournalCommunityPagination.vue'
+import JournalCommunitySearch from '../JournalCommunitySearch.vue'
 import type { JournalDiscussion } from '../models'
 const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps<{
   discussions: JournalDiscussion[]
+  query: string
+  paginationKey: number
   category: string
   loading: boolean
   error: string
   hasMore: boolean
   loadMore: () => Promise<ReadonlySet<string> | undefined>
 }>()
-defineEmits<{ category: [value: string]; compose: [] }>()
+defineEmits<{ category: [value: string]; search: [value: string]; compose: [] }>()
 const categories = ['全部', '日常闲聊', '提问', '分享', '反馈'],
   icons = ['messages', 'users', 'file', 'image', 'flag']
 const selectedId = ref('')

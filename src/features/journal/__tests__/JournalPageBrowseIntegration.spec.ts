@@ -1618,12 +1618,12 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     await publishDiscussion(wrapper)
     expect(list.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
     expect(list.mock.calls[2]?.[0]).toEqual({ limit: 20 })
-    previous.resolve(discussionPage('stale', null, 'question'))
-    await flushPromises()
     expect(wrapper.find(rows).exists()).toBe(false)
     await wrapper.get('.load-more button').trigger('click')
     await flushPromises()
     expect(list.mock.calls[3]?.[0]).toEqual({ limit: 20, cursor: 'fresh' })
+    previous.resolve(discussionPage('stale', null, 'question'))
+    await flushPromises()
     expect(wrapper.findAll(rows)).toHaveLength(1)
     expect(wrapper.get(rows).text()).toContain('Discussion answer')
   })
@@ -1787,27 +1787,125 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
     expect(focusAfterNextPage).toBe(firstNewDiscussion)
   })
 
-  it('matches discussions with a padded URL search', async () => {
-    mocks.route.query['q'] = '  Discussion first  '
-    vi.spyOn(discussionService, 'list').mockResolvedValueOnce(discussionPage('first'))
+  it('uses the trimmed URL search and keeps server matches outside the displayed text', async () => {
+    mocks.route.query['q'] = '  Sakura  '
+    const search = vi
+      .spyOn(discussionService, 'search')
+      .mockResolvedValueOnce(discussionPage('first'))
     const { wrapper } = await renderPage(edition, '/community', null)
+    expect(search.mock.calls[0]?.slice(0, 2)).toEqual(['Sakura', { limit: 20 }])
     expect(wrapper.get(rows).text()).toContain('Discussion first')
+    expect(wrapper.get<HTMLInputElement>('input[type="search"]').element.value).toBe('Sakura')
   })
 
-  it('keeps focus on the continuation control when new discussions do not match the search', async () => {
-    mocks.route.query['q'] = 'first'
+  it('submits complete search text, distinguishes no matches and clears only q', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/community', component: { template: '<div />' } }],
+    })
+    const location = {
+      path: '/community',
+      query: { view: 'list', category: '提问' },
+      hash: '#Latest',
+    }
+    await router.push(location)
     const list = vi
       .spyOn(discussionService, 'list')
-      .mockResolvedValueOnce(discussionPage('first', cursor))
+      .mockResolvedValue(discussionPage('answer', null, 'question'))
+    const search = vi.spyOn(discussionService, 'search').mockResolvedValue({
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    const { wrapper, i18n } = await renderPage(edition, '/community', null, router)
+    const form = wrapper.get('form[role="search"]')
+    const input = form.get<HTMLInputElement>('input[type="search"]')
+    expect(input.attributes('aria-label')).toBe(i18n.global.t('community.searchPlaceholder'))
+    await input.trigger('compositionstart')
+    input.element.value = 'hua'
+    await input.trigger('input', { isComposing: true })
+    await form.trigger('submit')
+    await flushPromises()
+    expect(search).not.toHaveBeenCalled()
+    input.element.value = '  花 & 海  '
+    await input.trigger('compositionend')
+    await form.trigger('submit')
+    await flushPromises()
+    const q = '花 & 海'
+    expect(search.mock.calls.map(([term]) => term)).toEqual([q])
+    expect(router.currentRoute.value.query).toEqual({ ...location.query, q })
+    expect(router.currentRoute.value.hash).toBe(location.hash)
+    expect(wrapper.find(rows).exists()).toBe(false)
+    expect(wrapper.get('.empty-state h3').text()).toBe(
+      i18n.global.t('search.noResults', { query: q })
+    )
+
+    const clear = wrapper.get<HTMLButtonElement>('.active-query-summary button')
+    expect(clear.text()).toContain(q)
+    clear.element.focus()
+    await clear.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(router.resolve(location).fullPath)
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(wrapper.get(rows).text()).toContain('Discussion answer')
+    expect(input.element.value).toBe('')
+    expect(document.activeElement).toBe(input.element)
+    expect(wrapper.find('.active-query-summary').exists()).toBe(false)
+  })
+
+  it('lets a new search page continue without waiting for a stale continuation', async () => {
+    mocks.route.query['q'] = 'old'
+    reflectQueryChanges()
+    const stale = Promise.withResolvers<DiscussionListResponse>()
+    const fresh = Promise.withResolvers<DiscussionListResponse>()
+    const search = vi
+      .spyOn(discussionService, 'search')
+      .mockResolvedValueOnce(discussionPage('old', cursor))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(discussionPage('new', 'new-page'))
+      .mockReturnValueOnce(fresh.promise)
+    const { wrapper } = await renderPage(edition, '/community', null)
+    await wrapper.get('.load-more button').trigger('click')
+    const form = wrapper.get('form[role="search"]')
+    await form.get('input').setValue('new')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(search.mock.calls[1]?.[2]?.signal?.aborted).toBe(true)
+    expect(wrapper.get(rows).text()).toContain('Discussion new')
+    const button = wrapper.get<HTMLButtonElement>('.load-more button')
+    button.element.focus()
+    await button.trigger('click')
+    expect(search.mock.calls.map(([q, params]) => [q, params])).toEqual([
+      ['old', { limit: 20 }],
+      ['old', { limit: 20, cursor }],
+      ['new', { limit: 20 }],
+      ['new', { limit: 20, cursor: 'new-page' }],
+    ])
+    stale.resolve(discussionPage('wrong'))
+    await flushPromises()
+    expect(wrapper.findAll(rows)).toHaveLength(1)
+    expect(document.activeElement).toBe(button.element)
+    expect(button.attributes('aria-disabled')).toBe('true')
+    fresh.resolve(discussionPage('right'))
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-community-row="right"]').element)
+    expect(wrapper.findAll(rows)).toHaveLength(2)
+  })
+
+  it('keeps focus on the continuation control when a search page misses the category', async () => {
+    mocks.route.query = { q: 'first', category: '提问' }
+    const search = vi
+      .spyOn(discussionService, 'search')
+      .mockResolvedValueOnce(discussionPage('first', cursor, 'question'))
       .mockResolvedValueOnce(discussionPage('second', 'last-page'))
     const { wrapper } = await renderPage(edition, '/community', null)
     const button = wrapper.get<HTMLButtonElement>('.load-more button')
     button.element.focus()
     await button.trigger('click')
     await flushPromises()
-    expect(list.mock.calls.map(([params]) => params)).toEqual([
-      { limit: 20 },
-      { limit: 20, cursor },
+    expect(search.mock.calls.map(([q, params]) => [q, params])).toEqual([
+      ['first', { limit: 20 }],
+      ['first', { limit: 20, cursor }],
     ])
     expect(wrapper.findAll(rows)).toHaveLength(1)
     expect(wrapper.get(rows).text()).toContain('Discussion first')
