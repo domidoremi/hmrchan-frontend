@@ -1,4 +1,4 @@
-import { publicIdKey } from '@/types/publicId'
+import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { idbDeleteMany, idbGet, idbGetAllKeys, idbMutate, idbSet, STORES } from './idb'
 
 const VIEW_RECORD_TTL = 7 * 24 * 60 * 60 * 1000
@@ -9,6 +9,7 @@ interface ViewRecord {
   key: string
   postId: string
   viewedAt: number
+  historyId?: string
 }
 
 export interface ViewRecordScope {
@@ -81,12 +82,36 @@ export function markPostAsViewed(
 export async function markPostAsViewedAtomically(
   scope: ViewRecordScope,
   postId: string,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  historyId?: string
 ): Promise<void> {
-  const record: ViewRecord = { key: viewRecordKey(scope, postId), postId, viewedAt: Date.now() }
+  const record: ViewRecord = {
+    key: viewRecordKey(scope, postId),
+    postId,
+    viewedAt: Date.now(),
+    ...(historyId ? { historyId } : {}),
+  }
   await idbMutate<ViewRecord>(STORES.META, record.key, () =>
     isViewRecordScopeCurrent(scope) && isCurrent() ? record : undefined
   )
+}
+
+export function invalidateViewRecord(
+  principalId: string,
+  postId: string,
+  historyId: string,
+  latest: boolean
+): Promise<void> {
+  // A queued revisit already holds its scope. Only a full clear advances the generation.
+  const key = viewRecordKey(captureViewRecordScope(principalId), postId)
+  return enqueue(principalId, async () => {
+    await idbMutate<ViewRecord>(STORES.META, key, (record) => {
+      if (!record) return
+      // Older clients stored no receipt. Never drop their marker for an earlier visit.
+      const matches = record.historyId ? matchesPublicId(record.historyId, historyId) : latest
+      return matches ? null : undefined
+    })
+  })
 }
 
 export function invalidateViewRecords(principalId: string): Promise<void> {

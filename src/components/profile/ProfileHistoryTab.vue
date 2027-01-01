@@ -12,8 +12,9 @@
           class="clear-history-btn"
           variant="ghost"
           size="sm"
-          :loading="isClearing"
-          @click="openClearHistory"
+          :disabled="removing !== null"
+          :loading="removing === 'all'"
+          @click="openRemoval(null, $event)"
         >
           <Trash2 class="clear-history-icon" aria-hidden="true" />
           {{ $t('profile.clearHistory') }}
@@ -55,24 +56,35 @@
           </div>
 
           <div class="group-grid">
-            <ProfilePostPreviewCard
-              v-for="(item, idx) in group.items"
-              :key="item.id"
-              :data-pagination-id="item.id"
-              class="history-card glass-surface--elevated"
-              :style="{ '--stagger': idx }"
-              :preview="item.preview"
-              variant="grid"
-              :empty-label="
-                'authorId' in item.preview ? $t('nav.authors') : $t('profile.unknownPost')
-              "
-              :empty-hint="'authorId' in item.preview ? '' : $t('profile.noHistory')"
-              @select="goToPreview"
-            >
-              <template v-if="item.timeLabel" #badge>
-                <span class="card-time">{{ item.timeLabel }}</span>
-              </template>
-            </ProfilePostPreviewCard>
+            <div v-for="item in group.items" :key="item.id" class="history-entry">
+              <ProfilePostPreviewCard
+                :data-pagination-id="item.id"
+                class="history-card glass-surface--elevated"
+                :preview="item.preview"
+                variant="grid"
+                :empty-label="
+                  'authorId' in item.preview ? $t('nav.authors') : $t('profile.noHistoryThumbnail')
+                "
+                empty-hint=""
+                @select="goToPreview"
+              >
+                <template v-if="item.timeLabel" #badge>
+                  <span class="card-time">{{ item.timeLabel }}</span>
+                </template>
+              </ProfilePostPreviewCard>
+              <Button
+                v-if="isUuidV7String(item.id)"
+                class="remove-history-btn"
+                variant="secondary"
+                size="icon"
+                :icon="Trash2"
+                :title="$t('profile.deleteHistoryItemTitle')"
+                :aria-label="$t('profile.deleteHistoryItem', { visit: visitLabel(item) })"
+                :loading="removing === item.id"
+                :disabled="removing !== null"
+                @click="openRemoval(item, $event)"
+              />
+            </div>
           </div>
         </section>
       </div>
@@ -89,12 +101,23 @@
     </template>
 
     <ConfirmDialog
-      v-model:is-open="showClearDialog"
-      :title="$t('profile.confirmClearHistoryTitle')"
-      :message="$t('profile.confirmClearHistory')"
-      :confirm-text="$t('common.confirm')"
+      :is-open="confirmation !== null"
+      :title="
+        $t(
+          confirmation?.visit
+            ? 'profile.deleteHistoryItemTitle'
+            : 'profile.confirmClearHistoryTitle'
+        )
+      "
+      :message="
+        confirmation?.visit
+          ? $t('profile.confirmDeleteHistoryItem', { visit: visitLabel(confirmation.visit) })
+          : $t('profile.confirmClearHistory')
+      "
+      :confirm-text="$t(confirmation?.visit ? 'common.delete' : 'common.confirm')"
       variant="warning"
-      @confirm="confirmClearHistory"
+      @confirm="confirmRemoval"
+      @update:is-open="confirmation = null"
     />
   </div>
 </template>
@@ -102,12 +125,12 @@
 <script lang="ts">
 import type { AuthSessionSnapshot } from '@/services/authSessionScope'
 
-// A confirmed clear continues after the route unmounts.
-let pendingHistoryClear: { session: AuthSessionSnapshot; request: Promise<void> } | undefined
+// A confirmed removal continues after the route unmounts.
+let pendingRemoval: { session: AuthSessionSnapshot; request: Promise<void> } | undefined
 </script>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, shallowRef, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { defaultDocument, defaultWindow, useEventListener } from '@vueuse/core'
 import { Trash2 } from '@lucide/vue'
@@ -123,6 +146,7 @@ import {
   subscribeAuthSessionScope,
 } from '@/services/authSessionScope'
 import { parseServerDate } from '@/utils/date'
+import { isUuidV7String, matchesPublicId } from '@/types/publicId'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 import ProfileTabHeader from '@/components/profile/ProfileTabHeader.vue'
 import Button from '@/components/ui/Button.vue'
@@ -163,9 +187,7 @@ const toastStore = useToastStore()
 const authStore = useAuthStore()
 const listRoot = ref<HTMLElement | null>(null)
 const paginationFocus = useProfilePaginationFocus(listRoot, '.history-card')
-const removalFocus = useProfileRemovalFocus(listRoot, '.clear-history-btn')
-let pendingClearScope: (() => boolean) | null = null
-let pendingClearOpener: HTMLElement | null = null
+const removalFocus = useProfileRemovalFocus(listRoot, '.remove-history-btn')
 const currentUserId = computed(() => authStore.user?.id ?? '')
 const sessionEpoch = ref(captureAuthSessionSnapshot().epoch)
 const unsubscribeSession = subscribeAuthSessionScope((session) => {
@@ -189,6 +211,15 @@ let dayRolloverTimer: ReturnType<typeof setTimeout> | undefined
 const timeFormatter = computed(
   () => new Intl.DateTimeFormat(locale.value, { hour: '2-digit', minute: '2-digit' })
 )
+const visitFormatter = computed(
+  () => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'short' })
+)
+
+function visitLabel(visit: HistoryPreviewRecord) {
+  const date = parseServerDate(visit.viewedAt)
+  const title = visit.preview.title
+  return Number.isFinite(date.getTime()) ? `${title} · ${visitFormatter.value.format(date)}` : title
+}
 
 const {
   items: historyRecords,
@@ -216,8 +247,11 @@ const error = computed(() =>
 )
 const total = ref<number | null>(null)
 const pageSize = usePreferredPageSize({ fallback: 20, min: 10, max: 50 })
-const showClearDialog = ref(false)
-const isClearing = ref(false)
+const confirmation = shallowRef<{
+  visit: HistoryPreviewRecord | null
+  isCurrent: () => boolean
+} | null>(null)
+const removing = ref<string | null>(null)
 let initializedSession = false
 let historyController: AbortController | null = null
 let historyRequestToken = 0
@@ -291,11 +325,11 @@ async function fetchHistory(reset = true) {
   const requestToken = ++historyRequestToken
 
   try {
-    const clearing = pendingHistoryClear
-    if (clearing && isAuthSessionSnapshotCurrent(clearing.session)) {
+    const removal = pendingRemoval
+    if (removal && isAuthSessionSnapshotCurrent(removal.session)) {
       // The original tab owns feedback. Reload the actual history after either outcome.
-      await Promise.allSettled([clearing.request])
-      if (controller.signal.aborted || !isAuthSessionSnapshotCurrent(clearing.session)) return
+      await Promise.allSettled([removal.request])
+      if (controller.signal.aborted || !isAuthSessionSnapshotCurrent(removal.session)) return
     }
     if (controller.signal.aborted || !isCurrent()) return
     const limit = pageSize.value
@@ -367,66 +401,86 @@ async function refreshHistorySummary() {
   }
 }
 
-function openClearHistory(event?: MouseEvent) {
+function openRemoval(visit: HistoryPreviewRecord | null, event: MouseEvent) {
   const isCurrent = captureHistoryScope()
-  if (!isCurrent() || isClearing.value) return
-  pendingClearScope = isCurrent
-  const opener = event?.currentTarget
-  pendingClearOpener =
-    opener instanceof HTMLElement && opener === document.activeElement ? opener : null
+  if (!isCurrent() || removing.value !== null || confirmation.value) return
   removalFocus.remember(event)
-  showClearDialog.value = true
+  confirmation.value = { visit, isCurrent }
 }
 
-async function confirmClearHistory() {
-  const isCurrent = pendingClearScope
-  if (isClearing.value || isEmpty.value || !isCurrent?.()) return
+watch(historyRecords, (items) => {
+  const visit = confirmation.value?.visit
+  if (visit && !items.some((item) => matchesPublicId(item.id, visit.id))) confirmation.value = null
+})
+
+function postTarget(visit: HistoryPreviewRecord) {
+  if (!('postId' in visit.preview) || !visit.preview.postId) return
+  const id = visit.preview.postId
+  // History is newest first, including pages appended using the server cursor.
+  const newest = history.value.find(
+    ({ preview }) => 'postId' in preview && matchesPublicId(preview.postId, id)
+  )
+  return { id, latest: matchesPublicId(newest?.id, visit.id) }
+}
+
+async function confirmRemoval() {
+  if (!confirmation.value || removing.value !== null || isEmpty.value) return
+  const { visit, isCurrent } = confirmation.value
+  if (!isCurrent()) return
   const restoreFocus = removalFocus.prepareRemoval()
-  const opener = pendingClearOpener
-  let cleared = false
+  const oldRequestToken = historyRequestToken
+  let failed = true
   clearHistoryReturnState()
   const session = captureAuthSessionSnapshot()
-  isClearing.value = true
+  removing.value = visit?.id ?? 'all'
   try {
-    const request = historyService.clearBrowsingHistory({ skipErrorToast: true })
-    pendingHistoryClear = { session, request }
+    const config = { skipErrorToast: true }
+    const request = visit
+      ? historyService.deleteBrowsingHistory(visit.id, config, postTarget(visit))
+      : historyService.clearBrowsingHistory(config)
+    pendingRemoval = { session, request }
     await request
-    if (session.principalId) void clearViewRecords(session.principalId)
+    if (!visit && session.principalId) void clearViewRecords(session.principalId)
     if (!isCurrent()) return
 
-    abortHistoryRequest()
-    abortHistorySummary()
-    isLoading.value = false
-    loadError.value = null
-    clearHistory()
-    cleared = true
-    total.value = 0
-    showClearDialog.value = false
-    pendingClearScope = null
-    void restoreFocus(0, isCurrent)
-    toastStore.success(t('profile.historyCleared'))
+    // Newer reads are waiting for this removal. Only discard a page started before it.
+    if (!visit || historyRequestToken === oldRequestToken) {
+      abortHistoryRequest()
+      isLoading.value = false
+    }
+    if (visit) {
+      historyRecords.value = historyRecords.value.filter(
+        (item) => !matchesPublicId(item.id, visit.id)
+      )
+      if (total.value !== null) total.value = Math.max(historyRecords.value.length, total.value - 1)
+      void refreshHistorySummary()
+    } else {
+      abortHistorySummary()
+      loadError.value = null
+      clearHistory()
+      total.value = 0
+    }
+    failed = false
+    toastStore.success(t(visit ? 'profile.historyItemDeleted' : 'profile.historyCleared'))
   } catch (err) {
     if (!isCurrent()) return
 
-    toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
+    if (visit && err instanceof ApiError && err.status === 404) {
+      toastStore.error(t('profile.historyItemUnavailable'))
+      await fetchHistory()
+      failed = historyRecords.value.some((item) => matchesPublicId(item.id, visit.id))
+    } else toastStore.error(err instanceof ApiError ? err.message : t('common.error'))
   } finally {
-    if (pendingHistoryClear?.session === session) pendingHistoryClear = undefined
+    if (pendingRemoval?.session === session) pendingRemoval = undefined
     if (isCurrent()) {
-      isClearing.value = false
-      await nextTick()
-      if (
-        !cleared &&
-        opener?.isConnected &&
-        document.activeElement === document.body &&
-        isCurrent()
-      )
-        opener.focus()
-    }
+      removing.value = null
+      void restoreFocus(0, isCurrent, failed)
+    } else restoreFocus.dispose()
   }
 }
 
 function goToPreview(preview: HistoryPreviewRecord['preview']) {
-  if (!isClearing.value && loadedPageSize === pageSize.value && captureHistoryScope()()) {
+  if (removing.value === null && loadedPageSize === pageSize.value && captureHistoryScope()()) {
     saveHistoryReturnState(preview.target, loadedPageSize, {
       pagination: captureHistory(),
       total: total.value,
@@ -460,9 +514,8 @@ watch(
     total.value = null
     loadError.value = null
     isLoading.value = false
-    isClearing.value = false
-    showClearDialog.value = false
-    pendingClearScope = null
+    removing.value = null
+    confirmation.value = null
     loadedPageSize = undefined
     if (initializedSession) clearHistoryReturnState()
     initializedSession = true
@@ -584,10 +637,18 @@ onUnmounted(() => {
 }
 
 /* ===== History Card ===== */
-.history-card {
-  animation: stagger-fade-in var(--duration-slow) var(--ease-out-smooth) forwards;
-  animation-delay: calc(var(--stagger) * 50ms);
-  opacity: 0;
+.history-entry {
+  position: relative;
+  display: grid;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.remove-history-btn {
+  position: absolute;
+  inset-block-start: var(--spacing-2);
+  inset-inline-end: var(--spacing-2);
+  z-index: 1;
 }
 
 .card-time {

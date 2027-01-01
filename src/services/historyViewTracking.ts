@@ -1,5 +1,11 @@
+export interface HistoryPostTarget {
+  id: string
+  latest: boolean
+}
+
 export type HistoryMutation =
   | { kind: 'track'; scope: 'browsing' | 'search' }
+  | { kind: 'remove'; scope: 'browsing'; historyId: string; post: HistoryPostTarget | undefined }
   | { kind: 'clear'; scope: 'browsing' | 'search' | 'all' }
 
 type PendingMutation = HistoryMutation & { completion: Promise<void> }

@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
     error: vi.fn(),
   },
   clearBrowsingHistory: vi.fn(),
+  deleteBrowsingHistory: vi.fn(),
   clearViewRecords: vi.fn(),
   getBrowsingHistory: vi.fn(),
   getStats: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('@/api', () => ({
   ApiError: class MockApiError extends Error {},
   historyService: {
     clearBrowsingHistory: state.clearBrowsingHistory,
+    deleteBrowsingHistory: state.deleteBrowsingHistory,
     getBrowsingHistory: state.getBrowsingHistory,
     getStats: state.getStats,
     getSummary: state.getSummary,
@@ -110,6 +112,29 @@ describe('ProfileHistoryTab', () => {
     }
   }
 
+  const postId = '019b0691-5a91-7f52-b703-0bb6ef8c5e20'
+  const firstVisit = {
+    id: '019b0691-5a91-7f52-b703-0bb6ef8c5e21',
+    content_type: 'post',
+    content_uuid: postId,
+    post_title: 'Forest',
+    created_at: '2026-12-19T16:00:00Z',
+  }
+  const earlierVisit = {
+    ...firstVisit,
+    id: '019b0691-5a91-7f52-b703-0bb6ef8c5e22',
+    created_at: '2026-12-19T11:00:00Z',
+  }
+
+  async function confirmVisit(wrapper: ReturnType<typeof mountHistory>) {
+    await wrapper.get('.remove-history-btn').trigger('click')
+    const dialog = wrapper.get('[role="alertdialog"]')
+    expect(dialog.text()).toContain('profile.confirmDeleteHistoryItem')
+    expect(dialog.text()).not.toContain('profile.confirmClearHistory')
+    await dialog.get('button:last-child').trigger('click')
+    await flushPromises()
+  }
+
   beforeEach(() => {
     language.value = ''
     locale.value = 'en'
@@ -122,6 +147,7 @@ describe('ProfileHistoryTab', () => {
     state.toastStore.success.mockReset()
     state.toastStore.error.mockReset()
     state.clearBrowsingHistory.mockReset().mockResolvedValue(undefined)
+    state.deleteBrowsingHistory.mockReset().mockResolvedValue(undefined)
     state.clearViewRecords.mockReset().mockResolvedValue(undefined)
     state.getStats.mockReset()
     state.getSummary.mockReset()
@@ -183,6 +209,12 @@ describe('ProfileHistoryTab', () => {
       'profile.unknownPost',
       'nav.authorDetail',
     ])
+    const titledCard = wrapper.get('.history-card')
+    expect(titledCard.get('.post-preview-card__placeholder-label').text()).toBe(
+      'profile.noHistoryThumbnail'
+    )
+    expect(titledCard.text()).not.toContain('profile.unknownPost')
+    expect(titledCard.find('.post-preview-card__placeholder-hint').exists()).toBe(false)
 
     language.value = 'changed'
     await flushPromises()
@@ -281,16 +313,18 @@ describe('ProfileHistoryTab', () => {
     )
 
     expect(wrapper.findAll('.history-card')).toHaveLength(2)
-    const first = wrapper.get('.history-card:first-child')
-    const second = wrapper.get('.history-card:last-child')
+    const first = wrapper.get('.history-entry:first-child .history-card')
+    const second = wrapper.get('.history-entry:last-child .history-card')
     expect(first.get('h3').text()).toBe('Preview title')
     expect(first.get('img').attributes('src')).toBe(
       'https://momichan.com/api/v1/media/323e4567-e89b-12d3-a456-426614174000/thumbnail?size=medium'
     )
     expect(second.find('img').exists()).toBe(false)
     expect(second.get('h3').text()).toBe('profile.unknownPost')
-    expect(second.get('.post-preview-card__placeholder-label').text()).toBe('profile.unknownPost')
-    expect(second.get('.post-preview-card__placeholder-hint').text()).toBe('profile.noHistory')
+    expect(second.get('.post-preview-card__placeholder-label').text()).toBe(
+      'profile.noHistoryThumbnail'
+    )
+    expect(second.find('.post-preview-card__placeholder-hint').exists()).toBe(false)
 
     await first.trigger('click')
 
@@ -497,8 +531,8 @@ describe('ProfileHistoryTab', () => {
     })
     const wrapper = mountHistory(false)
     await flushPromises()
-    const artist = wrapper.get('.history-card:first-child')
-    const post = wrapper.get('.history-card:last-child')
+    const artist = wrapper.get('.history-entry:first-child .history-card')
+    const post = wrapper.get('.history-entry:last-child .history-card')
     expect(artist.get('h3').text()).toBe('nav.authorDetail')
     expect(artist.get('.post-preview-card__placeholder-label').text()).toBe('nav.authors')
     expect(artist.find('.post-preview-card__placeholder-hint').exists()).toBe(false)
@@ -542,10 +576,10 @@ describe('ProfileHistoryTab', () => {
       state.routerPush.mockReturnValueOnce(pending.promise)
       const wrapper = mountHistory(false)
       await flushPromises()
-      await wrapper.get('.history-card:first-child').trigger('click')
+      await wrapper.get('.history-entry:first-child .history-card').trigger('click')
       expect(state.routerPush).toHaveBeenCalledOnce()
       if (change === 'unmount') wrapper.unmount()
-      else await wrapper.get('.history-card:last-child').trigger('click')
+      else await wrapper.get('.history-entry:last-child .history-card').trigger('click')
       pending.reject(new Error('Previous navigation failed'))
       await flushPromises()
       expect(state.toastStore.error).not.toHaveBeenCalled()
@@ -757,6 +791,173 @@ describe('ProfileHistoryTab', () => {
   })
 
   const historyEntry = { current: '/profile/history', position: 4 }
+
+  it('only deletes the confirmed visit, not another visit to the same post or the post itself', async () => {
+    state.getBrowsingHistory.mockResolvedValueOnce({
+      items: [firstVisit, earlierVisit],
+      has_more: false,
+    })
+    const wrapper = mountHistory()
+    await flushPromises()
+    const first = wrapper.get('.history-entry')
+    expect(first.get('.remove-history-btn').attributes('aria-label')).toBe(
+      'profile.deleteHistoryItem'
+    )
+    expect(first.get('.history-card').find('button').exists()).toBe(false)
+    await first.get('.remove-history-btn').trigger('click')
+    await wrapper.get('[role="alertdialog"] button:first-child').trigger('click')
+    expect(state.deleteBrowsingHistory).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    state.getStats.mockResolvedValue({ history: 1 })
+    await confirmVisit(wrapper)
+    expect(state.deleteBrowsingHistory).toHaveBeenCalledExactlyOnceWith(
+      firstVisit.id,
+      { skipErrorToast: true },
+      { id: postId, latest: true }
+    )
+    expect(state.clearBrowsingHistory).not.toHaveBeenCalled()
+    expect(state.clearViewRecords).not.toHaveBeenCalled()
+    expect(state.routerPush).not.toHaveBeenCalled()
+    expect(state.toastStore.success).toHaveBeenCalledExactlyOnceWith('profile.historyItemDeleted')
+    expect(
+      wrapper.findAll('.history-card').map((card) => card.attributes('data-pagination-id'))
+    ).toEqual([earlierVisit.id])
+    expect(wrapper.get('.group-count').text()).toBe('1')
+    expect(wrapper.get('.profile-tab-header__count').text()).toBe('1')
+  })
+
+  it('preserves legacy deduplication for the newer visit when removing an older page', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [firstVisit], has_more: true, next_cursor: 'older' })
+      .mockResolvedValueOnce({
+        items: [{ ...earlierVisit, content_uuid: postId.toUpperCase() }],
+        has_more: false,
+      })
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+
+    await wrapper.findAll('.remove-history-btn')[1]!.trigger('click')
+    await wrapper.get('[role="alertdialog"] button:last-child').trigger('click')
+    await flushPromises()
+
+    expect(state.deleteBrowsingHistory).toHaveBeenCalledExactlyOnceWith(
+      earlierVisit.id,
+      { skipErrorToast: true },
+      { id: postId.toUpperCase(), latest: false }
+    )
+    expect(wrapper.findAll('.history-card')).toHaveLength(1)
+    expect(wrapper.get('.history-card').attributes('data-pagination-id')).toBe(firstVisit.id)
+  })
+
+  it('does not offer removal for a row without a valid history ID', async () => {
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    expect(wrapper.findAll('.history-card')).toHaveLength(2)
+    expect(wrapper.find('.remove-history-btn').exists()).toBe(false)
+  })
+
+  it('preserves a failed pagination cursor when deleting the only visible author visit', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({
+        items: [{ ...firstVisit, content_type: 'author', author_name: 'Lens' }],
+        has_more: true,
+        next_cursor: 'older',
+      })
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ items: [earlierVisit], has_more: false })
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    await confirmVisit(wrapper)
+    expect(state.deleteBrowsingHistory).toHaveBeenCalledExactlyOnceWith(
+      firstVisit.id,
+      { skipErrorToast: true },
+      undefined
+    )
+    expect(wrapper.find('.state-indicator--empty').exists()).toBe(false)
+    expect(wrapper.find('.history-card').exists()).toBe(false)
+    expect(wrapper.get('.load-more-btn').text()).toContain('common.retry')
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls.map(([query]) => query.cursor)).toEqual([
+      null,
+      'older',
+      'older',
+    ])
+    expect(wrapper.get('.history-card').attributes('data-pagination-id')).toBe(earlierVisit.id)
+  })
+
+  it('does not bring a deleted visit or its old total back from a late page or summary', async () => {
+    const pendingPage = Promise.withResolvers<unknown>()
+    const pendingStats = Promise.withResolvers<unknown>()
+    state.getStats.mockReturnValueOnce(pendingStats.promise).mockResolvedValue({ history: 1 })
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [firstVisit], has_more: true, next_cursor: 'older' })
+      .mockReturnValueOnce(pendingPage.promise)
+      .mockResolvedValueOnce({ items: [earlierVisit], has_more: false })
+    const wrapper = mountHistory()
+    await flushPromises()
+    await wrapper.get('.load-more-btn').trigger('click')
+    await confirmVisit(wrapper)
+    expect(state.getBrowsingHistory.mock.calls[1]?.[1].signal.aborted).toBe(true)
+    expect(state.getStats.mock.calls[0]?.[0].signal.aborted).toBe(true)
+    pendingPage.resolve({ items: [firstVisit], has_more: false })
+    pendingStats.resolve({ history: 99 })
+    await flushPromises()
+    expect(wrapper.get('.profile-tab-header__count').text()).toBe('1')
+    expect(wrapper.find('.history-card').exists()).toBe(false)
+    await wrapper.get('.load-more-btn').trigger('click')
+    await flushPromises()
+    expect(state.getBrowsingHistory.mock.calls[2]?.[0].cursor).toBe('older')
+    expect(wrapper.get('.history-card').attributes('data-pagination-id')).toBe(earlierVisit.id)
+  })
+
+  it('refreshes a missing visit from the server instead of reporting a successful deletion', async () => {
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [firstVisit, earlierVisit], has_more: false })
+      .mockResolvedValueOnce({ items: [earlierVisit], has_more: false })
+    state.deleteBrowsingHistory.mockRejectedValueOnce(
+      Object.assign(new ApiError('Not found', 404), { status: 404 })
+    )
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await confirmVisit(wrapper)
+    expect(state.toastStore.error).toHaveBeenCalledOnce()
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(
+      wrapper.findAll('.history-card').map((card) => card.attributes('data-pagination-id'))
+    ).toEqual([earlierVisit.id])
+  })
+
+  it('waits for a confirmed removal when returning via the browser back button', async () => {
+    const pending = Promise.withResolvers<void>()
+    state.deleteBrowsingHistory.mockReturnValueOnce(pending.promise)
+    state.getBrowsingHistory
+      .mockResolvedValueOnce({ items: [firstVisit, earlierVisit], has_more: false })
+      .mockResolvedValueOnce({ items: [earlierVisit], has_more: false })
+    window.history.replaceState(historyEntry, '')
+    const wrapper = mountHistory(false)
+    await flushPromises()
+    await confirmVisit(wrapper)
+    await wrapper.findAll('.history-card')[1]!.trigger('click')
+    wrapper.unmount()
+    window.history.replaceState({ ...historyEntry, forward: '/post/' + postId }, '')
+    const reopened = mountHistory(false)
+    await flushPromises()
+    expect(reopened.find('.history-skeleton').exists()).toBe(true)
+    expect(state.getBrowsingHistory).toHaveBeenCalledOnce()
+    pending.resolve()
+    await flushPromises()
+    expect(
+      reopened.findAll('.history-card').map((card) => card.attributes('data-pagination-id'))
+    ).toEqual([earlierVisit.id])
+    expect(state.getBrowsingHistory).toHaveBeenCalledTimes(2)
+    expect(state.toastStore.success).not.toHaveBeenCalled()
+  })
 
   async function openPostOnSecondHistoryPage() {
     window.history.replaceState(historyEntry, '')
