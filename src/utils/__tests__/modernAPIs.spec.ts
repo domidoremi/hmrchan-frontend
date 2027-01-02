@@ -301,6 +301,70 @@ describe('modernAPIs', () => {
     }
   )
 
+  it('selects the fallback link inside the active dialog and returns focus to its button', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    const dialog = document.createElement('dialog')
+    dialog.open = true
+    const button = document.createElement('button')
+    dialog.append(button)
+    document.body.append(dialog)
+    button.focus()
+    const link = 'https://example.org/post/one?mediaId=two'
+    const selected = vi.fn(() => {
+      const field = dialog.querySelector('textarea')
+      return (
+        !!field &&
+        field === document.activeElement &&
+        field.value.slice(field.selectionStart, field.selectionEnd) === link
+      )
+    })
+    document.execCommand = selected
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard(link, undefined, dialog)).resolves.toBe(true)
+    expect(selected).toHaveBeenCalledExactlyOnceWith('copy')
+    expect(document.querySelector('textarea')).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
+  it.each(['unavailable', 'cancelled'])(
+    'does not copy the wrong selection when fallback focus is %s',
+    async (reason) => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+      const controller = new AbortController()
+      const original = document.createElement('input')
+      document.body.append(original)
+      original.focus()
+      if (reason === 'unavailable')
+        vi.spyOn(HTMLTextAreaElement.prototype, 'focus').mockImplementation(() => {})
+      else original.addEventListener('blur', () => controller.abort())
+      const copy = vi.fn(() => true)
+      document.execCommand = copy
+      const { copyToClipboard } = await loadModernApis()
+
+      await expect(copyToClipboard('link', controller.signal)).resolves.toBe(false)
+      expect(copy).not.toHaveBeenCalled()
+      expect(document.querySelector('textarea')).toBeNull()
+      expect(document.activeElement).toBe(original)
+    }
+  )
+
+  it('still offers fallback copying when the browser denies access to the clipboard API', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      get() {
+        throw new DOMException('Not available', 'NotAllowedError')
+      },
+    })
+    const copy = vi.fn(() => false)
+    document.execCommand = copy
+    const { copyToClipboard } = await loadModernApis()
+
+    await expect(copyToClipboard('link')).resolves.toBe(false)
+    expect(copy).toHaveBeenCalledExactlyOnceWith('copy')
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
   it('keeps focus moved by a copy handler after the clipboard API fails', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,

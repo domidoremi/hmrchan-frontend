@@ -17,6 +17,7 @@ export function installUI(runtime, environment) {
     'arrow-left': '<path d="M20 12H4m6-6-6 6 6 6"/>',
     'arrow-up': '<path d="M12 20V4m-6 6 6-6 6 6"/>',
     expand: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/>',
+    copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>',
     list: '<path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/>',
     sliders: '<path d="M4 21V13M4 7V3M12 21v-6M12 9V3M20 21v-3M20 12V3M1 10h6M9 12h6M17 15h6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',

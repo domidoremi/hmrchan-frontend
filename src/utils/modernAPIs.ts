@@ -280,13 +280,20 @@ export function watchMediaQuery(query: string, callback: (matches: boolean) => v
 
 // ============================================================================
 
-export async function copyToClipboard(text: string, signal?: AbortSignal): Promise<boolean> {
+export async function copyToClipboard(
+  text: string,
+  signal?: AbortSignal,
+  fallbackRoot?: HTMLElement
+): Promise<boolean> {
   if (signal?.aborted) return false
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text)
+  try {
+    const clipboard = navigator.clipboard
+    if (clipboard?.writeText) {
+      await clipboard.writeText(text)
       return !signal?.aborted
-    } catch {}
+    }
+  } catch {
+    // Browsers may deny access to the clipboard object itself or reject the write.
   }
   if (signal?.aborted) return false
 
@@ -294,11 +301,15 @@ export async function copyToClipboard(text: string, signal?: AbortSignal): Promi
   const textarea = document.createElement('textarea')
   try {
     textarea.value = text
+    textarea.readOnly = true
     textarea.style.position = 'fixed'
     textarea.style.left = '-9999px'
     textarea.style.top = '-9999px'
-    document.body.appendChild(textarea)
+    // A modal dialog makes fields outside it inert, including direct children of body.
+    const root = fallbackRoot ?? document.body
+    root.appendChild(textarea)
     textarea.focus({ preventScroll: true })
+    if (signal?.aborted || document.activeElement !== textarea) return false
     textarea.select()
     return document.execCommand('copy')
   } catch {

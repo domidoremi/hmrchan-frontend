@@ -6,6 +6,7 @@ import { createHorizontalSwipe } from './horizontalSwipe'
 
 export interface GalleryItem {
   mediaId: string | null
+  previewOnly?: boolean
   video: boolean
   src: string
   thumb: string
