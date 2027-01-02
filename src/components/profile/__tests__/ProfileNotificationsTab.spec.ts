@@ -10,11 +10,19 @@ import type {
   InboxSummary,
 } from '@/api/inboxService'
 import { consumeInboxStream, inboxService } from '@/api/inboxService'
+import { ApiError } from '@/api/client'
+import { discussionService, type Discussion } from '@/api/discussionService'
+import { postService, type PostDetailResponse } from '@/api/postService'
+import * as cache from '@/utils/cache'
 import en from '@/i18n/locales/en.json'
 import { journalLegacyView } from '@/features/journal/legacyView'
 import { resolveInvalidContractResourceRedirect } from '@/router/routeSecurityPolicy'
 import ProfileNotificationsPage from '@/views/ProfileNotificationsPage.vue'
+import DiscussionDetailPage from '@/views/DiscussionDetailPage.vue'
+import PostDetailPage from '@/views/PostDetailPage.vue'
 import { transitionAuthSessionScope } from '@/services/authSessionScope'
+import { useAuthStore } from '@/stores/auth'
+import { useDiscussionsStore } from '@/stores/discussions'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useToastStore } from '@/stores/toast'
 import ProfileNotificationsTab from '../ProfileNotificationsTab.vue'
@@ -83,10 +91,15 @@ async function renderTab(
     global: {
       ...(errorHandler ? { config: { errorHandler } } : {}),
       plugins: [pinia, router, createI18n({ legacy: false, locale: 'en', messages: { en } })],
-      stubs: { AnimatedIcon: true },
+      stubs: {
+        AnimatedIcon: true,
+        DiscussionCommentList: true,
+        PostActionStrip: true,
+        CommentList: true,
+      },
     },
   })
-  return { wrapper, store, router, toastStore: useToastStore(pinia) }
+  return { wrapper, store, router, pinia, toastStore: useToastStore(pinia) }
 }
 
 async function renderStreamingTab(firstPage?: InboxListResponse | null) {
@@ -301,20 +314,225 @@ describe('ProfileNotificationsTab', () => {
     expect(markInboxRead).not.toHaveBeenCalled()
   })
 
-  it('acknowledges a discussion opened through its old link', async () => {
+  describe('opening an inbox detail', () => {
     const id = '019ab001-0000-7000-8000-000000000001'
-    const unread = { ...message('discussion', '/discussions/' + id), is_read: false }
-    const { wrapper, router } = await renderTab({ items: [unread], has_more: false })
-    router.addRoute({ path: '/discussions/:id', redirect: { name: 'discussion-detail' } })
-    router.addRoute({
-      path: '/community/discussions/:id',
-      name: 'discussion-detail',
-      component: { template: '<p />' },
+    const created = '2026-03-30T00:00:00Z'
+    const post: PostDetailResponse = {
+      id,
+      title: 'New post',
+      platform: 'twitter',
+      view_count: 1,
+      like_count: 0,
+      comment_count: 0,
+      media_count: 0,
+      media_files: [],
+      external_links: [],
+      created_at: created,
+    }
+    const discussion: Discussion = {
+      id,
+      title: 'New discussion',
+      content: 'Discussion body',
+      author: { id, username: 'Reader' },
+      category: 'general',
+      tags: [],
+      view_count: 1,
+      likes_count: 0,
+      comments_count: 0,
+      created_at: created,
+    }
+    beforeEach(() => {
+      vi.spyOn(cache.postCache, 'getPostEntity').mockResolvedValue(undefined)
+      vi.spyOn(cache.postCache, 'setPostEntity').mockResolvedValue(undefined)
+      vi.spyOn(cache.postCache, 'deletePostEntity').mockResolvedValue(undefined)
+      vi.spyOn(cache, 'getPublicSnapshot').mockResolvedValue(null)
+      vi.spyOn(cache, 'setPublicSnapshot').mockResolvedValue(undefined)
+      vi.spyOn(cache, 'deletePublicSnapshot').mockResolvedValue(undefined)
     })
-    await wrapper.get('.notification-item__open').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/community/discussions/' + id)
-    expect(markInboxRead).toHaveBeenCalledOnce()
+    afterEach(() => vi.restoreAllMocks())
+
+    async function inbox(path = '/post/' + id) {
+      const unread = { ...message('unread', path), is_read: false }
+      const count = { count: 0, is_capped: false }
+      const summary = {
+        total: count,
+        categories: { interaction: count, security: count, system: count },
+      }
+      getInboxSummary.mockResolvedValue(summary)
+      const titlesAtRead: (string | undefined)[] = []
+      markInboxRead.mockImplementation(async (id) => {
+        titlesAtRead.push(
+          document.querySelector('.discussion-title, .post-title')?.textContent?.trim()
+        )
+        return { message: { ...unread, id, is_read: true }, summary }
+      })
+      const { wrapper, router, store, pinia } = await renderTab({
+        items: [unread],
+        has_more: false,
+      })
+      useAuthStore(pinia).isInitialized = true
+      store.status = 'unread'
+      router.addRoute({ path: '/post/:id', name: 'post-detail', component: PostDetailPage })
+      router.addRoute({ path: '/discussions/:id', redirect: { name: 'discussion-detail' } })
+      router.addRoute({
+        path: '/community/discussions/:id',
+        name: 'discussion-detail',
+        component: DiscussionDetailPage,
+      })
+      router.addRoute({
+        path: '/:pathMatch(.*)*',
+        name: 'not-found',
+        component: { template: '<p>Missing</p>' },
+      })
+      async function open(messageId = unread.id) {
+        await wrapper
+          .get(`[data-notification-id="${messageId}"] .notification-item__open`)
+          .trigger('click')
+        await flushPromises()
+      }
+      await open()
+      return { wrapper, router, store, pinia, open, unread, titlesAtRead }
+    }
+
+    it.each([404, 410])('keeps a missing post unread on Back after HTTP %i', async (status) => {
+      const request = Promise.withResolvers<PostDetailResponse>()
+      vi.spyOn(postService, 'getPost').mockReturnValue(request.promise)
+      const { router, wrapper } = await inbox()
+      expect(router.currentRoute.value.name).toBe('post-detail')
+      expect(markInboxRead).not.toHaveBeenCalled()
+      request.reject(new ApiError('Removed', status))
+      await flushPromises()
+      expect(router.currentRoute.value.name).toBe('not-found')
+      router.back()
+      await flushPromises()
+      expect(wrapper.get('article').classes()).toContain('notification-item--unread')
+      expect(markInboxRead).not.toHaveBeenCalled()
+    })
+
+    it('acknowledges a discussion opened through its old link only after it loads', async () => {
+      const request = Promise.withResolvers<Discussion>()
+      vi.spyOn(discussionService, 'get').mockReturnValue(request.promise)
+      const suffix = id.toUpperCase() + '?from=legacy#thread'
+      const { wrapper, router, store, titlesAtRead } = await inbox('/discussions/' + suffix)
+      expect(router.currentRoute.value.fullPath).toBe('/community/discussions/' + suffix)
+      expect(wrapper.find('.discussion-skeleton').exists()).toBe(true)
+      expect(markInboxRead).not.toHaveBeenCalled()
+      request.resolve(discussion)
+      await flushPromises()
+      expect(wrapper.get('.discussion-title').text()).toBe(discussion.title)
+      expect(titlesAtRead).toEqual([discussion.title])
+      expect(store.items).toHaveLength(0)
+    })
+
+    it('recognizes live discussion content even when a comment request uses cached data', async () => {
+      const saved = Promise.withResolvers<void>()
+      vi.mocked(cache.setPublicSnapshot).mockReturnValueOnce(saved.promise)
+      vi.spyOn(discussionService, 'get').mockResolvedValue(discussion)
+      vi.spyOn(discussionService, 'getComments').mockRejectedValue(new ApiError('Offline', 503))
+      const { pinia, titlesAtRead } = await inbox('/community/discussions/' + id)
+      expect(cache.setPublicSnapshot).toHaveBeenCalledOnce()
+      expect(markInboxRead).not.toHaveBeenCalled()
+      vi.mocked(cache.getPublicSnapshot).mockResolvedValue({ items: [], has_more: false })
+      const discussions = useDiscussionsStore(pinia)
+      await discussions.fetchComments(id, true)
+      expect(discussions.source).toBe('cached')
+      saved.resolve()
+      await flushPromises()
+      expect(titlesAtRead).toEqual([discussion.title])
+    })
+
+    it.each(['post', 'discussion'])(
+      'acknowledges a %s when retry succeeds in place',
+      async (kind) => {
+        const denied = new ApiError('Please retry', 401)
+        vi.spyOn(postService, 'getPost').mockRejectedValueOnce(denied).mockResolvedValue(post)
+        vi.spyOn(discussionService, 'get')
+          .mockRejectedValueOnce(denied)
+          .mockResolvedValue(discussion)
+        const { wrapper, titlesAtRead } = await inbox(
+          (kind === 'post' ? '/post/' : '/community/discussions/') + id
+        )
+        expect(markInboxRead).not.toHaveBeenCalled()
+        await wrapper.get('.state-indicator--error button').trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain(kind === 'post' ? post.title : discussion.title)
+        expect(titlesAtRead).toEqual([kind === 'post' ? post.title : discussion.title])
+        expect(markInboxRead).toHaveBeenCalledExactlyOnceWith('unread', expect.anything())
+      }
+    )
+
+    it.each(['post', 'discussion'])(
+      'does not acknowledge a stale %s when refresh fails',
+      async (kind) => {
+        const offline = new ApiError('Offline', 503)
+        vi.mocked(cache.postCache.getPostEntity).mockResolvedValue(post)
+        vi.mocked(cache.getPublicSnapshot).mockResolvedValue(discussion)
+        vi.spyOn(postService, 'getPost').mockRejectedValue(offline)
+        vi.spyOn(discussionService, 'get').mockRejectedValue(offline)
+        const { wrapper } = await inbox(
+          (kind === 'post' ? '/post/' : '/community/discussions/') + id
+        )
+        expect(wrapper.text()).toContain(kind === 'post' ? post.title : discussion.title)
+        expect(markInboxRead).not.toHaveBeenCalled()
+      }
+    )
+
+    it('waits for the live post even when a cached summary is already visible', async () => {
+      vi.mocked(cache.postCache.getPostEntity).mockResolvedValue({ ...post, title: 'Summary' })
+      const request = Promise.withResolvers<PostDetailResponse>()
+      vi.spyOn(postService, 'getPost').mockReturnValue(request.promise)
+      const { wrapper, store, titlesAtRead } = await inbox('/post/' + id.toUpperCase())
+      expect(wrapper.text()).toContain('Summary')
+      expect(markInboxRead).not.toHaveBeenCalled()
+      request.resolve(post)
+      await flushPromises()
+      expect(wrapper.text()).toContain(post.title)
+      expect(titlesAtRead).toEqual([post.title])
+      expect(store.items).toHaveLength(0)
+    })
+
+    it('only acknowledges the current notification when two link to the same post', async () => {
+      const first = Promise.withResolvers<PostDetailResponse>()
+      const second = Promise.withResolvers<PostDetailResponse>()
+      vi.spyOn(postService, 'getPost')
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+      const { router, store, unread, open, titlesAtRead } = await inbox()
+      router.back()
+      await flushPromises()
+      store.items = [{ ...unread, id: 'second' }, unread]
+      await flushPromises()
+      await open('second')
+      first.resolve(post)
+      await flushPromises()
+      expect(markInboxRead).not.toHaveBeenCalled()
+      second.resolve(post)
+      await flushPromises()
+      expect(titlesAtRead).toEqual([post.title])
+      expect(markInboxRead).toHaveBeenCalledExactlyOnceWith('second', expect.anything())
+      expect(store.items).toEqual([unread])
+    })
+
+    it.each(['session', 'aggregate', 'visit', 'wrong post'])(
+      'does not acknowledge after a change of %s during the detail request',
+      async (change) => {
+        const request = Promise.withResolvers<PostDetailResponse>()
+        vi.spyOn(postService, 'getPost')
+          .mockReturnValueOnce(request.promise)
+          .mockResolvedValue(post)
+        const { router, store, unread } = await inbox()
+        if (change === 'session') transitionAuthSessionScope(null)
+        if (change === 'aggregate') store.items = [{ ...unread, aggregate_count: 2 }]
+        if (change === 'visit') {
+          router.back()
+          await flushPromises()
+          await router.push('/post/' + id)
+        }
+        request.resolve(change === 'wrong post' ? { ...post, id: id.slice(0, -1) + '2' } : post)
+        await flushPromises()
+        expect(markInboxRead).not.toHaveBeenCalled()
+      }
+    )
   })
 
   it('shares a pending open and leaves the notification unread when a guard cancels it', async () => {

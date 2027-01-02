@@ -409,6 +409,7 @@ import {
 import { formatDate } from '@/utils/date'
 import { getContractResourceId } from '@/utils/contractResourceId'
 import { matchesPublicId } from '@/types/publicId'
+import { notificationDetailReady } from '@/router/notificationDetail'
 import { explorePostNavigation } from '@/features/journal/exploreReturnState'
 import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
 import {
@@ -1419,6 +1420,7 @@ async function fetchPost() {
   }
 
   let showedCachedPost = false
+  let liveId: string | undefined
   try {
     let receivedCache = false
     const result = await loadCachedPost(currentPostId, { signal }, (cached) => {
@@ -1438,6 +1440,7 @@ async function fetchPost() {
       applyPostDetailContent(result.data, source)
     }
     schedulePostViewTracking(currentPostId, signal)
+    if (!result.fromCache) liveId = result.data.id
   } catch (err) {
     if (signal.aborted || isPostDetailAbortError(err)) return
     cancelIdlePostViewTracking?.()
@@ -1477,7 +1480,10 @@ async function fetchPost() {
         error.value = { message: null }
     }
   } finally {
-    if (!signal.aborted) isLoading.value = false
+    if (!signal.aborted) {
+      isLoading.value = false
+      if (liveId) void notificationDetailReady(route, 'post-detail', liveId, signal)
+    }
   }
 }
 

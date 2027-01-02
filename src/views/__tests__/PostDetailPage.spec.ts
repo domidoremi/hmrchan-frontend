@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
     settingsRef: null as unknown as { value: { enableSwipeNavigation: boolean } },
     mockedRoute: {
       name: 'post-detail',
+      meta: {},
       params: { id: DEFAULT_POST_ID },
       query: { from: 'profile' } as LocationQuery,
       hash: '#comments',
