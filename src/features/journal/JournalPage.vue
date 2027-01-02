@@ -214,7 +214,9 @@ const collectionFilterKey = computed(() =>
     : ''
 )
 const favoriteReturn =
-  route.name === 'profile-favorites' ? useFavoriteReturnState(router, root) : undefined
+  route.name === 'profile-favorites'
+    ? useFavoriteReturnState(router, root, () => visiblePosts.value)
+    : undefined
 const initialFeed =
   route.name === 'explore'
     ? useExploreReturnState(
@@ -716,9 +718,13 @@ async function save(post: JournalPost, event: MouseEvent) {
   }
 }
 function openCard(post: JournalPost) {
-  if (route.name === 'explore') {
+  if (route.name === 'explore' || route.name === 'profile-favorites') {
     const { position } = router.options.history.state
-    if (typeof position === 'number') return dialogs.openPost(post, { exploreFrom: position })
+    if (typeof position === 'number')
+      return dialogs.openPost(
+        post,
+        route.name === 'explore' ? { exploreFrom: position } : { favoriteFrom: position }
+      )
   }
   return dialogs.openPost(post)
 }

@@ -15,7 +15,7 @@ export interface GalleryItem {
 export interface DialogDetail {
   post: JournalPost
   items: GalleryItem[]
-  origin?: { exploreFrom: number } | undefined
+  origin?: { exploreFrom: number } | { favoriteFrom: number } | undefined
 }
 
 export function dialogPostLocation(router: Router, href: string, state: DialogDetail['origin']) {

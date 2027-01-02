@@ -4,7 +4,10 @@ import { postService, type PostDetailResponse } from '@/api/postService'
 import { useAuthStore, useFavoritesStore } from '@/stores'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { publicIdKey } from '@/types/publicId'
-import { subscribePostEntityInvalidation } from '@/utils/cache/postEntityRefresh'
+import {
+  shouldDiscardPostDetail,
+  subscribePostEntityInvalidation,
+} from '@/utils/cache/postEntityRefresh'
 import { favoriteModel, type JournalPost } from './models'
 
 const INACTIVE_DETAIL_LIMIT = 300
@@ -38,7 +41,8 @@ function savedPost(item: FavoriteResponse, detail?: PostDetailResponse): Journal
 
 export type FavoriteDetails = Map<
   string,
-  { summaryKey: string | undefined; detail: PostDetailResponse }
+  // A missing or inaccessible detail keeps its saved row, but is not a reading target.
+  { summaryKey: string | undefined; detail: PostDetailResponse | null }
 >
 
 export function useJournalFavoritePosts(
@@ -88,9 +92,12 @@ export function useJournalFavoritePosts(
           void loadDetails(worker)
         }
       }
-      if (!details.delete(id)) return
       const position = positions.get(id)
-      if (!position) return
+      if (!position) {
+        details.delete(id)
+        return
+      }
+      details.set(id, { summaryKey: position.summaryKey, detail: null })
       for (const { index, item } of position.entries) rows[index] = savedPost(item)
       posts.value = rows.slice()
     })
@@ -110,18 +117,19 @@ export function useJournalFavoritePosts(
       const { summaryKey } = position
       worker.id = id
       worker.summaryKey = summaryKey
-      let detail: PostDetailResponse | undefined
+      let detail: PostDetailResponse | null | undefined
       try {
         detail = await postService.getPost(position.id, { signal, skipErrorToast: true })
-      } catch {
-        // Keep a saved entry available when its public detail cannot be loaded.
+      } catch (error) {
+        if (shouldDiscardPostDetail(error)) detail = null
       }
       if (signal.aborted) return
       delete worker.id
       worker.summaryKey = undefined
       if (!enabled.value || !auth.isAuthenticated || auth.user?.id !== owner) return
-      if (!detail) continue
+      if (detail === undefined) continue
       details.set(id, { summaryKey, detail })
+      if (!detail) continue
       for (const { index, item } of positions.get(id)?.entries ?? [])
         rows[index] = savedPost(item, detail)
       posts.value = rows.slice()
@@ -141,7 +149,7 @@ export function useJournalFavoritePosts(
       }
     }
     queue = [...positions.keys()]
-      .filter((id) => !details.has(id) && !workers.some((worker) => worker.id === id))
+      .filter((id) => !details.get(id)?.detail && !workers.some((worker) => worker.id === id))
       .reverse()
     for (const worker of workers) {
       if (worker.id === undefined) void loadDetails(worker)
@@ -180,7 +188,7 @@ export function useJournalFavoritePosts(
           details.delete(id)
           details.set(id, cached)
         }
-        return savedPost(item, cached?.detail)
+        return savedPost(item, cached?.detail ?? undefined)
       })
       if (details.size > INACTIVE_DETAIL_LIMIT) {
         const unused = [...details.keys()].filter((id) => !positions.has(id))

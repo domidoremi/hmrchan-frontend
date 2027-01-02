@@ -1,5 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { assert, expect, it, onTestFinished, vi } from 'vitest'
+import { ApiError } from '@/api/client/error-mapping'
 import { favoriteService, type FavoriteResponse } from '@/api/favoriteService'
 import { postService, type PostDetailResponse } from '@/api/postService'
 import { resetPrivateSessionState } from '@/services/privateSessionState'
@@ -8,6 +9,7 @@ import { useAuthStore, useFavoritesStore } from '@/stores'
 import { useSettingsStore } from '@/stores/settings'
 import { assertUuidV7String } from '@/types/publicId'
 import { invalidatePostEntityRefresh } from '@/utils/cache/postEntityRefresh'
+import { favoritePostNavigation } from '../favoriteReturnState'
 import { renderJournalList } from './journalListHistory'
 
 vi.mock('@/config/designEdition', () => ({ designEdition: 'archive' }))
@@ -45,7 +47,7 @@ function post(key: string): PostDetailResponse {
 }
 const detail = '/post/' + id(3) + '?mediaId=photo'
 const selected = '.archive-result-row[aria-pressed="true"]'
-async function setup(path = list, visible = [1, 2, 3, 4]) {
+async function setup(path = list, visible = [1, 2, 3, 4], loadPost = post) {
   vi.spyOn(favoriteService, 'getSummary').mockResolvedValue({ total: 5 })
   vi.spyOn(favoriteService, 'getTags').mockResolvedValue([{ tag: 'concert', count: 5 }])
   vi.spyOn(favoriteService, 'getFolders').mockResolvedValue({
@@ -56,7 +58,7 @@ async function setup(path = list, visible = [1, 2, 3, 4]) {
     .mockResolvedValueOnce(page([1, 2], 'more+/='))
     .mockResolvedValueOnce(page([3, 4], 'last'))
     .mockResolvedValue(page([5]))
-  const get = vi.spyOn(postService, 'getPost').mockImplementation(async (key) => post(key))
+  const get = vi.spyOn(postService, 'getPost').mockImplementation(async (key) => loadPost(key))
   const view = await renderJournalList(path, () => {
     const auth = useAuthStore()
     auth.user = {
@@ -80,6 +82,175 @@ async function setup(path = list, visible = [1, 2, 3, 4]) {
     auth: useAuthStore(view.pinia),
   }
 }
+
+it.each(['list', 'grid'])(
+  'reads filtered favorites in %s order without writing the collection to history',
+  async (view) => {
+    const path = list.replace('view=list', `view=${view}&platform=twitter&sort=popular`)
+    const order = [4, 3, 1]
+    const result = await setup(path, order, (key) => ({
+      ...post(key),
+      platform: key === id(2) ? 'official' : 'twitter',
+      like_count: Number(key.slice(-1)),
+    }))
+    const { router, wrapper, openPost, back, forward, ids, read } = result
+    const row = wrapper.get<HTMLElement>(`[data-select-post="${id(3)}"]`)
+    await row.trigger('click')
+    if (view === 'list') {
+      row.element.focus()
+      await row.trigger('keydown', { key: 'Enter' })
+    }
+    expect(openPost).toHaveBeenCalledOnce()
+    const [opened, state] = openPost.mock.calls[0]!
+    expect(opened.id).toBe(id(3))
+    assert.isDefined(state)
+    expect(state).toEqual({ favoriteFrom: history.state.position })
+    const target = { path: '/post/' + id(3), query: { mediaId: 'photo' }, state }
+    const stop = router.beforeEach(() => false)
+    await router.push(target)
+    expect(favoritePostNavigation(router, id(3))).toBeUndefined()
+    stop()
+    await router.push(target)
+    const current = favoritePostNavigation(router, id(3).toUpperCase())
+    expect(current).toEqual({ ids: order.map(id), index: 1, state })
+    expect(JSON.stringify(history.state)).not.toContain(id(4))
+    expect(JSON.stringify(history.state)).not.toContain('last')
+    const next = '/post/' + id(1)
+    await router.push({ path: next, state: current!.state })
+    expect(favoritePostNavigation(router, id(1))?.index).toBe(2)
+    await back(detail)
+    await back()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(ids()).toEqual(order.map(id))
+    expect(wrapper.findAll(selected).map((row) => row.attributes('data-post'))).toEqual(
+      view === 'list' ? [id(3)] : []
+    )
+    await forward(detail)
+    expect(favoritePostNavigation(router, id(3))).toEqual(current)
+  }
+)
+
+it('skips legacy rows and an unsaved neighbor without losing the other favorites', async () => {
+  const { router, read, more, favorites, ids } = await setup()
+  const legacy = page([5])
+  legacy.items[0]!.post_id = 'legacy' as FavoriteResponse['post_id']
+  read.mockResolvedValueOnce(legacy)
+  await more()
+  expect(ids()).toContain('legacy')
+  const state = { favoriteFrom: history.state.position }
+  await router.push({ path: '/post/' + id(2), state })
+  expect(favoritePostNavigation(router, id(2))?.ids).toEqual([1, 2, 3, 4].map(id))
+  vi.spyOn(favoriteService, 'removeByPostId').mockResolvedValue(favorite(2))
+  expect((await favorites.removeFavoriteByPostId(id(2))).success).toBe(true)
+  expect(favoritePostNavigation(router, id(2))).toEqual({
+    ids: [1, 2, 3, 4].map(id),
+    index: 1,
+    state,
+  })
+  await router.push({ path: '/post/' + id(3), state })
+  expect(favoritePostNavigation(router, id(3))).toEqual({ ids: [1, 3, 4].map(id), index: 1, state })
+  invalidatePostEntityRefresh(id(4).toUpperCase())
+  expect(favoritePostNavigation(router, id(3))?.ids).toEqual([id(1), id(3)])
+  await router.push(detail)
+  expect(favoritePostNavigation(router, id(3))).toBeUndefined()
+})
+
+it('skips unavailable saves before opening a detail, but keeps summaries and temporary errors', async () => {
+  let missing = true
+  const { router, back, wrapper, ids } = await setup(list, [1, 2, 3, 4], (key) => {
+    if (missing && key === id(2)) throw new ApiError('Gone', 410)
+    if (key === id(4)) throw new ApiError('Try again', 503)
+    return post(key)
+  })
+  invalidatePostEntityRefresh(id(3).toUpperCase())
+  await flushPromises()
+  expect(ids()).toEqual([1, 2, 3, 4].map(id))
+  expect(wrapper.text()).toContain('Saved 2')
+  expect(wrapper.text()).toContain('Saved 3')
+  const state = { favoriteFrom: history.state.position }
+  const target = { path: '/post/' + id(1), state }
+  await router.push(target)
+  expect(favoritePostNavigation(router, id(1))?.ids).toEqual([id(1), id(4)])
+  missing = false
+  await back()
+  expect(wrapper.text()).toContain('Track 2')
+  expect(wrapper.text()).toContain('Track 3')
+  await router.push(target)
+  expect(favoritePostNavigation(router, id(1))?.ids).toEqual([1, 2, 3, 4].map(id))
+})
+
+it('leaves out posts that become unavailable on the list or during navigation', async () => {
+  const { router, back, forward } = await setup()
+  const state = { favoriteFrom: history.state.position }
+  const target = '/post/' + id(2)
+  const remove = router.beforeResolve(() => {
+    invalidatePostEntityRefresh(id(3))
+  })
+  await router.push({ path: target, state })
+  remove()
+  expect(favoritePostNavigation(router, id(2))?.ids).toEqual([1, 2, 4].map(id))
+  await back()
+  invalidatePostEntityRefresh(id(4))
+  await forward(target)
+  expect(favoritePostNavigation(router, id(2))?.ids).toEqual([1, 2].map(id))
+})
+
+it.each(['session transition', 'refreshed list'])(
+  'does not adopt a replacement collection while a route guard waits (%s)',
+  async (reason) => {
+    const { router, read, favorites } = await setup()
+    const state = { favoriteFrom: history.state.position }
+    const pause = Promise.withResolvers<void>()
+    const arrived = Promise.withResolvers<void>()
+    const stop = router.beforeEach(() => {
+      arrived.resolve()
+      return pause.promise
+    })
+    const visit = router.push({ path: '/post/' + id(3), state })
+    await arrived.promise
+    if (reason === 'session transition') {
+      transitionAuthSessionScope('reader')
+      onTestFinished(() => {
+        transitionAuthSessionScope(null)
+      })
+    } else {
+      read.mockResolvedValue(page([3, 4]))
+      await favorites.fetchFavorites(true)
+      await flushPromises()
+    }
+    pause.resolve()
+    await visit
+    stop()
+    expect(favoritePostNavigation(router, id(3))).toBeNull()
+  }
+)
+
+it.each(['account change', 'session transition', 'private reset'])(
+  'drops a pending reading order on %s before arrival',
+  async (reason) => {
+    const { router, auth } = await setup()
+    const state = { favoriteFrom: history.state.position }
+    const pause = Promise.withResolvers<void>()
+    const arrived = Promise.withResolvers<void>()
+    router.beforeResolve(() => {
+      arrived.resolve()
+      return pause.promise
+    })
+    const visit = router.push({ path: '/post/' + id(3), state })
+    await arrived.promise
+    if (reason === 'account change') auth.user = { ...auth.user!, id: 'other-reader' }
+    if (reason === 'private reset') resetPrivateSessionState()
+    if (reason === 'session transition') {
+      transitionAuthSessionScope('new session')
+      onTestFinished(() => {
+        transitionAuthSessionScope(null)
+      })
+    }
+    pause.resolve()
+    await visit
+    expect(favoritePostNavigation(router, id(3))).toBeNull()
+  }
+)
 
 it('resumes filtered favorites with the failed continuation, the selected preview and scroll', async () => {
   const { wrapper, router, back, read, get, more, ids } = await setup(
@@ -133,6 +304,79 @@ it('retains the list when a history-menu round trip skips the first detail', asy
   await more()
   expect(read.mock.calls.at(-1)?.[0]?.cursor).toBe('last')
 })
+
+it('keeps the original reading order when jumping past it to an unrelated detail', async () => {
+  const { router, traverse, back } = await setup()
+  const state = { favoriteFrom: history.state.position }
+  await router.push({ path: '/post/' + id(1), state })
+  const second = '/post/' + id(2)
+  await router.push({ path: second, state })
+  const unrelated = '/post/' + id(3)
+  await router.push(unrelated)
+  await traverse(list, -3)
+  await traverse(unrelated, 3)
+  expect(favoritePostNavigation(router, id(3))).toBeUndefined()
+  await back(second)
+  expect(favoritePostNavigation(router, id(2))).toEqual({
+    ids: [1, 2, 3, 4].map(id),
+    index: 1,
+    state,
+  })
+})
+
+it.each([false, true])(
+  'checks the skipped entry before resuming a reading order (filtered out: %s)',
+  async (filtered) => {
+    const { router, traverse, ids, read } = await setup(list, [1, 2, 3, 4], (key) => ({
+      ...post(key),
+      platform: key === id(2) ? 'official' : 'twitter',
+    }))
+    const state = { favoriteFrom: history.state.position }
+    await router.push({ path: '/post/' + id(2), state })
+    const target = '/post/' + id(3)
+    await router.push({ path: target, state })
+    await traverse(list, -2)
+    if (filtered) {
+      await router.replace({ query: { ...router.currentRoute.value.query, platform: 'twitter' } })
+      await flushPromises()
+    }
+    expect(ids()).toEqual((filtered ? [1, 3, 4] : [1, 2, 3, 4]).map(id))
+    const current = router.currentRoute.value.fullPath
+    await traverse(target, 2)
+    expect(favoritePostNavigation(router, id(3))).toEqual(
+      filtered ? null : { ids: [1, 2, 3, 4].map(id), index: 2, state }
+    )
+    await traverse(current, -2)
+    expect(read).toHaveBeenCalledTimes(2)
+  }
+)
+
+it.each(['changed account', 'session transition', 'refreshed list'])(
+  'does not reattach forward history after returning to favorites (%s)',
+  async (reason) => {
+    const { router, back, forward, auth, favorites, read, ids } = await setup()
+    const state = { favoriteFrom: history.state.position }
+    const target = '/post/' + id(3)
+    await router.push({ path: target, state })
+    await back()
+    read.mockResolvedValue(page([3, 4]))
+    if (reason === 'changed account') auth.user = { ...auth.user!, id: 'another' }
+    if (reason === 'session transition') {
+      transitionAuthSessionScope('another')
+      onTestFinished(() => {
+        transitionAuthSessionScope(null)
+      })
+    }
+    if (reason === 'refreshed list') await favorites.fetchFavorites(true)
+    await flushPromises()
+    expect(ids()).toContain(id(3))
+    await forward(target)
+    expect(favoritePostNavigation(router, id(3))).toBeNull()
+    await back()
+    await router.push({ path: target, state })
+    expect(favoritePostNavigation(router, id(3))?.ids).toContain(id(4))
+  }
+)
 
 it('does not associate a later detail with a trip that left favorites for another page', async () => {
   const { router, traverse, ids, read } = await setup()
@@ -394,7 +638,8 @@ it.each([
   'page size',
 ])('reloads instead of restoring on %s', async (reason) => {
   const { router, back, favorites, read, auth, pinia, ids } = await setup()
-  await router.push(detail)
+  const state = { favoriteFrom: history.state.position }
+  await router.push({ path: '/post/' + id(3), query: { mediaId: 'photo' }, state })
   if (reason === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300000)
   if (reason === 'private reset') resetPrivateSessionState()
   if (reason === 'changed account') auth.user = { ...auth.user!, id: 'another' }
@@ -412,11 +657,16 @@ it.each([
   if (reason === 'page size') useSettingsStore(pinia).settings.postsPerPage = 30
   await flushPromises()
   read.mockClear()
+  expect(favoritePostNavigation(router, id(3))).toEqual(
+    reason === 'direct visit' ? { ids: [1, 2, 3, 4].map(id), index: 2, state } : null
+  )
   if (reason === 'direct visit') {
     await router.push(list)
     await vi.dynamicImportSettled()
     await flushPromises()
-  } else await back()
+  } else {
+    await back()
+  }
   expect(read).toHaveBeenCalledOnce()
   expect(read.mock.calls[0]?.[0]?.cursor).toBeNull()
   expect(ids()).toEqual([id(5)])

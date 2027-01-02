@@ -411,6 +411,7 @@ import { getContractResourceId } from '@/utils/contractResourceId'
 import { matchesPublicId } from '@/types/publicId'
 import { notificationDetailReady } from '@/router/notificationDetail'
 import { explorePostNavigation } from '@/features/journal/exploreReturnState'
+import { favoritePostNavigation } from '@/features/journal/favoriteReturnState'
 import { getLinkedCommentId, scrollToLinkedComment } from '@/router/commentAnchor'
 import {
   ArrowLeft,
@@ -960,6 +961,8 @@ function preloadAdjacentMedia() {
 }
 
 function syncNavigationContext() {
+  const favorite = favoritePostNavigation(router, postId.value)
+  if (favorite !== undefined) return favorite
   const explore = explorePostNavigation(router, postId.value)
   if (explore !== undefined) return explore
   const { postList } = router.options.history.state
@@ -1106,7 +1109,12 @@ function applyPostNavigationDirection(direction: 1 | -1): boolean {
   }
 
   const now = Date.now()
-  const origin = 'postList' in context.state ? context.state.postList : context.state.exploreFrom
+  const origin =
+    'postList' in context.state
+      ? context.state.postList
+      : 'favoriteFrom' in context.state
+        ? `favorites:${context.state.favoriteFrom}`
+        : context.state.exploreFrom
   const request = resolvePostDetailNavigationRequest({
     direction,
     pending: pendingPostNav.value?.origin === origin ? pendingPostNav.value : null,
