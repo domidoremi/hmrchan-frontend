@@ -565,7 +565,7 @@
       :dirty="hasProfileDraft && !!authStore.user"
       :signal="pageController.signal"
       :title="$t('profile.editProfile')"
-      :message="$t('spatial.draftFailed')"
+      :message="$t('profile.discardProfileChanges')"
       :confirm-text="$t('spatial.clearDraft')"
     />
   </div>

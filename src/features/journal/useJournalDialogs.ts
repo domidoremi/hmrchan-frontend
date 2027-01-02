@@ -21,6 +21,7 @@ import {
 import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { revealActiveThumbnail } from '@/utils/mediaGallery'
 import { postMediaLinkOpened } from '@/utils/postMediaLink'
+import { searchTarget } from '@/utils/searchTarget'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -28,8 +29,8 @@ import {
 } from '@/utils/publicAuthorAvatar'
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
-import { createSearchComposition } from './searchComposition'
-import { canCloseDialog } from './dialogNavigation'
+import { bindSearchComposition } from './searchComposition'
+import { canCloseDialog, useDialogLink } from './dialogNavigation'
 import { createDialogPostLinks } from './dialogPostLinks'
 import type { useJournalSaveScope } from './context'
 import {
@@ -87,6 +88,7 @@ export function useJournalDialogs(
   const pendingLikes = new Set<string>()
   const ui = () => runtime.value!.UI
   const postLinks = createDialogPostLinks(router, ui, t)
+  const pushSearch = useDialogLink(router, 'shell')
   const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, { saved: boolean }>()
   const operations = useJournalAccount(runtime, 'dialog', () => {
@@ -194,14 +196,15 @@ export function useJournalDialogs(
     searchRequest?.abort()
     searchRequest = undefined
   }
-  async function search(query: string) {
+  async function search(input: string) {
     cancelSearch()
+    const query = input.trim()
     const controller = new AbortController()
     searchRequest = controller
     const valid = () =>
       !controller.signal.aborted &&
       active('search-dialog') &&
-      (document.querySelector<HTMLInputElement>('#global-search')?.value ?? '') === query
+      document.querySelector<HTMLInputElement>('#global-search')?.value === input
     const cached = searches.get(query)
     if (cached) {
       const items = cached.items.slice(0, 6).map((item) => posts.get(item.id) ?? item)
@@ -233,11 +236,8 @@ export function useJournalDialogs(
               .includes(query.toLowerCase())
           )
       } else {
-        const response = query.trim()
-          ? await searchService.searchPosts(
-              { q: query.trim(), limit: 6 },
-              config(controller.signal)
-            )
+        const response = query
+          ? await searchService.searchPosts({ q: query, limit: 6 }, config(controller.signal))
           : await postService.listPosts({ limit: 6 }, config(controller.signal))
         items = response.items.map(postModel)
         more = response.has_more
@@ -260,84 +260,61 @@ export function useJournalDialogs(
       if (searchRequest === controller) searchRequest = undefined
     }
   }
+  const searchHomeLabel = () =>
+    t(auth.isAuthenticated ? 'journal.search.historyAndDiscover' : 'journal.search.openPage')
   function openSearch(initial = '') {
     if (!canCloseDialog(document.querySelector('#app-dialog.compose-dialog'))) return
     let query = initial
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('common.search'))}</h2><label class="explore-search">${icon('search')}<input id="global-search" type="search" placeholder="${esc(t('search.placeholder'))}" aria-label="${esc(t('journal.search.inputLabel'))}" value="${esc(initial)}" autofocus></label><div id="search-results" class="search-results" aria-live="polite"></div><div class="dialog-actions search-all-actions"><button class="button button-dark" data-search-all disabled>${esc(t('journal.search.allResults'))}</button></div>`,
+      `<h2 id="dialog-title">${esc(t('common.search'))}</h2><label class="explore-search">${icon('search')}<input id="global-search" type="search" placeholder="${esc(t('search.placeholder'))}" aria-label="${esc(t('journal.search.inputLabel'))}" value="${esc(initial)}" autofocus></label>
+      <div class="dialog-actions search-all-actions">
+        <button class="button" data-search-home>${esc(searchHomeLabel())}</button>
+        <button class="button button-dark" data-search-all disabled>${esc(t('journal.search.allResults'))}</button>
+      </div><div id="search-results" class="search-results" aria-live="polite"></div>`,
       'search-dialog',
       { key: 'search', labelKey: 'common.search', render: () => openSearch(query) }
     )
     const input = document.querySelector<HTMLInputElement>('#global-search')!
-    const submit = document.querySelector<HTMLButtonElement>('[data-search-all]')!
-    let pending = false
-    const refreshSubmit = () => {
-      submit.disabled = pending || composition.isComposing() || !input.value.trim()
-      if (pending) submit.setAttribute('aria-busy', 'true')
-      else submit.removeAttribute('aria-busy')
-    }
+    // dialogwillchange clears resumeSearch before the closing animation detaches the input.
+    const stillOpen = () =>
+      !!resumeSearch && !lifetime.signal.aborted && input.isConnected && active('search-dialog')
     const scheduleSearch = () => {
+      if (!stillOpen()) return
       cancelSearch()
-      if (searchState.kind === 'results' && searchState.query !== input.value) {
+      if (searchState.kind === 'results' && searchState.query !== input.value.trim()) {
         dialogPosts.clear()
         const results = document.querySelector('#search-results')
         if (results) replaceSearchResults(results, '')
       }
       query = input.value
-      refreshSubmit()
       timer = setTimeout(() => {
         timer = undefined
         void search(query)
       }, 250)
     }
-    const composition = createSearchComposition(() => {
-      cancelSearch()
-      refreshSubmit()
-    }, scheduleSearch)
-    for (const event of ['input', 'compositionstart', 'compositionend'])
-      input.addEventListener(event, composition.handle)
-    const stillOpen = () => !lifetime.signal.aborted && input.isConnected && active('search-dialog')
-    async function showAll() {
-      const term = input.value.trim()
-      if (pending || composition.isComposing() || !term || !stillOpen()) return
-      pending = true
-      refreshSubmit()
+    async function openPage(term: string, unchanged: () => boolean) {
+      if (!stillOpen()) return
+      const current = () => stillOpen() && unchanged()
       const failed = () => {
-        if (stillOpen() && input.value.trim() === term) ui().toast(t('toast.actionFailed'))
+        if (current()) ui().toast(t('toast.actionFailed'))
       }
       try {
-        const failure = await router.push({ name: 'search', query: { q: term } })
-        if (!stillOpen()) return
-        if (failure && !(route.name === 'search' && route.query['q'] === term)) failed()
+        const failure = await pushSearch(term ? searchTarget(term) : { name: 'search' }, current)
+        if (
+          !current() ||
+          isNavigationFailure(
+            failure,
+            NavigationFailureType.aborted | NavigationFailureType.cancelled
+          )
+        )
+          return
+        if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) failed()
         else ui().closeDialog(true)
       } catch {
         failed()
-      } finally {
-        pending = false
-        refreshSubmit()
       }
     }
-    submit.addEventListener('click', () => void showAll())
-    input.addEventListener('keydown', (event) => {
-      if (
-        event.key !== 'Enter' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.keyCode === 229 ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        composition.isComposing()
-      )
-        return
-      event.preventDefault()
-      void showAll()
-    })
-    resumeSearch = () => {
-      if (!composition.isComposing()) scheduleSearch()
-    }
-    refreshSubmit()
+    resumeSearch = bindSearchComposition(input, cancelSearch, scheduleSearch, openPage)
     void search(initial)
     input.focus({ preventScroll: true })
   }
@@ -840,6 +817,7 @@ export function useJournalDialogs(
       text('.search-empty', t('common.noResults'))
       text('.search-error', t('common.loadingFailed'))
       text('[data-search-retry]', t('common.retry'))
+      text('[data-search-home]', searchHomeLabel())
       text('[data-search-all]', t('journal.search.allResults'))
     }
     refreshPostTimes(root)
@@ -960,7 +938,7 @@ export function useJournalDialogs(
       { signal: lifetime.signal }
     )
   })
-  watch(locale, refreshLocalizedControls, { flush: 'post' })
+  watch([locale, () => auth.isAuthenticated], refreshLocalizedControls, { flush: 'post' })
   watch(now, () => {
     const root = runtime.value && document.querySelector('#app-dialog[open] #dialog-content')
     if (root) refreshPostTimes(root)

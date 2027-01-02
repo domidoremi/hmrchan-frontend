@@ -136,9 +136,9 @@
     <DraftLeaveGuard
       route-name="post-detail"
       :dirty="hasCommentDrafts"
-      :title="t('comment.discardTitle')"
-      :message="t('comment.discardPostMessage')"
-      :confirm-text="t('comment.discardAndLeave')"
+      :title="t('comment.leavePostTitle')"
+      :message="t('comment.leavePostMessage')"
+      :confirm-text="t('comment.leavePost')"
       @prompt="pendingSort = undefined"
     />
   </section>

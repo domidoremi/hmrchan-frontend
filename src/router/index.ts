@@ -15,6 +15,7 @@ import {
 import { ApiError } from '@/api/client/error-mapping'
 import i18n from '@/i18n'
 import { journalLegacyView } from '@/features/journal/legacyView'
+import { registerDialogNavigation } from '@/features/journal/dialogNavigation'
 import {
   getRiskMode,
   setCurrentSecurityLevel,
@@ -679,6 +680,8 @@ if (import.meta.env.DEV) {
     meta: { securityLevel: 'public', dataSensitivity: 'none' },
   })
 }
+
+registerDialogNavigation(router)
 
 // Vue Router follows a guard redirect before checking whether a newer navigation won.
 let navigationId = 0

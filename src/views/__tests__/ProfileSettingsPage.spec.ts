@@ -1259,7 +1259,7 @@ describe('ProfileSettingsPage', () => {
     const firstLeave = router.push('/profile')
     await flushPromises()
     const dialog = wrapper.get('[role="alertdialog"]')
-    expect(dialog.text()).toContain('spatial.draftFailed')
+    expect(dialog.text()).toContain('profile.discardProfileChanges')
     await dialog.get('button:first-child').trigger('click')
     await firstLeave
     expect(router.currentRoute.value.path).toBe('/profile/settings')

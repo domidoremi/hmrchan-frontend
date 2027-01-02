@@ -754,7 +754,9 @@
     "submitSuccess": "评论发布成功",
     "discardTitle": "放弃未发送的评论？",
     "discardMessage": "离开后，尚未发送的评论和回复将丢失。",
-    "discardPostMessage": "离开后，尚未发送的评论、回复和附图将丢失。",
+    "leavePostTitle": "离开这条动态？",
+    "leavePostMessage": "未发送的回复和附图不会保留。评论正文可在当前标签页暂存，刷新或退出登录后会清空。",
+    "leavePost": "仍然离开",
     "discardAndLeave": "放弃并离开",
     "changeSortTitle": "切换评论排序？",
     "changeSortMessage": "如果正在回复的评论不再出现在列表中，未发送的回复和附图将丢失。",
@@ -1096,6 +1098,7 @@
     "activity": "近期动态",
     "activityHint": "管理你的收藏与互动记录",
     "editProfile": "编辑资料",
+    "discardProfileChanges": "要放弃尚未保存的个人资料更改并离开吗？",
     "settingsSubtitle": "资料与偏好",
     "settingsHint": "资料、显示与隐私",
     "securityHubTitle": "安全中心",
@@ -1888,6 +1891,8 @@
     },
     "search": {
       "allResults": "查看全部结果和作者",
+      "historyAndDiscover": "搜索历史与随机推荐",
+      "openPage": "打开搜索页",
       "inputLabel": "搜索动态、作者或标签",
       "recent": "最近更新",
       "results": "找到 {count}{more} 条相关动态"

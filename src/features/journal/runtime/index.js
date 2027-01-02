@@ -220,7 +220,11 @@ export function createJournalRuntime(navigate, options = {}) {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault()
-      if (event.repeat) return
+      if (
+        event.repeat ||
+        document.querySelector('[role="alertdialog"][aria-modal="true"]:not([inert])')
+      )
+        return
       const dialogSearch = document.querySelector('#app-dialog[open] #global-search')
       if (dialogSearch) {
         dialogSearch.focus()

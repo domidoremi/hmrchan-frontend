@@ -34,9 +34,13 @@ vi.mock('@/stores', () => ({
   useAuthStore: () => mocks.auth,
   useFavoritesStore: () => mocks.favorites,
 }))
-vi.mock('vue-router', () => ({
+vi.mock('vue-router', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-router')>()),
   useRoute: () => mocks.route,
-  useRouter: () => ({ push: mocks.routerPush }),
+  useRouter: () => ({
+    push: mocks.routerPush,
+    resolve: () => ({ fullPath: '/search' }),
+  }),
 }))
 vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: mocks.ensureAccount }))
 vi.mock('@/api/postService', () => ({
@@ -200,6 +204,7 @@ function holdSearch() {
 describe('complete search from quick preview', () => {
   const field = () => document.querySelector<HTMLInputElement>('#global-search')!
   const submit = () => document.querySelector<HTMLButtonElement>('[data-search-all]')!
+  const home = () => document.querySelector<HTMLButtonElement>('[data-search-home]')!
   const enter = (options: KeyboardEventInit = {}) => {
     const event = new KeyboardEvent('keydown', {
       key: 'Enter',
@@ -210,6 +215,104 @@ describe('complete search from quick preview', () => {
     field().dispatchEvent(event)
     return event
   }
+
+  it('can open search history before the recent preview settles, without searching for spaces', async () => {
+    const recent = Promise.withResolvers<{ items: JournalPost[]; has_more: boolean }>()
+    mocks.listPosts.mockReturnValueOnce(recent.promise)
+    dialogs.openSearch('   ')
+    expect(home().hidden).toBe(false)
+    expect(submit().hidden).toBe(true)
+    expect(home().textContent).toBe(i18n.global.t('journal.search.historyAndDiscover'))
+    home().click()
+    await flushPromises()
+    expect(mocks.routerPush).toHaveBeenCalledExactlyOnceWith({ name: 'search' })
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+    expect(dialog.open).toBe(false)
+    recent.resolve({ items: [post()], has_more: false })
+    await flushPromises()
+    expect(dialog.open).toBe(false)
+  })
+
+  it('updates the discovery action in place on account restoration and language changes', async () => {
+    Object.assign(mocks.auth, { user: null, isAuthenticated: false })
+    dialogs.openSearch()
+    await flushPromises()
+    const button = home()
+    button.focus()
+    for (const locale of ['ja', 'zh-CN', 'zh-TW', 'en'] as const) {
+      await language(locale)
+      expect(button.textContent).toBe(i18n.global.t('journal.search.openPage'))
+    }
+    Object.assign(mocks.auth, { user: { id: 'reader' }, isAuthenticated: true })
+    await nextTick()
+    expect(button.textContent).toBe(i18n.global.t('journal.search.historyAndDiscover'))
+    for (const locale of ['zh-TW', 'zh-CN', 'ja', 'en'] as const) {
+      await language(locale)
+      expect(button.textContent).toBe(i18n.global.t('journal.search.historyAndDiscover'))
+      expect(document.activeElement).toBe(button)
+    }
+  })
+
+  it('only offers the action matching the committed input, including after clearing it', async () => {
+    dialogs.openSearch()
+    await flushPromises()
+    field().dispatchEvent(new CompositionEvent('compositionstart'))
+    home().click()
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    field().value = 'ねこ'
+    field().dispatchEvent(new CompositionEvent('compositionend'))
+    expect(home().hidden).toBe(true)
+    expect(submit().hidden).toBe(false)
+    home().click()
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    field().value = ''
+    field().dispatchEvent(new Event('input'))
+    expect(home().hidden).toBe(false)
+    expect(submit().hidden).toBe(true)
+    expect(document.activeElement).toBe(field())
+    enter()
+    submit().click()
+    expect(mocks.routerPush).not.toHaveBeenCalled()
+    home().click()
+    await flushPromises()
+    expect(mocks.routerPush).toHaveBeenCalledExactlyOnceWith({ name: 'search' })
+  })
+
+  it('deduplicates opening discovery and keeps it retryable after a navigation error', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.routerPush.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch()
+    await flushPromises()
+    home().focus()
+    home().click()
+    home().click()
+    expect(mocks.routerPush).toHaveBeenCalledOnce()
+    expect(home().getAttribute('aria-busy')).toBe('true')
+    pending.reject(new Error('offline'))
+    await flushPromises()
+    expect(runtime.UI.toast).toHaveBeenCalledTimes(1)
+    expect(dialog.open).toBe(true)
+    expect(document.activeElement).toBe(home())
+    expect(home().hasAttribute('aria-busy')).toBe(false)
+    home().click()
+    await flushPromises()
+    expect(mocks.routerPush).toHaveBeenCalledTimes(2)
+    expect(dialog.open).toBe(false)
+  })
+
+  it('ignores a failed discovery navigation after the dialog has been replaced', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.routerPush.mockReturnValueOnce(pending.promise)
+    dialogs.openSearch()
+    home().click()
+    dialogs.openSearch('replacement')
+    pending.reject(new Error('Late failure'))
+    await flushPromises()
+    expect(dialog.open).toBe(true)
+    expect(field().value).toBe('replacement')
+    expect(submit().disabled).toBe(false)
+    expect(runtime.UI.toast).not.toHaveBeenCalled()
+  })
 
   it('opens the complete results without waiting for a preview response', async () => {
     const pending = holdSearch()
@@ -288,9 +391,16 @@ describe('complete search from quick preview', () => {
     await flushPromises()
     expect(mocks.routerPush).not.toHaveBeenCalled()
     expect(dialog.open).toBe(true)
+    expect(dialog.querySelector('.results-count')?.textContent).toBe(
+      i18n.global.t('journal.search.recent')
+    )
+    dialogs.openSearch()
+    await flushPromises()
+    expect(mocks.listPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
   })
 
-  it.each(['rejection', 'cancelled'] as const)(
+  it.each(['rejection', 'unrecognized failure'] as const)(
     'keeps the input retryable after navigation %s',
     async (failure) => {
       dialogs.openSearch('retained query')

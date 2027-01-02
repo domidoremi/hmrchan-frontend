@@ -754,7 +754,9 @@
     "submitSuccess": "評論發布成功",
     "discardTitle": "放棄未傳送的評論？",
     "discardMessage": "離開後，尚未傳送的評論和回覆將遺失。",
-    "discardPostMessage": "離開後，尚未傳送的評論、回覆和附圖將遺失。",
+    "leavePostTitle": "離開這則動態？",
+    "leavePostMessage": "未傳送的回覆和附圖不會保留。評論正文可在目前分頁暫存，重新整理或登出後會清空。",
+    "leavePost": "仍要離開",
     "discardAndLeave": "放棄並離開",
     "changeSortTitle": "切換評論排序？",
     "changeSortMessage": "如果正在回覆的評論不再出現在清單中，尚未傳送的回覆和附圖將遺失。",
@@ -1096,6 +1098,7 @@
     "activity": "近期動態",
     "activityHint": "管理你的收藏與互動紀錄",
     "editProfile": "編輯資料",
+    "discardProfileChanges": "要放棄尚未儲存的個人資料變更並離開嗎？",
     "settingsSubtitle": "資料與偏好",
     "settingsHint": "資料、顯示與隱私",
     "securityHubTitle": "安全中心",
@@ -1888,6 +1891,8 @@
     },
     "search": {
       "allResults": "查看全部結果與作者",
+      "historyAndDiscover": "搜尋歷史與隨機推薦",
+      "openPage": "開啟搜尋頁面",
       "inputLabel": "搜尋貼文、作者或標籤",
       "recent": "最近更新",
       "results": "找到 {count}{more} 則相關貼文"
