@@ -585,6 +585,7 @@ describe('journal dialog requests and real media', () => {
       history,
       routes: [
         { path: '/explore', component: {} },
+        { path: '/profile/favorites', component: {} },
         { path: '/post/:id', name: 'post-detail', component: {} },
       ],
     })
@@ -877,15 +878,22 @@ describe('journal dialog requests and real media', () => {
     expect(mocks.toast.mock.lastCall?.[0]).toBe(i18n.global.t('comment.shareSuccess'))
   })
 
-  it.each(['preview', 'gallery', 'back to preview', 'retry'])(
-    'keeps the Explore origin and selected media through the %s link without changing its shareable URL',
-    async (source) => {
-      const router = await startDetailNavigation('/explore?view=list&platform=twitter#results')
+  it.each([
+    ['explore', 'preview'],
+    ['explore', 'gallery'],
+    ['explore', 'back to preview'],
+    ['explore', 'retry'],
+    ['profile/favorites', 'preview'],
+    ['profile/favorites', 'gallery'],
+  ])(
+    'keeps the %s origin and selected media through the %s link without changing its shareable URL',
+    async (path, source) => {
+      const router = await startDetailNavigation(`/${path}?view=list&platform=twitter#results`)
       if (source === 'retry')
         mocks.getPost
           .mockRejectedValueOnce(new ApiError('Unavailable', 404))
           .mockRejectedValueOnce(new ApiError('Unavailable', 404))
-      const origin = { exploreFrom: 0 }
+      const origin = path === 'explore' ? { exploreFrom: 0 } : { favoriteFrom: 0 }
       await dialogs.openPost(post(), origin)
       const dialog = document.querySelector('dialog')!
       if (source === 'retry') {

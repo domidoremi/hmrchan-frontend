@@ -5,6 +5,7 @@ import type { HistoryState, LocationQuery } from 'vue-router'
 import type { MediaFile, PostDetailResponse } from '@/api/postService'
 import { useCachedPost } from '@/composables/useCachedPosts'
 import { explorePostNavigation } from '@/features/journal/exploreReturnState'
+import { favoritePostNavigation } from '@/features/journal/favoriteReturnState'
 import CommentForm from '@/components/comment/CommentForm.vue'
 import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import vClickOutside from '@/directives/clickOutside'
@@ -206,6 +207,7 @@ vi.mock('@/utils/postNavigation', () => ({
 }))
 
 vi.mock('@/features/journal/exploreReturnState', () => ({ explorePostNavigation: vi.fn() }))
+vi.mock('@/features/journal/favoriteReturnState', () => ({ favoritePostNavigation: vi.fn() }))
 
 vi.mock('@/fallbacks/postFallback', () => ({
   getFallbackPostDetailById: (...args: unknown[]) => mocks.getFallbackPostDetailMock(...args),
@@ -536,6 +538,7 @@ describe('PostDetailPage', () => {
     mocks.isServiceUnavailableErrorMock.mockReset()
     mocks.getPostNavigationContextMock.mockReset()
     vi.mocked(explorePostNavigation).mockReset()
+    vi.mocked(favoritePostNavigation).mockReset()
     mocks.getPostNavigationSummaryMock.mockReset()
     mocks.updatePostNavigationIndexMock.mockReset()
     mocks.formatDateMock.mockReset()
@@ -2961,6 +2964,31 @@ describe('PostDetailPage', () => {
     swipe()
     expect(mocks.pushSpy).toHaveBeenNthCalledWith(2, target)
     expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
+  })
+
+  it('requires a fresh gesture when favorites and Explore share a position and stops when the collection expires', async () => {
+    enablePostNavigation()
+    const order = { ids: [basePost.id, nextPostId], index: 0 }
+    vi.mocked(explorePostNavigation).mockReturnValue({ ...order, state: { exploreFrom: 0 } })
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    const stage = wrapper.get('.post-stage').element
+    const wheel = () => stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+    wheel()
+    const state = { favoriteFrom: 0 }
+    vi.mocked(favoritePostNavigation).mockReturnValue({ ...order, state })
+    wheel()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    wheel()
+    await flushPromises()
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith({ path: '/post/' + nextPostId, state })
+    wheel()
+    vi.mocked(favoritePostNavigation).mockReturnValue(null)
+    wheel()
+    wheel()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+    expect(mocks.pushSpy).toHaveBeenCalledOnce()
   })
 
   it('stops at a cleared Explore list even between gestures and never borrows a search order', async () => {

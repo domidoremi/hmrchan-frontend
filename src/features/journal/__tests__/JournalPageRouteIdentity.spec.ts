@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, ref, shallowRef, type AsyncComponentLoader } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Router } from 'vue-router'
+import { matchedRouteKey, type Router } from 'vue-router'
 import JournalPage from '../JournalPage.vue'
 import { journalKey, journalSavesKey } from '../context'
 import { journalDialogsKey } from '../useJournalDialogs'
@@ -100,6 +100,7 @@ async function renderAt(path: string) {
     global: {
       plugins: [router, createJournalTestI18n('en')],
       provide: {
+        [matchedRouteKey as symbol]: shallowRef(router.currentRoute.value.matched.at(-1)),
         [journalSavesKey as symbol]: { pending: new Set<string>(), capture: () => () => true },
         [journalKey as symbol]: shallowRef(null),
         [journalDialogsKey as symbol]: { remember: vi.fn(), openPost: vi.fn() },
