@@ -1376,6 +1376,62 @@ describe.each(['editorial', 'archive'] as const)('JournalPage → %s Community',
       }
     )
 
+    it('saves a chosen post across closing and reopening the localized discussion dialog', async () => {
+      const post = {
+        id: '019ab001-0000-7000-8000-000000000009',
+        platform: 'official',
+        title: 'Mountain morning',
+        content: 'Dawn',
+        author_name: 'Original author',
+        published_at: '2026-11-30T00:00:00Z',
+        view_count: 0,
+        like_count: 0,
+        comment_count: 0,
+        media_count: 0,
+      }
+      vi.spyOn(searchService, 'searchPosts').mockResolvedValueOnce({
+        items: [post],
+        next_cursor: null,
+        has_more: false,
+      })
+      const { wrapper, i18n } = await renderPage(edition, '/community', null)
+      const form = await openComposer(wrapper)
+      vi.useFakeTimers()
+      await form.get('.reference-toggle').trigger('click')
+      const input = form.get<HTMLInputElement>('.reference-search')
+      await input.setValue('mountains')
+      for (const locale of ['zh-CN', 'zh-TW', 'ja', 'en'] as const) {
+        i18n.global.locale.value = locale
+        await nextTick()
+        expect(form.get('.compose-title span').text()).toBe(
+          i18n.global.t('community.discussionTitle')
+        )
+        expect(form.get('.compose-category span').text()).toBe(
+          i18n.global.t('journal.community.categories')
+        )
+        expect(form.get('.compose-body span').text()).toBe(
+          i18n.global.t('journal.community.bodyLabel')
+        )
+        expect(input.element.placeholder).toBe(i18n.global.t('journal.community.findReference'))
+        expect(input.element.value).toBe('mountains')
+      }
+      await vi.advanceTimersByTimeAsync(300)
+      await form.get('.reference-option').trigger('click')
+      expect(getActiveUpdateBlockerIds()).toContain('discussion-composer:create')
+      close.click()
+      await flushPromises()
+      expect(dialog.open).toBe(false)
+      expect(localStorage.getItem(key)).not.toContain('mountains')
+      vi.useRealTimers()
+      const reopened = await openComposer(wrapper)
+      expect(reopened.get('.reference-current').text()).toContain(post.title)
+      expect(reopened.find('.reference-search').exists()).toBe(false)
+      await reopened.get('.reference-remove').trigger('click')
+      close.click()
+      await flushPromises()
+      expect(localStorage.getItem(key)).toBeNull()
+    })
+
     it('retries a failed backdrop save and closes once storage recovers', async () => {
       const { wrapper } = await renderPage(edition, '/community', null)
       const form = await openComposer(wrapper)

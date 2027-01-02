@@ -478,6 +478,98 @@ body.site-body.app-dialog-open {
   font: 24px monospace;
   margin-bottom: 5px;
 }
+.site-body #app-dialog .form-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 34%);
+  gap: 14px;
+}
+.site-body #app-dialog .form-stack > :not(.compose-title, .compose-category) {
+  grid-column: 1 / -1;
+}
+.site-body #app-dialog :is(.field, .reference-results, .reference-current, .reference-option) {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.site-body #app-dialog .field {
+  grid-template-rows: 1fr auto;
+}
+.site-body
+  #app-dialog
+  :is(
+    .field > span,
+    .draft-meta,
+    .reference-current span,
+    .reference-history,
+    .reference-results [role='status'],
+    .reference-option small
+  ) {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.site-body #app-dialog .form-stack :is(input, textarea, select) {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 16px;
+}
+.site-body #app-dialog .form-stack textarea {
+  min-height: 8em;
+  resize: vertical;
+  line-height: 1.6;
+}
+.site-body #app-dialog :is(.draft-meta, .compose-footer, .reference-bar) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.site-body #app-dialog .draft-meta {
+  margin-top: -10px;
+}
+.site-body #app-dialog .form-stack button {
+  min-height: 44px;
+  min-width: 44px;
+}
+.site-body #app-dialog .reference-picker {
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.site-body #app-dialog .reference-current {
+  flex: 1 1 180px;
+  padding-block: 10px;
+}
+.site-body #app-dialog .reference-toggle {
+  color: var(--accent);
+  font-weight: 600;
+}
+.site-body #app-dialog :is(.reference-results, .reference-history) {
+  padding-bottom: 12px;
+}
+.site-body #app-dialog .reference-results [role='status']:empty {
+  display: none;
+}
+.site-body #app-dialog .reference-option {
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--canvas);
+  border-radius: 3px;
+}
+.site-body #app-dialog .reference-option:is(:hover, :focus-visible) {
+  background: var(--accent-soft);
+}
+@media (max-width: 540px) {
+  .site-body #app-dialog .form-stack {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .site-body #app-dialog .discussion-meta {
   display: flex;
   gap: 10px;
