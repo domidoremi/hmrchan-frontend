@@ -541,7 +541,11 @@ it.each(['cached', 'bundled'] as const)(
   'retries from %s author content without hiding it while the service is unavailable',
   async (source) => {
     const offlineAuthor = { id: 'author-one', username: 'cached', display_name: 'Offline author' }
-    const offlinePosts = [{ id: 'post-cached', title: 'Offline post' }]
+    const cachedId = '019ab001-0000-7000-8000-000000000001'
+    const offlinePosts = [
+      { id: cachedId, title: 'Offline post' },
+      { id: cachedId.toUpperCase(), title: 'Repeated post' },
+    ]
     if (source === 'cached') {
       vi.mocked(getPublicSnapshot).mockResolvedValueOnce({
         author: offlineAuthor,
@@ -569,7 +573,7 @@ it.each(['cached', 'bundled'] as const)(
     try {
       await flushPromises()
       expect(wrapper.get('h1').text()).toBe('Offline author')
-      expect(wrapper.get('.test-post').text()).toBe('Offline post')
+      expect(wrapper.findAll('.test-post').map((post) => post.text())).toEqual(['Offline post'])
 
       const retry = wrapper.get<HTMLButtonElement>('.author-offline-retry button')
       retry.element.focus()
@@ -951,6 +955,38 @@ describe('author detail pagination', () => {
     }
   })
 
+  it('keeps the first spelling of a public post across pages and skips repeats when reading on', async () => {
+    const first = { id: '019ab001-0000-7000-8000-000000000001', title: 'A' }
+    const second = { id: '019ab001-0000-7000-8000-000000000002', title: 'B' }
+    const third = { id: '019ab001-0000-7000-8000-000000000003', title: 'C' }
+    mocks.posts
+      .mockReset()
+      .mockResolvedValueOnce({ items: [first, second], next_cursor: 'more', has_more: true })
+      .mockResolvedValueOnce({
+        items: [{ id: first.id.toUpperCase(), title: 'Repeated A' }, third],
+        has_more: false,
+      })
+    const wrapper = setup(AuthorDetailPage, document.body)
+    try {
+      await flushPromises()
+      const button = wrapper.get<HTMLButtonElement>('.author-load-more button')
+      button.element.focus()
+      await button.trigger('click')
+      await flushPromises()
+      const cards = wrapper.findAll('.test-post')
+      expect(cards.map((post) => post.text())).toEqual(['A', 'B', 'C'])
+      expect(document.activeElement).toBe(cards[2]!.element)
+      await cards[1]!.trigger('click')
+      expect(mocks.storeNavigation).toHaveBeenCalledExactlyOnceWith(
+        [first, second, third],
+        second.id,
+        'author'
+      )
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows backend copy and loads the next cursor without duplicating earlier posts', async () => {
     mocks.posts.mockResolvedValueOnce({
       items: [
@@ -1286,13 +1322,15 @@ describe('author post navigation', () => {
 
   it('preserves the post preview and reports a failed navigation', async () => {
     const pending = Promise.withResolvers<void>()
+    const state = { postList: 'author-results' }
+    mocks.storeNavigation.mockReturnValueOnce(state)
     void pending.promise.catch(() => {})
     mocks.push.mockReturnValueOnce(pending.promise)
     const wrapper = setup()
     try {
       await flushPromises()
       wrapper.getComponent({ name: 'PostCard' }).vm.$emit('click', 'post-one', '/preview.jpg')
-      expect(mocks.push).toHaveBeenCalledExactlyOnceWith('/post/post-one')
+      expect(mocks.push).toHaveBeenCalledExactlyOnceWith({ path: '/post/post-one', state })
       expect(mocks.storeNavigation).toHaveBeenCalledWith(
         expect.arrayContaining([expect.objectContaining({ id: 'post-one' })]),
         'post-one',

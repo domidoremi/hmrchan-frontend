@@ -488,9 +488,10 @@ const onGlobalKeydown = (event: KeyboardEvent) => {
 
 function goToPost(postId: string, thumbnailSrc: string | null) {
   returnPostId = postId
-  storePostNavigationContext(filteredLoadedPosts.value, postId, 'explore')
+  const state = storePostNavigationContext(filteredLoadedPosts.value, postId, 'explore')
   cachePostThumbnailPreview(postId, thumbnailSrc)
-  router.push(`/post/${postId}`)
+  const path = `/post/${postId}`
+  router.push(state ? { path, state } : path)
 }
 
 function goToSearch() {

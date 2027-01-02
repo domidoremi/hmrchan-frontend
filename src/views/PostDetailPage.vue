@@ -446,7 +446,6 @@ import {
   getPostNavigationContext,
   getPostNavigationSummary,
   updatePostNavigationIndex,
-  type PostNavigationContext,
 } from '@/utils/postNavigation'
 import { buildFallbackPostDetail, getFallbackPostDetailById } from '@/fallbacks/postFallback'
 import {
@@ -583,7 +582,6 @@ const activeImageRef = useTemplateRef<HTMLImageElement>('activeImageRef')
 const expandImageRef = useTemplateRef<HTMLButtonElement>('expandImageRef')
 const commentsSectionRef = useTemplateRef<HTMLElement>('commentsSectionRef')
 const textModalPanelRef = useTemplateRef<HTMLElement>('textModalPanelRef')
-const navigationContext = ref<PostNavigationContext | null>(null)
 let commentsObserver: IntersectionObserver | null = null
 let detachCommentsFallbackListeners: (() => void) | null = null
 let stageListenersAttached = false
@@ -618,7 +616,11 @@ const lastWheelTime = ref(0)
 const peekDirection = ref<'left' | 'right' | null>(null)
 let peekTimer: number | null = null
 
-const pendingPostNav = ref<{ direction: 1 | -1; expiresAt: number } | null>(null)
+const pendingPostNav = ref<{
+  direction: 1 | -1
+  expiresAt: number
+  origin: string | number
+} | null>(null)
 const postNavHint = ref<'left' | 'right' | null>(null)
 let postNavHintTimer: number | null = null
 
@@ -957,16 +959,17 @@ function preloadAdjacentMedia() {
 }
 
 function syncNavigationContext() {
-  const context =
-    explorePostNavigation(router, postId.value) === undefined ? getPostNavigationContext() : null
-  const currentIndex = context?.ids.findIndex((id) => matchesPublicId(id, postId.value)) ?? -1
-  if (!context || currentIndex < 0) {
-    navigationContext.value = null
-    return
-  }
+  const explore = explorePostNavigation(router, postId.value)
+  if (explore !== undefined) return explore
+  const { postList } = router.options.history.state
+  if (typeof postList !== 'string' || !postList) return null
 
-  if (currentIndex !== context.index) updatePostNavigationIndex(currentIndex)
-  navigationContext.value = { ...context, index: currentIndex }
+  const context = getPostNavigationContext(postList)
+  const currentIndex = context?.ids.findIndex((id) => matchesPublicId(id, postId.value)) ?? -1
+  if (!context || currentIndex < 0) return null
+
+  if (currentIndex !== context.index) updatePostNavigationIndex(currentIndex, postList)
+  return { ids: context.ids, index: currentIndex, state: { postList } }
 }
 
 function disconnectCommentsObserver() {
@@ -1089,30 +1092,31 @@ async function navigateToPost(target: PostDetailNavigationTarget, state?: Histor
 function applyPostNavigationDirection(direction: 1 | -1): boolean {
   if (direction > 0 ? nextMedia() : prevMedia()) return true
 
-  // The Explore snapshot may expire or be invalidated between the two gestures.
-  const explore = explorePostNavigation(router, postId.value)
+  // History can move between identical URLs or expire between the two gestures.
+  const context = syncNavigationContext()
   const target = resolvePostDetailNavigationTarget({
-    context: explore === undefined ? navigationContext.value : explore,
+    context,
     currentPostId: postId.value,
     offset: direction,
   })
-  if (!target) {
+  if (!context || !target) {
     if (pendingPostNav.value) resetStageGestures()
     return false
   }
 
   const now = Date.now()
+  const origin = 'postList' in context.state ? context.state.postList : context.state.exploreFrom
   const request = resolvePostDetailNavigationRequest({
     direction,
-    pending: pendingPostNav.value,
+    pending: pendingPostNav.value?.origin === origin ? pendingPostNav.value : null,
     now,
   })
 
   if (request.action === 'navigate') {
     pendingPostNav.value = null
-    void navigateToPost(target, explore?.state)
+    void navigateToPost(target, context.state)
   } else {
-    pendingPostNav.value = request.pending
+    pendingPostNav.value = { ...request.pending, origin }
     showPeek(request.hint)
     showPostNavHint(request.hint)
   }

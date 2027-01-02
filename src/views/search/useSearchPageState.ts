@@ -557,9 +557,10 @@ export function useSearchPageState() {
 
   function goToPost(postId: string, thumbnailSrc: string | null) {
     const contextPosts = results.value.length > 0 ? results.value : discoverPosts.value
-    storePostNavigationContext(contextPosts, postId, 'search')
+    const state = storePostNavigationContext(contextPosts, postId, 'search')
     cachePostThumbnailPreview(postId, thumbnailSrc)
-    return navigate(`/post/${postId}`)
+    const path = `/post/${postId}`
+    return navigate(state ? { path, state } : path)
   }
 
   function goToAuthor(authorId: string) {

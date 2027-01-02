@@ -1,5 +1,7 @@
 import { normalizePostExternalLinks, type PostListItem } from '@/api/postService'
+import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
+import { getRandomHex } from '@/utils/crypto'
 
 export interface PostNavigationContext {
   ids: string[]
@@ -15,14 +17,21 @@ type PostIdSource = {
 }
 
 type NavigationItem = { id: string; item: PostIdSource }
+type StoredContext = PostNavigationContext & { postList?: string }
+type PendingVisit = { context: StoredContext & { postList: string }; items: NavigationItem[] }
 type CachedSummary = PostListItem & { cachedAt: number }
 
 const STORAGE_KEY = 'post-navigation-context'
 const SUMMARY_STORAGE_KEY = 'post-navigation-summaries'
 const MAX_IDS = 200
+const MAX_CONTEXTS = 4
 // Reserve space for the current window and one previous window.
 const MAX_SUMMARIES = MAX_IDS * 2
 const EXPIRY_MS = 30 * 60 * 1000
+
+// A cancelled navigation never reaches the detail page. Only a matching
+// history entry may move this one pending visit into the four saved lists.
+let pendingVisit: PendingVisit | undefined
 
 function isFreshTimestamp(timestamp: unknown, now: number): timestamp is number {
   return (
@@ -188,11 +197,62 @@ function storePostNavigationSummaries(items: NavigationItem[], timestamp: number
   )
 }
 
+function parseContext(value: unknown, now: number): StoredContext | null {
+  if (!value || typeof value !== 'object') return null
+  const { ids, index, source, timestamp, postList } = value as Partial<StoredContext>
+  if (
+    !Array.isArray(ids) ||
+    ids.length > MAX_IDS ||
+    !ids.every((id) => typeof id === 'string' && !!id.trim()) ||
+    typeof index !== 'number' ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= ids.length ||
+    !isFreshTimestamp(timestamp, now)
+  )
+    return null
+
+  return {
+    ids,
+    index,
+    timestamp,
+    ...(typeof source === 'string' && source ? { source } : {}),
+    ...(typeof postList === 'string' && postList ? { postList } : {}),
+  }
+}
+
+function readContexts(now: number): StoredContext[] {
+  const raw = sessionStorage.getItem(STORAGE_KEY)
+  if (!raw) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    sessionStorage.removeItem(STORAGE_KEY)
+    return []
+  }
+
+  // A previous client stored just the latest window, without a history key.
+  const windows: unknown[] = Array.isArray(parsed) ? parsed : [parsed]
+  const contexts = windows
+    .slice(0, MAX_CONTEXTS)
+    .map((item) => parseContext(item, now))
+    .filter((item) => item !== null)
+  if (!contexts.length) sessionStorage.removeItem(STORAGE_KEY)
+  return contexts
+}
+
+function findContext(contexts: StoredContext[], postList?: string) {
+  return postList === undefined ? contexts[0] : contexts.find((item) => item.postList === postList)
+}
+
 export function storePostNavigationContext(
   items: PostIdSource[],
   currentId: string,
   source?: string
-): void {
+): { postList: string } | undefined {
+  pendingVisit = undefined
   try {
     if (typeof sessionStorage === 'undefined') return
 
@@ -213,64 +273,49 @@ export function storePostNavigationContext(
     const trimmedItems = entries.slice(start, end)
     const timestamp = Date.now()
 
-    const context: PostNavigationContext = {
+    const postList = getRandomHex(16)
+    const context = {
+      postList,
       ids: trimmedItems.map(({ id }) => id),
       index: currentIndex - start,
       ...(source ? { source } : {}),
       timestamp,
     }
 
-    try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(context))
-    } catch (error) {
-      sessionStorage.removeItem(STORAGE_KEY)
-      throw error
-    }
-    storePostNavigationSummaries(trimmedItems, timestamp)
+    pendingVisit = { context, items: trimmedItems }
+    return { postList }
   } catch (error) {
     console.warn('[postNavigation] Failed to store context:', error)
+    return undefined
   }
 }
 
-export function getPostNavigationContext(): PostNavigationContext | null {
+function saveVisit({ context, items }: PendingVisit, now: number) {
+  if (!isFreshTimestamp(context.timestamp, now)) return null
+  const previous = readContexts(now).slice(0, MAX_CONTEXTS - 1)
+  try {
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify([context, ...previous]))
+  } catch (error) {
+    sessionStorage.removeItem(STORAGE_KEY)
+    throw error
+  }
+  try {
+    storePostNavigationSummaries(items, now)
+  } catch (error) {
+    console.warn('[postNavigation] Failed to store summaries:', error)
+  }
+  return context
+}
+
+export function getPostNavigationContext(postList?: string): PostNavigationContext | null {
   try {
     if (typeof sessionStorage === 'undefined') return null
-
-    const raw = sessionStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-
-    const parsed = JSON.parse(raw) as {
-      ids?: unknown
-      index?: unknown
-      source?: unknown
-      timestamp?: unknown
-    } | null
-    if (
-      !parsed ||
-      !Array.isArray(parsed.ids) ||
-      parsed.ids.length > MAX_IDS ||
-      !parsed.ids.every((id): id is string => typeof id === 'string' && !!id.trim()) ||
-      typeof parsed.index !== 'number' ||
-      !Number.isInteger(parsed.index)
-    )
-      return null
-
-    if (parsed.ids.length === 0 || parsed.index < 0 || parsed.index >= parsed.ids.length) {
-      return null
+    const visit = pendingVisit
+    if (visit && postList === visit.context.postList) {
+      pendingVisit = undefined
+      return saveVisit(visit, Date.now())
     }
-
-    const timestamp = parsed.timestamp
-    if (!isFreshTimestamp(timestamp, Date.now())) {
-      sessionStorage.removeItem(STORAGE_KEY)
-      return null
-    }
-
-    return {
-      ids: parsed.ids,
-      index: parsed.index,
-      ...(typeof parsed.source === 'string' && parsed.source ? { source: parsed.source } : {}),
-      timestamp,
-    }
+    return findContext(readContexts(Date.now()), postList) ?? null
   } catch (error) {
     console.warn('[postNavigation] Failed to load context:', error)
     return null
@@ -289,26 +334,24 @@ export function getPostNavigationSummary(postId: string): PostListItem | null {
   }
 }
 
-export function updatePostNavigationIndex(nextIndex: number): void {
+export function updatePostNavigationIndex(nextIndex: number, postList?: string): void {
   if (!Number.isInteger(nextIndex)) return
-  const context = getPostNavigationContext()
-  if (!context) return
-
-  if (nextIndex < 0 || nextIndex >= context.ids.length) return
-
   try {
-    const updated: PostNavigationContext = {
-      ...context,
-      index: nextIndex,
-      timestamp: Date.now(),
-    }
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
+    if (typeof sessionStorage === 'undefined') return
+    const now = Date.now()
+    const contexts = readContexts(now)
+    const context = findContext(contexts, postList)
+    if (!context || nextIndex < 0 || nextIndex >= context.ids.length) return
+    context.index = nextIndex
+    context.timestamp = now
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(contexts))
   } catch (error) {
     console.warn('[postNavigation] Failed to update context:', error)
   }
 }
 
 export function clearPostNavigationContext(): void {
+  pendingVisit = undefined
   try {
     if (typeof sessionStorage === 'undefined') return
 
@@ -318,3 +361,5 @@ export function clearPostNavigationContext(): void {
     console.warn('[postNavigation] Failed to clear context:', error)
   }
 }
+
+registerPrivateSessionReset(clearPostNavigationContext)
