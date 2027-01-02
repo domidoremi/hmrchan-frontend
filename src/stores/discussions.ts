@@ -56,6 +56,8 @@ export const useDiscussionsStore = defineStore('discussions', () => {
   const source = ref<PublicPageDataSource>('live')
 
   const currentDiscussion = ref<Discussion | null>(null)
+  // The shared source can change independently when a list or comments finish loading.
+  const detailSource = ref<PublicPageDataSource>('live')
   const discussionError = ref<string | null>(null)
   const currentComments = ref<DiscussionComment[]>([])
   const commentsTotal = ref(0)
@@ -190,6 +192,12 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     return fetchDiscussions(false)
   }
 
+  function setDetail(value: Discussion | null, origin: PublicPageDataSource) {
+    currentDiscussion.value = value
+    detailSource.value = origin
+    source.value = origin
+  }
+
   async function fetchDiscussion(id: string, config?: RequestConfig) {
     abortFetchDiscussion()
     const params = { id: detailKey(id) }
@@ -210,10 +218,9 @@ export const useDiscussionsStore = defineStore('discussions', () => {
       if (typeof discussion?.id !== 'string' || detailKey(discussion.id) !== params.id)
         throw new Error('Unexpected discussion identity')
       if (deletedDiscussionKeys.has(params.id)) return null
-      currentDiscussion.value = discussion
+      setDetail(discussion, 'live')
       error.value = null
       discussionError.value = null
-      source.value = 'live'
       await setPublicSnapshot(DISCUSSION_DETAIL_SNAPSHOT_SCOPE, params, discussion)
       return isStale() ? null : currentDiscussion.value
     } catch (err) {
@@ -229,16 +236,14 @@ export const useDiscussionsStore = defineStore('discussions', () => {
           typeof snapshot?.id === 'string' && detailKey(snapshot.id) === params.id ? snapshot : null
         const fallbackDiscussion = cachedDiscussion ?? getFallbackDiscussionById(params.id)
         if (fallbackDiscussion) {
-          currentDiscussion.value = fallbackDiscussion
-          source.value = cachedDiscussion ? 'cached' : 'fallback'
+          setDetail(fallbackDiscussion, cachedDiscussion ? 'cached' : 'fallback')
           error.value = null
           discussionError.value = null
           return currentDiscussion.value
         }
       }
 
-      currentDiscussion.value = null
-      source.value = 'live'
+      setDetail(null, 'live')
       const notFound = err instanceof ApiError && err.status === 404
       error.value = notFound ? 'common.notFound' : 'community.error.fetchFailed'
       discussionError.value = error.value
@@ -428,8 +433,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     hasMoreState.value = false
     isLoading.value = false
     error.value = null
-    source.value = 'live'
-    currentDiscussion.value = null
+    setDetail(null, 'live')
     discussionError.value = null
     currentComments.value = []
     commentsTotal.value = 0
@@ -450,6 +454,7 @@ export const useDiscussionsStore = defineStore('discussions', () => {
     source,
     hasMore,
     currentDiscussion,
+    detailSource,
     discussionError,
     currentComments,
     commentsTotal,

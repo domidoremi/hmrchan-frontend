@@ -155,6 +155,7 @@ import { isVerificationCancelledError } from '@/api/verificationBridge'
 import { registerPrivateSessionReset } from '@/services/privateSessionState'
 import { isUuidV7String } from '@/types/publicId'
 import { hasKnownRouterBackEntry } from '@/router/backEntry'
+import { notificationDetailReady } from '@/router/notificationDetail'
 import { getAvatarFallbackLabel, resolveAvatarSrc } from '@/utils/avatarPresentation'
 import { formatRelativeTime } from '@/utils/date'
 import Button from '@/components/ui/Button.vue'
@@ -267,10 +268,12 @@ async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) 
     if (document.activeElement === document.body) discussionSkeleton.value?.focus()
   }
 
+  let liveId: string | undefined
   try {
     await authStore.ensureAuthInitialized()
     if (signal.aborted) return
-    await discStore.fetchDiscussion(targetDiscussionId, { signal })
+    const loaded = await discStore.fetchDiscussion(targetDiscussionId, { signal })
+    if (loaded && discStore.detailSource === 'live') liveId = loaded.id
   } catch (err) {
     if (signal.aborted || isAbortError(err)) return
     requestError.value =
@@ -279,6 +282,7 @@ async function fetchDiscussion(targetDiscussionId: string, signal: AbortSignal) 
     if (!signal.aborted) {
       const restoreFocus = ownsFocus && discussionSkeleton.value?.matches(':focus')
       isLoading.value = false
+      if (liveId) void notificationDetailReady(route, 'discussion-detail', liveId, signal)
       if (restoreFocus) {
         await nextTick()
         if (!signal.aborted && document.activeElement === document.body) {
