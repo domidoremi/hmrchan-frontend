@@ -41,7 +41,7 @@
         class="search-submit-btn"
         :aria-label="$t('common.search')"
         :disabled="!query.trim()"
-        @click="handleSearch"
+        @click="handleSearch()"
       >
         <AnimatedIcon name="search" :fallback-icon="Search" size="sm" />
         <span class="search-submit-text">{{ $t('common.search') }}</span>
@@ -76,7 +76,7 @@
               <button
                 v-for="(item, index) in visibleHistory"
                 :id="`${listboxId}-${index}`"
-                :key="item"
+                :key="searchTermKey(item)"
                 type="button"
                 role="option"
                 :aria-selected="selectedIndex === index"
@@ -84,10 +84,11 @@
                 class="dropdown-item"
                 :class="{ selected: selectedIndex === index }"
                 @mousedown.left.prevent
-                @click="selectHistoryItem(item)"
+                @click="selectTerm(item)"
               >
                 <AnimatedIcon name="explore" :fallback-icon="History" size="sm" class="item-icon" />
-                <span class="item-text">{{ item }}</span>
+                <span class="item-text">{{ item.term }}</span>
+                <span v-if="item.tab" class="item-type">{{ $t(`search.tab.${item.tab}`) }}</span>
               </button>
             </div>
           </div>
@@ -151,6 +152,7 @@ import { useDebouncedRef } from '@/composables/useDebouncedRef'
 import { optionalLocalStorage } from '@/utils/optionalStorage'
 import { useToastStore } from '@/stores/toast'
 import { readQueryText } from '@/utils/queryBuilder'
+import { searchTab, searchTarget, searchTermKey, type SearchTerm } from '@/utils/searchTarget'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import ControlButton from '@/components/appearance/ControlButton.vue'
 
@@ -181,10 +183,12 @@ const dropdownRef = useTemplateRef<HTMLDivElement>('dropdownRef')
 const historyHeader = useTemplateRef<HTMLDivElement>('historyHeader')
 const listboxId = `search-options-${useId()}`
 const query = ref('')
+let submitted: SearchTerm | undefined
 let searchRevision = 0
 watch(
   query,
   () => {
+    submitted = undefined
     searchRevision += 1
   },
   { flush: 'sync' }
@@ -203,17 +207,14 @@ const HISTORY_KEY = 'search_history'
 const MAX_HISTORY = 10
 const HISTORY_EXPIRY_DAYS = 30
 
-interface HistoryItem {
-  term: string
+interface HistoryItem extends SearchTerm {
   timestamp: number
 }
 
-const props = defineProps<{ accountHistory?: readonly string[] | undefined }>()
+const props = defineProps<{ accountHistory?: readonly SearchTerm[] | undefined }>()
 const usesLocalHistory = computed(() => props.accountHistory === undefined)
 const historyItems = ref<HistoryItem[]>([])
-const searchHistory = computed(
-  () => props.accountHistory ?? historyItems.value.map((item) => item.term)
-)
+const searchHistory = computed(() => props.accountHistory ?? historyItems.value)
 
 const hasSearchText = computed(() => Boolean(query.value.trim()))
 const showDropdown = computed(
@@ -247,7 +248,10 @@ const selectionAnnouncement = computed(() => {
 
   const position = `(${index + 1}/${selectableCount.value})`
   const historyItem = visibleHistory.value[index]
-  if (historyItem !== undefined) return `${t('search.history')} ${historyItem} ${position}`
+  if (historyItem) {
+    const type = historyItem.tab ? t(`search.tab.${historyItem.tab}`) + ' ' : ''
+    return `${t('search.history')} ${type}${historyItem.term} ${position}`
+  }
   const suggestion = suggestions.value[index - visibleHistory.value.length]
   return suggestion ? `${getSuggestionLabel(suggestion.type)} ${suggestion.text} ${position}` : ''
 })
@@ -273,13 +277,13 @@ watch(
 function readHistoryItem(value: unknown, now: number): HistoryItem | null {
   if (typeof value === 'string') return { term: value.trim(), timestamp: now }
   if (!value || typeof value !== 'object') return null
-  const { term, timestamp }: Partial<Record<keyof HistoryItem, unknown>> = value
+  const { term, timestamp, tab }: Partial<Record<keyof HistoryItem, unknown>> = value
   if (typeof term !== 'string' || typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
     return null
   }
   const age = now - timestamp
   if (age < 0 || age >= HISTORY_EXPIRY_DAYS * 24 * 60 * 60 * 1000) return null
-  return { term: term.trim(), timestamp }
+  return { term: term.trim(), timestamp, tab: searchTab(tab) }
 }
 
 function loadHistory(saved: string | null) {
@@ -299,8 +303,10 @@ function loadHistory(saved: string | null) {
   const history = new Map<string, HistoryItem>()
   for (const value of parsed) {
     const item = readHistoryItem(value, now)
-    if (!item?.term || history.has(item.term)) continue
-    history.set(item.term, item)
+    if (!item?.term) continue
+    const key = searchTermKey(item)
+    if (history.has(key)) continue
+    history.set(key, item)
     if (history.size === MAX_HISTORY) break
   }
   historyItems.value = Array.from(history.values())
@@ -328,11 +334,11 @@ function syncHistory(event: StorageEvent) {
   }
 }
 
-function saveHistory(term: string) {
-  if (!usesLocalHistory.value || !term.trim()) return
-
-  const items = historyItems.value.filter((item) => item.term !== term)
-  items.unshift({ term, timestamp: Date.now() })
+function saveHistory(entry: SearchTerm) {
+  if (!usesLocalHistory.value) return
+  const key = searchTermKey(entry)
+  const items = historyItems.value.filter((item) => searchTermKey(item) !== key)
+  items.unshift({ ...entry, timestamp: Date.now() })
   historyItems.value = items.slice(0, MAX_HISTORY)
   optionalLocalStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems.value))
 }
@@ -457,16 +463,19 @@ function handleInput(event: Event) {
   isLoading.value = true
 }
 
-async function handleSearch() {
-  const term = query.value.trim()
+async function handleSearch(
+  entry: SearchTerm = submitted ?? { term: query.value.trim(), tab: searchTab(route.query['tab']) }
+) {
+  const { term, tab } = entry
   if (!term) return
 
   const revision = ++searchRevision
-  saveHistory(term)
+  submitted = entry
+  saveHistory(entry)
 
   let outcome: 'success' | 'cancelled' | 'failed'
   try {
-    const failure = await router.push({ name: 'search', query: { q: term } })
+    const failure = await router.push(searchTarget(term, tab))
     outcome = isNavigationFailure(
       failure,
       NavigationFailureType.aborted | NavigationFailureType.cancelled
@@ -486,14 +495,13 @@ async function handleSearch() {
     toastStore.error(t('toast.actionFailed'), undefined, { title: t('common.search') })
 }
 
-function selectHistoryItem(item: string) {
-  query.value = item
-  handleSearch()
+function selectTerm(item: SearchTerm) {
+  query.value = item.term
+  void handleSearch(item)
 }
 
 function selectSuggestion(suggestion: VisibleSuggestion) {
-  query.value = suggestion.text
-  handleSearch()
+  selectTerm({ term: suggestion.text, tab: searchTab(suggestion.type) })
 }
 
 function selectNext(event: KeyboardEvent) {
@@ -539,7 +547,7 @@ function handleKeydown(event: KeyboardEvent) {
       if (index >= 0 && index < selectableCount.value) {
         const historyItem = visibleHistory.value[index]
         const suggestion = suggestions.value[index - visibleHistory.value.length]
-        if (historyItem !== undefined) selectHistoryItem(historyItem)
+        if (historyItem !== undefined) selectTerm(historyItem)
         else if (suggestion) selectSuggestion(suggestion)
       } else {
         void handleSearch()
@@ -597,6 +605,7 @@ watch([debouncedSuggestionRevision, isFocused], ([revision, focused]) => {
 })
 
 onDeactivated(() => {
+  submitted = undefined
   searchRevision += 1
   clearBlurTimer()
   isFocused.value = false
@@ -614,11 +623,15 @@ onUnmounted(() => {
 })
 
 onMounted(() => {
-  loadHistory(optionalLocalStorage.getItem(HISTORY_KEY))
+  if (usesLocalHistory.value) loadHistory(optionalLocalStorage.getItem(HISTORY_KEY))
   window.addEventListener('storage', syncHistory)
 
   // Sync initial query from URL
   query.value = routeQuery.value
+})
+
+watch([routeQuery, () => route.query['tab']], () => {
+  submitted = undefined
 })
 
 watch(routeQuery, (next) => {

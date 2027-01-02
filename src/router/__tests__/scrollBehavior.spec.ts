@@ -335,6 +335,17 @@ describe.each(['comment', 'history'] as const)('pending %s scroll keyboard inten
 })
 
 describe('router scroll preservation', () => {
+  it('retains position for switching result types but not for a different search or anchor', () => {
+    const from = resolveRoute('/search?q=Ocean')
+    expect(
+      shouldPreserveScrollForNavigation(resolveRoute('/search?q=Ocean&tab=authors'), from)
+    ).toBe(true)
+    expect(
+      shouldPreserveScrollForNavigation(resolveRoute('/search?q=Wave&tab=authors'), from)
+    ).toBe(false)
+    expect(shouldPreserveScrollForNavigation(resolveRoute('/search?q=Ocean#top'), from)).toBe(false)
+  })
+
   it('preserves a feed position when its address filters change', () => {
     expect(
       shouldPreserveScrollForNavigation(

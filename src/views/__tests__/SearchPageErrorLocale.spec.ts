@@ -46,7 +46,13 @@ vi.mock('@/i18n', async () => {
 })
 vi.mock('vue-router', () => ({
   useRoute: () => route,
-  useRouter: () => ({ push: mocks.routerPush, back: mocks.routerBack }),
+  useRouter: () => ({
+    push: mocks.routerPush,
+    replace: vi.fn(),
+    back: mocks.routerBack,
+    afterEach: () => vi.fn(),
+    onError: () => vi.fn(),
+  }),
 }))
 vi.mock('pinia', () => ({
   storeToRefs: (store: { isAuthenticated: Ref<boolean> }) => ({

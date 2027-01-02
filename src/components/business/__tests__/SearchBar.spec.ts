@@ -45,6 +45,7 @@ const i18n = createI18n({
         history: 'History',
         clearHistory: 'Clear history',
         suggestions: 'Suggestions',
+        tab: { posts: 'Posts', authors: 'Authors' },
         startTyping: 'Start typing',
         type: {
           post: 'Post',
@@ -175,7 +176,10 @@ describe('SearchBar', () => {
       expect(wrapper.get('[role="status"]').text()).toBe('Post editorial (1/1)')
       expect(input.element.value).toBe('edi')
       await input.trigger('keydown', { key: 'Enter' })
-      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'editorial' } })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'editorial', tab: 'posts' },
+      })
     } finally {
       wrapper.unmount()
     }
@@ -200,7 +204,10 @@ describe('SearchBar', () => {
       await input.trigger('keydown', { key: 'ArrowUp' })
       expect(wrapper.get('[role="status"]').text()).toBe('Author Ocean (2/2)')
       await wrapper.get('.dropdown-item.selected').trigger('click')
-      expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'Ocean' } })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'Ocean', tab: 'authors' },
+      })
     } finally {
       wrapper.unmount()
     }
@@ -279,6 +286,69 @@ describe('SearchBar', () => {
       }
     }
   )
+
+  it.each(['history', 'suggestion'])(
+    'retains a selected %s type for retry, but not after editing',
+    async (source) => {
+      route.query = { tab: 'posts' }
+      getSuggestions.mockResolvedValue([{ type: 'author', id: '1', label: 'Ocean' }])
+      push.mockRejectedValue(new Error('Navigation failed'))
+      const wrapper = renderSearchBar()
+      try {
+        await wrapper.setProps({ accountHistory: [{ term: 'Ocean', tab: 'authors' }] })
+        const input = wrapper.get('input')
+        await input.trigger('focus')
+        if (source === 'suggestion') {
+          await input.setValue('Oc')
+          await vi.advanceTimersByTimeAsync(300)
+        }
+        await wrapper.get('.dropdown-item').trigger('click')
+        await flushPromises()
+        await input.trigger('keydown', { key: 'Enter' })
+        await flushPromises()
+        const destination = { name: 'search', query: { q: 'Ocean', tab: 'authors' } }
+        expect(push).toHaveBeenCalledTimes(2)
+        expect(push).toHaveBeenNthCalledWith(1, destination)
+        expect(push).toHaveBeenNthCalledWith(2, destination)
+        await input.setValue('Wave')
+        await wrapper.get('.search-submit-btn').trigger('click')
+        expect(push).toHaveBeenLastCalledWith({
+          name: 'search',
+          query: { q: 'Wave', tab: 'posts' },
+        })
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  )
+
+  it('keeps the selected author on repeated Enter while opening a guest history item', async () => {
+    const navigation = Promise.withResolvers<void>()
+    push.mockReturnValueOnce(navigation.promise)
+    const item = { term: 'Ocean', tab: 'authors', timestamp: Date.now() }
+    const wrapper = renderStoredSearchBar([item])
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.trigger('keydown', { key: 'Enter' })
+      await input.trigger('keydown', { key: 'Enter', repeat: true })
+      await flushPromises()
+
+      const destination = { name: 'search', query: { q: 'Ocean', tab: 'authors' } }
+      expect(push).toHaveBeenNthCalledWith(1, destination)
+      expect(push).toHaveBeenLastCalledWith(destination)
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([item])
+
+      await input.trigger('focus')
+      await input.setValue('Wave')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenLastCalledWith({ name: 'search', query: { q: 'Wave' } })
+    } finally {
+      navigation.resolve()
+      wrapper.unmount()
+    }
+  })
 
   it('preserves edits made while a submitted search is navigating', async () => {
     const navigation = Promise.withResolvers<void>()
@@ -585,6 +655,91 @@ describe('SearchBar', () => {
       await input.trigger('keydown', { key: 'ArrowUp' })
       await input.trigger('keydown', { key: 'Enter' })
       expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'search', query: { q: 'dogs' } })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps both kinds of a guest search and reopens the selected one after reload', async () => {
+    const timestamp = Date.now()
+    const authors = { term: 'Ocean', timestamp, tab: 'authors' }
+    const posts = { term: 'Ocean', timestamp, tab: 'posts' }
+    const wrapper = renderStoredSearchBar([
+      authors,
+      posts,
+      authors,
+      { term: 'Music', timestamp, tab: ['posts'] },
+    ])
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      expect(wrapper.findAll('.dropdown-item').map((item) => item.text())).toEqual([
+        'OceanAuthors',
+        'OceanPosts',
+        'Music',
+      ])
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('[role="status"]').text()).toBe('History Authors Ocean (1/3)')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'Ocean', tab: 'posts' },
+      })
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([
+        posts,
+        authors,
+        { term: 'Music', timestamp },
+      ])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('reopens untyped history from an author search without changing its category on retry', async () => {
+    route.query = { q: 'Ocean', tab: 'authors' }
+    const timestamp = Date.now()
+    const authors = { term: 'Ocean', tab: 'authors', timestamp: timestamp - 1 }
+    const plain = { term: 'Ocean', timestamp }
+    push.mockRejectedValueOnce(new Error('Navigation failed'))
+    const wrapper = renderStoredSearchBar([authors, plain])
+    try {
+      const input = wrapper.get('input')
+      await input.trigger('focus')
+      await wrapper.get('.clear-btn').trigger('click')
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      await input.trigger('keydown', { key: 'ArrowDown' })
+      expect(wrapper.get('[role="status"]').text()).toBe('History Ocean (2/2)')
+      await input.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      await wrapper.get('.search-submit-btn').trigger('click')
+      await flushPromises()
+      const target = { name: 'search', query: { q: 'Ocean' } }
+      expect(push.mock.calls).toEqual([[target], [target]])
+      expect(JSON.parse(localStorage.getItem('search_history')!)).toEqual([plain, authors])
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps the explicit tab on plain submission but ignores invalid URL values', async () => {
+    route.query = { q: 'before', tab: 'authors' }
+    const wrapper = renderSearchBar()
+    try {
+      const input = wrapper.get('input')
+      await input.setValue('  after  ')
+      await wrapper.get('.search-submit-btn').trigger('click')
+      await flushPromises()
+      expect(push).toHaveBeenCalledExactlyOnceWith({
+        name: 'search',
+        query: { q: 'after', tab: 'authors' },
+      })
+      expect(JSON.parse(localStorage.getItem('search_history')!)[0].tab).toBe('authors')
+      route.query = { q: 'after', tab: ['authors', 'posts'] }
+      await nextTick()
+      await input.setValue(' plain ')
+      await input.trigger('keydown', { key: 'Enter' })
+      expect(push).toHaveBeenLastCalledWith({ name: 'search', query: { q: 'plain' } })
     } finally {
       wrapper.unmount()
     }
@@ -962,9 +1117,12 @@ describe('SearchBar keyboard options', () => {
 
     expect(push).toHaveBeenCalledExactlyOnceWith({
       name: 'search',
-      query: { q: options[1]!.label },
+      query: { q: options[1]!.label, tab: 'authors' },
     })
-    expect(JSON.parse(localStorage.getItem('search_history')!)[0].term).toBe(options[1]!.label)
+    expect(JSON.parse(localStorage.getItem('search_history')!)[0]).toMatchObject({
+      term: options[1]!.label,
+      tab: 'authors',
+    })
   })
 
   it('confirms a visible history entry even while the input remains empty', async () => {
@@ -1125,7 +1283,7 @@ describe('SearchBar keyboard options', () => {
 
     expect(push).toHaveBeenCalledExactlyOnceWith({
       name: 'search',
-      query: { q: options[0]!.label },
+      query: { q: options[0]!.label, tab: 'posts' },
     })
   })
 

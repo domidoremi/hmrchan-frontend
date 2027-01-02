@@ -26,6 +26,7 @@ import { readFeedCursor } from '@/utils/feedPagination'
 import { mergeById } from '@/utils/mergeById'
 import { publicIdKey } from '@/types/publicId'
 import { readQueryText } from '@/utils/queryBuilder'
+import { searchTarget, type SearchTabId } from '@/utils/searchTarget'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { cachePostThumbnailPreview } from '@/utils/thumbnailPresentation'
 
@@ -37,9 +38,10 @@ import {
   computeMayHaveMoreResults,
   getAuthorMemo,
   getPostMemo,
+  historyTerms,
   isAbortError,
-  type SearchTabId,
 } from './searchPageModel'
+import { useSearchTab } from './useSearchTab'
 
 export function useSearchPageState() {
   const route = useRoute()
@@ -56,7 +58,8 @@ export function useSearchPageState() {
   const activeQuery = computed(() =>
     isActive.value && route.name === 'search' ? routeQuery.value : null
   )
-  const activeTab = ref<SearchTabId>('posts')
+  const { active: activeTab, requested, selection } = useSearchTab(activeQuery)
+  let hadLinkedTab = Boolean(requested.value)
   const navigate = useNavigationFeedback(
     () => t('common.search'),
     [activeQuery, activeTab, () => authStore.user?.id]
@@ -69,7 +72,7 @@ export function useSearchPageState() {
   const accountHistoryTerms = computed(() => {
     // Only a confirmed guest may read or update this browser's local search history.
     if (!isAuthenticated.value) return authStore.isInitialized ? undefined : []
-    return [...new Set(searchHistory.value.map((item) => item.query))]
+    return historyTerms(searchHistory.value)
   })
   const searchStats = ref<HistoryStats | null>(null)
   const total = ref(0)
@@ -575,8 +578,8 @@ export function useSearchPageState() {
     return formatRelativeTime(value, t)
   }
 
-  function runSearch(queryText: string) {
-    return navigate({ name: 'search', query: { q: queryText } })
+  function runSearch(queryText: string, tab?: SearchTabId) {
+    return navigate(searchTarget(queryText, tab))
   }
 
   function recordSearchHistory(tab: SearchTabId, resultCount: number) {
@@ -756,47 +759,55 @@ export function useSearchPageState() {
     }
   }
 
-  watch([activeQuery, pageSize], ([nextQuery], [previousQuery]) => {
-    if (nextQuery === previousQuery) {
-      refreshForPageSize()
-      return
-    }
-    if (nextQuery === null) {
-      cancelPageRequests()
-      return
-    }
-    if (nextQuery !== lastSearchQuery) {
-      queryHistory = { tab: activeTab.value, recordedKey: '' }
-    }
-    lastSearchQuery = nextQuery
-    query.value = nextQuery
+  watch(
+    [activeQuery, requested, pageSize],
+    ([nextQuery, tab, size], [previousQuery, oldTab, previousSize]) => {
+      if (nextQuery !== null && (nextQuery !== previousQuery || tab !== oldTab)) {
+        // Explicit links belong to the history entry, not to the next untyped search.
+        if (tab || hadLinkedTab) activeTab.value = tab ?? 'posts'
+        hadLinkedTab = Boolean(tab)
+      }
+      if (nextQuery === previousQuery) {
+        if (size !== previousSize) refreshForPageSize()
+        return
+      }
+      if (nextQuery === null) {
+        cancelPageRequests()
+        return
+      }
+      if (nextQuery !== lastSearchQuery) {
+        queryHistory = { tab: activeTab.value, recordedKey: '' }
+      }
+      lastSearchQuery = nextQuery
+      query.value = nextQuery
 
-    if (nextQuery) {
-      discoverRequestToken += 1
-      abortDiscoverRequest()
-      resetHistoryState()
-      isDiscoverLoading.value = false
-      discoverFailed.value = false
-      resumeQuerySearch()
-    } else {
-      postsRequestToken += 1
-      authorRequestToken += 1
-      settledPostsContext = null
-      settledAuthorContext = null
-      clearResults()
-      abortPostsSearchRequest()
-      abortPostsLoadMoreRequest()
-      abortAuthorsSearchRequest()
-      abortAuthorsLoadMoreRequest()
-      isLoadingMoreAuthors.value = false
-      isLoading.value = false
-      isLoadingMore.value = false
-      isLoadingAuthors.value = false
-      activeTab.value = 'posts'
-      if (settledDiscoverLimit !== discoverPageSize.value) void fetchDiscoverPosts()
-      void fetchSearchInsights()
+      if (nextQuery) {
+        discoverRequestToken += 1
+        abortDiscoverRequest()
+        resetHistoryState()
+        isDiscoverLoading.value = false
+        discoverFailed.value = false
+        resumeQuerySearch()
+      } else {
+        postsRequestToken += 1
+        authorRequestToken += 1
+        settledPostsContext = null
+        settledAuthorContext = null
+        clearResults()
+        abortPostsSearchRequest()
+        abortPostsLoadMoreRequest()
+        abortAuthorsSearchRequest()
+        abortAuthorsLoadMoreRequest()
+        isLoadingMoreAuthors.value = false
+        isLoading.value = false
+        isLoadingMore.value = false
+        isLoadingAuthors.value = false
+        activeTab.value = 'posts'
+        if (settledDiscoverLimit !== discoverPageSize.value) void fetchDiscoverPosts()
+        void fetchSearchInsights()
+      }
     }
-  })
+  )
 
   watch(activeTab, (tab) => {
     if (
@@ -928,7 +939,7 @@ export function useSearchPageState() {
 
   return {
     query,
-    activeTab,
+    activeTab: selection,
     isAuthenticated,
     results,
     discoverPosts,
@@ -973,6 +984,7 @@ export function useSearchPageState() {
     goToLogin,
     formatHistoryTime,
     runSearch,
+    resetSearch: () => navigate({ name: 'search' }),
     fetchSearchInsights,
     fetchSearchHistory: historyRequest.run,
     fetchSearchStats: statsRequest.run,

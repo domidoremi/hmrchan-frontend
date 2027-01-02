@@ -188,7 +188,12 @@ describe('SearchPage', () => {
     mocks.state = createSearchState({
       isAuthenticated: ref(true),
       searchHistory: ref([
-        { id: 'history-1', query: 'cats', created_at: '2026-04-15T00:00:00Z' },
+        {
+          id: 'history-1',
+          query: 'cats',
+          search_type: 'authors',
+          created_at: '2026-04-15T00:00:00Z',
+        },
         { id: 'history-2', query: 'dogs', created_at: '2026-04-14T00:00:00Z' },
       ]),
       searchStats: ref({
@@ -219,13 +224,13 @@ describe('SearchPage', () => {
     await flushPromises()
     const deleteButtons = wrapper.findAll('.search-history-item__delete:disabled')
     expect(deleteButtons.map((button) => button.attributes('aria-label'))).toEqual([
-      'search.deleteHistoryItem cats',
+      'search.deleteHistoryItem cats · search.tab.authors',
       'search.deleteHistoryItem dogs',
     ])
     await wrapper.get('.search-history-item__delete').trigger('click')
     expect(mocks.state.deleteSearchHistoryItem).not.toHaveBeenCalled()
     await wrapper.find('.search-history-item__main').trigger('click')
-    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats', 'authors')
 
     mocks.state.isHistoryMutating.value = false
     await flushPromises()
@@ -580,7 +585,7 @@ describe('SearchPage', () => {
     expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
     expect(wrapper.find('.search-history-tag').exists()).toBe(false)
     await wrapper.get('.search-history-item__main').trigger('click')
-    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats', undefined)
 
     await wrapper.get('.search-history-action').trigger('click')
     expect(mocks.state.fetchSearchInsights).toHaveBeenCalledOnce()
@@ -635,7 +640,7 @@ describe('SearchPage', () => {
     await flushPromises()
 
     await wrapper.get('.search-history-item__main').trigger('click')
-    expect(mocks.state.runSearch).toHaveBeenCalledExactlyOnceWith('dogs')
+    expect(mocks.state.runSearch).toHaveBeenCalledExactlyOnceWith('dogs', undefined)
     const error = wrapper
       .findAll('.state-indicator-stub')
       .find((node) => node.text().includes('search.historyLoadFailed'))
@@ -656,7 +661,7 @@ describe('SearchPage', () => {
     expect(wrapper.find('.search-history-stat__value').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('search.topSearchesEmpty')
     await wrapper.get('.search-history-item__main').trigger('click')
-    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats')
+    expect(mocks.state.runSearch).toHaveBeenCalledWith('cats', undefined)
 
     mocks.state.isStatsLoading.value = false
     mocks.state.statsError.value = 'common.loadingFailed'

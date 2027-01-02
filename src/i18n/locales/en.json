@@ -603,6 +603,7 @@
     "discoverTitle": "Discover posts",
     "discoverHint": "A quick mix of posts to explore while you decide what to search",
     "resultsFor": "Results for",
+    "clearConditions": "Reset search",
     "noResults": "No results found for \"{query}\"",
     "noAuthors": "No authors found for \"{query}\"",
     "history": "Search History",

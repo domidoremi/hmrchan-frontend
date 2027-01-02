@@ -84,6 +84,15 @@ function shouldPreserveIntraViewNavigation(
   }
 
   if (
+    to.path === '/search' &&
+    from.path === to.path &&
+    to.hash === from.hash &&
+    typeof to.query?.['q'] === 'string' &&
+    to.query['q'] === from.query?.['q']
+  )
+    return true
+
+  if (
     to.path === from.path &&
     to.hash === from.hash &&
     ['/explore', '/schedule', '/profile/favorites'].includes(to.path)
