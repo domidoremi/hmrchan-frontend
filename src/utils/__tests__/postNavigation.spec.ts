@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resetPrivateSessionState } from '@/services/privateSessionState'
 import {
   clearPostNavigationContext,
   getPostNavigationContext,
@@ -11,6 +12,12 @@ const posts = [
   { id: 'first', title: 'First post' },
   { id: 'second', title: 'Second post' },
 ]
+
+function visitFromList(...args: Parameters<typeof storePostNavigationContext>) {
+  const state = storePostNavigationContext(...args)
+  if (state && getPostNavigationContext(state.postList)) return state
+  return undefined
+}
 
 function makePosts(start: number, count = 200) {
   return Array.from({ length: count }, (_, offset) => ({
@@ -40,7 +47,7 @@ describe('post navigation cache', () => {
   })
 
   it('stores summaries, updates the active post and clears both caches', () => {
-    storePostNavigationContext(posts, 'first', 'search')
+    visitFromList(posts, 'first', 'search')
     expect(getPostNavigationContext()).toMatchObject({
       ids: ['first', 'second'],
       index: 0,
@@ -104,7 +111,7 @@ describe('post navigation cache', () => {
     'preserves the current cache when an invalid index update is requested (%s)',
     (index) => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(60_000)
-      storePostNavigationContext(posts, 'first', 'search')
+      visitFromList(posts, 'first', 'search')
       const original = sessionStorage.getItem('post-navigation-context')
       clock.mockReturnValue(61_000)
 
@@ -115,27 +122,102 @@ describe('post navigation cache', () => {
     }
   )
 
+  it('only saves the latest request on reaching its own detail entry', () => {
+    const original = visitFromList(posts, 'first', 'search')!
+    const abandoned = storePostNavigationContext(makePosts(3, 1), '3')!
+    const current = storePostNavigationContext(makePosts(4, 1), '4')!
+    expect(getPostNavigationContext()?.source).toBe('search')
+    expect(getPostNavigationContext(abandoned.postList)).toBeNull()
+    expect(getPostNavigationContext(original.postList)?.ids).toEqual(['first', 'second'])
+    expect(getPostNavigationSummary('3')).toBeNull()
+    expect(getPostNavigationSummary('4')).toBeNull()
+    expect(getPostNavigationContext(current.postList)?.ids).toEqual(['4'])
+    expect(getPostNavigationSummary('4')?.title).toBe('Post 4')
+  })
+
+  it('drops unvisited orders and summaries on a session reset or expiration', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    const previous = storePostNavigationContext(posts, 'first')!
+    resetPrivateSessionState()
+    expect(getPostNavigationContext(previous.postList)).toBeNull()
+    const delayed = storePostNavigationContext(posts, 'second')!
+    clock.mockReturnValue(30 * 60_000 + 1)
+    expect(getPostNavigationContext(delayed.postList)).toBeNull()
+    expect(getPostNavigationSummary('first')).toBeNull()
+    expect(sessionStorage.getItem('post-navigation-context')).toBeNull()
+  })
+
+  it('keeps overlapping lists distinct even for visits in the same millisecond', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(42_000)
+    const search = visitFromList(posts, 'first', 'search')!
+    const author = visitFromList([{ id: 'first' }, { id: 'third' }], 'first', 'author')!
+
+    expect(search).toEqual({ postList: expect.any(String) })
+    expect(author.postList).not.toBe(search.postList)
+    expect(getPostNavigationContext(search.postList)?.ids).toEqual(['first', 'second'])
+    expect(getPostNavigationContext(author.postList)?.ids).toEqual(['first', 'third'])
+    expect(getPostNavigationContext('missing')).toBeNull()
+    updatePostNavigationIndex(1, 'missing')
+    updatePostNavigationIndex(1, search.postList)
+    expect(getPostNavigationContext(search.postList)?.index).toBe(1)
+    expect(getPostNavigationContext(author.postList)?.index).toBe(0)
+    expect(getPostNavigationContext()?.source).toBe('author')
+    resetPrivateSessionState()
+    expect(getPostNavigationContext(search.postList)).toBeNull()
+    expect(getPostNavigationContext(author.postList)).toBeNull()
+    expect(getPostNavigationSummary('first')).toBeNull()
+  })
+
+  it('replaces a broken reading order and skips unusable windows without losing the good ones', () => {
+    const key = 'post-navigation-context'
+    sessionStorage.setItem(key, '{')
+    const state = visitFromList(posts, 'first')!
+    const saved = JSON.parse(sessionStorage.getItem(key)!)
+    sessionStorage.setItem(key, JSON.stringify([null, { postList: 'bad', ids: [] }, ...saved]))
+    expect(getPostNavigationContext('bad')).toBeNull()
+    expect(getPostNavigationContext(state.postList)?.ids).toEqual(['first', 'second'])
+  })
+
+  it('expires each reading order independently without substituting newer results', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    const first = visitFromList(posts, 'first', 'search')!
+    clock.mockReturnValue(60_000)
+    const later = visitFromList(posts, 'second', 'search')!
+    clock.mockReturnValue(30 * 60_000 + 1)
+    expect(getPostNavigationContext(first.postList)).toBeNull()
+    expect(getPostNavigationContext(later.postList)?.index).toBe(1)
+    expect(storePostNavigationContext(posts, 'unrelated', 'search')).toBeUndefined()
+  })
+
+  it('drops the oldest window instead of growing the history cache indefinitely', () => {
+    const visits = Array.from({ length: 5 }, () => visitFromList(posts, 'first')!)
+    expect(getPostNavigationContext(visits[0]!.postList)).toBeNull()
+    for (const visit of visits.slice(1)) {
+      expect(getPostNavigationContext(visit.postList)?.ids).toEqual(['first', 'second'])
+    }
+  })
+
   it('invalidates the previous list when writing the new navigation context fails', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    storePostNavigationContext([{ id: 'a' }, { id: 'b' }], 'b', 'author')
+    visitFromList([{ id: 'a' }, { id: 'b' }], 'b', 'author')
     vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new DOMException('Storage full', 'QuotaExceededError')
     })
-    storePostNavigationContext([{ id: 'b' }, { id: 'c' }], 'b', 'explore')
+    expect(visitFromList([{ id: 'b' }, { id: 'c' }], 'b', 'explore')).toBeUndefined()
     expect(getPostNavigationContext()).toBeNull()
   })
 
   it('preserves the new context when only its summaries fail to persist', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    storePostNavigationContext(posts, 'first', 'author')
+    visitFromList(posts, 'first', 'author')
     const setItem = Storage.prototype.setItem
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
       if (key === 'post-navigation-summaries')
         throw new DOMException('Storage full', 'QuotaExceededError')
       setItem.call(this, key, value)
     })
-    storePostNavigationContext(posts, 'second', 'explore')
-    expect(getPostNavigationContext()).toMatchObject({
+    const state = visitFromList(posts, 'second', 'explore')!
+    expect(getPostNavigationContext(state.postList)).toMatchObject({
       ids: ['first', 'second'],
       index: 1,
       source: 'explore',
@@ -144,7 +226,7 @@ describe('post navigation cache', () => {
 
   it('uses the same 200 valid posts for navigation and summaries at the end of a list', () => {
     const results = makePosts(1, 201)
-    storePostNavigationContext([{ id: '' }, ...results], '201', 'search')
+    visitFromList([{ id: '' }, ...results], '201', 'search')
 
     expect(getPostNavigationContext()).toMatchObject({
       ids: results.slice(1).map(({ id }) => id),
@@ -157,9 +239,9 @@ describe('post navigation cache', () => {
 
   it('keeps new navigation when the previous summaries have expired', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
-    storePostNavigationContext(posts, 'first')
+    visitFromList(posts, 'first')
     clock.mockReturnValue(31 * 60_000)
-    storePostNavigationContext(makePosts(1, 2), '2')
+    visitFromList(makePosts(1, 2), '2')
 
     expect(getPostNavigationContext()).toMatchObject({ ids: ['1', '2'], index: 1 })
     expect(getPostNavigationSummary('first')).toBeNull()
@@ -171,13 +253,13 @@ describe('post navigation cache', () => {
     ['summary', () => getPostNavigationSummary('first'), 'post-navigation-summaries'],
   ] as const)('discards a stored %s after the clock moves backwards', (_, read, key) => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(60_000)
-    storePostNavigationContext(posts, 'first')
+    visitFromList(posts, 'first')
     clock.mockReturnValue(59_000)
 
     expect(read()).toBeNull()
     expect(sessionStorage.getItem(key)).toBeNull()
 
-    storePostNavigationContext(makePosts(1, 2), '1')
+    visitFromList(makePosts(1, 2), '1')
     expect(getPostNavigationContext()?.ids).toEqual(['1', '2'])
     expect(getPostNavigationSummary('1')?.title).toBe('Post 1')
     expect(getPostNavigationSummary('first')).toBeNull()
@@ -220,7 +302,7 @@ describe('post navigation cache', () => {
       'post-navigation-summaries',
       JSON.stringify({ timestamp: 0, items: { first: posts[0] } })
     )
-    storePostNavigationContext([{ post_id: 'first' }], 'first', 'favorites')
+    visitFromList([{ post_id: 'first' }], 'first', 'favorites')
     expect(getPostNavigationSummary('first')).toMatchObject({ title: 'First post' })
     expect(getPostNavigationSummary('first')).not.toHaveProperty('cachedAt')
 
@@ -232,7 +314,7 @@ describe('post navigation cache', () => {
   it('replaces a broken summary cache without losing the new navigation', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     sessionStorage.setItem('post-navigation-summaries', '{')
-    storePostNavigationContext(posts, 'second')
+    visitFromList(posts, 'second')
 
     expect(getPostNavigationContext()?.index).toBe(1)
     expect(getPostNavigationSummary('second')?.title).toBe('Second post')
@@ -240,9 +322,9 @@ describe('post navigation cache', () => {
 
   it('expires old summaries without clearing an updated index or renewing unrelated posts', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
-    storePostNavigationContext(posts, 'first')
+    visitFromList(posts, 'first')
     clock.mockReturnValue(20 * 60_000)
-    storePostNavigationContext(makePosts(1, 2), '1')
+    visitFromList(makePosts(1, 2), '1')
     clock.mockReturnValue(30 * 60_000)
     expect(getPostNavigationSummary('first')?.title).toBe('First post')
     updatePostNavigationIndex(1)
@@ -257,11 +339,11 @@ describe('post navigation cache', () => {
 
   it('retains the latest two windows even when newer posts have smaller numeric IDs', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
-    storePostNavigationContext(makePosts(401), '401')
+    visitFromList(makePosts(401), '401')
     clock.mockReturnValue(1000)
-    storePostNavigationContext(makePosts(201), '201')
+    visitFromList(makePosts(201), '201')
     clock.mockReturnValue(2000)
-    storePostNavigationContext(makePosts(1), '1')
+    visitFromList(makePosts(1), '1')
 
     expect(getPostNavigationSummary('600')).toBeNull()
     expect(getPostNavigationSummary('401')).toBeNull()
@@ -272,15 +354,15 @@ describe('post navigation cache', () => {
 
   it('prioritizes existing summaries for ID-only items in the current window', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
-    storePostNavigationContext(posts, 'first')
+    visitFromList(posts, 'first')
     clock.mockReturnValue(1000)
-    storePostNavigationContext(makePosts(1), '1')
+    visitFromList(makePosts(1), '1')
     clock.mockReturnValue(2000)
-    storePostNavigationContext([{ post_id: 'first' }, ...makePosts(201, 199)], 'first')
+    visitFromList([{ post_id: 'first' }, ...makePosts(201, 199)], 'first')
 
     expect(getPostNavigationSummary('first')?.title).toBe('First post')
     expect(getPostNavigationSummary('second')).toBeNull()
-    storePostNavigationContext([{ post_id: 'first' }], 'first', 'favorites')
+    visitFromList([{ post_id: 'first' }], 'first', 'favorites')
     expect(getPostNavigationSummary('first')?.title).toBe('First post')
     expect(getPostNavigationContext()?.source).toBe('favorites')
   })
@@ -311,7 +393,7 @@ describe('post navigation hints', () => {
   })
 
   it('preserves the adjacent-post context and normalized summaries with working storage', () => {
-    storePostNavigationContext(targetPosts, 'post-1', 'search')
+    visitFromList(targetPosts, 'post-1', 'search')
     updatePostNavigationIndex(1)
 
     expect(getPostNavigationContext()).toMatchObject({
@@ -332,7 +414,7 @@ describe('post navigation hints', () => {
 
   it('expires both the adjacent-post context and its summaries', () => {
     vi.useFakeTimers()
-    storePostNavigationContext(targetPosts, 'post-1', 'search')
+    visitFromList(targetPosts, 'post-1', 'search')
     vi.advanceTimersByTime(30 * 60 * 1000 + 1)
 
     expect(getPostNavigationContext()).toBeNull()

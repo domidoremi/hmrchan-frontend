@@ -151,7 +151,9 @@ import {
   setPublicSnapshot,
 } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
-import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { publicIdKey } from '@/types/publicId'
+import { readFeedCursor } from '@/utils/feedPagination'
+import { mergeById } from '@/utils/mergeById'
 import { storePostNavigationContext } from '@/utils/postNavigation'
 import { applyPageMeta } from '@/utils/pageMeta'
 import { useNavigationFeedback } from '@/composables/useNavigationFeedback'
@@ -323,7 +325,7 @@ async function restoreFallback(request: AuthorRequest, part: 'author' | 'posts')
     syncAuthorMeta(snapshot.author)
   }
   if (part === 'posts' && !request.firstPosts) {
-    posts.value = mergeById([], snapshot.posts)
+    posts.value = mergeById([], snapshot.posts, publicIdKey)
     postsOffline.value = true
     const next = snapshot.next_cursor
     postsCursor.value = typeof next === 'string' && next.trim() ? next : null
@@ -431,7 +433,7 @@ async function fetchPosts(event?: MouseEvent, reset = false): Promise<void> {
   )
     return
   const trigger = event?.currentTarget
-  const known = new Set(posts.value.map(({ id }) => id))
+  const known = new Set(posts.value.map(({ id }) => publicIdKey(id)))
   isLoadingPosts.value = true
   try {
     const response = await authorService.listAuthorPosts(
@@ -450,7 +452,7 @@ async function fetchPosts(event?: MouseEvent, reset = false): Promise<void> {
     }
     const ownedFocus =
       trigger instanceof HTMLButtonElement && trigger.ownerDocument.activeElement === trigger
-    posts.value = mergeById(cursor ? posts.value : [], response.items)
+    posts.value = mergeById(cursor ? posts.value : [], response.items, publicIdKey)
     if (!cursor) {
       request.cursorFailed = invalidCursor
       request.firstPosts = posts.value
@@ -469,7 +471,7 @@ async function fetchPosts(event?: MouseEvent, reset = false): Promise<void> {
     const focused = trigger.ownerDocument.activeElement
     if (focused !== trigger && (trigger.isConnected || focused !== trigger.ownerDocument.body))
       return
-    const firstNew = posts.value.find(({ id }) => !known.has(id))
+    const firstNew = posts.value.find(({ id }) => !known.has(publicIdKey(id)))
     if (firstNew) {
       const card = Array.from(
         postsGrid.value?.querySelectorAll<HTMLButtonElement>('button[data-post-id]') ?? []
@@ -521,9 +523,10 @@ async function retryAuthor(event: MouseEvent) {
 }
 
 function goToPost(postId: string, thumbnailSrc: string | null) {
-  storePostNavigationContext(posts.value, postId, 'author')
+  const state = storePostNavigationContext(posts.value, postId, 'author')
   cachePostThumbnailPreview(postId, thumbnailSrc)
-  return navigate(`/post/${postId}`)
+  const path = `/post/${postId}`
+  return navigate(state ? { path, state } : path)
 }
 
 function clearAuthorPage() {

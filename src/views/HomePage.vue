@@ -3048,10 +3048,11 @@ function openDetailFromPreview(postId: string) {
     return
   }
 
-  storePostNavigationContext(detailAction.navigationContextPosts, detailAction.postId, 'home')
-  cachePostThumbnailPreview(detailAction.postId, previewThumbnailSrc.value)
+  const { navigationContextPosts, postId: id, target } = detailAction
+  const state = storePostNavigationContext(navigationContextPosts, id, 'home')
+  cachePostThumbnailPreview(id, previewThumbnailSrc.value)
   isPreviewOpen.value = false
-  router.push(detailAction.target)
+  router.push(state ? { path: target, state } : target)
 }
 
 watch(

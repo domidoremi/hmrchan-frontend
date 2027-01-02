@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount, type DOMWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, reactive, ref } from 'vue'
-import type { LocationQuery } from 'vue-router'
+import type { HistoryState, LocationQuery } from 'vue-router'
 import type { MediaFile, PostDetailResponse } from '@/api/postService'
 import { useCachedPost } from '@/composables/useCachedPosts'
 import { explorePostNavigation } from '@/features/journal/exploreReturnState'
@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => {
     replaceSpy: vi.fn(),
     pushSpy: vi.fn(),
     backSpy: vi.fn(),
+    history: { state: {} as HistoryState },
     toastErrorSpy: vi.fn(),
     addComment: vi.fn(),
     getPostMock: vi.fn(),
@@ -108,6 +109,7 @@ vi.mock('vue-router', async () => {
       replace: mocks.replaceSpy,
       push: mocks.pushSpy,
       back: mocks.backSpy,
+      options: { history: mocks.history },
     }),
     useRoute: () => mocks.mockedRoute,
   }
@@ -318,6 +320,8 @@ const basePost = {
 }
 
 const nextPostId = '01900000-0000-7000-8000-000000000042'
+const searchState = { postList: 'first-search' }
+const nextSearchPost = { path: '/post/' + nextPostId, state: searchState }
 
 function dispatchTextModalPointer(
   element: Element,
@@ -331,6 +335,7 @@ function dispatchTextModalPointer(
 
 function enablePostNavigation(ids = [basePost.id, nextPostId]) {
   mocks.settingsRef.value.enableSwipeNavigation = true
+  mocks.history.state = searchState
   const context = { ids, index: 0, source: 'search', timestamp: Date.now() }
   mocks.getPostNavigationContextMock.mockReturnValue(context)
   mocks.updatePostNavigationIndexMock.mockImplementation((index: number) => {
@@ -505,6 +510,7 @@ describe('PostDetailPage', () => {
     document.body.dataset['motion'] = 'full'
     i18nLocale.value = 'en'
     i18nMessages = {}
+    mocks.history.state = {}
     auth.isAuthenticated.value = true
     auth.isInitialized.value = true
     transitionAuthSessionScope('account-a')
@@ -2982,6 +2988,55 @@ describe('PostDetailPage', () => {
     expect(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
   })
 
+  it.each(['direct', 'same post without a list', 'expired list'])(
+    'does not switch to a stale search result on %s',
+    async (visit) => {
+      enablePostNavigation()
+      if (visit === 'direct') mocks.history.state = {}
+      const wrapper = mountDetailPage()
+      await flushPromises()
+      window.dispatchEvent(new PointerEvent('pointerdown'))
+      const stage = wrapper.get('.post-stage').element
+      const wheel = () => {
+        const event = new WheelEvent('wheel', { deltaX: 160, cancelable: true })
+        stage.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      if (visit !== 'direct') {
+        wheel()
+        if (visit === 'expired list') mocks.getPostNavigationContextMock.mockReturnValue(null)
+        else mocks.history.state = {}
+      }
+      expect(wheel()).toBe(false)
+      expect(wheel()).toBe(false)
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.post-nav-hint').exists()).toBe(false)
+      expect(mocks.pushSpy).not.toHaveBeenCalled()
+    }
+  )
+
+  it('reads the current history entry and requires a fresh gesture for the same post in another list', async () => {
+    enablePostNavigation()
+    const authorPostId = '01900000-0000-7000-8000-000000000043'
+    mocks.getPostNavigationContextMock.mockImplementation((key) => ({
+      ids: [basePost.id, key === searchState.postList ? nextPostId : authorPostId],
+      timestamp: Date.now(),
+      index: 0,
+    }))
+    mocks.history.state = { postList: 'author' }
+    const wrapper = mountDetailPage()
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerdown'))
+    const stage = wrapper.get('.post-stage').element
+    const wheel = () => stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
+    wheel()
+    mocks.history.state = searchState
+    wheel()
+    expect(mocks.pushSpy).not.toHaveBeenCalled()
+    wheel()
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
+  })
+
   it('finds the current UUID in another list regardless of letter case', async () => {
     enablePostNavigation([basePost.id.toUpperCase(), nextPostId])
     const wrapper = mountDetailPage()
@@ -2990,7 +3045,7 @@ describe('PostDetailPage', () => {
     const stage = wrapper.get('.post-stage').element
     stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
     stage.dispatchEvent(new WheelEvent('wheel', { deltaX: 160 }))
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith('/post/' + nextPostId)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
   })
 
   it('requires a fresh confirmation after disabling and re-enabling swipe navigation', async () => {
@@ -3012,7 +3067,7 @@ describe('PostDetailPage', () => {
     swipe()
     expect(mocks.pushSpy).not.toHaveBeenCalled()
     swipe()
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
   })
 
   it.each(['blocked', 'rejected'])(
@@ -3031,7 +3086,7 @@ describe('PostDetailPage', () => {
       }
       confirm()
       confirm()
-      expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+      expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
       expect.soft(mocks.updatePostNavigationIndexMock).not.toHaveBeenCalled()
       expect.soft(sessionStorage.getItem('post-detail-transition')).toBeNull()
 
@@ -3093,7 +3148,7 @@ describe('PostDetailPage', () => {
     expect(wrapper.get('.post-nav-hint').attributes('data-direction')).toBe('left')
     expect(mocks.pushSpy).not.toHaveBeenCalled()
     gesture()
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
   })
 
   it.each([
@@ -3146,7 +3201,7 @@ describe('PostDetailPage', () => {
     wheel(160)
     expect(mocks.pushSpy).not.toHaveBeenCalled()
     wheel(160)
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
   })
 
   it('handles the first wheel gesture before idle or pointer activation', async () => {
@@ -3166,7 +3221,7 @@ describe('PostDetailPage', () => {
     expect(mocks.pushSpy).not.toHaveBeenCalled()
 
     wheel()
-    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(`/post/${nextPostId}`)
+    expect(mocks.pushSpy).toHaveBeenCalledExactlyOnceWith(nextSearchPost)
   })
 
   it('requires a second wheel gesture before navigating to the next post when swipe navigation is enabled', async () => {
@@ -3211,8 +3266,11 @@ describe('PostDetailPage', () => {
     stage.dispatchEvent(secondWheel)
     await flushPromises()
 
-    expect(mocks.pushSpy).toHaveBeenCalledWith(`/post/${nextPostId}`)
-    expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(1)
+    expect(mocks.pushSpy).toHaveBeenCalledWith(nextSearchPost)
+    expect(mocks.updatePostNavigationIndexMock).toHaveBeenCalledExactlyOnceWith(
+      1,
+      searchState.postList
+    )
     expect(sessionStorage.getItem('post-detail-transition')).toBe('left')
   })
 

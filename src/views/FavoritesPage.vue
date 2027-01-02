@@ -672,9 +672,11 @@ async function saveFavoriteEditor() {
 
 function goToPreview(preview: PostPreviewModel) {
   const navigationItems = favorites.value.map((favorite) => ({ post_id: favorite.post_id }))
-  storePostNavigationContext(navigationItems, preview.postId, 'favorites')
+  const state = storePostNavigationContext(navigationItems, preview.postId, 'favorites')
   cachePostThumbnailPreview(preview.postId, preview.thumbnailUrl)
-  router.push(preview.target)
+  if (!state) return router.push(preview.target)
+  const { path, query } = router.resolve(preview.target)
+  return router.push({ path, query, state })
 }
 
 function goToLogin() {
