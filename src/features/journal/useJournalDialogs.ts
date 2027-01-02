@@ -20,7 +20,7 @@ import {
 } from '@/utils/cache/postEntityRefresh'
 import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { revealActiveThumbnail } from '@/utils/mediaGallery'
-import { postMediaLinkOpened, postMediaPath } from '@/utils/postMediaLink'
+import { postMediaLinkOpened } from '@/utils/postMediaLink'
 import {
   AUTHOR_AVATAR_FALLBACK,
   loadPublicAuthorAvatar,
@@ -29,6 +29,7 @@ import {
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { createSearchComposition } from './searchComposition'
+import { createDialogPostLinks } from './dialogPostLinks'
 import type { useJournalSaveScope } from './context'
 import {
   bindGallerySwipe,
@@ -83,9 +84,12 @@ export function useJournalDialogs(
   const searches = new Map<string, { items: JournalPost[]; more: boolean }>()
   const { pending: pendingSaves, latestChanges, announceUndo } = saves
   const pendingLikes = new Set<string>()
+  const ui = () => runtime.value!.UI
+  const postLinks = createDialogPostLinks(router, ui, t)
   const liked = new Map<string, { active: boolean; count: number | undefined }>()
   const confirmed = new Map<string, { saved: boolean }>()
   const operations = useJournalAccount(runtime, 'dialog', () => {
+    postLinks.cancel()
     pendingLikes.clear()
     liked.clear()
     confirmed.clear()
@@ -107,7 +111,6 @@ export function useJournalDialogs(
   type DetailRead = { id: string; showGallery: boolean; origin: DialogDetail['origin'] }
   let pendingDetail: DetailRead | undefined
   let unbindGallerySwipe: (() => void) | undefined
-  const ui = () => runtime.value!.UI
   const esc = (value: unknown) => ui().escape(value)
   const icon = (name: string) => ui().icon(name)
   const active = (name: string) => Boolean(document.querySelector(`#app-dialog.${name}[open]`))
@@ -394,7 +397,7 @@ export function useJournalDialogs(
         ? `<p class="dialog-copy">${lines(post.text)}</p>`
         : ''
     ui().openDialog(
-      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}<a data-dialog-detail class="text-button" href="${esc(postMediaPath(post.id, post.mediaId))}" aria-label="${esc(t('journal.actions.openPostNamed', { title: post.title }))}">${icon('arrow-up-right')}</a></div></div></div>`,
+      `<div class="post-detail${video || media ? '' : ' post-detail--text'}">${video || media ? `<div class="detail-media">${media}</div>` : ''}<div class="detail-copy"><div class="post-meta"><span class="platform"><i class="platform-dot platform-${esc(post.platform)}"></i><span class="detail-platform-label" data-platform="${esc(post.platform)}">${esc(journalSourceLabel(post.platform, platforms[post.platform] || post.platform, t))}</span></span><span class="dialog-post-time" data-post-time="${esc(post.id)}">${esc(journalPostTimeLabel(post, t, locale.value))}</span></div><h2 id="dialog-title">${esc(post.title)}</h2>${copy}<div class="detail-tags">${post.tags.map((tag) => `<button class="badge badge-purple" data-search-term="${esc(tag)}"># ${esc(tag)}</button>`).join('')}</div>${post.author || post.authorId ? `<button class="detail-author" data-author-id="${esc(post.authorId || '')}" data-author-query="${esc(post.author)}">${portrait(post, 33)}<span>${esc(post.author || t('search.type.author'))}</span>${icon('arrow-up-right')}</button>` : ''}<div class="detail-actions">${saveButton(post)}${likeButton(post)}${postLinks.render(detail)}</div></div></div>`,
       video || media ? 'detail-dialog' : 'detail-dialog detail-dialog--text',
       {
         key: `post:${post.id}`,
@@ -497,7 +500,8 @@ export function useJournalDialogs(
     // Keep the preview's identity across hydration and the same revision on Back from its album.
     if (visibleDetail) Object.assign(visibleDetail, full)
     if (loading.showGallery) showGallery(full)
-    else renderPost(visibleDetail ?? full)
+    else if (visibleDetail) postLinks.refresh(visibleDetail, renderPost)
+    else renderPost(full)
     if (!album && auth.isAuthenticated) {
       const currentSession = operations.capture()
       const key = publicIdKey(id)
@@ -507,10 +511,6 @@ export function useJournalDialogs(
         notifyFavoriteStatus(id, value)
       }
     }
-  }
-  function galleryLinkLabel(post: JournalPost, item: GalleryItem) {
-    if (!item.mediaId) return t('journal.actions.openPostNamed', { title: post.title })
-    return t(item.video ? 'journal.gallery.openVideoInPost' : 'journal.gallery.openInPost')
   }
   function thumbnailLabel(item: GalleryItem, index: number) {
     return t(item.video ? 'journal.gallery.viewVideoIndex' : 'journal.gallery.viewIndex', {
@@ -528,7 +528,6 @@ export function useJournalDialogs(
     const { post, items } = album
     const current = (index + items.length) % items.length
     const item = items[current]!
-    const linkLabel = esc(galleryLinkLabel(post, item))
     const zoom = item.video
       ? ''
       : `<button class="icon-button" data-gallery-zoom aria-label="${esc(t('common.zoomIn'))}" aria-pressed="false">${icon('expand')}</button>`
@@ -539,7 +538,7 @@ export function useJournalDialogs(
     ui().openDialog(
       `<div class="gallery-toolbar">
         <div><span class="eyebrow">${esc(t('journal.views.gallery'))}</span><h2 id="dialog-title">${esc(post.title)}</h2></div>
-        <div>${zoom}${saveButton(post, false)}<a data-dialog-detail class="icon-button" href="${esc(postMediaPath(post.id, item.mediaId))}" title="${linkLabel}" aria-label="${linkLabel}">${icon('arrow-up-right')}</a></div>
+        <div>${zoom}${saveButton(post, false)}${postLinks.render(album, item)}</div>
       </div>
       <div class="gallery-stage">
         <div class="gallery-image-area">${photo}</div>
@@ -589,6 +588,7 @@ export function useJournalDialogs(
           src: post.originalImage || post.image,
           thumb: post.image,
           mediaId: post.mediaId ?? null,
+          previewOnly: true,
           video: false,
         },
       ]
@@ -771,6 +771,11 @@ export function useJournalDialogs(
       void followPostLink(button, button.getAttribute('href')!)
       return
     }
+    if (button.id === 'dialog-copy-link' && button instanceof HTMLButtonElement) {
+      const detail = gallery ?? visibleDetail
+      if (detail) void postLinks.copy(button, detail, gallery?.items[galleryIndex])
+      return
+    }
     const data = button.dataset
     if (data['dialogPost']) {
       const post = findPost(data['dialogPost'])
@@ -856,9 +861,7 @@ export function useJournalDialogs(
         const key = platform.dataset['platform']!
         platform.textContent = journalSourceLabel(key, platforms[key] || key, t)
       }
-      const link = root.querySelector('.detail-actions a[href]')
-      const title = root.querySelector('#dialog-title')?.textContent ?? ''
-      if (link) link.setAttribute('aria-label', t('journal.actions.openPostNamed', { title }))
+      if (visibleDetail) postLinks.localize(root, visibleDetail)
     }
     if (active('journal-real-gallery') && gallery) {
       text('.gallery-toolbar .eyebrow', t('journal.views.gallery'))
@@ -877,12 +880,7 @@ export function useJournalDialogs(
         if (item) button.setAttribute('aria-label', thumbnailLabel(item, index))
       }
       text('.gallery-details-label', t('journal.gallery.previewPost'))
-      const link = root.querySelector<HTMLAnchorElement>('.gallery-toolbar a')
-      const item = gallery.items[galleryIndex]
-      if (link && item) {
-        link.title = galleryLinkLabel(gallery.post, item)
-        link.setAttribute('aria-label', link.title)
-      }
+      postLinks.localize(root, gallery, gallery.items[galleryIndex])
     }
   }
   function cancelReads() {
@@ -892,6 +890,7 @@ export function useJournalDialogs(
     cancelSearch()
   }
   const changed = () => {
+    postLinks.cancel()
     unbindGallerySwipe?.()
     unbindGallerySwipe = undefined
     author.deactivateAuthor()

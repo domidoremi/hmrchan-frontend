@@ -83,6 +83,7 @@ const post = (title = 'A photo'): JournalPost => ({
   tags: ['photo'],
 })
 let wrapper: VueWrapper, dialogs: ReturnType<typeof useJournalDialogs>
+let i18n: ReturnType<typeof createJournalTestI18n>
 let swipeEnabled: boolean
 function fillPostCache(offset = 0) {
   dialogs.remember(
@@ -97,6 +98,7 @@ const escape = (value: unknown) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
 function start() {
+  i18n = createJournalTestI18n()
   const runtime = {
     UI: {
       escape,
@@ -125,7 +127,7 @@ function start() {
         return () => h('div')
       },
     }),
-    { attachTo: document.body, global: { plugins: [createJournalTestI18n()] } }
+    { attachTo: document.body, global: { plugins: [i18n] } }
   )
 }
 async function openRealGallery() {
@@ -595,6 +597,285 @@ describe('journal dialog requests and real media', () => {
     mocks.beforeResolve.mockImplementation((guard) => router.beforeResolve(guard))
     return router
   }
+
+  function clipboard() {
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const originalCopy = document.execCommand
+    const writeText = vi.fn<Clipboard['writeText']>().mockResolvedValue(undefined)
+    const legacy = vi.fn<Document['execCommand']>().mockReturnValue(false)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    document.execCommand = legacy
+    onTestFinished(() => {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+      document.execCommand = originalCopy
+    })
+    return { writeText, legacy }
+  }
+
+  const copyButton = () => document.querySelector<HTMLButtonElement>('#dialog-copy-link')!
+
+  it('copies the current media link without opening it or including the feed and stream parameters', async () => {
+    const source = '/explore?q=summer#results'
+    const router = await startDetailNavigation(source, createMemoryHistory('/photos'))
+    const { writeText } = clipboard()
+    const signaled = vi.fn()
+    onTestFinished(postMediaLinkOpened.on(signaled))
+    const movie = 'clip +&/台#1'
+    mocks.getPost.mockResolvedValue({
+      ...post(),
+      mediaId: 'two',
+      media_files: [
+        { id: 'cover', file_type: 'thumbnail' },
+        { id: 'one', file_type: 'image' },
+        { id: 'two', file_type: 'image' },
+        { id: movie, file_type: 'video', stream_url: '/uploads/watch.mp4?quality=hd' },
+      ],
+    })
+    await dialogs.openPost(post(), { exploreFrom: 20 })
+    expect(copyButton().title).toBe(i18n.global.t('journal.actions.copyImageLink'))
+    copyButton().click()
+    await flushPromises()
+    const base = location.origin + '/photos/post/' + id
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(base + '?mediaId=two')
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!.click()
+    const player = document.querySelector('.gallery-video')!
+    expect(player).toBeInstanceOf(HTMLVideoElement)
+    const button = copyButton()
+    button.focus()
+    for (const locale of ['zh-TW', 'ja', 'en', 'zh-CN'] as const) {
+      i18n.global.locale.value = locale
+      await flushPromises()
+      expect(button.getAttribute('aria-label')).toBe(i18n.global.t('journal.actions.copyVideoLink'))
+      expect(button.title).toBe(button.getAttribute('aria-label'))
+      expect(document.activeElement).toBe(button)
+    }
+    button.querySelector('svg')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    const url = new URL(writeText.mock.lastCall![0])
+    expect(url.origin + url.pathname).toBe(base)
+    expect([...url.searchParams]).toEqual([['mediaId', movie]])
+    expect(url.hash).toBe('')
+    expect(router.currentRoute.value.fullPath).toBe(source)
+    expect(signaled).not.toHaveBeenCalled()
+    expect(document.querySelector('.gallery-video')).toBe(player)
+    expect(mocks.toast.mock.lastCall?.[0]).toBe(i18n.global.t('comment.shareSuccess'))
+  })
+
+  it('only offers a post link for previews without unambiguous files and no link for local samples', async () => {
+    await startDetailNavigation('/explore')
+    const { writeText } = clipboard()
+    const mediaId = '019ab001-0000-7000-8000-000000000002'
+    const preview = { ...post(), mediaId }
+    mocks.getPost.mockResolvedValue({
+      ...preview,
+      media_files: [
+        { id: mediaId, file_type: 'image' },
+        { id: mediaId.toUpperCase(), file_type: 'video' },
+      ],
+    })
+    const opening = dialogs.openPost(preview)
+    expect(copyButton().title).toBe(i18n.global.t('journal.actions.copyPostLink'))
+    await opening
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    document.querySelector<HTMLButtonElement>('[data-real-gallery-step="1"]')!.click()
+    expect(copyButton().title).toBe(i18n.global.t('journal.actions.copyPostLink'))
+    copyButton().click()
+    await flushPromises()
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(location.origin + '/post/' + id)
+    await dialogs.openPost({ ...preview, id: 'sample' })
+    expect(copyButton()).toBeNull()
+  })
+
+  it.each(['next', 'dismiss', 'reset', 'unmount'])(
+    'cancels a pending copy on %s without late fallback or feedback',
+    async (action) => {
+      await startDetailNavigation('/explore')
+      const { writeText, legacy } = clipboard()
+      const later = Promise.withResolvers<void>()
+      writeText.mockReturnValueOnce(later.promise)
+      const next = await openRealGallery()
+      const button = copyButton()
+      button.click()
+      button.click()
+      expect(writeText).toHaveBeenCalledOnce()
+      expect(button.getAttribute('aria-busy')).toBe('true')
+      if (action === 'next') next.click()
+      else if (action === 'reset') resetPrivateSessionState()
+      else if (action === 'dismiss') {
+        document.dispatchEvent(new Event('dialogwillchange'))
+        document.querySelector('dialog')!.open = false
+      } else wrapper.unmount()
+      later.reject(new Error('Clipboard unavailable'))
+      await flushPromises()
+      expect(legacy).not.toHaveBeenCalled()
+      expect(mocks.toast).not.toHaveBeenCalled()
+      expect(document.querySelector('.dialog-link-field')).toBeNull()
+    }
+  )
+
+  it('allows copying a new slide while ignoring a late success for the old slide', async () => {
+    await startDetailNavigation('/explore')
+    const { writeText } = clipboard()
+    const previous = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    writeText.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise)
+    const next = await openRealGallery()
+    copyButton().click()
+    next.click()
+    copyButton().click()
+    expect(writeText).toHaveBeenLastCalledWith(location.origin + '/post/' + id + '?mediaId=two')
+    previous.resolve()
+    await flushPromises()
+    expect(mocks.toast).not.toHaveBeenCalled()
+    expect(copyButton().getAttribute('aria-busy')).toBe('true')
+    current.resolve()
+    await flushPromises()
+    expect(mocks.toast).toHaveBeenCalledOnce()
+    expect(copyButton().hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it.each(['pending', 'manual'])(
+    'keeps a %s copy of the same post link while the text preview hydrates',
+    async (phase) => {
+      await startDetailNavigation('/explore')
+      const { writeText } = clipboard()
+      const copy = Promise.withResolvers<void>()
+      const details = Promise.withResolvers<JournalPost>()
+      mocks.getPost.mockReturnValueOnce(details.promise)
+      writeText.mockReturnValueOnce(copy.promise)
+      const preview = { ...post(), image: null }
+      const opening = dialogs.openPost(preview)
+      copyButton().focus()
+      copyButton().click()
+      if (phase === 'manual') {
+        copy.reject(new Error('Unavailable'))
+        await flushPromises()
+        document
+          .querySelector<HTMLInputElement>('.dialog-link-field input')!
+          .setSelectionRange(3, 7, 'backward')
+      }
+      details.resolve({ ...preview, title: 'Full post' })
+      await opening
+      expect(document.querySelector('#dialog-title')?.textContent).toBe('Full post')
+      if (phase === 'pending') copy.reject(new Error('Unavailable'))
+      await flushPromises()
+      const field = document.querySelector<HTMLInputElement>('.dialog-link-field input')!
+      expect(field?.value).toBe(location.origin + '/post/' + id)
+      expect(document.activeElement).toBe(field)
+      expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual(
+        phase === 'manual' ? [3, 7, 'backward'] : [0, field.value.length, 'none']
+      )
+      expect(copyButton().hasAttribute('aria-busy')).toBe(false)
+    }
+  )
+
+  it.each(['new media target', 'reopened preview'])(
+    'ignores a late copy after a %s',
+    async (reason) => {
+      await startDetailNavigation('/explore')
+      const { writeText, legacy } = clipboard()
+      const copy = Promise.withResolvers<void>()
+      writeText.mockReturnValueOnce(copy.promise)
+      const mediaId = 'one'
+      if (reason === 'new media target') {
+        mocks.getPost.mockResolvedValueOnce({
+          ...post(),
+          mediaId,
+          media_files: [{ id: mediaId, file_type: 'image' }],
+        })
+      }
+      const opening = dialogs.openPost(post())
+      copyButton().click()
+      await opening
+      if (reason === 'reopened preview') await dialogs.openPost(post())
+      copy.reject(new Error('Unavailable'))
+      await flushPromises()
+      expect(legacy).not.toHaveBeenCalled()
+      expect(document.querySelector('.dialog-link-field')).toBeNull()
+      expect(copyButton().hasAttribute('aria-busy')).toBe(false)
+      copyButton().click()
+      await flushPromises()
+      const suffix = reason === 'new media target' ? '?mediaId=one' : ''
+      expect(writeText).toHaveBeenLastCalledWith(location.origin + '/post/' + id + suffix)
+    }
+  )
+
+  it('offers only the post URL for an offline cover without moving focus away from other controls', async () => {
+    await startDetailNavigation('/explore')
+    const { writeText } = clipboard()
+    const copy = Promise.withResolvers<void>()
+    writeText.mockReturnValueOnce(copy.promise)
+    mocks.getPost.mockRejectedValue(new Error('offline'))
+    await dialogs.openPost({ ...post(), mediaId: 'stale' })
+    document.querySelector<HTMLButtonElement>('[data-dialog-gallery]')!.click()
+    await flushPromises()
+    expect(document.querySelector('.gallery-image')).not.toBeNull()
+    expect(copyButton().title).toBe(i18n.global.t('journal.actions.copyPostLink'))
+    copyButton().focus()
+    copyButton().click()
+    const zoom = document.querySelector<HTMLButtonElement>('[data-gallery-zoom]')!
+    zoom.focus()
+    copy.reject(new Error('Unavailable'))
+    await flushPromises()
+    const field = document.querySelector<HTMLInputElement>('.dialog-link-field input')!
+    expect(field.value).toBe(location.origin + '/post/' + id)
+    expect(document.activeElement).toBe(zoom)
+  })
+
+  it.each(['success', 'failure'])(
+    'preserves keyboard focus when a manual copy is in progress at retry %s',
+    async (outcome) => {
+      await startDetailNavigation('/explore')
+      const { writeText } = clipboard()
+      const retry = Promise.withResolvers<void>()
+      writeText.mockRejectedValueOnce(new Error('Unavailable')).mockReturnValueOnce(retry.promise)
+      await openRealGallery()
+      const button = copyButton()
+      button.click()
+      await flushPromises()
+      const field = document.querySelector<HTMLInputElement>('.dialog-link-field input')!
+      button.focus()
+      button.click()
+      field.focus()
+      field.setSelectionRange(1, 6)
+      if (outcome === 'failure') retry.reject(new Error('Unavailable'))
+      else retry.resolve()
+      await flushPromises()
+      expect(document.activeElement).toBe(outcome === 'failure' ? field : button)
+      expect(field.isConnected).toBe(outcome === 'failure')
+      expect([field.selectionStart, field.selectionEnd]).toEqual([1, 6])
+    }
+  )
+
+  it('offers a selectable link on copy failure, updates its label and removes it after a successful retry', async () => {
+    await startDetailNavigation('/explore')
+    const { writeText } = clipboard()
+    writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    await openRealGallery()
+    const button = copyButton()
+    button.focus()
+    button.click()
+    await flushPromises()
+    const field = document.querySelector<HTMLInputElement>('.dialog-link-field input')!
+    expect(field.readOnly).toBe(true)
+    expect(field.value).toBe(location.origin + '/post/' + id + '?mediaId=one')
+    expect(document.activeElement).toBe(field)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length])
+    expect(button.hasAttribute('aria-busy')).toBe(false)
+    i18n.global.locale.value = 'en'
+    await flushPromises()
+    expect(field.labels![0]!.textContent).toBe(i18n.global.t('journal.actions.copyManually'))
+    expect(document.activeElement).toBe(field)
+    button.focus()
+    button.click()
+    await flushPromises()
+    expect(field.isConnected).toBe(false)
+    expect(mocks.toast.mock.lastCall?.[0]).toBe(i18n.global.t('comment.shareSuccess'))
+  })
 
   it.each(['preview', 'gallery', 'back to preview', 'retry'])(
     'keeps the Explore origin and selected media through the %s link without changing its shareable URL',
