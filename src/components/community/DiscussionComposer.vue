@@ -1,18 +1,20 @@
 <template>
   <template v-if="journal">
     <div class="compose-heading">
-      <span class="eyebrow">COMMUNITY / NEW NOTE</span>
+      <span class="eyebrow">{{ t('nav.community') }}</span>
       <h2 id="dialog-title">{{ t('community.newDiscussion') }}</h2>
     </div>
     <form
       id="discussion-form"
       class="form-stack"
       v-on="compositionEvents"
+      @keydown.enter="preventRepeatedEnter"
       @submit.prevent="handleSubmit"
     >
       <label class="field compose-title"
         ><span
-          >标题 <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
+          >{{ t('community.discussionTitle') }}
+          <small v-if="titleTooLong">{{ title.length }} / {{ TITLE_MAX }}</small></span
         ><input
           :key="titleInput.key.value"
           ref="journalTitle"
@@ -28,7 +30,7 @@
           autofocus
       /></label>
       <label class="field compose-category"
-        ><span>分类</span
+        ><span>{{ t('journal.community.categories') }}</span
         ><select v-model="category" name="category">
           <option v-for="item in categories" :key="item.value" :value="item.value">
             {{ item.label }}
@@ -36,7 +38,7 @@
         </select></label
       >
       <label class="field compose-body"
-        ><span>正文</span
+        ><span>{{ t('journal.community.bodyLabel') }}</span
         ><textarea
           :key="bodyInput.key.value"
           ref="journalBody"
@@ -60,6 +62,12 @@
               : ''
         }}</span><span class="draft-length">{{ content.length }} / {{ CONTENT_MAX }}</span>
       </div>
+      <DiscussionReferencePicker
+        :key="titleInput.key.value"
+        v-model="selectedPosts"
+        v-model:open="pickingReference"
+        :disabled="isSubmitting"
+      />
       <div class="compose-footer">
         <button
           type="button"
@@ -67,7 +75,6 @@
           :data-draft-clear="canUndo ? undefined : ''"
           :data-draft-undo="canUndo ? '' : undefined"
           :disabled="isSubmitting"
-          @keydown.enter="preventRepeatedEnter"
           @click="toggleDraft"
         >
           {{ t(canUndo ? 'spatial.undo' : 'spatial.clearDraft') }}</button><button
@@ -281,6 +288,7 @@ import Input from '@/components/ui/Input.vue'
 import Textarea from '@/components/ui/Textarea.vue'
 import ThumbnailImage from '@/components/ui/ThumbnailImage.vue'
 import PlainTextToolbar from '@/components/thread/PlainTextToolbar.vue'
+import DiscussionReferencePicker from './DiscussionReferencePicker.vue'
 
 const props = defineProps<{ journal?: boolean }>()
 const journalTitle = useTemplateRef<HTMLInputElement>('journalTitle')
@@ -301,6 +309,7 @@ const tagHintId = useId()
 const tagInput = ref('')
 const tags = ref<string[]>([])
 const selectedPosts = ref<PostReference[]>([])
+const pickingReference = ref(false)
 const title = ref('')
 const category = ref<'general' | 'question' | 'sharing' | 'feedback'>('general')
 
@@ -374,12 +383,17 @@ const draft = useDiscussionDraft(
 const { canUndo } = draft
 
 function toggleDraft() {
+  pickingReference.value = false
   if (canUndo.value) draft.restore()
   else draft.clear()
 }
 
 function preventRepeatedEnter(event: KeyboardEvent) {
-  if (event.repeat) event.preventDefault()
+  if (!event.repeat || event.isComposing || event.keyCode === 229) return
+  // Holding Enter on "New discussion" can carry over to the autofocused title.
+  if (event.target === journalTitle.value || event.target instanceof HTMLButtonElement) {
+    event.preventDefault()
+  }
 }
 
 const mention = shallowRef<{ start: number; end: number } | null>(null)
@@ -387,6 +401,9 @@ const searchResults = ref<PostReference[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(0)
 const { isSubmitting } = draft
+watch(isSubmitting, (pending) => {
+  if (pending) pickingReference.value = false
+})
 // While the IME owns the text, v-model still contains the last confirmed value.
 function endComposition() {
   genericComposing.value = false
@@ -440,6 +457,7 @@ const tagLimitExceeded = computed(() => {
 })
 const canSubmit = computed(
   () =>
+    !pickingReference.value &&
     !isComposing.value &&
     !titleTooLong.value &&
     !contentTooLong.value &&
@@ -512,6 +530,7 @@ function closeMentions() {
 }
 
 function cancelPendingRequests() {
+  pickingReference.value = false
   titleInput.invalidate()
   bodyInput.invalidate()
   endComposition()
@@ -681,14 +700,10 @@ async function createDiscussion(payload: CreateDiscussionRequest, isActive: () =
   try {
     return await discussionService.create(payload, { skipErrorToast: true })
   } catch (err) {
-    if (
-      !isActive() ||
-      !isValidationError(err) ||
-      !(payload.tags?.length || payload.referenced_post_id)
-    )
-      throw err
-    const { title, content, category } = payload
-    return discussionService.create({ title, content, category }, { skipErrorToast: true })
+    if (!isActive() || !isValidationError(err) || !payload.tags?.length) throw err
+    const untagged = { ...payload }
+    delete untagged.tags
+    return discussionService.create(untagged, { skipErrorToast: true })
   }
 }
 

@@ -911,3 +911,321 @@ describe('discussion publishing with a saved draft', () => {
     expect(localStorage.getItem(draftKey)).toBe(newer)
   })
 })
+
+describe('journal discussion references', () => {
+  const first = { id: '019420AB-0001-7000-8000-000000000001', title: 'First post' }
+  const second = { id: '019420ab-0002-7000-8000-000000000002', title: 'Second post' }
+  const body = 'Keep this discussion text.'
+  function saveDraft(selectedPosts = [first], content = body) {
+    localStorage.setItem(
+      draftKey,
+      JSON.stringify({
+        version: 1,
+        savedAt: Date.now(),
+        title: 'New discussion',
+        content,
+        selectedPosts,
+      })
+    )
+  }
+  const readPosts = () => JSON.parse(localStorage.getItem(draftKey)!).selectedPosts
+  async function search() {
+    vi.useFakeTimers()
+    const wrapper = makeWrapper(true, document.body)
+    await wrapper.get('.reference-toggle').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('.reference-search')
+    return { wrapper, input }
+  }
+
+  it('does not implicitly publish a restored draft when Enter is held while opening', async () => {
+    saveDraft()
+    const wrapper = makeWrapper(true, document.body)
+    const title = wrapper.get('input[name=title]').element
+    const submit = wrapper.get<HTMLButtonElement>('button[type=submit]').element
+    expect(document.activeElement).toBe(title)
+    expect(submit.disabled).toBe(false)
+    const heldEnter = (target: Element, isComposing = false) =>
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat: true,
+          isComposing,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    expect(heldEnter(title)).toBe(false)
+    expect(heldEnter(title, true)).toBe(true)
+    expect(heldEnter(wrapper.get('textarea').element)).toBe(true)
+    expect(mocks.create).not.toHaveBeenCalled()
+    expect(readPosts()).toEqual([first])
+
+    mocks.create.mockResolvedValueOnce({ id: 'new' })
+    submit.click()
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledOnce()
+    expect(mocks.create.mock.calls[0]?.[0].referenced_post_id).toBe(first.id)
+  })
+
+  it('does not publish without the reference when the server rejects it', async () => {
+    saveDraft()
+    mocks.create.mockRejectedValueOnce(Object.assign(new Error('Check the post'), { status: 422 }))
+    const wrapper = makeWrapper(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledOnce()
+    expect(mocks.create.mock.calls[0]?.[0].referenced_post_id).toBe(first.id)
+    expect(mocks.error).toHaveBeenCalledWith('Check the post')
+    expect(wrapper.emitted('created')).toBeUndefined()
+    expect(readPosts()).toEqual([first])
+    expect(wrapper.get('.reference-current').text()).toContain(first.title)
+  })
+
+  it('keeps the same reference in the fallback for rejected tags', async () => {
+    saveDraft([first], body + ' #park')
+    mocks.create
+      .mockRejectedValueOnce(Object.assign(new Error('Invalid tag'), { status: 422 }))
+      .mockResolvedValueOnce({ id: 'new' })
+    const wrapper = makeWrapper(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create).toHaveBeenCalledTimes(2)
+    expect(mocks.create.mock.calls[0]?.[0].tags).toEqual(['park'])
+    expect(mocks.create.mock.calls[1]?.[0]).not.toHaveProperty('tags')
+    expect(mocks.create.mock.calls[1]?.[0].referenced_post_id).toBe(first.id)
+    expect(wrapper.emitted('created')).toHaveLength(1)
+  })
+
+  it('attaches a public post selected by title and author, without editing the body', async () => {
+    saveDraft([])
+    mocks.searchPosts.mockResolvedValueOnce({
+      items: [
+        { ...first, author_name: 'Aki', platform_post_id: 'external' },
+        { ...first, id: first.id.toLowerCase() },
+        { id: 'unavailable', title: 'Not linkable' },
+        { ...second, title: ' ', content: 'From the post' },
+      ],
+    })
+    const { wrapper, input } = await search()
+    expect(document.activeElement).toBe(input.element)
+    await input.setValue('  park  ')
+    await vi.advanceTimersByTimeAsync(299)
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.searchPosts).toHaveBeenCalledExactlyOnceWith(
+      { q: 'park', cursor: null, limit: 5 },
+      { signal: expect.any(AbortSignal), skipErrorToast: true }
+    )
+    const results = wrapper.findAll('.reference-option')
+    expect(results).toHaveLength(2)
+    expect(results[0]!.text()).toContain('Aki')
+    expect(results[1]!.text()).toContain('From the post')
+    await results[0]!.trigger('click')
+    expect(wrapper.find('.reference-search').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.reference-toggle').element)
+    expect(wrapper.get('.reference-current').text()).toContain(first.title)
+    expect(wrapper.get('textarea').element.value).toBe(body)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(readPosts()).toEqual([first])
+    wrapper.unmount()
+    const reopened = makeWrapper(true)
+    expect(reopened.get('.reference-current').text()).toContain(first.title)
+    mocks.create.mockResolvedValueOnce({ id: 'new' })
+    await reopened.get('form').trigger('submit')
+    await flushPromises()
+    expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+      referenced_post_id: first.id,
+      content: body,
+    })
+    expect(localStorage.getItem(draftKey)).toBeNull()
+  })
+
+  it('keeps legacy entries until an explicit replacement or removal and never reveals a hidden next choice', async () => {
+    const legacy = [first, { id: 'old-2', title: 'Legacy choice' }]
+    saveDraft(legacy)
+    const { wrapper, input } = await search()
+    expect(wrapper.get('.reference-current').text()).toContain(first.title)
+    expect(wrapper.get('.reference-history').text()).toContain(
+      'journal.community.firstReferenceOnly'
+    )
+    expect(wrapper.get('.reference-history').text()).toContain(legacy[1]!.title)
+    await wrapper.get('textarea').setValue(body + ' Edit')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(readPosts()).toEqual(legacy)
+    await input.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.reference-search').exists()).toBe(false)
+    expect(readPosts()).toEqual(legacy)
+    await wrapper.get('.reference-remove').trigger('click')
+    expect(wrapper.find('.reference-current').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.reference-toggle').element)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(readPosts()).toEqual([])
+    mocks.create.mockResolvedValueOnce({ id: 'new' })
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty('referenced_post_id')
+  })
+
+  it('keeps search separate from publishing through IME, language changes and retries', async () => {
+    const locale = ref('en')
+    mocks.translate.mockImplementation((key) => locale.value + ':' + key)
+    saveDraft()
+    mocks.searchPosts
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [second] })
+    const { wrapper, input } = await search()
+    await input.trigger('compositionstart')
+    input.element.value = 'や'
+    await input.trigger('input')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+    input.element.value = '山'
+    await input.trigger('compositionend')
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true })
+    input.element.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchPosts.mock.calls[0]?.[0].q).toBe('山')
+    locale.value = 'ja'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.reference-retry').text()).toBe('ja:common.retry')
+    expect(wrapper.get('.reference-search').element).toBe(input.element)
+    expect(input.element.value).toBe('山')
+    await wrapper.get('.reference-retry').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('ja:common.noResults')
+    expect(wrapper.get('.reference-current').text()).toContain(first.title)
+    await input.setValue('park')
+    await vi.advanceTimersByTimeAsync(300)
+    await wrapper.get('.reference-option').trigger('click')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(readPosts()).toEqual([second])
+  })
+
+  it.each(['cancel', 'clear', 'account', 'reset', 'unmount', 'edit'])(
+    'discards late results after %s',
+    async (action) => {
+      saveDraft()
+      const pending = Promise.withResolvers<{ items: (typeof second)[] }>()
+      mocks.searchPosts.mockReturnValueOnce(pending.promise)
+      const { wrapper, input } = await search()
+      await input.setValue('old')
+      await vi.advanceTimersByTimeAsync(300)
+      const signal = mocks.searchPosts.mock.calls[0]?.[1].signal
+      if (action === 'account') auth.user = { id: 'bob' }
+      if (action === 'reset') resetPrivateSessionState()
+      if (action === 'unmount') wrapper.unmount()
+      if (action === 'cancel') await wrapper.get('.reference-toggle').trigger('click')
+      if (action === 'clear') await wrapper.get('[data-draft-clear]').trigger('click')
+      if (action === 'edit') await input.setValue('new')
+      await wrapper.vm.$nextTick()
+      expect(signal.aborted).toBe(true)
+      pending.resolve({ items: [second] })
+      await flushPromises()
+      if (action === 'unmount') return
+      expect(wrapper.find('.reference-option').exists()).toBe(false)
+      expect(wrapper.find('.reference-search').exists()).toBe(action === 'edit')
+      if (action === 'clear') await wrapper.get('[data-draft-undo]').trigger('click')
+      expect(wrapper.text().includes(first.title)).toBe(!['account', 'reset'].includes(action))
+    }
+  )
+
+  it('keeps paging past unselectable rows and focuses the first new match without repeating Enter', async () => {
+    saveDraft([])
+    mocks.searchPosts
+      .mockResolvedValueOnce({
+        items: [{ id: 'not-linkable' }],
+        has_more: true,
+        next_cursor: 'start+/=',
+      })
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'next' })
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({
+        items: [{ ...first, id: first.id.toLowerCase() }, second],
+        has_more: false,
+      })
+    const { wrapper, input } = await search()
+    await input.setValue('park')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.text()).not.toContain('common.noResults')
+    const more = () => wrapper.get<HTMLButtonElement>('.reference-more')
+    more().element.focus()
+    await more().trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('.reference-option').element)
+    more().element.focus()
+    await more().trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.reference-option').text()).toContain(first.title)
+    const retry = wrapper.get<HTMLButtonElement>('.reference-retry')
+    retry.element.focus()
+    await retry.trigger('click')
+    await flushPromises()
+    expect(mocks.searchPosts.mock.calls.map(([params]) => params.cursor)).toEqual([
+      null,
+      'start+/=',
+      'next',
+      'next',
+    ])
+    const options = wrapper.findAll('.reference-option')
+    expect(options).toHaveLength(2)
+    expect(document.activeElement).toBe(options[1]!.element)
+    expect(wrapper.find('.reference-more').exists()).toBe(false)
+    await options[1]!.trigger('click')
+    const toggle = wrapper.get('.reference-toggle').element
+    expect(document.activeElement).toBe(toggle)
+    const press = (repeat: boolean) =>
+      toggle.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      )
+    expect(press(true)).toBe(false)
+    expect(press(false)).toBe(true)
+    mocks.create.mockResolvedValueOnce({ id: 'new' })
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.create.mock.calls[0]?.[0].referenced_post_id).toBe(second.id)
+  })
+
+  it('does not follow a looping cursor or mix an old page into a new search', async () => {
+    const pending = Promise.withResolvers<{ items: (typeof second)[]; has_more: boolean }>()
+    mocks.searchPosts
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'more' })
+      .mockResolvedValueOnce({ items: [first], has_more: true, next_cursor: 'more' })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ items: [], has_more: false })
+    const { wrapper, input } = await search()
+    await input.setValue('old')
+    await vi.advanceTimersByTimeAsync(300)
+    await wrapper.get('.reference-more').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.reference-option')).toHaveLength(1)
+    expect(wrapper.find('.reference-more').exists()).toBe(false)
+    await wrapper.get('.reference-retry').trigger('click')
+    const signal = mocks.searchPosts.mock.lastCall?.[1].signal
+    await input.setValue('new')
+    expect(signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(300)
+    pending.resolve({ items: [second], has_more: false })
+    await flushPromises()
+    expect(mocks.searchPosts.mock.lastCall?.[0].cursor).toBeNull()
+    expect(wrapper.text()).toContain('common.noResults')
+    expect(wrapper.find('.reference-option').exists()).toBe(false)
+  })
+
+  it('never searches a detached IME buffer after switching accounts', async () => {
+    const { wrapper, input } = await search()
+    input.element.value = 'unfinished'
+    await input.trigger('compositionstart')
+    auth.user = { id: 'bob' }
+    transitionAuthSessionScope('bob')
+    await wrapper.vm.$nextTick()
+    await wrapper.get('.reference-toggle').trigger('click')
+    await input.trigger('compositionend')
+    await input.trigger('input')
+    await vi.advanceTimersByTimeAsync(350)
+    expect(mocks.searchPosts).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('.reference-search').element.value).toBe('')
+  })
+})
