@@ -603,6 +603,7 @@
     "discoverTitle": "隨機推薦",
     "discoverHint": "先看看隨機貼文，想好再搜尋",
     "resultsFor": "搜尋結果：",
+    "clearConditions": "重設搜尋",
     "noResults": "未找到 \"{query}\" 相關結果",
     "noAuthors": "未找到 \"{query}\" 相關作者",
     "history": "搜尋歷史",

@@ -38,6 +38,28 @@ describe('searchPageModel', () => {
     ])
   })
 
+  it('only carries a category for a history-only query whose records agree', () => {
+    const stats = { top_searches: [{ query: 'Aggregate', count: 3 }] } as HistoryStats
+    const history = [
+      { query: 'Aggregate', search_type: 'authors' },
+      { query: 'Ocean', search_type: 'author' },
+      { query: 'Ocean', filters: { tab: 'authors' } },
+      { query: 'Beach', search_type: 'posts' },
+      { query: 'Sky', search_type: 'authors' },
+      { query: 'Sky', search_type: 'posts' },
+      { query: 'Sky', search_type: 'posts' },
+      { query: 'Unknown' },
+      { query: 'Unknown', search_type: 'authors' },
+    ].map((item, index) => ({ ...item, id: String(index), created_at: '2026-03-20T00:00:00Z' }))
+    expect(buildTopSearchQueries(stats, history)).toEqual([
+      { query: 'Aggregate', count: 3 },
+      { query: 'Ocean', count: 0, tab: 'authors' },
+      { query: 'Beach', count: 0, tab: 'posts' },
+      { query: 'Sky', count: 0 },
+      { query: 'Unknown', count: 0 },
+    ])
+  })
+
   it('computes guest visibility hints from the shared visibility scope', () => {
     const guestVisibility = {
       tier: 'guest',

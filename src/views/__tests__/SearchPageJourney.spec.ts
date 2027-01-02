@@ -491,7 +491,9 @@ it('does not show posts from the previous query while the next search is loading
   }
 })
 
-async function mountHistoryPage(outcome: 'cleared' | 'rejected' | 'unavailable') {
+async function mountHistoryPage(
+  outcome: 'cleared' | 'rejected' | 'unavailable' | 'typed' | 'creator'
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/search', name: 'search', component: SearchPage }],
@@ -503,7 +505,17 @@ async function mountHistoryPage(outcome: 'cleared' | 'rejected' | 'unavailable')
   const previous = localStorage.getItem('search_history')
   const empty = { items: [], has_more: false, next_cursor: null }
   const created_at = '2026-10-01T00:00:00Z'
-  let items = [{ id: 'entry', query: 'Account term', created_at }]
+  let items =
+    outcome === 'typed'
+      ? [
+          { id: 'creator', query: 'Ocean', created_at, search_type: 'author' },
+          { id: 'article', query: 'Ocean', created_at, search_type: 'posts' },
+          { id: 'other', query: 'Ocean', created_at, filters: { tab: 'authors' } },
+          { id: 'travel', query: 'Travel', created_at, search_type: 'tag' },
+        ]
+      : outcome === 'creator'
+        ? [{ id: 'creator', query: 'Ocean', created_at, search_type: 'authors' }]
+        : [{ id: 'entry', query: 'Account term', created_at }]
   get.mockReset().mockImplementation(async (endpoint) => {
     const path = endpoint.split('?')[0]
     if (path === '/history/search') {
@@ -520,7 +532,10 @@ async function mountHistoryPage(outcome: 'cleared' | 'rejected' | 'unavailable')
   })
   post.mockReset().mockResolvedValue(undefined)
   localStorage.setItem('search_history', guestHistory)
-  const page = mount(SearchPage, { global: { plugins: [router, pinia, i18n] } })
+  const page = mount(SearchPage, {
+    attachTo: document.body,
+    global: { plugins: [router, pinia, i18n] },
+  })
   onTestFinished(() => {
     page.unmount()
     useToastStore(pinia).clear()
@@ -561,6 +576,279 @@ async function mountHistoryPage(outcome: 'cleared' | 'rejected' | 'unavailable')
 
   return { page, router, input, options, guestHistory, clearAccountHistory, checkGuestHistory }
 }
+
+async function openAuthorHistory(page: VueWrapper) {
+  const input = page.get<HTMLInputElement>('.search-input')
+  input.element.focus()
+  const entry = page.get<HTMLButtonElement>('.search-history-item__main')
+  entry.element.focus()
+  await entry.trigger('click')
+  await flushPromises()
+  expect(input.element.value).toBe('Ocean')
+  return input
+}
+
+it('returns from author results to search history without deleting it and can go back', async () => {
+  const { page, router, guestHistory } = await mountHistoryPage('typed')
+  expect(page.find('.search-reset').exists()).toBe(false)
+  const input = await openAuthorHistory(page)
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  const reset = page.get<HTMLButtonElement>('.search-reset')
+  expect(reset.text()).toBe('search.clearConditions')
+  reset.element.focus()
+  await reset.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search')
+  expect(page.find('.search-content').exists()).toBe(false)
+  expect(input.element.value).toBe('')
+  expect(document.activeElement).toBe(page.get('.search-history-section').element)
+  expect(page.findAll('.search-history-item')).toHaveLength(4)
+  expect(page.find('.discover-section').exists()).toBe(true)
+  expect(remove).not.toHaveBeenCalled()
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem('search_history')).toBe(guestHistory)
+  router.back()
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  expect(page.findAll('.filter-tab')[1]!.attributes('aria-pressed')).toBe('true')
+  expect(input.element.value).toBe('Ocean')
+})
+
+it('keeps editing separate from a refused reset and allows retrying', async () => {
+  const { page, router } = await mountHistoryPage('creator')
+  const input = await openAuthorHistory(page)
+  input.element.focus()
+  await page.get('.clear-btn').trigger('click')
+  expect(input.element.value).toBe('')
+  expect(page.get('.search-query-info').text()).toContain('Ocean')
+  await input.setValue('Draft')
+  const reset = page.get<HTMLButtonElement>('.search-reset')
+  reset.element.focus()
+  const removeGuard = router.beforeEach(() => false)
+  await reset.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  expect(input.element.value).toBe('Draft')
+  expect(document.activeElement).toBe(reset.element)
+  removeGuard()
+  await reset.trigger('click')
+  await flushPromises()
+  expect(input.element.value).toBe('')
+  expect(router.currentRoute.value.fullPath).toBe('/search')
+})
+
+it('cancels both searches on reset and never replaces recommendations with late results', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const requests: RequestConfig[] = []
+  get.mockReset().mockImplementation(async (endpoint, config) => {
+    if (endpoint.startsWith('/search/')) {
+      requests.push(config!)
+      return pending.promise
+    }
+    if (endpoint.split('?')[0] === '/posts') return { items: [{ id: 'random', title: 'For you' }] }
+    throw new Error('Unexpected endpoint: ' + endpoint)
+  })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/search', name: 'search', component: SearchPage }],
+  })
+  const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false })
+  await router.push('/search?q=Summer')
+  const page = mount(SearchPage, {
+    attachTo: document.body,
+    global: { plugins: [router, createPinia(), i18n] },
+  })
+  onTestFinished(() => {
+    pending.resolve({ items: [] })
+    page.unmount()
+  })
+  await flushPromises()
+  expect(requests.map((r) => r.signal?.aborted)).toEqual([false, false])
+  const reset = page.get<HTMLButtonElement>('.search-reset')
+  reset.element.focus()
+  await reset.trigger('click')
+  await flushPromises()
+  expect(requests.map((r) => r.signal?.aborted)).toEqual([true, true])
+  expect(document.activeElement).toBe(page.get('.discover-section').element)
+  pending.resolve({ items: [{ id: 'old', title: 'Late result' }] })
+  await flushPromises()
+  expect(page.get('.discover-section').text()).toContain('For you')
+  expect(page.text()).not.toContain('Late result')
+  expect(page.find('.search-results').exists()).toBe(false)
+})
+
+it('distinguishes typed account history in the list, delete actions and keyboard suggestions', async () => {
+  const { page, router, input, guestHistory } = await mountHistoryPage('typed')
+  expect(
+    page
+      .findAll('.search-history-item__meta')
+      .map((item) => item.text().split(' · ')[0])
+      .slice(0, 3)
+  ).toEqual(['search.tab.authors', 'search.tab.posts', 'search.tab.authors'])
+  expect(
+    page
+      .findAll('.search-history-item__delete')
+      .slice(0, 2)
+      .map((el) => el.attributes('aria-label'))
+  ).toEqual([
+    'search.deleteHistoryItem Ocean · search.tab.authors',
+    'search.deleteHistoryItem Ocean · search.tab.posts',
+  ])
+  expect(page.findAll('.dropdown-item .item-text').map((item) => item.text())).toEqual([
+    'Ocean',
+    'Ocean',
+    'Travel',
+  ])
+  await input.trigger('keydown', { key: 'ArrowDown' })
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  expect(page.findAll('.filter-tab')[1]?.attributes('aria-pressed')).toBe('true')
+  expect(post).toHaveBeenCalledWith(
+    '/history/search',
+    { query: 'Ocean', search_type: 'authors', filters: { tab: 'authors' }, result_count: 0 },
+    expect.anything()
+  )
+  await router.push('/search')
+  await flushPromises()
+  await page.findAll('.search-history-item__main')[1]!.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'posts' })
+  expect(page.findAll('.filter-tab')[0]?.attributes('aria-pressed')).toBe('true')
+  expect(localStorage.getItem('search_history')).toBe(guestHistory)
+})
+
+it('opens author results from a frequent query supplied by author history alone', async () => {
+  const { page, router } = await mountHistoryPage('creator')
+  const tag = page.get('.search-history-tag')
+  expect(tag.text()).toContain('search.tab.authors')
+  await tag.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  expect(page.get('.filter-tab:last-child').attributes('aria-pressed')).toBe('true')
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    '/history/search',
+    expect.objectContaining({ query: 'Ocean', search_type: 'authors' }),
+    expect.anything()
+  )
+})
+
+it('switches the current result type in place, preserving the query and back entry', async () => {
+  const { page, router } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean&tab=authors&extra=keep#section')
+  await flushPromises()
+  expect(page.findAll('.filter-tab')[1]?.attributes('aria-pressed')).toBe('true')
+  const before = get.mock.calls.length
+  await page.findAll('.filter-tab')[0]!.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'posts', extra: 'keep' })
+  expect(router.currentRoute.value.hash).toBe('#section')
+  await router.push('/search?q=Ocean&tab=authors')
+  await flushPromises()
+  expect(page.findAll('.filter-tab')[1]?.attributes('aria-pressed')).toBe('true')
+  expect(get).toHaveBeenCalledTimes(before)
+  expect(post).toHaveBeenCalledOnce()
+  router.back()
+  await flushPromises()
+  expect(page.findAll('.filter-tab')[0]?.attributes('aria-pressed')).toBe('true')
+  router.back()
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search')
+})
+
+it('restores the original results when returning from a different typed query to a legacy URL', async () => {
+  const { page, router } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean')
+  await flushPromises()
+  await router.push('/search?q=Wave&tab=authors')
+  await flushPromises()
+  router.back()
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean' })
+  expect(page.get('.filter-tab:first-child').attributes('aria-pressed')).toBe('true')
+  expect(post).toHaveBeenLastCalledWith(
+    '/history/search',
+    expect.objectContaining({ query: 'Ocean', search_type: 'posts' }),
+    expect.anything()
+  )
+  router.forward()
+  await flushPromises()
+  expect(page.get('.filter-tab:last-child').attributes('aria-pressed')).toBe('true')
+})
+
+it('rolls back two quick refused tab changes to the last confirmed tab on a legacy link', async () => {
+  const { page, router } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean')
+  await flushPromises()
+  router.beforeEach(() => false)
+  const [posts, authors] = page.findAll('.filter-tab')
+  await authors!.trigger('click')
+  await posts!.trigger('click')
+  await flushPromises()
+  expect(posts!.attributes('aria-pressed')).toBe('true')
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+})
+
+it('rolls back a pending tab change superseded by submitting the current legacy URL', async () => {
+  const { page, router, input } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean')
+  await flushPromises()
+  const pending = Promise.withResolvers<void>()
+  const stop = router.beforeEach(() => pending.promise)
+  const [posts, authors] = page.findAll('.filter-tab')
+  await authors!.trigger('click')
+  await flushPromises()
+  expect(authors!.attributes('aria-pressed')).toBe('true')
+  await input.setValue('Ocean')
+  await input.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  stop()
+  pending.resolve()
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+  expect(posts!.attributes('aria-pressed')).toBe('true')
+  await authors!.trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'authors' })
+  expect(post).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['refused', '/search?q=Wave'],
+  ['failed', '/search?q=Wave'],
+  ['refused', '/search?q=Ocean&tab=posts'],
+])('restores a legacy result after a %s navigation to %s', async (outcome, destination) => {
+  const { page, router } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean')
+  await flushPromises()
+  const pending = Promise.withResolvers<boolean>()
+  router.beforeEach((to) => (to.fullPath === destination ? pending.promise : true))
+  const [posts, authors] = page.findAll('.filter-tab')
+  await authors!.trigger('click')
+  const search = router.push(destination)
+  await flushPromises()
+  const error = new Error('Navigation failed')
+  if (outcome === 'failed') pending.reject(error)
+  else pending.resolve(false)
+  const result = await search.catch((reason: Error) => reason)
+  expect(result).toBeInstanceOf(Error)
+  expect(result === error).toBe(outcome === 'failed')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+  expect(posts!.attributes('aria-pressed')).toBe('true')
+  expect(post).toHaveBeenCalledOnce()
+})
+
+it('keeps the selected tab and the URL aligned if a route guard refuses a change', async () => {
+  const { page, router } = await mountHistoryPage('typed')
+  await router.push('/search?q=Ocean&tab=posts')
+  await flushPromises()
+  router.beforeEach((to) => to.query['tab'] !== 'authors')
+  await page.findAll('.filter-tab')[1]!.trigger('click')
+  await flushPromises()
+  expect(page.findAll('.filter-tab')[0]?.attributes('aria-pressed')).toBe('true')
+  expect(router.currentRoute.value.query).toEqual({ q: 'Ocean', tab: 'posts' })
+})
 
 it('clears account suggestions and keeps subsequent account searches out of guest history', async () => {
   const { router, input, options, guestHistory, clearAccountHistory, checkGuestHistory } =

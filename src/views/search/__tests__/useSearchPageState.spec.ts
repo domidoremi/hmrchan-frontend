@@ -42,6 +42,8 @@ mocks.pageSize = pageSizeState
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
   useRouter: () => ({
+    afterEach: () => vi.fn(),
+    onError: () => vi.fn(),
     push: mocks.routerPush,
     replace: mocks.routerReplace,
     back: mocks.routerBack,
@@ -1050,6 +1052,49 @@ describe('useSearchPageState', () => {
       wrapper.unmount()
     }
   })
+
+  it('records the linked tab before either list resolves and switches the same term without a new request', async () => {
+    routeState.query = { q: 'Ocean', tab: 'authors' }
+    authState.value = true
+    mocks.searchPosts.mockResolvedValue({ items: [{ id: 'post' }] })
+    mocks.searchAuthors.mockResolvedValue({ items: [{ id: 'one' }, { id: 'two' }] })
+    const { state } = mountSearchState()
+    expect(state.activeTab.value).toBe('authors')
+    await flushAsync()
+    expect(mocks.recordSearch).toHaveBeenCalledExactlyOnceWith(
+      'Ocean',
+      'authors',
+      2,
+      { tab: 'authors' },
+      { signal: expect.any(AbortSignal) }
+    )
+    routeState.query = { q: 'Ocean', tab: 'posts' }
+    await flushAsync()
+    expect(state.activeTab.value).toBe('posts')
+    expect(mocks.searchPosts).toHaveBeenCalledOnce()
+    expect(mocks.searchAuthors).toHaveBeenCalledOnce()
+    expect(mocks.recordSearch).toHaveBeenCalledOnce()
+    routeState.query = { q: 'Wave', tab: 'authors' }
+    await flushAsync()
+    expect(state.activeTab.value).toBe('authors')
+    expect(mocks.recordSearch).toHaveBeenLastCalledWith(
+      'Wave',
+      'authors',
+      2,
+      { tab: 'authors' },
+      { signal: expect.any(AbortSignal) }
+    )
+    expect(mocks.recordSearch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([{ tab: ['authors', 'posts'] }, { tab: 'unknown' }, { tab: null }])(
+    'ignores an invalid search tab $tab',
+    ({ tab }) => {
+      routeState.query = { q: 'Ocean', tab }
+      const { state } = mountSearchState()
+      expect(state.activeTab.value).toBe('posts')
+    }
+  )
 
   it('records only the starting tab and its own result count when switching tabs mid-search', async () => {
     authState.value = true
@@ -2474,14 +2519,14 @@ describe('useSearchPageState', () => {
 
     try {
       await flushAsync()
-      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+      expect(state.accountHistoryTerms.value).toEqual([{ term: 'cats' }])
       expect(state.isHistoryLoading.value).toBe(false)
       expect(state.isStatsLoading.value).toBe(true)
       stats.reject(new Error('stats unavailable'))
       await flushAsync()
       expect(state.statsError.value).toBeTruthy()
       expect(state.historyError.value).toBeNull()
-      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+      expect(state.accountHistoryTerms.value).toEqual([{ term: 'cats' }])
 
       mocks.getStats.mockResolvedValueOnce({ top_searches: [], search_history_count: 1 })
       await state.fetchSearchStats()
@@ -2514,7 +2559,7 @@ describe('useSearchPageState', () => {
 
       mocks.getSearchHistory.mockResolvedValueOnce({ items: [{ id: 'h1', query: 'cats' }] })
       await state.fetchSearchHistory()
-      expect(state.accountHistoryTerms.value).toEqual(['cats'])
+      expect(state.accountHistoryTerms.value).toEqual([{ term: 'cats' }])
       expect(state.historyError.value).toBeNull()
       expect(mocks.getStats).toHaveBeenCalledTimes(1)
     } finally {

@@ -35,6 +35,8 @@ enableAutoUnmount(afterEach)
 vi.mock('vue-router', () => ({
   useRoute: () => routeState,
   useRouter: () => ({
+    afterEach: () => vi.fn(),
+    onError: () => vi.fn(),
     push: mocks.routerPush,
     replace: mocks.routerReplace,
     back: mocks.routerBack,

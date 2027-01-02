@@ -1,11 +1,24 @@
 import type { AuthorListItem, PostListItem, PublicVisibilityScope } from '@/api'
 import type { HistoryStats, SearchHistoryItem } from '@/api/historyService'
+import { searchTab, searchTermKey, type SearchTabId, type SearchTerm } from '@/utils/searchTarget'
 
-export type SearchTabId = 'posts' | 'authors'
+export function historyTab(item: SearchHistoryItem) {
+  return searchTab(item.search_type) ?? searchTab(item.filters?.['tab'])
+}
+
+export function historyTerms(history: SearchHistoryItem[]): SearchTerm[] {
+  const terms = new Map<string, SearchTerm>()
+  for (const item of history) {
+    const entry = { term: item.query.trim(), tab: historyTab(item) }
+    terms.set(searchTermKey(entry), entry)
+  }
+  return [...terms.values()]
+}
 
 export interface SearchQueryCount {
   query: string
   count: number
+  tab?: SearchTabId
 }
 
 function hasText(value: unknown): boolean {
@@ -35,21 +48,22 @@ export function buildTopSearchQueries(
   searchStats: HistoryStats | null,
   searchHistory: SearchHistoryItem[]
 ): SearchQueryCount[] {
-  const combined = new Map<string, number>()
+  const combined = new Map<string, SearchQueryCount>()
 
   for (const item of searchStats?.top_searches ?? []) {
-    combined.set(item.query, item.count)
+    combined.set(item.query, { query: item.query, count: item.count })
   }
 
+  // Only history can supply a category. Never split server counts or guess for mixed terms.
   for (const item of searchHistory) {
-    if (!combined.has(item.query)) {
-      combined.set(item.query, 0)
-    }
+    const query = item.query
+    const tab = historyTab(item)
+    const previous = combined.get(query)
+    if (!previous) combined.set(query, tab ? { query, count: 0, tab } : { query, count: 0 })
+    else if (previous.tab !== tab) delete previous.tab
   }
 
-  return Array.from(combined.entries())
-    .map(([query, count]) => ({ query, count }))
-    .slice(0, 5)
+  return Array.from(combined.values()).slice(0, 5)
 }
 
 export function computeMayHaveMoreResults(options: {

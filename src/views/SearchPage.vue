@@ -63,6 +63,9 @@
                 </template>
               </ControlButton>
             </ControlGroup>
+            <ControlButton class="search-reset" size="compact" @click="resetResults">
+              {{ $t('search.clearConditions') }}
+            </ControlButton>
           </div>
         </PageToolbar>
 
@@ -263,14 +266,15 @@
               />
 
               <div v-else-if="searchHistory.length" class="search-history-list">
-                <article v-for="item in searchHistory" :key="item.id" class="search-history-item">
+                <article v-for="item in historyRows" :key="item.id" class="search-history-item">
                   <button
                     type="button"
                     class="search-history-item__main"
-                    @click="runSearch(item.query)"
+                    @click="runSearch(item.query, item.tab)"
                   >
                     <span class="search-history-item__query">{{ item.query }}</span>
                     <span class="search-history-item__meta">
+                      <template v-if="item.typeLabel">{{ item.typeLabel }} · </template>
                       {{ formatHistoryTime(item.created_at) }}
                     </span>
                   </button>
@@ -278,7 +282,7 @@
                     type="button"
                     class="search-history-item__delete"
                     :disabled="isHistoryMutating"
-                    :aria-label="`${$t('search.deleteHistoryItem')} ${item.query}`"
+                    :aria-label="item.deleteLabel"
                     :title="$t('search.deleteHistoryItem')"
                     @click="deleteSearchHistoryItem(item.id)"
                   >
@@ -329,9 +333,10 @@
                     :key="item.query"
                     class="search-history-tag"
                     size="compact"
-                    @click="runSearch(item.query)"
+                    @click="runSearch(item.query, item.tab)"
                   >
-                    <span>#{{ item.query }}</span>
+                    #{{ item.query }}
+                    <template v-if="item.tab"> · {{ $t(`search.tab.${item.tab}`) }}</template>
                     <template #end>
                       <span v-if="item.count" class="search-history-tag__count">{{
                         item.count
@@ -431,6 +436,7 @@ import PostCardSkeleton from '@/components/business/PostCardSkeleton.vue'
 import LoadMoreSection from '@/components/ui/LoadMoreSection.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import { useSearchPageState } from './search/useSearchPageState'
+import { historyTab } from './search/searchPageModel'
 
 const { t } = useI18n()
 const {
@@ -475,6 +481,7 @@ const {
   goToLogin,
   formatHistoryTime,
   runSearch,
+  resetSearch,
   fetchSearchInsights,
   fetchSearchHistory,
   fetchSearchStats,
@@ -484,9 +491,28 @@ const {
   getAuthorMemo,
 } = useSearchPageState()
 
+const historyRows = computed(() =>
+  searchHistory.value.map((item) => {
+    const tab = historyTab(item)
+    const typeLabel = tab ? t(`search.tab.${tab}`) : ''
+    const label = typeLabel ? item.query + ' · ' + typeLabel : item.query
+    return { ...item, tab, typeLabel, deleteLabel: t('search.deleteHistoryItem') + ' ' + label }
+  })
+)
+
 const searchResults = useTemplateRef<HTMLElement>('searchResults')
 const historySection = useTemplateRef<HTMLElement>('historySection')
 const discoverSection = useTemplateRef<HTMLElement>('discoverSection')
+
+async function resetResults(event: MouseEvent) {
+  const hadFocus = event.currentTarget === document.activeElement
+  await resetSearch()
+  await nextTick()
+  if (!hadFocus || query.value || document.activeElement !== document.body) return
+  const section = historySection.value ?? discoverSection.value
+  section?.focus({ preventScroll: true })
+}
+
 const resultCount = computed(() =>
   activeTab.value === 'posts' ? results.value.length : authors.value.length
 )
