@@ -45,6 +45,7 @@ export interface JournalDiscussion {
   id: string
   title: string
   text: string
+  reference?: { id: string; title: string }
   author: string
   category: string
   replies: number
@@ -189,10 +190,12 @@ export const discussionCategories: ReadonlyMap<string, string> = new Map(
 )
 
 export function discussionModel(item: Discussion): JournalDiscussion {
+  const reference = item.referenced_post
   return {
     id: item.id,
     title: item.title,
     text: item.content,
+    ...(reference ? { reference: { id: reference.id, title: reference.title.trim() } } : {}),
     author: item.author.username,
     category: discussionCategories.get(item.category) ?? '日常闲聊',
     replies: item.comments_count,

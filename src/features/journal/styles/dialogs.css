@@ -458,11 +458,36 @@ body.site-body.app-dialog-open {
   font-size: 10px;
   color: var(--muted);
 }
+.site-body #app-dialog .discussion-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-bottom: 16px;
+}
+.site-body #app-dialog .discussion-links a {
+  min-height: 44px;
+  max-width: 100%;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.site-body #app-dialog #discussion-reference {
+  flex: 1 1 210px;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.site-body #app-dialog #discussion-reference small {
+  display: block;
+  color: var(--muted);
+}
 .site-body #app-dialog .comment-entry {
   padding: 18px 0;
   border-top: 1px solid var(--line);
   font-size: 11px;
 }
+.site-body #app-dialog .discussion-links a:focus-visible,
 .site-body #app-dialog .comment-entry:focus-visible,
 .site-body #app-dialog .discussion-end:focus-visible {
   outline: 0.125rem solid var(--accent);

@@ -62,6 +62,7 @@ function createDialogRouter() {
       { path: '/community', component: {} },
       { path: '/login', name: 'login', component: {} },
       { path: '/community/discussions/:id', name: 'discussion-detail', component: {} },
+      { path: '/post/:id', name: 'post-detail', component: {} },
     ],
   })
 }
@@ -1078,6 +1079,29 @@ describe('discussion dialog language', () => {
     mocks.push.mockImplementation(linkRouter.push)
     return linkRouter
   }
+
+  it('does not offer a broken full discussion link for a fixture without a public ID', () => {
+    discussion.open({ ...item(), id: 'example' })
+    expect(host.dialog.querySelector('.discussion-links')).toBeNull()
+    expect(mocks.get).not.toHaveBeenCalled()
+  })
+
+  it('keeps a failed detail link retryable without closing the discussion or dropping a draft', async () => {
+    const router = await loginRouter()
+    mocks.push.mockRejectedValueOnce(new Error('Navigation failed'))
+    discussion.open(item())
+    await flushPromises()
+    const input = await setReplyDraft('Still editing')
+    const link = host.dialog.querySelector<HTMLAnchorElement>('#discussion-details')!
+    link.click()
+    await flushPromises()
+    expect(runtime.UI.toast).toHaveBeenCalledExactlyOnceWith(i18n.global.t('toast.actionFailed'))
+    expect(host.dialog.open).toBe(true)
+    expect(input.value).toBe('Still editing')
+    link.click()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/community/discussions/' + id)
+  })
 
   it('offers guests a localized login action and returns directly to the selected discussion', async () => {
     const router = await loginRouter()
