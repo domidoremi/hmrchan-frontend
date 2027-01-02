@@ -120,6 +120,7 @@ import {
   render,
   ref,
   shallowRef,
+  unref,
   useTemplateRef,
   watch,
   nextTick,
@@ -226,6 +227,7 @@ const initialFeed =
 const {
   posts,
   events,
+  eventMonth,
   discussions,
   discussionRevision,
   resourceStates,
@@ -866,7 +868,7 @@ watch(
   },
   { immediate: true, flush: 'post' }
 )
-watch(events, (items, _, onCleanup) => eventDialogs.remember(items, onCleanup), {
+watch(events, (items, _, onCleanup) => eventDialogs.remember(items, onCleanup, unref(eventMonth)), {
   immediate: true,
 })
 watch(

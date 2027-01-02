@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ScheduleResponse } from '@/api/scheduleService'
-import { scheduleCalendarFile } from '../scheduleCalendarFile'
+import { savedScheduleCalendarFile, scheduleCalendarFile } from '../scheduleCalendarFile'
 
 const live = {
   id: '01956C36-70A0-79AD-BEE5-E9E279AE61FC',
@@ -57,6 +57,18 @@ describe('schedule calendar file', () => {
     expect(file.contents).toContain('DTSTAMP:20260714T000000Z')
     expect(file.contents).not.toContain('DTEND')
     expect(file.contents).not.toContain('DURATION')
+  })
+
+  it('uses the full 75 octets and never splits a code point at a continuation', () => {
+    const first = 'a'.repeat(67)
+    const next = '花'.repeat(23) + '🌸'
+    expect(exportEvent({ title: first })!.contents).toContain('SUMMARY:' + first + '\r\nURL:')
+    expect(exportEvent({ title: first + 'b' })!.contents).toContain(
+      'SUMMARY:' + first + '\r\n b\r\nURL:'
+    )
+    expect(exportEvent({ title: first + next + '🌸' })!.contents).toContain(
+      'SUMMARY:' + first + '\r\n ' + next + '\r\n 🌸\r\nURL:'
+    )
   })
 
   it('escapes plain text, uses the lead and wraps multibyte characters without splitting them', () => {
@@ -135,4 +147,64 @@ describe('schedule calendar file', () => {
       expect(exportEvent({ ...event, start_date: '2026-01-01T00:00:00Z' })).toBeNull()
     }
   )
+})
+
+describe('saved schedule calendar', () => {
+  const permalink = (id: string) => 'https://example.test/site/schedule/' + id
+  const start = '2026-12-31T16:00:00Z'
+  const holiday: ScheduleResponse = {
+    ...live,
+    id: 'new-year',
+    title: '新年🌸'.repeat(12),
+    is_all_day: true,
+    start_date: start,
+    end_date: null,
+    metadata: {
+      schedule_time: {
+        version: 1,
+        all_day: true,
+        zone: 'Asia/Taipei',
+        start,
+        end: null,
+        start_day: '2027-01-01',
+        end_day: null,
+      },
+    },
+  }
+
+  it('keeps saved order and the original URL but writes just one VEVENT per UID', () => {
+    const file = savedScheduleCalendarFile(
+      [holiday, live, { ...live, id: live.id.toLowerCase(), title: 'Duplicate' }],
+      permalink
+    )!
+    expect(file.filename).toBe('momichan-saved.ics')
+    expect(file.count).toBe(2)
+    const text = unfold(file.contents)
+    expect(text.match(/^BEGIN:VCALENDAR/gm)).toHaveLength(1)
+    expect(text.match(/^END:VCALENDAR/gm)).toHaveLength(1)
+    expect(text.match(/^BEGIN:VEVENT/gm)).toHaveLength(2)
+    expect(text.match(/^END:VEVENT/gm)).toHaveLength(2)
+    expect(text).toContain('DTSTART;VALUE=DATE:20270101\r\nDTEND;VALUE=DATE:20270102')
+    expect(text).toContain('DTSTART:20261101T053000Z\r\nDTEND:20261101T063000Z')
+    expect(text).toContain('SUMMARY:' + holiday.title)
+    expect(text).toContain('URL:' + permalink(holiday.id) + '\r\nEND:VEVENT\r\nBEGIN:VEVENT')
+    expect(text).toContain('URL:' + permalink(live.id) + '\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+    expect(text).not.toContain('Duplicate')
+    for (const line of file.contents.split('\r\n')) {
+      expect(new TextEncoder().encode(line).length).toBeLessThanOrEqual(75)
+    }
+  })
+
+  it('reports only exportable events without inventing dates for incomplete records', () => {
+    const invalid = [
+      { ...holiday, metadata: null },
+      { ...live, id: 'draft', is_published: false },
+      { ...live, id: 'bad-end', end_date: live.start_date },
+    ]
+    const file = savedScheduleCalendarFile([...invalid, live], permalink)!
+    expect(file.count).toBe(1)
+    expect(file.contents).toBe(scheduleCalendarFile(live, permalink(live.id))!.contents)
+    expect(savedScheduleCalendarFile(invalid, permalink)).toBeNull()
+    expect(savedScheduleCalendarFile([], permalink)).toBeNull()
+  })
 })

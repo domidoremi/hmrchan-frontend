@@ -250,7 +250,7 @@ export function installUI(runtime, environment) {
           : snapshot.focus && el.querySelector(snapshot.focus)
       const fallback = el.querySelector('#dialog-title')
       fallback?.setAttribute('tabindex', '-1')
-      ;(target || fallback)?.focus({ preventScroll: true })
+      ;(target && !target.hidden ? target : fallback)?.focus({ preventScroll: true })
       body.scrollTop = snapshot.scroll
     } else if (wasOpen || !el.querySelector('[autofocus]')) {
       const heading = el.querySelector('#dialog-title')
@@ -273,7 +273,7 @@ export function installUI(runtime, environment) {
   }
   function backDialog() {
     const previous = dialogTrail.pop()
-    if (!previous) return
+    if (!previous) return false
     returning = true
     try {
       previous.render()
@@ -292,6 +292,7 @@ export function installUI(runtime, environment) {
     })
     if (snapshot.focus) content.querySelector(snapshot.focus)?.focus({ preventScroll: true })
     content.scrollTop = snapshot.scroll
+    return true
   }
   function closeDialog(immediate = false) {
     const el = document.querySelector('#app-dialog')
@@ -352,7 +353,7 @@ export function installUI(runtime, environment) {
       event.key === 'Enter' &&
       event.repeat &&
       event.target.matches?.(
-        'button[data-remind],button[data-dialog-save],button[data-dialog-like]'
+        'button[data-remind],button[data-dialog-save],button[data-dialog-like],a[download]'
       )
     )
       event.preventDefault()
@@ -424,6 +425,7 @@ export function installUI(runtime, environment) {
     escape,
     toast,
     openDialog,
+    backDialog,
     closeDialog,
     read,
     save,

@@ -57,6 +57,8 @@ export interface JournalDiscussion {
 }
 export interface JournalEvent {
   id: string
+  // Display labels omit the end time and source time zone. Fixtures have no source.
+  readonly calendarSource?: ScheduleResponse
   title: string
   day: number
   month: number
@@ -212,6 +214,7 @@ export function eventModel(item: ScheduleResponse): JournalEvent {
     item.display_day ?? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei' }).format(date)
   return {
     id: item.id,
+    calendarSource: item,
     title: item.title,
     day: Number(day.slice(-2)),
     month: Number(day.slice(5, 7)),

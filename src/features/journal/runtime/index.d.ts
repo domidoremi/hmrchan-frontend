@@ -41,6 +41,7 @@ export interface JournalRuntime {
     escape(value: unknown): string
     focusSelector(element: Element | null): string
     refreshBackLabel(): void
+    backDialog(): boolean
     closeDialog(immediate?: boolean): void
     toast(message: string, action?: JournalToastAction, options?: JournalToastOptions): void
     dispose(): void

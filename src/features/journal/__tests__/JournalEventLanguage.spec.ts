@@ -6,9 +6,10 @@ import type { ScheduleResponse } from '@/api/scheduleService'
 import { ApiError } from '@/api/client'
 import { createJournalRuntime, type JournalRuntime } from '../runtime'
 import { useJournalEvents } from '../useJournalEvents'
-import type { JournalEvent } from '../models'
+import { eventModel, type JournalEvent } from '../models'
 import { createJournalTestI18n } from './journalTestI18n'
 import { prepareJournalDialogHost } from './journalDialogHost'
+import { mockCalendarDownloads } from './journalCalendarDownloads'
 import { journalDateLabel } from '../localizedDate'
 
 const mocks = vi.hoisted(() => ({
@@ -111,6 +112,7 @@ beforeEach(async () => {
 afterEach(() => {
   wrapper.unmount()
   runtime.dispose()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
 })
@@ -133,6 +135,299 @@ function monthEvents(month: string, count: number): JournalEvent[] {
     title: `${month} event ${index + 1}`,
   }))
 }
+
+describe('saved schedule download', () => {
+  const { create, revoke, download, readCalendar } = mockCalendarDownloads()
+  const second = { ...detailItem(), id: 'second', title: 'Evening show' }
+
+  it('combines monthly rows and details once, preserving the saved URL and real times', async () => {
+    const original = id.toUpperCase()
+    values = JSON.stringify([original, second.id, id])
+    events.remember([eventModel({ ...detailItem(), end_date: '2026-11-11T14:00:00Z' })])
+    mocks.getById.mockResolvedValueOnce(second)
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(download()).toBeNull()
+    expect(create).not.toHaveBeenCalled()
+    await flushPromises()
+
+    const link = download()!
+    expect(link.download).toBe('momichan-saved.ics')
+    expect(link.getAttribute('href')).toBe('blob:calendar-1')
+    expect(link.textContent).toContain(i18n.global.t('schedule.detail.downloadCalendar'))
+    const contents = await readCalendar(0)
+    expect(contents.match(/^BEGIN:VEVENT/gm)).toHaveLength(2)
+    expect(contents).toContain('DTEND:20261111T140000Z')
+    expect(contents).toContain('URL:' + window.location.origin + '/schedule/' + original + '\r\n')
+    expect(contents).toContain('URL:' + window.location.origin + '/schedule/second\r\n')
+    expect(contents).not.toContain('month=')
+    expect(contents).not.toContain(item().url)
+    expect(mocks.getById.mock.calls.map(([key]) => key)).toEqual([second.id])
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+
+    link.focus()
+    const pressEnter = (repeat: boolean) =>
+      link.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          repeat,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    expect(pressEnter(false)).toBe(true)
+    expect(pressEnter(true)).toBe(false)
+    for (const locale of ['ja', 'zh-TW', 'zh-CN', 'en'] as const) {
+      i18n.global.locale.value = locale
+      await nextTick()
+      expect(download()).toBe(link)
+      expect(document.activeElement).toBe(link)
+      expect(link.textContent).toContain(i18n.global.t('schedule.detail.downloadCalendar'))
+    }
+    expect(create).toHaveBeenCalledOnce()
+    expect(revoke).not.toHaveBeenCalled()
+    runtime.UI.closeDialog(true)
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:calendar-1')
+  })
+
+  it('keeps the saved date and exported date aligned for a legacy all-day month entry', async () => {
+    values = JSON.stringify([id])
+    const start = '2026-06-30T15:00:00Z'
+    const legacy = eventModel({
+      ...detailItem(),
+      start_date: start,
+      is_all_day: true,
+      metadata: {
+        schedule_time: {
+          version: 1,
+          zone: 'Asia/Tokyo',
+          start,
+          all_day: true,
+          start_day: '2026-07-01',
+        },
+      },
+    })
+    events.remember([legacy])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const row = document.querySelector<HTMLButtonElement>('.search-result')!
+    expect(row.querySelector('.notification-date')?.getAttribute('data-date')).toBe('2026-07-01')
+    expect(await readCalendar(0)).toContain('DTSTART;VALUE=DATE:20260701')
+    row.click()
+    expect(document.querySelector('.event-date')?.getAttribute('data-date')).toBe('2026-07-01')
+    expect(legacy.date).toBe('2026-06-30')
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it.each(['gone', 'moved'])(
+    'rechecks a cold detail missing from a newer month while a sibling is pending (%s)',
+    async (result) => {
+      const pending = Promise.withResolvers<ScheduleResponse>()
+      values = JSON.stringify([id, second.id])
+      mocks.getById.mockResolvedValueOnce(detailItem()).mockReturnValueOnce(pending.promise)
+      if (result === 'gone') mocks.getById.mockRejectedValueOnce(new ApiError('Gone', 410))
+      else
+        mocks.getById.mockResolvedValueOnce({ ...detailItem(), start_date: '2026-12-20T08:00:00Z' })
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+      events.remember([], undefined, '2026-11')
+      expect(download()).toBeNull()
+      pending.resolve({ ...second, start_date: '2026-12-12T08:00:00Z' })
+      await flushPromises()
+      expect(mocks.getById.mock.calls.map(([key]) => key)).toEqual([id, second.id, id])
+      const contents = await readCalendar(download()!)
+      expect(contents).not.toContain('DTSTART:20261111T120000Z')
+      expect(contents).toContain('DTSTART:20261212T080000Z')
+      expect(contents.includes(id)).toBe(result === 'moved')
+      expect(contents.includes('DTSTART:20261220T080000Z')).toBe(result === 'moved')
+      expect(Boolean(document.querySelector('[data-remove-unavailable]'))).toBe(result === 'gone')
+      expect(download()?.textContent?.includes('1/2')).toBe(result === 'gone')
+      expect(create).toHaveBeenCalledOnce()
+      expect(localStorage.setItem).not.toHaveBeenCalled()
+    }
+  )
+
+  it('queues a recheck after the pending details, never exporting the old time', async () => {
+    const pending = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify([id, second.id])
+    events.remember([eventModel(detailItem())])
+    mocks.getById.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      ...detailItem(),
+      start_date: '2026-12-10T08:00:00Z',
+    })
+    document.dispatchEvent(new Event('journalnotifications'))
+    events.remember([], undefined, '2026-11')
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(download()).toBeNull()
+    expect(mocks.getById.mock.calls[0]![1].signal.aborted).toBe(false)
+    pending.resolve({ ...second, start_date: '2026-12-11T12:00:00Z' })
+    await flushPromises()
+    expect(mocks.getById.mock.calls.map(([key]) => key)).toEqual([second.id, id])
+    expect(create).toHaveBeenCalledOnce()
+    const contents = await readCalendar(0)
+    expect(contents.match(/^DTSTART:.*$/gm)).toEqual([
+      'DTSTART:20261210T080000Z',
+      'DTSTART:20261211T120000Z',
+    ])
+  })
+
+  it('discards a pending detail that predates a monthly addition and removal', async () => {
+    const initial = Promise.withResolvers<ScheduleResponse>()
+    values = JSON.stringify([id, second.id])
+    mocks.getById
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValueOnce({ ...second, start_date: '2026-12-11T12:00:00Z' })
+      .mockRejectedValueOnce(new ApiError('Gone', 410))
+    document.dispatchEvent(new Event('journalnotifications'))
+    events.remember([eventModel(detailItem())], undefined, '2026-11')
+    expect(document.querySelector('.search-result')?.textContent).toContain(item().title)
+    events.remember([], undefined, '2026-11')
+    expect(document.querySelector('.search-result')).toBeNull()
+    initial.resolve(detailItem())
+    await flushPromises()
+    expect(mocks.getById.mock.calls.map(([key]) => key)).toEqual([id, second.id, id])
+    expect(document.querySelector('[data-remove-unavailable]')).not.toBeNull()
+    expect(download()?.textContent).toContain('1/2')
+    const contents = await readCalendar(0)
+    expect(contents).not.toContain(id)
+    expect(contents).toContain('SUMMARY:Evening show')
+    expect(create).toHaveBeenCalledOnce()
+  })
+
+  it('returns from a vanished preview and checks the saved row before offering a new file', async () => {
+    values = JSON.stringify([id])
+    events.remember([eventModel(detailItem())])
+    document.dispatchEvent(new Event('journalnotifications'))
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    expect(document.querySelector('.event-dialog-remind')).not.toBeNull()
+    mocks.getById.mockResolvedValueOnce({ ...detailItem(), start_date: '2026-12-10T08:00:00Z' })
+    events.remember([], undefined, '2026-11')
+    expect(document.querySelector('.event-dialog-remind')).toBeNull()
+    expect(download()).toBeNull()
+    await flushPromises()
+    expect(mocks.getById).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.querySelector('.notification-date')?.getAttribute('data-date')).toBe(
+      '2026-12-10'
+    )
+    expect(document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.hidden).toBe(true)
+    expect(await readCalendar(1)).toContain('DTSTART:20261210T080000Z')
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('closes a vanished standalone preview only when the matching month finishes', () => {
+    openEvent(eventModel(detailItem()))
+    events.remember([])
+    events.remember([], undefined, '2026-12')
+    expect(document.querySelector('#app-dialog.event-dialog[open]')).not.toBeNull()
+    events.remember([], undefined, '2026-11')
+    expect(document.querySelector('#app-dialog[open]')).toBeNull()
+    expect(mocks.getById).not.toHaveBeenCalled()
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('rechecks a row missing from a finished month only on demand if the dialog is closed', async () => {
+    values = JSON.stringify([id])
+    events.remember([eventModel(detailItem())])
+    events.remember([], undefined, '2026-11')
+    expect(mocks.getById).not.toHaveBeenCalled()
+    mocks.getById.mockRejectedValueOnce(new ApiError('Gone', 410))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(mocks.getById).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object))
+    expect(document.querySelector('[data-remove-unavailable]')).not.toBeNull()
+    expect(create).not.toHaveBeenCalled()
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an existing link after a calendar change and discards it if the row becomes invalid', async () => {
+    values = JSON.stringify([id])
+    events.remember([eventModel(detailItem())])
+    document.dispatchEvent(new Event('journalnotifications'))
+    const link = download()!
+    link.focus()
+    events.remember([eventModel({ ...detailItem(), start_date: '2026-11-11T10:00:00Z' })])
+    expect(download()).toBe(link)
+    expect(document.activeElement).toBe(link)
+    expect(link.getAttribute('href')).toBe('blob:calendar-2')
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:calendar-1')
+    expect(await readCalendar(1)).toContain('DTSTART:20261111T100000Z')
+    events.remember([eventModel({ ...detailItem(), is_published: false })])
+    expect(download()).toBeNull()
+    expect(revoke.mock.calls).toEqual([['blob:calendar-1'], ['blob:calendar-2']])
+    expect(document.activeElement).toBe(document.querySelector('#dialog-title'))
+    expect(runtime.UI.openDialog).toHaveBeenCalledOnce()
+    expect(mocks.getById).not.toHaveBeenCalled()
+  })
+
+  it('shows the included share on partial failure, then refreshes it after a retry', async () => {
+    values = JSON.stringify([id, second.id, 'removed'])
+    events.remember([eventModel(detailItem())])
+    mocks.getById
+      .mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      .mockRejectedValueOnce(new ApiError('Removed', 410))
+    document.dispatchEvent(new Event('journalnotifications'))
+    await flushPromises()
+    expect(download()?.textContent).toContain('1/3')
+    expect((await readCalendar(0)).match(/^BEGIN:VEVENT/gm)).toHaveLength(1)
+    mocks.getById.mockResolvedValueOnce(second).mockRejectedValueOnce(new ApiError('Removed', 410))
+    document.querySelector<HTMLButtonElement>('[data-action="notifications"]')!.click()
+    expect(download()).toBeNull()
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:calendar-1')
+    await flushPromises()
+    expect(download()?.textContent).toContain('2/3')
+    expect(await readCalendar(1)).toContain('SUMMARY:Evening show')
+    document.querySelector<HTMLButtonElement>('[data-remove-unavailable]')!.click()
+    expect(download()?.textContent).not.toContain('2/3')
+    expect(download()?.getAttribute('href')).toBe('blob:calendar-3')
+    expect(JSON.parse(values)).toEqual([id, second.id])
+  })
+
+  it('skips display-only entries, unconfirmed sources and unreadable saved lists', () => {
+    values = JSON.stringify([id])
+    events.remember([item()])
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(download()).toBeNull()
+    events.remember([{ ...eventModel(second), id }])
+    expect(download()).toBeNull()
+    events.remember([eventModel({ ...detailItem(), is_all_day: true })])
+    expect(download()).toBeNull()
+    expect(create).not.toHaveBeenCalled()
+    events.remember([eventModel(detailItem())])
+    expect(download()).not.toBeNull()
+    download()!.focus()
+    values = JSON.stringify([id, 4])
+    storageChanged()
+    expect(download()).toBeNull()
+    expect(document.activeElement).toBe(document.querySelector('#dialog-title'))
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:calendar-1')
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
+  it('releases the download on dialog replacement, storage changes, account switch and unmount', async () => {
+    values = JSON.stringify([id])
+    events.remember([eventModel(detailItem()), eventModel(second)])
+    document.dispatchEvent(new Event('journalnotifications'))
+    document.querySelector<HTMLButtonElement>('.search-result')!.click()
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:calendar-1')
+    document.querySelector<HTMLButtonElement>('[data-dialog-back]')!.click()
+    expect(download()?.getAttribute('href')).toBe('blob:calendar-2')
+    download()!.focus()
+    values = JSON.stringify([second.id])
+    storageChanged()
+    expect(document.activeElement).toBe(download())
+    expect(await readCalendar(2)).not.toContain(id)
+    expect(revoke).toHaveBeenLastCalledWith('blob:calendar-2')
+    mocks.auth.user.id = 'another-owner'
+    expect(revoke).toHaveBeenLastCalledWith('blob:calendar-3')
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(download()?.getAttribute('href')).toBe('blob:calendar-4')
+    wrapper.unmount()
+    expect(revoke.mock.calls).toEqual([
+      ['blob:calendar-1'],
+      ['blob:calendar-2'],
+      ['blob:calendar-3'],
+      ['blob:calendar-4'],
+    ])
+  })
+})
 
 describe('event dialog language', () => {
   it.each([null, 'https://example.com/event'])(

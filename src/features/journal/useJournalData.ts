@@ -53,7 +53,7 @@ export function useJournalData(
     auth = useAuthStore(),
     favorites = useFavoritesStore()
   const posts = ref<JournalPost[]>(initialFeed?.posts ?? []),
-    events = ref<JournalEvent[]>([]),
+    eventCalendar = ref<{ items: JournalEvent[]; month?: string }>({ items: [] }),
     discussions = ref<JournalDiscussion[]>([])
   const requestStates = ref<JournalResourceStates>({
     // If a continuation was aborted on leave, resume from its cursor without a busy state.
@@ -196,7 +196,7 @@ export function useJournalData(
       feedCursors.clear()
       feedCursor.value = null
       posts.value = liveFavorites.value ? favoritePosts.value : []
-      if (!keepEvents) events.value = []
+      if (!keepEvents) eventCalendar.value = { items: [] }
       if (!keepDiscussions) discussions.value = []
       requestStates.value = {
         posts: 'idle',
@@ -224,13 +224,15 @@ export function useJournalData(
                 avatar: null,
                 authorId: null,
               }))
-        events.value = reference.events.map((event) => ({
-          ...event,
-          month: 11,
-          date: '2026-11-' + String(event.day).padStart(2, '0'),
-          description: event.desc,
-          url: null,
-        }))
+        eventCalendar.value = {
+          items: reference.events.map((event) => ({
+            ...event,
+            month: 11,
+            date: '2026-11-' + String(event.day).padStart(2, '0'),
+            description: event.desc,
+            url: null,
+          })),
+        }
         discussions.value = reference.discussions
         requestStates.value = { posts: 'ready', events: 'ready', discussions: 'ready' }
         return
@@ -331,7 +333,8 @@ export function useJournalData(
               next = nextCursor
               if (!next) break
             } while (true)
-            events.value = [...collected.values()]
+            // Only a complete page sequence can invalidate previously saved rows for this month.
+            eventCalendar.value = { items: [...collected.values()], month: selectedMonth }
           })
         )
       if (page.value === 'community' || (homeSection('discussions') && !more && !keepDiscussions))
@@ -398,7 +401,7 @@ export function useJournalData(
         // month for focus/feedback, and empty or failed feeds still need a fresh first page.
         const state = requestStates.value.posts
         if ((state === 'loading' && !hasMore.value) || (state === 'ready' && posts.value.length)) {
-          events.value = []
+          eventCalendar.value = { items: [] }
           void request({ only: 'events' })
           return
         }
@@ -418,7 +421,8 @@ export function useJournalData(
   })
   return {
     posts,
-    events,
+    events: computed(() => eventCalendar.value.items),
+    eventMonth: computed(() => eventCalendar.value.month),
     discussions,
     discussionRevision,
     resourceStates,

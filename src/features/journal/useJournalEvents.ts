@@ -12,10 +12,13 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores'
 import { ApiError } from '@/api/client'
-import { scheduleService } from '@/api/scheduleService'
+import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
 import { matchesPublicId, publicIdKey } from '@/types/publicId'
 import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
+import { liveScheduleDetailKey, matchScheduleDetail } from '@/utils/scheduleDetail'
 import { resolveScheduleSourceDays } from '@/utils/scheduleSourceTime'
+import { savedScheduleCalendarFile } from '@/views/schedule/scheduleCalendarFile'
+import { resolveScheduleDetailPermalink } from '@/views/schedule/schedulePageModel'
 import { eventModel, type JournalEvent } from './models'
 import { journalDateLabel } from './localizedDate'
 import { journalEventTimeLabel } from './localizedEventTime'
@@ -24,7 +27,6 @@ import type { JournalRuntime } from './runtime'
 
 const detailFields = [
   'title',
-  'date',
   'time',
   'allDay',
   'venue',
@@ -33,6 +35,19 @@ const detailFields = [
   'description',
   'url',
 ] as const
+
+// Older month endpoints group by Taipei date. Keep that grid intact while matching the
+// civil day shown in the full detail and written to the calendar file.
+function dialogDate(item: JournalEvent) {
+  const source = item.calendarSource
+  if (source && !source.display_day) return resolveScheduleSourceDays(source)?.start ?? item.date
+  return item.date
+}
+
+function detailModel(event: ScheduleResponse) {
+  const source = resolveScheduleSourceDays(event)
+  return eventModel(source ? { ...event, display_day: source.start } : event)
+}
 
 export const journalEventsKey: InjectionKey<ReturnType<typeof useJournalEvents>> =
   Symbol('journal-events')
@@ -47,7 +62,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   const key = computed(() => `momichan-journal:reminders:${auth.user?.id ?? 'guest'}`)
   const lifetime = new AbortController()
   let version = 0
-  let notificationController: AbortController | null = null
+  let detailRequest:
+    { controller: AbortController; queue: Set<string>; refreshedMonths: Set<string> } | undefined
   const unavailableEvents = new Set<string>()
   const ui = () => runtime.value!.UI
   let notificationState = { loading: false, failed: false, count: 0, unavailableCount: 0 }
@@ -108,39 +124,103 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     }
     trimRecentEvents()
   }
-  function remember(items: JournalEvent[], onCleanup?: (cleanup: () => void) => void) {
+  function forgetMissing(month: string, snapshot: Map<string, JournalEvent>) {
+    const missing: string[] = []
+    for (const cache of [savedEvents, recentEvents]) {
+      for (const [id, item] of cache) {
+        if (!item.calendarSource || !item.date.startsWith(month + '-') || snapshot.has(id)) continue
+        cache.delete(id)
+        const savedId = reminders.value.get(id)
+        if (savedId) missing.push(savedId)
+      }
+    }
+    return missing
+  }
+  function remember(
+    items: JournalEvent[],
+    onCleanup?: (cleanup: () => void) => void,
+    completeMonth?: string
+  ) {
+    if (completeMonth) detailRequest?.refreshedMonths.add(completeMonth)
+    refreshEvents(items, (snapshot) => {
+      const missing = completeMonth ? forgetMissing(completeMonth, snapshot) : []
+      pageEvents = snapshot
+      onCleanup?.(() => {
+        if (pageEvents === snapshot) pageEvents = undefined
+      })
+      return missing
+    })
+  }
+  provide(liveScheduleDetailKey, (id, detail) => {
+    const eventKey = publicIdKey(id)
+    refreshEvents(
+      detail ? [detailModel(detail)] : [],
+      () => {
+        pageEvents?.delete(eventKey)
+        if (!detail) {
+          savedEvents.delete(eventKey)
+          recentEvents.delete(eventKey)
+          if (reminders.value.has(eventKey)) unavailableEvents.add(eventKey)
+        }
+        return []
+      },
+      !detail && reminders.value.has(eventKey)
+    )
+  })
+  function refreshEvents(
+    items: JournalEvent[],
+    reconcile: (snapshot: Map<string, JournalEvent>) => string[],
+    removed = false
+  ) {
     const fillsGap =
       (notificationState.failed ||
         notificationState.loading ||
         notificationState.unavailableCount > 0) &&
       items.some((item) => reminders.value.has(publicIdKey(item.id)) && !findEvent(item.id))
     const snapshot = new Map(items.map((item) => [publicIdKey(item.id), item]))
-    const dialog = items.length ? document.querySelector('#app-dialog[open]') : null
+    const dialog = document.querySelector('#app-dialog[open]')
     const openId = dialog?.querySelector<HTMLElement>('.event-dialog-remind')?.dataset['remind']
     const detail = openId ? snapshot.get(publicIdKey(openId)) : undefined
-    const previous = detail && findEvent(detail.id)
-    pageEvents = snapshot
+    const previous = openId ? findEvent(openId) : undefined
+    const missing = reconcile(snapshot)
     cacheEvents(items)
-    onCleanup?.(() => {
-      if (pageEvents === snapshot) pageEvents = undefined
-    })
-    if (detail && openId && detailFields.some((field) => detail[field] !== previous?.[field])) {
+    if (openId && previous && !findEvent(openId)) {
+      // The preview can no longer act on this row. Returning to Saved rechecks its detail.
+      if (!ui().backDialog()) ui().closeDialog(true)
+      return
+    }
+    if (
+      detail &&
+      openId &&
+      (!previous ||
+        dialogDate(detail) !== dialogDate(previous) ||
+        detailFields.some((field) => detail[field] !== previous[field]))
+    ) {
       renderEvent(detail, openId)
     }
     if (!dialog?.classList.contains('notifications-dialog')) return
+    // A row may have moved to another month. Confirm it before offering removal or export.
+    if (missing.length) {
+      if (!detailRequest) return void loadSavedDetails(missing)
+      for (const id of missing) detailRequest.queue.add(id)
+    }
     // Replacing the dialog cancels its request, so keep any other pending details alive.
     if (
-      fillsGap &&
-      (!notificationState.loading || [...reminders.value.keys()].every((id) => findEvent(id)))
+      (fillsGap || removed) &&
+      (!notificationState.loading || ![...reminders.value.keys()].some(needsDetail))
     ) {
       renderNotifications()
       return
     }
     updateNotificationRows(dialog, snapshot)
+    if (items.some((item) => reminders.value.has(publicIdKey(item.id)))) refreshCalendarDownload()
   }
   function findEvent(id: string) {
     const eventKey = publicIdKey(id)
     return pageEvents?.get(eventKey) ?? savedEvents.get(eventKey) ?? recentEvents.get(eventKey)
+  }
+  function needsDetail(id: string) {
+    return !findEvent(id) && !unavailableEvents.has(publicIdKey(id))
   }
   function clockTimezone(item: JournalEvent, place: 'event' | 'notification') {
     return item.allDay
@@ -194,8 +274,9 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       saved = reminders.value.has(publicIdKey(id))
     const url = item.url && /^https?:\/\//i.test(item.url) ? item.url : null
     const detailHref = router.resolve(detailLocation(id)).href
+    const date = dialogDate(item)
     ui().openDialog(
-      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button id="event-dialog-close" class="button button-outline" data-close>${esc(t('common.close'))}</button><a id="event-dialog-details" class="text-button" href="${esc(detailHref)}" data-event-detail="${esc(id)}"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow')}</a>${url ? `<a id="event-dialog-page" class="text-button event-page-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-page-label">${esc(t('schedule.detail.eventPage'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
+      `<span class="badge badge-${esc(item.tone)}">${esc(item.type)}</span><h2 id="dialog-title" style="margin-top:14px">${esc(item.title)}</h2><p class="dialog-copy"><span class="event-date" data-date="${esc(date)}">${esc(journalDateLabel(date, locale.value))}</span><br><span class="event-time">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'event')}<br>${esc(item.venue)}</p><p class="dialog-copy">${esc(item.description).replace(/\n/g, '<br>')}</p><div class="dialog-actions"><button id="event-dialog-close" class="button button-outline" data-close>${esc(t('common.close'))}</button><a id="event-dialog-details" class="text-button" href="${esc(detailHref)}" data-event-detail="${esc(id)}"><span class="event-details-label">${esc(t('schedule.viewDetail'))}</span> ${ui().icon('arrow')}</a>${url ? `<a id="event-dialog-page" class="text-button event-page-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="event-page-label">${esc(t('schedule.detail.eventPage'))}</span> ${ui().icon('arrow-up-right')}</a>` : ''}<button class="button button-dark event-dialog-remind" data-remind="${esc(id)}" aria-pressed="${saved}" aria-label="${esc(t(saved ? 'journal.actions.removeReminderNamed' : 'journal.actions.remindNamed', { title: item.title }))}">${ui().icon(saved ? 'check' : 'bell')}<span class="event-remind-label">${esc(t(saved ? 'journal.actions.reminded' : 'journal.actions.remind'))}</span></button></div>`,
       'event-dialog',
       { key: `event:${id}`, labelKey: 'nav.schedule', render: () => openEvent(id) }
     )
@@ -232,7 +313,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
   }
   function notificationLabel(item: JournalEvent) {
     const esc = ui().escape
-    return `${esc(item.title)}<small><span class="notification-date" data-date="${esc(item.date)}">${esc(journalDateLabel(item.date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small>`
+    const date = dialogDate(item)
+    return `${esc(item.title)}<small><span class="notification-date" data-date="${esc(date)}">${esc(journalDateLabel(date, locale.value, true))}</span> · <span class="notification-time" data-event-time="${esc(item.id)}">${esc(journalEventTimeLabel(item, t))}</span>${clockTimezone(item, 'notification')}</small>`
   }
   function notificationRow(item: JournalEvent) {
     const id = reminders.value.get(publicIdKey(item.id)) ?? item.id
@@ -252,6 +334,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       const row = rows.get(id)
       const item = snapshot.get(id)
       if (row) {
+        if (!findEvent(id)) {
+          if (document.activeElement === row)
+            dialog.querySelector<HTMLElement>('#dialog-title')?.focus()
+          row.remove()
+          continue
+        }
         const label = item && row.querySelector(':scope > span')
         if (label) label.innerHTML = notificationLabel(item)
         anchor = row
@@ -260,6 +348,51 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         anchor = anchor.previousElementSibling!
       }
     }
+  }
+  let calendarLink: HTMLAnchorElement | null = null
+  let calendarUrl: string | undefined
+  function releaseCalendarUrl() {
+    if (calendarUrl) URL.revokeObjectURL(calendarUrl)
+    calendarUrl = undefined
+  }
+  function unmountCalendar() {
+    releaseCalendarUrl()
+    calendarLink?.remove()
+    calendarLink = null
+  }
+  function savedCalendar() {
+    if (notificationState.loading || storageFailed || typeof URL.createObjectURL !== 'function')
+      return null
+    const sources = Array.from(reminders.value.values(), (id) =>
+      matchScheduleDetail(findEvent(id)?.calendarSource, id)
+    ).filter((item) => item !== undefined)
+    return savedScheduleCalendarFile(sources, (id) =>
+      resolveScheduleDetailPermalink({
+        href: router.resolve({ name: 'schedule-detail', params: { id } }).href,
+        origin: window.location.origin,
+      })
+    )
+  }
+  function refreshCalendarDownload(file = savedCalendar()) {
+    const link = calendarLink
+    if (!link) return
+    releaseCalendarUrl()
+    if (!file) {
+      if (document.activeElement === link)
+        document.querySelector<HTMLElement>('#dialog-title')?.focus()
+      link.hidden = true
+      link.removeAttribute('href')
+      link.removeAttribute('download')
+      return
+    }
+    calendarUrl = URL.createObjectURL(
+      new Blob([file.contents], { type: 'text/calendar;charset=utf-8' })
+    )
+    link.href = calendarUrl
+    link.download = file.filename
+    link.querySelector('.calendar-count')!.textContent =
+      file.count < reminders.value.size ? ` · ${file.count}/${reminders.value.size}` : ''
+    link.hidden = false
   }
   function renderNotifications(loading = false) {
     const list = Array.from(reminders.value.keys(), findEvent).filter((item) => item !== undefined)
@@ -273,44 +406,60 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     const remove = unavailableCount
       ? `<button class="button button-outline" data-remove-unavailable>${esc(t('journal.calendar.removeUnavailable', { count: unavailableCount }))}</button>`
       : ''
+    const file = savedCalendar()
+    const calendar = `<a class="button button-outline" id="saved-calendar" tabindex="0"${file ? '' : ' hidden'}>${ui().icon('download')}<span><span class="calendar-label">${esc(t('schedule.detail.downloadCalendar'))}</span><span class="calendar-count"></span></span></a>`
     ui().openDialog(
-      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${list.map(notificationRow).join('')}<div class="dialog-actions">${remove}${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
+      `<h2 id="dialog-title">${esc(t('journal.nav.savedSchedule'))}</h2><p class="dialog-copy notification-summary">${esc(notificationSummary())}</p>${calendar}${list.map(notificationRow).join('')}<div class="dialog-actions">${remove}${failed ? `<button class="button button-outline" data-action="notifications">${esc(t('common.retry'))}</button>` : ''}<button class="button button-dark" data-action="goto-schedule"><span class="all-events-label">${esc(t('journal.calendar.allEvents'))}</span> ${ui().icon('arrow')}</button></div>`,
       'notifications-dialog',
       {
         key: 'notifications',
         labelKey: 'journal.nav.savedSchedule',
+        unmount: unmountCalendar,
         render: () => {
           void notifications()
         },
       }
     )
+    calendarLink = document.querySelector('#app-dialog.notifications-dialog[open] #saved-calendar')
+    refreshCalendarDownload(file)
   }
-  async function notifications() {
+  function notifications() {
     reminders.value = readReminders() ?? reminders.value
-    unavailableEvents.clear()
+    // Recheck earlier failures, except for the confirmed removal still on screen.
+    const activeId = route.name === 'schedule-detail' ? route.params['id'] : null
+    for (const id of unavailableEvents) {
+      if (!matchesPublicId(activeId, id)) unavailableEvents.delete(id)
+    }
+    return loadSavedDetails([...reminders.value.values()].filter(needsDetail))
+  }
+  async function loadSavedDetails(missing: string[]) {
     const owner = key.value
-    const missing = [...reminders.value.values()].filter((id) => !findEvent(id))
     renderNotifications(missing.length > 0)
     if (!missing.length) return
     const request = version
     const controller = new AbortController()
-    notificationController = controller
+    const queue = new Set(missing)
+    const refreshedMonths = new Set<string>()
+    detailRequest = { controller, queue, refreshedMonths }
     try {
-      for (let index = 0; index < missing.length; index += 3) {
-        const batch = missing.slice(index, index + 3).filter((id) => !findEvent(id))
-        if (!batch.length) continue
+      while (queue.size) {
+        const batch: string[] = []
+        for (const id of queue) {
+          queue.delete(id)
+          if (needsDetail(id)) batch.push(id)
+          if (batch.length === 3) break
+        }
+        if (!batch.length) break
+        refreshedMonths.clear()
         const loaded = await Promise.allSettled(
           batch.map(async (id) => {
             const event = await scheduleService.getById(id, {
               signal: controller.signal,
               skipErrorToast: true,
             })
-            if (publicIdKey(event.id) !== publicIdKey(id))
-              throw new Error('Unexpected saved schedule detail')
-            const source = resolveScheduleSourceDays(event)
-            return eventModel(
-              source ? { ...event, id, display_day: source.start } : { ...event, id }
-            )
+            const detail = matchScheduleDetail(event, id)
+            if (!detail) throw new Error('Unexpected saved schedule detail')
+            return detailModel(detail)
           })
         )
         if (
@@ -323,9 +472,12 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
         }
         for (const [offset, value] of loaded.entries()) {
           const id = batch[offset]!
-          if (findEvent(id)) continue
-          if (value.status === 'fulfilled') cacheEvents([value.value])
-          else if (
+          if (queue.has(id) || !needsDetail(id)) continue
+          if (value.status === 'fulfilled') {
+            // The row wasn't cached yet when its month finished without it.
+            if (refreshedMonths.has(value.value.date.slice(0, 7))) queue.add(id)
+            else cacheEvents([value.value])
+          } else if (
             value.reason instanceof ApiError &&
             (value.reason.status === 404 || value.reason.status === 410)
           ) {
@@ -336,7 +488,7 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       reminders.value = readReminders() ?? reminders.value
       renderNotifications()
     } finally {
-      if (notificationController === controller) notificationController = null
+      if (detailRequest?.controller === controller) detailRequest = undefined
     }
   }
   function refreshReminder(button: HTMLElement) {
@@ -386,6 +538,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       if (heading) heading.textContent = t('journal.nav.savedSchedule')
       const summary = root.querySelector('.notification-summary')
       if (summary) summary.textContent = notificationSummary()
+      const calendar = root.querySelector('.calendar-label')
+      if (calendar) calendar.textContent = t('schedule.detail.downloadCalendar')
       const retry = root.querySelector('[data-action="notifications"]')
       if (retry) retry.textContent = t('common.retry')
       const remove = root.querySelector('[data-remove-unavailable]')
@@ -423,8 +577,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
       'dialogwillchange',
       () => {
         version++
-        notificationController?.abort()
-        notificationController = null
+        detailRequest?.controller.abort()
+        detailRequest = undefined
       },
       { signal: lifetime.signal }
     )
@@ -466,7 +620,8 @@ export function useJournalEvents(runtime: ShallowRef<JournalRuntime | null>) {
     )
   })
   onBeforeUnmount(() => {
-    notificationController?.abort()
+    unmountCalendar()
+    detailRequest?.controller.abort()
     lifetime.abort()
   })
   const controller = { remember, reminders: computed(() => new Set(reminders.value.values())) }

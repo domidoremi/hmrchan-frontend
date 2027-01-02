@@ -12,18 +12,19 @@ function calendarText(value: string) {
 }
 
 // RFC 5545 counts UTF-8 octets, including the space introducing a continuation.
+// encodeInto stops before the first code point that won't fit. Reuse the buffer
+// across the file instead of allocating a byte array per character.
+const encoder = new TextEncoder()
+const firstLine = new Uint8Array(75)
+const continuation = firstLine.subarray(1)
 function foldLine(line: string) {
-  const encoder = new TextEncoder()
-  let width = 0
-  let output = ''
-  for (const character of line) {
-    const bytes = encoder.encode(character).length
-    if (width + bytes > 75) {
-      output += '\r\n '
-      width = 1
-    }
-    width += bytes
-    output += character
+  let offset = encoder.encodeInto(line, firstLine).read
+  if (offset === line.length) return line
+  let output = line.slice(0, offset)
+  while (offset < line.length) {
+    const { read } = encoder.encodeInto(line.slice(offset), continuation)
+    output += '\r\n ' + line.slice(offset, offset + read)
+    offset += read
   }
   return output
 }
@@ -57,7 +58,7 @@ function eventDates(event: ScheduleResponse) {
   return { fileDay: formatCalendarDateKey(instant.date), suffix: '', start, end }
 }
 
-export function scheduleCalendarFile(event: ScheduleResponse, permalink: string) {
+function calendarEvent(event: ScheduleResponse, permalink: string) {
   if (event.is_published !== true) return null
   const dates = eventDates(event)
   const title = calendarText(event.title)
@@ -71,9 +72,6 @@ export function scheduleCalendarFile(event: ScheduleResponse, permalink: string)
     .join(' ')
   const lead = calendarText(resolveScheduleDetailLead(event))
   const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//MomiChan//Schedule//EN',
     'BEGIN:VEVENT',
     'UID:momichan-schedule-' + encodeURIComponent(publicIdKey(event.id)),
     'DTSTAMP:' + stamp,
@@ -84,10 +82,48 @@ export function scheduleCalendarFile(event: ScheduleResponse, permalink: string)
     ...(lead ? ['DESCRIPTION:' + lead] : []),
     'URL:' + permalink,
     'END:VEVENT',
+  ]
+  return { fileDay: dates.fileDay, lines }
+}
+
+function calendarContents(events: string[]) {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//MomiChan//Schedule//EN',
+    ...events,
     'END:VCALENDAR',
   ]
+  return lines.map(foldLine).join('\r\n') + '\r\n'
+}
+
+export function scheduleCalendarFile(event: ScheduleResponse, permalink: string) {
+  const entry = calendarEvent(event, permalink)
+  if (!entry) return null
   return {
-    filename: 'momichan-' + dates.fileDay.replaceAll('-', '') + '.ics',
-    contents: lines.map(foldLine).join('\r\n') + '\r\n',
+    filename: 'momichan-' + entry.fileDay.replaceAll('-', '') + '.ics',
+    contents: calendarContents(entry.lines),
+  }
+}
+
+export function savedScheduleCalendarFile(
+  events: readonly ScheduleResponse[],
+  permalink: (id: string) => string
+) {
+  const saved = new Set<string>()
+  const lines: string[] = []
+  for (const event of events) {
+    const key = publicIdKey(event.id)
+    if (saved.has(key)) continue
+    const entry = calendarEvent(event, permalink(event.id))
+    if (!entry) continue
+    saved.add(key)
+    lines.push(...entry.lines)
+  }
+  if (!saved.size) return null
+  return {
+    filename: 'momichan-saved.ics',
+    contents: calendarContents(lines),
+    count: saved.size,
   }
 }
