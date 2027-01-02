@@ -211,7 +211,7 @@ import { createJournalFeedbackAdapter, useJournalFeedbackScope } from './feedbac
 import { journalKey, journalSavesKey, useJournalSaveScope } from './context'
 import { resolveJournalPage } from './journalRoute'
 import { useJournalDialogs } from './useJournalDialogs'
-import { canFollowDialogLink } from './dialogNavigation'
+import { canCloseDialog, canFollowDialogLink } from './dialogNavigation'
 import { useJournalEvents } from './useJournalEvents'
 import { useJournalDirectory } from './useJournalDirectory'
 import { installDisplayPreferences } from './displayPreferences'
@@ -257,10 +257,7 @@ const removeDialogGuard = router.beforeResolve((to, from) => {
   if (to.name === 'login') return canFollowDialogLink(to)
   if (to.path === from.path || to.name === 'session-unavailable') return true
   if (!canFollowDialogLink(to)) return false
-  const dialog = appDialog.value
-  return (
-    !dialog?.open || dialog.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
-  )
+  return canCloseDialog(appDialog.value)
 })
 const appearanceOpen = ref(false)
 const displayLifetime = new AbortController()

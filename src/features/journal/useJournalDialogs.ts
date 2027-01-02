@@ -29,6 +29,7 @@ import {
 import { useJournalPostTime } from './useJournalPostTime'
 import { journalSourceLabel } from './controlLabels'
 import { createSearchComposition } from './searchComposition'
+import { canCloseDialog } from './dialogNavigation'
 import { createDialogPostLinks } from './dialogPostLinks'
 import type { useJournalSaveScope } from './context'
 import {
@@ -260,6 +261,7 @@ export function useJournalDialogs(
     }
   }
   function openSearch(initial = '') {
+    if (!canCloseDialog(document.querySelector('#app-dialog.compose-dialog'))) return
     let query = initial
     ui().openDialog(
       `<h2 id="dialog-title">${esc(t('common.search'))}</h2><label class="explore-search">${icon('search')}<input id="global-search" type="search" placeholder="${esc(t('search.placeholder'))}" aria-label="${esc(t('journal.search.inputLabel'))}" value="${esc(initial)}" autofocus></label><div id="search-results" class="search-results" aria-live="polite"></div><div class="dialog-actions search-all-actions"><button class="button button-dark" data-search-all disabled>${esc(t('journal.search.allResults'))}</button></div>`,
