@@ -3,11 +3,14 @@ import { defineComponent, h, nextTick, reactive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
+import { ApiError } from '@/api/client'
+import { getPublicSnapshot } from '@/utils/cache'
 import SchedulePage from '@/views/SchedulePage.vue'
 import JournalPage from '../JournalPage.vue'
 import JournalShell from '../JournalShell.vue'
 import { journalLegacyView } from '../legacyView'
 import { prepareJournalDialogHost } from './journalDialogHost'
+import { mockCalendarDownloads } from './journalCalendarDownloads'
 import { createJournalTestI18n } from './journalTestI18n'
 
 vi.mock('@/api/scheduleService', () => ({
@@ -155,6 +158,72 @@ describe('Journal calendar event navigation', () => {
     return { router, i18n, page: wrapper }
   }
 
+  async function reopenJulyDuringRefresh() {
+    const { router } = await openCalendar()
+    vi.mocked(scheduleService.list).mockResolvedValueOnce({
+      calendar_month: '2026-08',
+      items: [],
+      has_more: false,
+      next_cursor: null,
+    })
+    await router.push('/schedule?month=2026-08')
+    await flushPromises()
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelector('.search-result')?.textContent).toContain(calendarEvent.title)
+    expect(scheduleService.getById).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('#app-dialog [data-close]')!.click()
+
+    const july = Promise.withResolvers<Awaited<ReturnType<typeof scheduleService.list>>>()
+    vi.mocked(scheduleService.list).mockReturnValueOnce(july.promise)
+    await router.push('/schedule?month=2026-07')
+    await flushPromises()
+    document.dispatchEvent(new Event('journalnotifications'))
+    expect(document.querySelector('.search-result')?.textContent).toContain(calendarEvent.title)
+    expect(scheduleService.getById).not.toHaveBeenCalled()
+    return july
+  }
+
+  it('keeps the saved event if reloading the month fails', async () => {
+    const july = await reopenJulyDuringRefresh()
+    july.reject(new Error('Try again'))
+    await flushPromises()
+    expect(scheduleService.getById).not.toHaveBeenCalled()
+    expect(document.querySelector('.search-result')?.textContent).toContain(calendarEvent.title)
+  })
+
+  it('offers removal only after confirming a missing event is gone', async () => {
+    const july = await reopenJulyDuringRefresh()
+    const detail = Promise.withResolvers<ScheduleResponse>()
+    vi.mocked(scheduleService.getById).mockReturnValueOnce(detail.promise)
+    july.resolve({ calendar_month: '2026-07', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(scheduleService.getById).toHaveBeenCalledExactlyOnceWith(eventId, expect.any(Object))
+    expect(document.querySelector('[data-remove-unavailable]')).toBeNull()
+    expect(document.querySelector('.notifications-dialog a[download]')).toBeNull()
+    detail.reject(new ApiError('Gone', 410))
+    await flushPromises()
+    expect(document.querySelector('.search-result')).toBeNull()
+    expect(document.querySelector('[data-remove-unavailable]')).not.toBeNull()
+    expect(document.querySelector('.notifications-dialog a[download]')).toBeNull()
+  })
+
+  it('shows the new date if a missing saved event has moved to another month', async () => {
+    const july = await reopenJulyDuringRefresh()
+    vi.mocked(scheduleService.getById).mockResolvedValueOnce({
+      ...loadedEvent,
+      title: 'Rescheduled event',
+      is_all_day: false,
+      start_date: '2026-08-24T12:00:00Z',
+      end_date: null,
+    })
+    july.resolve({ calendar_month: '2026-07', items: [], has_more: false, next_cursor: null })
+    await flushPromises()
+    expect(scheduleService.getById).toHaveBeenCalledExactlyOnceWith(eventId, expect.any(Object))
+    const row = document.querySelector('.search-result')
+    expect(row?.textContent).toContain('Rescheduled event')
+    expect(row?.querySelector('.notification-date')?.getAttribute('data-date')).toBe('2026-08-24')
+  })
+
   it('removes cleared reminders from the saved filter and the open quick view', async () => {
     const { page } = await openCalendar()
     const eventButton = `button[data-event="${eventId}"]`
@@ -239,6 +308,113 @@ describe('Journal calendar event navigation', () => {
     auth.user = { id: 'signed-in' }
     auth.isAuthenticated = true
     expect(dialog.open).toBe(false)
+  })
+
+  describe('saved calendar on the full detail route', () => {
+    const { download, readCalendar, revoke } = mockCalendarDownloads()
+    const moved = {
+      ...loadedEvent,
+      is_all_day: false,
+      start_date: '2026-08-02T12:00:00Z',
+      end_date: '2026-08-02T14:00:00Z',
+    }
+
+    async function enterDetail() {
+      const { router, page } = await openCalendar()
+      await router.push({ name: 'schedule-detail', params: { id: eventId.toUpperCase() } })
+      await vi.waitFor(() => expect(scheduleService.getById).toHaveBeenCalledOnce())
+      await flushPromises()
+      return page
+    }
+
+    it('prefers a live reschedule over the previous calendar without another read', async () => {
+      vi.mocked(scheduleService.getById).mockResolvedValueOnce(moved)
+      const page = await enterDetail()
+      expect(page.get('.schedule-detail-article__title').text()).toBe(moved.title)
+      document.dispatchEvent(new Event('journalnotifications'))
+      expect(document.querySelector('.notification-date')?.getAttribute('data-date')).toBe(
+        '2026-08-02'
+      )
+      const contents = await readCalendar(download()!)
+      expect(contents).toContain('DTSTART:20260802T120000Z')
+      expect(contents).toContain('URL:' + window.location.origin + '/schedule/' + eventId)
+      expect(contents).not.toContain('DTSTART;VALUE=DATE:20260701')
+      expect(scheduleService.getById).toHaveBeenCalledOnce()
+    })
+
+    it('updates an already open saved list and the focused link when the full detail arrives', async () => {
+      const detail = Promise.withResolvers<ScheduleResponse>()
+      vi.mocked(scheduleService.getById).mockReturnValueOnce(detail.promise)
+      await enterDetail()
+      document.dispatchEvent(new Event('journalnotifications'))
+      const link = download()!
+      link.focus()
+      const oldUrl = link.getAttribute('href')
+      expect(await readCalendar(link)).toContain('DTSTART;VALUE=DATE:20260701')
+      detail.resolve(moved)
+      await flushPromises()
+      expect(document.querySelector('.search-result')?.textContent).toContain(moved.title)
+      expect(download()).toBe(link)
+      expect(document.activeElement).toBe(link)
+      expect(revoke).toHaveBeenCalledWith(oldUrl)
+      expect(await readCalendar(link)).toContain('DTSTART:20260802T120000Z')
+      expect(scheduleService.getById).toHaveBeenCalledOnce()
+    })
+
+    it.each([404, 410])(
+      'discards a stale month entry on a live %i but keeps its reminder',
+      async (status) => {
+        const save = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => undefined)
+        vi.mocked(scheduleService.getById).mockRejectedValue(new ApiError('Gone', status))
+        await enterDetail()
+        document.dispatchEvent(new Event('journalnotifications'))
+        await flushPromises()
+        expect(document.querySelector('.search-result')).toBeNull()
+        expect(download()).toBeNull()
+        expect(document.querySelector('[data-remove-unavailable]')).not.toBeNull()
+        expect(scheduleService.getById).toHaveBeenCalledOnce()
+        expect(save).not.toHaveBeenCalledWith('momichan-journal:reminders:guest', expect.anything())
+      }
+    )
+
+    it('excludes a removed detail even if an older saved-list response arrives later', async () => {
+      const routeRead = Promise.withResolvers<ScheduleResponse>()
+      const listRead = Promise.withResolvers<ScheduleResponse>()
+      const otherId = '019ab001-0000-7000-8005-000000000002'
+      const thirdId = '019ab001-0000-7000-8005-000000000003'
+      const { router } = await openCalendar()
+      vi.mocked(localStorage.getItem).mockReturnValue(JSON.stringify([eventId, otherId, thirdId]))
+      vi.mocked(scheduleService.getById)
+        .mockReturnValueOnce(routeRead.promise)
+        .mockReturnValueOnce(listRead.promise)
+        .mockResolvedValueOnce({ ...loadedEvent, id: thirdId, title: 'Third show' })
+      await router.push({ name: 'schedule-detail', params: { id: otherId } })
+      await vi.waitFor(() => expect(scheduleService.getById).toHaveBeenCalledOnce())
+      document.dispatchEvent(new Event('journalnotifications'))
+      await flushPromises()
+      routeRead.reject(new ApiError('Gone', 410))
+      await flushPromises()
+      expect(download()).toBeNull()
+      listRead.resolve({ ...loadedEvent, id: otherId, title: 'Cancelled show' })
+      await flushPromises()
+      expect(download()?.textContent).toContain('2/3')
+      const contents = await readCalendar(download()!)
+      expect(contents).not.toContain(otherId)
+      expect(contents).toContain('SUMMARY:Third show')
+      expect(contents).toContain('SUMMARY:' + calendarEvent.title)
+      expect(document.querySelector('[data-remove-unavailable]')).not.toBeNull()
+      expect(scheduleService.getById).toHaveBeenCalledTimes(3)
+    })
+
+    it('does not replace the month entry with an offline detail snapshot', async () => {
+      vi.mocked(scheduleService.getById).mockRejectedValueOnce(new ApiError('Unavailable', 503))
+      vi.mocked(getPublicSnapshot).mockResolvedValueOnce(moved)
+      const page = await enterDetail()
+      expect(page.get('.schedule-detail-article__title').text()).toBe(moved.title)
+      document.dispatchEvent(new Event('journalnotifications'))
+      expect(document.querySelector('.search-result')?.textContent).toContain(calendarEvent.title)
+      expect(await readCalendar(download()!)).toContain('DTSTART;VALUE=DATE:20260701')
+    })
   })
 
   it('opens the quick view, loads the internal detail, and returns to the source calendar day', async () => {

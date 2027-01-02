@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import { scheduleService, type ScheduleResponse } from '@/api/scheduleService'
@@ -10,7 +10,7 @@ import { getFallbackScheduleById } from '@/fallbacks/scheduleFallback'
 import { publicIdKey } from '@/types/publicId'
 import { getPublicSnapshot, setPublicSnapshot } from '@/utils/cache'
 import { reportClientError } from '@/utils/clientReporter'
-import { matchScheduleDetail } from '@/utils/scheduleDetail'
+import { liveScheduleDetailKey, matchScheduleDetail } from '@/utils/scheduleDetail'
 import { resolveScheduleDetailDates, scheduleReturnQuery } from './scheduleDetailDates'
 import { resolveScheduleDetailRecoverySource } from './schedulePageModel'
 
@@ -25,6 +25,7 @@ const SCHEDULE_DETAIL_SNAPSHOT_SCOPE = 'schedule/detail'
 export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
   const route = useRoute()
   const router = useRouter()
+  const publishDetail = inject(liveScheduleDetailKey, null)
   const detailEvent = ref<ScheduleResponse | null>(null)
   const detailDates = computed(() => resolveScheduleDetailDates(detailEvent.value))
   const detailLoading = ref(false)
@@ -83,6 +84,7 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       await nextTick()
       if (!isCurrent()) return
       applyReadyScheduleDetail(liveDetail, 'live')
+      publishDetail?.(eventId, liveDetail)
       void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, params, response).catch(
         (error: unknown) => {
           reportClientError('schedule.cache_write_failed', error, { source: 'detail' })
@@ -92,12 +94,14 @@ export function useScheduleRouteDetail(options: ScheduleRouteDetailOptions) {
       if (!isCurrent()) return
       const notFound = err instanceof ApiError && (err.status === 404 || err.status === 410)
       // A confirmed removal supersedes snapshots and bundled fallback data.
-      if (notFound)
+      if (notFound) {
+        publishDetail?.(eventId, null)
         void setPublicSnapshot(SCHEDULE_DETAIL_SNAPSHOT_SCOPE, params, null).catch(
           (error: unknown) => {
             reportClientError('schedule.cache_write_failed', error, { source: 'detail' })
           }
         )
+      }
       const serviceUnavailable = !notFound && isServiceUnavailableError(err)
       const snapshot = serviceUnavailable
         ? await getPublicSnapshot<ScheduleResponse | null>(
