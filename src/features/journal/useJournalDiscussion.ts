@@ -7,6 +7,7 @@ import { discussionService, type DiscussionComment } from '@/api/discussionServi
 import { isUuidV7String } from '@/types/publicId'
 import { journalCategoryLabel } from './controlLabels'
 import { mergeById, readFeedCursor } from '@/utils/feedPagination'
+import { isUnmodifiedPrimaryClick } from '@/utils/linkClick'
 import { useUpdateBlocker } from '@/utils/app-update/updateBlockers'
 import { discussionModel, type JournalDiscussion } from './models'
 import type { JournalResourceState } from './resourceState'
@@ -16,7 +17,8 @@ import { useDialogLink } from './dialogNavigation'
 
 export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>) {
   const { locale, t } = useI18n({ useScope: 'global' })
-  const pushLink = useDialogLink(useRouter())
+  const router = useRouter()
+  const pushLink = useDialogLink(router)
   const lifetime = new AbortController()
   const failedReplies = reactive(new Map<symbol, Set<string>>())
   const protectedReplies = reactive(new Set<symbol>())
@@ -34,6 +36,7 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
   let changingView: (() => void) | undefined
   let rendering = false
   let version = 0
+  let linkAttempt = 0
   let refreshControls: (() => void) | undefined
   function open(item: JournalDiscussion, onReplies?: (total: number) => void) {
     const ui = runtime.value?.UI
@@ -242,11 +245,57 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
         : ''
       return `<p id="discussion-closed" class="dialog-copy discussion-closed" role="status" tabindex="-1">${esc(t('journal.community.closed'))}</p>${draft}`
     }
+    function discussionLinks() {
+      if (!isUuidV7String(item.id)) return []
+      const detail = {
+        id: 'discussion-details',
+        route: router.resolve({ name: 'discussion-detail', params: { id: item.id } }),
+        label: () => t('journal.community.openDiscussion'),
+        title: undefined,
+      }
+      const post = discussion.reference
+      if (!post || !isUuidV7String(post.id)) return [detail]
+      return [
+        {
+          id: 'discussion-reference',
+          route: router.resolve({ name: 'post-detail', params: { id: post.id } }),
+          label: () => t('community.referencedPost'),
+          title: () => post.title || t('post.untitled'),
+        },
+        detail,
+      ]
+    }
+    async function followLink(path: string) {
+      const attempt = ++linkAttempt
+      const fromVisit = visit
+      // Hydration may replace the anchor, the reference, or the entire discussion.
+      const stillOpen = () =>
+        isCurrent() &&
+        visit === fromVisit &&
+        discussionLinks().some(({ route }) => route.fullPath === path)
+      try {
+        await pushLink(path, stillOpen)
+      } catch {
+        if (attempt === linkAttempt && stillOpen()) ui!.toast(t('toast.actionFailed'))
+      }
+    }
     const render = () => {
       if (reads.signal.aborted) reads = new AbortController()
+      const links = discussionLinks()
+      const actions = links.map(({ id, route, label, title }) => {
+        const text = title
+          ? `<small>${esc(label())}</small><span>${esc(title())}</span>`
+          : esc(label())
+        return `<a class="text-button" id="${id}" href="${esc(route.href)}"><span>${text}</span>${ui.icon('arrow')}</a>`
+      })
+      const linkArea = actions.length
+        ? `<div class="discussion-links">${actions.join('')}</div>`
+        : ''
       rendering = true
       ui.openDialog(
-        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p><p class="dialog-copy" id="discussion-error" role="status" hidden></p><button type="button" class="text-button" data-retry-discussion aria-describedby="discussion-error" hidden></button><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status hidden></p><p class="dialog-copy" id="replies-error" role="status" hidden></p><button type="button" class="text-button" data-more-comments aria-describedby="replies-error" hidden></button>${replyArea()}`,
+        `<span class="badge badge-purple discussion-category" data-category="${esc(discussion.category)}">${esc(journalCategoryLabel(discussion.category, t))}</span><h2 id="dialog-title" style="margin-top:14px">${esc(discussion.title)}</h2><div class="discussion-meta"><span>${esc(discussion.author)}</span><span>·</span><span>${esc(discussion.time)}</span></div><p class="dialog-copy">${esc(discussion.text).replace(/\n/g, '<br>')}</p>
+        ${linkArea}
+        <p class="dialog-copy" id="discussion-error" role="status" hidden></p><button type="button" class="text-button" data-retry-discussion aria-describedby="discussion-error" hidden></button><div id="journal-comments">${rows()}</div><p class="dialog-copy" role="status" tabindex="-1" data-comment-status hidden></p><p class="dialog-copy" id="replies-error" role="status" hidden></p><button type="button" class="text-button" data-more-comments aria-describedby="replies-error" hidden></button>${replyArea()}`,
         'discussion-dialog',
         {
           key: `discussion:${item.id}`,
@@ -259,6 +308,14 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       )
       rendering = false
       renderedVersion = version
+      for (const { id, route } of links) {
+        const link = document.getElementById(id)!
+        link.addEventListener('click', (event) => {
+          if (!isUnmodifiedPrimaryClick(event)) return
+          event.preventDefault()
+          if (link.isConnected && isCurrent()) void followLink(route.fullPath)
+        })
+      }
       changingView = () => {
         reads.abort()
         if (details === 'loading') details = 'idle'
@@ -277,6 +334,13 @@ export function useJournalDiscussion(runtime: ShallowRef<JournalRuntime | null>)
       refreshControls = () => {
         updateLoadControls()
         syncReplyState()
+        for (const { id, label, title } of links) {
+          const element = document.getElementById(id)
+          const caption = element?.querySelector(title ? 'small' : 'span')
+          if (caption) caption.textContent = label()
+          const name = element?.querySelector('small + span')
+          if (name && title) name.textContent = title()
+        }
       }
       updateLoadControls()
       document.querySelector('[data-retry-discussion]')?.addEventListener('click', () => {

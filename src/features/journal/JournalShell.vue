@@ -256,6 +256,7 @@ const removeDialogGuard = router.beforeResolve((to, from) => {
   // A voluntary sign-in can have drafts. Required login redirects have no dialog link.
   if (to.name === 'login') return canFollowDialogLink(to)
   if (to.path === from.path || to.name === 'session-unavailable') return true
+  if (!canFollowDialogLink(to)) return false
   const dialog = appDialog.value
   return (
     !dialog?.open || dialog.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))

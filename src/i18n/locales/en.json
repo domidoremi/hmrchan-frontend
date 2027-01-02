@@ -1801,6 +1801,7 @@
       "closed": "Discussion closed",
       "draft": "Draft",
       "replyLabel": "Reply text",
+      "openDiscussion": "View full discussion",
       "discardReplies": "Closing will discard your reply drafts. Close anyway?",
       "all": "All",
       "general": "General",

@@ -49,6 +49,12 @@ const auth = reactive({ isAuthenticated: false, isInitialized: false })
 const id = '019ab001-0000-7000-8000-000000000001'
 const detail = '/community/discussions/' + id
 const source = '/community?q=summer#threads'
+const reference = {
+  post_id: '019ab002-0000-7000-8000-000000000002',
+  title: 'Concert <Live> & Q&A',
+  media_id: 'cover',
+}
+const postPath = '/post/' + reference.post_id
 const item = {
   uuid: id,
   title: 'Summer',
@@ -71,13 +77,6 @@ beforeEach(() => {
     auth.isInitialized = true
   })
   post.mockReset()
-  get.mockReset().mockImplementation(async (url) => {
-    const path = url.split('?')[0]
-    if (path === '/discussions/search') return { items: [item], has_more: false }
-    if (path === '/discussions/' + id) return item
-    if (path === '/discussions/' + id + '/comments') return { items: [], has_more: false }
-    throw new Error('Unexpected request: ' + url)
-  })
 })
 
 afterEach(() => {
@@ -88,12 +87,23 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-async function openDiscussion() {
+async function openDiscussion(
+  listItem: typeof item & { referenced_post?: typeof reference } = item,
+  loadDetail: () => unknown = () => listItem
+) {
+  get.mockReset().mockImplementation(async (url) => {
+    const path = url.split('?')[0]
+    if (path === '/discussions/search') return { items: [listItem], has_more: false }
+    if (path === '/discussions/' + id) return loadDetail()
+    if (path === '/discussions/' + id + '/comments') return { items: [], has_more: false }
+    throw new Error('Unexpected request: ' + url)
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/community', name: 'community', component: JournalPage },
       { path: '/login', name: 'login', component: { template: '<div />' } },
+      { path: '/post/:id', name: 'post-detail', component: { template: '<div />' } },
       {
         path: '/community/discussions/:id',
         name: 'discussion-detail',
@@ -117,26 +127,190 @@ async function openDiscussion() {
   return { router, i18n, dialog, wrapper: page }
 }
 
-it('lets an independent login to the same URL proceed after dismissing a pending sign-in', async () => {
-  auth.isInitialized = true
-  const { wrapper, router, dialog } = await openDiscussion()
-  const target = router.resolve({ path: '/login', query: { redirect: detail } }).fullPath
-  const pending = Promise.withResolvers<void>()
-  const guard = vi.fn().mockReturnValueOnce(pending.promise)
-  router.beforeEach(guard)
-  wrapper.get<HTMLButtonElement>('#discussion-submit').element.click()
-  await flushPromises()
-  expect(guard).toHaveBeenCalledOnce()
-  await wrapper.get('#app-dialog [data-close]').trigger('click')
-  expect(dialog.open).toBe(false)
-  try {
-    await router.push(target)
-    expect(router.currentRoute.value.fullPath).toBe(target)
-  } finally {
-    pending.resolve()
+it.each([
+  ['#discussion-details', detail],
+  ['#discussion-reference', postPath],
+])(
+  'opens %s only after a single draft confirmation, without search or reply data',
+  async (selector, path) => {
+    const { router, dialog, wrapper } = await openDiscussion({
+      ...item,
+      referenced_post: reference,
+    })
+    const link = wrapper.get<HTMLAnchorElement>(selector)
+    expect(link.attributes('href')).toBe(path)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const input = wrapper.get<HTMLInputElement>('#comment-form input')
+    await input.setValue('Not ready yet')
+    link.element.click()
     await flushPromises()
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.fullPath).toBe(source)
+    expect(dialog.open).toBe(true)
+    expect(input.element.value).toBe('Not ready yet')
+
+    link.element.click()
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.fullPath).toBe(path)
+    expect(dialog.open).toBe(false)
+    expect(post).not.toHaveBeenCalled()
   }
-  expect(router.currentRoute.value.fullPath).toBe(target)
+)
+
+it('shows a newly hydrated reference as text and translates both links in place', async () => {
+  const { i18n, wrapper } = await openDiscussion(item, () => ({
+    ...item,
+    is_closed: true,
+    referenced_post: reference,
+  }))
+  const link = wrapper.get<HTMLAnchorElement>('#discussion-reference')
+  expect(link.attributes('href')).toBe(postPath)
+  expect(link.text()).toContain(reference.title)
+  expect(link.find('live').exists()).toBe(false)
+  expect(wrapper.find('#comment-form').exists()).toBe(false)
+  link.element.focus()
+  for (const locale of ['en', 'ja', 'zh-TW', 'zh-CN'] as const) {
+    i18n.global.locale.value = locale
+    await flushPromises()
+    expect(wrapper.get('#discussion-details').text()).toBe(
+      i18n.global.t('journal.community.openDiscussion')
+    )
+    expect(link.text()).toContain(i18n.global.t('community.referencedPost'))
+    expect(link.text()).toContain(reference.title)
+    expect(document.activeElement).toBe(link.element)
+  }
+})
+
+it.each([null, { post_id: 'internal-only', title: 'Other' }])(
+  'drops the outdated reference when the detail has no public target (%j)',
+  async (replacement) => {
+    const pending = Promise.withResolvers<unknown>()
+    const { wrapper, router } = await openDiscussion(
+      { ...item, referenced_post: reference },
+      () => pending.promise
+    )
+    const ready = Promise.withResolvers<void>()
+    router.beforeEach(() => ready.promise)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.get('#comment-form input').setValue('Keep this draft')
+    wrapper.get<HTMLAnchorElement>('#discussion-reference').element.click()
+    await flushPromises()
+    pending.resolve({ ...item, referenced_post: replacement })
+    await flushPromises()
+    expect(wrapper.find('#discussion-reference').exists()).toBe(false)
+    ready.resolve()
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe(source)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(wrapper.get<HTMLInputElement>('#comment-form input').element.value).toBe(
+      'Keep this draft'
+    )
+    expect(wrapper.get('#discussion-details').attributes('href')).toBe(detail)
+  }
+)
+
+it('cancels an old link after another dialog and Back, even when the same discussion is visible again', async () => {
+  const { wrapper, router, dialog } = await openDiscussion()
+  const ready = Promise.withResolvers<void>()
+  router.beforeEach(() => ready.promise)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  wrapper.get<HTMLAnchorElement>('#discussion-details').element.click()
+  await flushPromises()
+  await wrapper.get('.header-actions [data-action="search"]').trigger('click')
+  await flushPromises()
+  await wrapper.get('#app-dialog [data-dialog-back]').trigger('click')
+  await flushPromises()
+  await wrapper.get('#comment-form input').setValue('New draft')
+  ready.resolve()
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(dialog.open).toBe(true)
+  expect(wrapper.get('#dialog-title').text()).toBe(item.title)
+  expect(wrapper.get<HTMLInputElement>('#comment-form input').element.value).toBe('New draft')
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it.each(['#discussion-details', '#discussion-submit'])(
+  'does not block an independent navigation to the same URL after dismissing %s',
+  async (selector) => {
+    auth.isInitialized = true
+    const { wrapper, router, dialog } = await openDiscussion()
+    const target =
+      selector === '#discussion-submit'
+        ? router.resolve({ path: '/login', query: { redirect: detail } }).fullPath
+        : detail
+    const pending = Promise.withResolvers<void>()
+    const guard = vi.fn().mockReturnValueOnce(pending.promise)
+    router.beforeEach(guard)
+    wrapper.get<HTMLElement>(selector).element.click()
+    await flushPromises()
+    expect(guard).toHaveBeenCalledOnce()
+    await wrapper.get('#app-dialog [data-close]').trigger('click')
+    expect(dialog.open).toBe(false)
+    try {
+      await router.push(target)
+      expect(router.currentRoute.value.fullPath).toBe(target)
+    } finally {
+      pending.resolve()
+      await flushPromises()
+    }
+    expect(router.currentRoute.value.fullPath).toBe(target)
+  }
+)
+
+it('preserves a focused reference and an ongoing navigation when hydration only changes its title', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const { wrapper, router, i18n } = await openDiscussion(
+    { ...item, referenced_post: reference },
+    () => pending.promise
+  )
+  const ready = Promise.withResolvers<void>()
+  router.beforeEach(() => ready.promise)
+  const link = wrapper.get<HTMLAnchorElement>('#discussion-reference').element
+  link.focus()
+  link.click()
+  await flushPromises()
+  pending.resolve({ ...item, referenced_post: { uuid: reference.post_id, title: '  ' } })
+  await flushPromises()
+  const loaded = wrapper.get('#discussion-reference')
+  expect(link.isConnected).toBe(false)
+  expect(loaded.text()).toContain(i18n.global.t('post.untitled'))
+  expect(document.activeElement).toBe(loaded.element)
+  ready.resolve()
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe(postPath)
+})
+
+it('leaves modified and non-primary clicks to the browser even with a draft', async () => {
+  const { wrapper, router, dialog } = await openDiscussion({ ...item, referenced_post: reference })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  await wrapper.get('#comment-form input').setValue('Keep')
+  for (const options of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { altKey: true },
+    { button: 1 },
+  ]) {
+    const link = wrapper.get('#discussion-reference').element
+    const event = new MouseEvent('click', { cancelable: true, bubbles: true, ...options })
+    let intercepted = true
+    window.addEventListener(
+      'click',
+      (event) => {
+        intercepted = event.defaultPrevented
+        event.preventDefault()
+      },
+      { once: true }
+    )
+    link.dispatchEvent(event)
+    expect(intercepted).toBe(false)
+  }
+  await flushPromises()
+  expect(confirm).not.toHaveBeenCalled()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(dialog.open).toBe(true)
 })
 
 it('checks the draft once before leaving a real community dialog for the selected discussion login', async () => {
