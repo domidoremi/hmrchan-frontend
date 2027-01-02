@@ -234,7 +234,7 @@ export function resolveMediaSources(
     const videoUrl = sources.find((url) => url && !isMediaThumbnailUrl(url))
     return {
       kind,
-      mediaId,
+      mediaId: explicitMediaId || extractMediaIdFromUrl(videoUrl),
       streamUrl: videoUrl || (explicitMediaId ? generatedStreamUrl : null),
       posterUrl,
       displayUrl: posterUrl,

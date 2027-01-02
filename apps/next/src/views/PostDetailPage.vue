@@ -100,7 +100,7 @@
                     :height="activeMedia.height || undefined"
                     decoding="async"
                     loading="eager"
-                    :fetchpriority="activeMediaIndex === 0 ? 'high' : 'auto'"
+                    :fetchpriority="activeMediaIndex === 0 || linkedMediaId ? 'high' : 'auto'"
                     @load="onMediaLoad"
                     @error="onImageError"
                   />
@@ -111,15 +111,6 @@
                   >
                     {{ t('common.loading') }}
                   </span>
-                  <button
-                    ref="expandImageRef"
-                    type="button"
-                    class="media-viewer-expand"
-                    :aria-label="t('common.clickToEnlarge')"
-                    @click.stop="openLightbox()"
-                  >
-                    <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
-                  </button>
                 </div>
                 <div
                   v-else-if="activeMedia?.file_type === 'video' && activeMedia.id"
@@ -137,14 +128,6 @@
                     :subtitles="activeMedia.subtitles ?? null"
                     @ready="onMediaLoad"
                   />
-                  <button
-                    type="button"
-                    class="media-viewer-expand media-viewer-expand--video"
-                    :aria-label="t('common.clickToEnlarge')"
-                    @click.stop="openLightbox()"
-                  >
-                    <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
-                  </button>
                 </div>
                 <div
                   v-else
@@ -154,6 +137,21 @@
                   <div class="media-skeleton skeleton" />
                 </div>
               </Transition>
+
+              <button
+                v-if="
+                  activeMedia?.file_type === 'image' ||
+                  (activeMedia?.file_type === 'video' && activeMedia.id)
+                "
+                ref="expandImageRef"
+                type="button"
+                class="media-viewer-expand"
+                :class="{ 'media-viewer-expand--video': activeMedia?.file_type === 'video' }"
+                :aria-label="t('common.clickToEnlarge')"
+                @click.stop="openLightbox()"
+              >
+                <AnimatedIcon name="explore" :fallback-icon="Maximize2" size="sm" />
+              </button>
 
               <button
                 v-if="showMediaNavButtons"
@@ -255,7 +253,7 @@
               </button>
             </div>
 
-            <div v-if="shouldShowThumbnailRail" class="media-thumbnails">
+            <div v-if="shouldShowThumbnailRail" ref="thumbnailRail" class="media-thumbnails">
               <template v-if="hasMultipleMedia">
                 <button
                   v-for="(media, idx) in post?.media_files ?? []"
@@ -374,6 +372,7 @@
       :media-list="post?.media_files ?? []"
       :initial-index="lightboxInitialIndex"
       :alt="post?.title || ''"
+      @close="onLightboxClose"
     />
   </div>
 </template>
@@ -459,6 +458,7 @@ import VideoPlayer from '@/components/ui/VideoPlayer.vue'
 import { defineAsyncComponent } from 'vue'
 import AnimatedIcon from '@/components/animation/AnimatedIcon.vue'
 import { applyPageMeta } from '@/utils/pageMeta'
+import { usePostGallerySelection } from './post-detail/usePostGallerySelection'
 import { usePostDetailTextModal } from './post-detail/usePostDetailTextModal'
 import {
   buildActiveMediaElementStyle,
@@ -545,9 +545,16 @@ const { load: loadCachedPost } = useCachedPost<PostDetailResponse>(postService.g
   shouldUseStaleOnError: shouldUseStalePostDetailOnError,
 })
 
-const activeMediaIndex = ref(0)
+const {
+  activeMediaIndex,
+  mediaQuery,
+  linkedMediaId,
+  holdSelection,
+  changeTarget,
+  releaseTarget,
+  targetIndex,
+} = usePostGallerySelection(post)
 type GalleryMediaIdentity = Pick<PostDetailMediaLike, 'id' | 'file_type'>
-let mediaToRestore: (GalleryMediaIdentity & { postId: string }) | null = null
 const mediaTransitionName = ref('media-fade')
 const mediaLoadState = ref<'loading' | 'loaded' | 'error' | 'retrying'>('loading')
 const isRecoveringImage = computed(
@@ -695,6 +702,7 @@ const canAutoPlay = computed(
     motionAllowsAutoPlay.value &&
     documentVisibility.value === 'visible' &&
     !isLightboxOpen.value &&
+    !holdSelection.value &&
     !isTextModalOpen.value &&
     !isRecoveringImage.value &&
     !isAutoPlayPaused.value
@@ -754,7 +762,13 @@ function primeImageRequest(url: string | null, srcset?: string | null) {
 function hintPostMedia() {
   if (isMediaPending.value) return
   primeImageRequest(
-    resolvePostDetailMediaHintSource(post.value, { getMediaThumbnailUrl, resolveThumbnailSrc }),
+    activeMedia.value?.file_type === 'video'
+      ? (activeVideoPoster.value ?? null)
+      : resolvePostDetailMediaHintSource(
+          post.value,
+          { getMediaThumbnailUrl, resolveThumbnailSrc },
+          activeMediaIndex.value
+        ),
     activeMedia.value ? activeImageSrcset.value : resolveThumbnailSrcset(fallbackThumbnailUrl.value)
   )
 }
@@ -774,9 +788,9 @@ function commitMediaTransition(
   options: { userInitiated?: boolean } = {}
 ): boolean {
   if (!transition) return false
-  mediaToRestore = null
   if (pendingPostNav.value) resetStageGestures()
   if (options.userInitiated) {
+    releaseTarget()
     pauseAutoPlay()
     allowAdjacentMediaPreload.value = true
   }
@@ -787,7 +801,7 @@ function commitMediaTransition(
 }
 
 function selectMedia(index: number) {
-  mediaToRestore = null
+  if (index === activeMediaIndex.value) releaseTarget()
   commitMediaTransition(
     resolveSelectedMediaTransition(index, activeMediaIndex.value, mediaCount.value),
     { userInitiated: true }
@@ -1167,6 +1181,10 @@ function openLightbox(index?: number) {
   isLightboxOpen.value = true
 }
 
+function onLightboxClose(index?: number) {
+  if (index !== undefined && post.value?.media_files?.[index]) selectMedia(index)
+}
+
 function syncPostMeta(currentPost: PostDetailResponse | null | undefined) {
   const pageMeta = buildPostDetailPageMeta(currentPost, route.path)
   if (pageMeta) applyPageMeta(pageMeta)
@@ -1237,18 +1255,11 @@ function findGalleryMediaIndex(detail: PostDetailResponse, media: GalleryMediaId
   )
 }
 
-function takeRestoredMediaIndex(detail: PostDetailResponse, isFinal: boolean) {
-  if (mediaToRestore?.postId !== detail.id) return -1
-  const index = findGalleryMediaIndex(detail, mediaToRestore)
-  if (index >= 0 || isFinal) mediaToRestore = null
-  return index
-}
-
 function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailContentState) {
   const postDetail = normalizePostDetailGallery(detail)
   post.value = postDetail
   detailFetched.value = state !== 'cached-summary'
-  activeMediaIndex.value = Math.max(0, takeRestoredMediaIndex(postDetail, detailFetched.value))
+  activeMediaIndex.value = Math.max(0, targetIndex(postDetail, detailFetched.value))
   hintPostMedia()
   mediaLoadState.value = state === 'fallback' ? 'loaded' : 'loading'
   if (state !== 'cached-summary') dataSource.value = state
@@ -1259,11 +1270,11 @@ function applyPostDetailContent(detail: PostDetailResponse, state: PostDetailCon
 
 function refreshPostDetail(detail: PostDetailResponse) {
   const postDetail = normalizePostDetailGallery(detail)
-  const restoredIndex = takeRestoredMediaIndex(postDetail, true)
+  const restoredIndex = targetIndex(postDetail, true)
   const retainedIndex = findGalleryMediaIndex(postDetail, activeMedia.value)
   const files = postDetail.media_files ?? []
   if (restoredIndex >= 0) {
-    mediaLoadState.value = 'loading'
+    if (restoredIndex !== retainedIndex) mediaLoadState.value = 'loading'
     activeMediaIndex.value = restoredIndex
   } else if (retainedIndex < 0) {
     mediaLoadState.value = 'loading'
@@ -1353,7 +1364,7 @@ async function fetchPost() {
   stopCommentsFallbackListeners()
 
   const cachedThumb = optionalSessionStorage.getItem(`post-thumbnail-${currentPostId}`)
-  if (cachedThumb) {
+  if (cachedThumb && !linkedMediaId.value) {
     cachedThumbnailUrl.value = cachedThumb
     primeImageRequest(cachedThumb)
   }
@@ -1431,12 +1442,18 @@ onMounted(() => {
   scheduleStageListeners()
 })
 
-watch(postId, (nextId, prevId) => {
-  if (nextId && nextId !== mediaToRestore?.postId) {
-    mediaToRestore = null
-  } else if (!nextId && prevId && !mediaToRestore) {
-    const media = post.value?.media_files?.[activeMediaIndex.value]
-    if (media?.id) mediaToRestore = { postId: prevId, id: media.id, file_type: media.file_type }
+watch([postId, mediaQuery], ([nextId], [prevId, prevQuery]) => {
+  if (!nextId && !prevId) return
+  changeTarget(nextId, prevId, prevQuery)
+  if (nextId === prevId) {
+    isLightboxOpen.value = false
+    if (post.value) {
+      const index = Math.max(0, targetIndex(post.value, detailFetched.value))
+      commitMediaTransition(
+        resolveSelectedMediaTransition(index, activeMediaIndex.value, mediaCount.value)
+      )
+    }
+    return
   }
   cancelPostDetailIdleWork()
   resetStageGestures()

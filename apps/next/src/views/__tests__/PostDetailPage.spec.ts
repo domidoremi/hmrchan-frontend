@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => {
     mockedRoute: {
       name: 'post-detail',
       params: { id: DEFAULT_POST_ID },
-      query: { from: 'profile' },
+      query: { from: 'profile' } as { from: string; mediaId?: string | string[] },
       hash: '#comments',
       path: `/post/${DEFAULT_POST_ID}`,
     },
@@ -354,8 +354,9 @@ function mountDetailPage(options?: {
             '<div class="post-action-strip-stub" :data-links="JSON.stringify(externalLinks)" />',
         },
         MediaLightbox: {
+          name: 'MediaLightbox',
           props: ['isOpen', 'mediaList', 'initialIndex'],
-          emits: ['update:isOpen'],
+          emits: ['update:isOpen', 'close'],
           template: `<button class="media-lightbox-stub" :data-open="String(isOpen)" :data-count="mediaList.length" :data-active="mediaList[initialIndex]?.id" @click="$emit('update:isOpen', false)" />`,
         },
       },
@@ -557,6 +558,170 @@ describe('PostDetailPage', () => {
     vi.restoreAllMocks()
     sessionStorage.removeItem('post-detail-transition')
     vi.clearAllMocks()
+  })
+
+  describe('gallery links', () => {
+    const linkedId = '0195fe30-6f9d-7f31-9e6f-c9a5c478a360'
+    function selectedIndex(wrapper: ReturnType<typeof mountDetailPage>) {
+      return wrapper
+        .findAll('.thumbnail-btn')
+        .findIndex((button) => button.attributes('aria-pressed') === 'true')
+    }
+
+    function gallery(ids: string[]) {
+      return {
+        ...basePost,
+        media_count: ids.length,
+        media_files: ids.map((id) => ({ id, file_type: 'image' as const })),
+      }
+    }
+
+    it('opens and holds a linked slide and follows query-only navigation without refetching', async () => {
+      vi.useFakeTimers()
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mocks.mockedRoute.query.mediaId = ' ' + linkedId.toUpperCase() + ' '
+      mocks.loadCachedPostMock.mockResolvedValueOnce({
+        data: gallery(['first', linkedId, 'last']),
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(1)
+        const image = wrapper.get('img.media-viewer-item')
+        expect(image.attributes('src')).toContain('/media/' + linkedId + '/')
+        expect(document.head.querySelector<HTMLLinkElement>('link[rel="preload"]')?.href).toContain(
+          '/media/' + linkedId + '/'
+        )
+        expect(image.attributes('fetchpriority')).toBe('high')
+        await vi.advanceTimersByTimeAsync(5100)
+        expect(selectedIndex(wrapper)).toBe(1)
+        await wrapper.findAll('.thumbnail-btn')[2]!.trigger('click')
+        mocks.mockedRoute.query.from = 'history'
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(2)
+        await wrapper.get('.media-viewer-expand').trigger('click')
+        expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('true')
+        mocks.mockedRoute.query.mediaId = 'first'
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(0)
+        expect(wrapper.get('.media-lightbox-stub').attributes('data-open')).toBe('false')
+        mocks.mockedRoute.query.mediaId = 'last'
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(2)
+        delete mocks.mockedRoute.query.mediaId
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(0)
+        mocks.mockedRoute.query.mediaId = ['last', 'first']
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(0)
+        expect(mocks.loadCachedPostMock).toHaveBeenCalledTimes(1)
+      } finally {
+        wrapper.unmount()
+        vi.useRealTimers()
+      }
+    })
+
+    it.each([
+      { click: null, selected: linkedId },
+      { click: 1, selected: 'first' },
+      { click: 2, selected: 'second' },
+    ])(
+      'waits for a missing linked slide unless the reader chooses a thumbnail ($click)',
+      async ({ click, selected }) => {
+        mocks.mockedRoute.query.mediaId = linkedId
+        const cached = gallery(['first', 'second'])
+        const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+        mockCachedPost(cached, () => refresh.promise)
+        const wrapper = mountDetailPage()
+        try {
+          await flushPromises()
+          if (click) await wrapper.findAll('.thumbnail-btn')[click - 1]!.trigger('click')
+          refresh.resolve({ data: gallery(['second', linkedId, 'first']), fromCache: false })
+          await flushPromises()
+          expect(selectedIndex(wrapper)).toBe(['second', linkedId, 'first'].indexOf(selected))
+        } finally {
+          wrapper.unmount()
+        }
+      }
+    )
+
+    it('keeps the loaded image when the linked file moves in the final cached response', async () => {
+      mocks.mockedRoute.query.mediaId = linkedId
+      const cached = gallery(['first', linkedId, 'last'])
+      const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+      mockCachedPost(cached, () => refresh.promise)
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        const image = wrapper.get('img.media-viewer-item')
+        await image.trigger('load')
+        expect(selectedIndex(wrapper)).toBe(1)
+        refresh.resolve({ data: gallery(['last', 'first', linkedId]), fromCache: true })
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(2)
+        expect(wrapper.get('img.media-viewer-item').element).toBe(image.element)
+        expect(image.classes()).toContain('is-loaded')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps a manual selection on Back but respects a different link or a fresh visit', async () => {
+      const navigation = { currentEntry: { key: 'opened' } }
+      vi.stubGlobal('navigation', navigation)
+      mocks.mockedRoute = reactive(mocks.mockedRoute)
+      mocks.mockedRoute.query.mediaId = linkedId
+      mocks.loadCachedPostMock.mockResolvedValue({
+        data: gallery(['first', linkedId, 'last']),
+        fromCache: false,
+      })
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        await wrapper.findAll('.thumbnail-btn')[2]!.trigger('click')
+        for (const [target, key, expected] of [
+          [linkedId, 'opened', 2],
+          [linkedId, 'reopened', 1],
+          ['first', 'reopened', 0],
+        ] as const) {
+          mocks.mockedRoute.name = 'author-detail'
+          delete mocks.mockedRoute.query.mediaId
+          await flushPromises()
+          navigation.currentEntry.key = key
+          mocks.mockedRoute.name = 'post-detail'
+          mocks.mockedRoute.query.mediaId = target
+          await flushPromises()
+          expect(selectedIndex(wrapper)).toBe(expected)
+        }
+      } finally {
+        wrapper.unmount()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('keeps the slide selected in the lightbox, even on a later gallery reorder', async () => {
+      const cached = gallery(['first', 'second', 'last'])
+      const refresh = createDeferred<{ data: typeof cached; fromCache: boolean }>()
+      mockCachedPost(cached, () => refresh.promise)
+      const wrapper = mountDetailPage()
+      try {
+        await flushPromises()
+        const trigger = wrapper.get('.media-viewer-expand')
+        await trigger.trigger('click')
+        const viewer = wrapper.getComponent({ name: 'MediaLightbox' })
+        viewer.vm.$emit('update:isOpen', false)
+        viewer.vm.$emit('close', 2)
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(2)
+        expect(wrapper.get('.media-viewer-expand').element).toBe(trigger.element)
+        refresh.resolve({ data: gallery(['last', 'first', 'second']), fromCache: false })
+        await flushPromises()
+        expect(selectedIndex(wrapper)).toBe(0)
+      } finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   describe('post view tracking', () => {
