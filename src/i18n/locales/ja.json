@@ -754,7 +754,9 @@
     "submitSuccess": "コメントを投稿しました",
     "discardTitle": "投稿せずに移動しますか？",
     "discardMessage": "未送信のコメントと返信は失われます。",
-    "discardPostMessage": "未送信のコメント、返信、添付画像は失われます。",
+    "leavePostTitle": "この投稿から移動しますか？",
+    "leavePostMessage": "未送信の返信と添付画像は保存されません。投稿へのコメント本文はこのタブで一時的に保持されますが、再読み込みやログアウトで消えます。",
+    "leavePost": "移動する",
     "discardAndLeave": "破棄して移動",
     "changeSortTitle": "コメントを並べ替えますか？",
     "changeSortMessage": "返信先のコメントが一覧から外れると、未送信の返信と添付画像は失われます。",
@@ -1096,6 +1098,7 @@
     "activity": "最近のアクティビティ",
     "activityHint": "保存済みコンテンツと操作履歴を管理",
     "editProfile": "プロフィールを編集",
+    "discardProfileChanges": "プロフィールの未保存の変更を破棄して移動しますか？",
     "settingsSubtitle": "公開プロフィールと設定を管理",
     "settingsHint": "プロフィール、表示、プライバシー設定をまとめて管理できます。",
     "securityHubTitle": "セキュリティセンター",
@@ -1888,6 +1891,8 @@
     },
     "search": {
       "allResults": "すべての検索結果と作者を見る",
+      "historyAndDiscover": "検索履歴とおすすめを見る",
+      "openPage": "検索ページを開く",
       "inputLabel": "投稿・作者・タグを検索",
       "recent": "最近の更新",
       "results": "該当する投稿が{count}{more}件見つかりました"

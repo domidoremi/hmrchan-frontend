@@ -9,6 +9,7 @@ import {
   commentService as attachments,
   type CommentImageUploadResponse,
 } from '@/api/commentService'
+import { transitionAuthSessionScope } from '@/services/authSessionScope'
 import type { Comment } from '@/types'
 import CommentList from '../CommentList.vue'
 
@@ -95,6 +96,50 @@ describe('post comment navigation', () => {
       })
   })
 
+  it('can cancel or retry leaving above quick search and restores only the root text on return', async () => {
+    transitionAuthSessionScope(user.value.id)
+    onTestFinished(() => {
+      transitionAuthSessionScope(null)
+    })
+    const { wrapper, router, editor } = await mountThread()
+    await editor.setValue('Still writing')
+    await wrapper.get('.action-btn[aria-expanded]').trigger('click')
+    const reply = wrapper.get<HTMLTextAreaElement>('.reply-form-wrapper textarea')
+    await reply.setValue('My reply')
+    const search = document.createElement('dialog')
+    search.id = 'app-dialog'
+    search.setAttribute('open', '')
+    document.body.append(search)
+    onTestFinished(() => search.remove())
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+
+    const leave = router.push('/')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      'comment.leavePostTitle\ncomment.leavePostMessage'
+    )
+    expect(wrapper.find(dialog).exists()).toBe(false)
+    await leave
+    expect(router.currentRoute.value.path).toBe('/post/one')
+    expect(editor.element.value).toBe('Still writing')
+    expect(reply.element.value).toBe('My reply')
+    expect(canUnload()).toBe(false)
+
+    await router.push('/')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(canUnload()).toBe(true)
+    search.remove()
+    router.back()
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('.comment-form textarea').element.value).toBe(
+      'Still writing'
+    )
+    await wrapper.get('.action-btn[aria-expanded]').trigger('click')
+    expect(wrapper.get<HTMLTextAreaElement>('.reply-form-wrapper textarea').element.value).toBe('')
+    expect(canUnload()).toBe(false)
+  })
+
   it('allows same-post anchors, preserves a canceled draft and clears it on confirmed navigation', async () => {
     const { wrapper, router, editor } = await mountThread()
     expect(canUnload()).toBe(true)
@@ -103,7 +148,7 @@ describe('post comment navigation', () => {
     expect(editor.element.value).toBe('@author ')
     const leave = router.push('/post/two')
     await flushPromises()
-    expect(wrapper.get(dialog).text()).toContain('comment.discardPostMessage')
+    expect(wrapper.get(dialog).text()).toContain('comment.leavePostMessage')
     await wrapper.get(dialog + ' button:first-child').trigger('click')
     await leave
     expect(router.currentRoute.value.path).toBe('/post/one')
@@ -229,7 +274,7 @@ describe('post comment navigation', () => {
     router.back()
     await flushPromises()
     expect(wrapper.findAll(dialog)).toHaveLength(1)
-    expect(wrapper.get(dialog).text()).toContain('comment.discardPostMessage')
+    expect(wrapper.get(dialog).text()).toContain('comment.leavePostMessage')
     await wrapper.get(dialog + ' button:first-child').trigger('click')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/post/one')

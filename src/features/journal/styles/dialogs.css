@@ -70,8 +70,12 @@ body.site-body.app-dialog-open {
 .site-body #app-dialog .dialog-actions > a {
   margin-right: auto;
 }
+.site-body #app-dialog .search-all-actions {
+  margin-top: 14px;
+}
 .site-body #app-dialog .search-all-actions .button {
   inline-size: 100%;
+  min-block-size: 44px;
   max-inline-size: 100%;
   white-space: normal;
   overflow-wrap: anywhere;

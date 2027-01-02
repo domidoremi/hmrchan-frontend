@@ -254,9 +254,8 @@ const appDialog = useTemplateRef<HTMLDialogElement>('appDialog')
 // A path change closes the dialog after unmounting the page that owns its drafts.
 const removeDialogGuard = router.beforeResolve((to, from) => {
   // A voluntary sign-in can have drafts. Required login redirects have no dialog link.
-  if (to.name === 'login') return canFollowDialogLink(to)
-  if (to.path === from.path || to.name === 'session-unavailable') return true
   if (!canFollowDialogLink(to)) return false
+  if (to.name === 'login' || to.path === from.path || to.name === 'session-unavailable') return true
   return canCloseDialog(appDialog.value)
 })
 const appearanceOpen = ref(false)

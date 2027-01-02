@@ -47,9 +47,14 @@ const removeGuard = useRouter().beforeResolve((to, from) => {
     settle(true)
     return true
   }
+  if (decision) return decision
+  emit('prompt')
+  // A showModal() dialog makes the body-teleported ConfirmDialog unreachable.
+  if (document.querySelector('dialog[open]')) {
+    return window.confirm(`${props.title}\n${props.message}`)
+  }
   // A canceled back gesture must roll back each outstanding history movement.
-  decision ??= new Promise<boolean>((resolve) => {
-    emit('prompt')
+  decision = new Promise<boolean>((resolve) => {
     pending.value = resolve
   })
   return decision

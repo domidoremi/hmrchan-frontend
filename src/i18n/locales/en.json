@@ -754,7 +754,9 @@
     "submitSuccess": "Comment posted successfully",
     "discardTitle": "Leave without posting?",
     "discardMessage": "You’ll lose any unsent comments and replies.",
-    "discardPostMessage": "You’ll lose any unsent comments, replies and attached images.",
+    "leavePostTitle": "Leave this post?",
+    "leavePostMessage": "Unsent replies and images won’t be kept. This tab can temporarily keep top-level comment text until you refresh or sign out.",
+    "leavePost": "Leave anyway",
     "discardAndLeave": "Discard and leave",
     "changeSortTitle": "Change comment order?",
     "changeSortMessage": "If a comment drops out of the list, you’ll lose your unsent reply and any attached images.",
@@ -1096,6 +1098,7 @@
     "activity": "Recent activity",
     "activityHint": "Manage your saved content and interactions",
     "editProfile": "Edit profile",
+    "discardProfileChanges": "Discard unsaved changes to your profile and leave?",
     "settingsSubtitle": "Manage public profile and preferences",
     "settingsHint": "Update your profile, display, and privacy preferences in one place.",
     "securityHubTitle": "Security Center",
@@ -1888,6 +1891,8 @@
     },
     "search": {
       "allResults": "All results and authors",
+      "historyAndDiscover": "Search history and recommendations",
+      "openPage": "Open search page",
       "inputLabel": "Search posts, authors or tags",
       "recent": "Recent updates",
       "results": "Found {count}{more} matching posts"

@@ -122,6 +122,25 @@ describe('runtime language callbacks', () => {
     expect(search).not.toHaveBeenCalled()
     document.removeEventListener('journalsearch', search)
   })
+  it('does not cover an active confirmation with the search shortcut', () => {
+    const prompt = document.createElement('div')
+    prompt.setAttribute('role', 'alertdialog')
+    prompt.setAttribute('aria-modal', 'true')
+    document.body.append(prompt)
+    const search = vi.fn()
+    document.addEventListener('journalsearch', search)
+    try {
+      const shortcut = () =>
+        new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true })
+      expect(document.dispatchEvent(shortcut())).toBe(false)
+      expect(search).not.toHaveBeenCalled()
+      prompt.setAttribute('inert', '')
+      document.dispatchEvent(shortcut())
+      expect(search).toHaveBeenCalledOnce()
+    } finally {
+      document.removeEventListener('journalsearch', search)
+    }
+  })
   it('refocuses the open search dialog without restarting the search', () => {
     runtime.UI.openDialog(
       '<input id="global-search" type="search" value="検索draft"><button>Result</button>',

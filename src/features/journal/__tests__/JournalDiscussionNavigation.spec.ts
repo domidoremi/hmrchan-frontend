@@ -5,13 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resolveAuthRedirectTarget } from '@/utils/authRedirect'
 import JournalPage from '../JournalPage.vue'
 import JournalShell from '../JournalShell.vue'
+import { registerDialogNavigation } from '../dialogNavigation'
 import { installDialogMethods } from './journalDialogHost'
 import { createJournalTestI18n } from './journalTestI18n'
 
-const { get, post, ensureAccount } = vi.hoisted(() => ({
+const { get, post, ensureAccount, addToast } = vi.hoisted(() => ({
   get: vi.fn<(url: string) => Promise<unknown>>(),
   post: vi.fn(),
   ensureAccount: vi.fn(),
+  addToast: vi.fn(),
 }))
 vi.mock('@/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/client')>()),
@@ -21,7 +23,7 @@ vi.mock('@/services/authSurface', () => ({ ensureAuthStoreLoaded: ensureAccount 
 vi.mock('@/stores', () => ({
   useAuthStore: () => auth,
   useFavoritesStore: () => ({ items: [] }),
-  useToastStore: () => ({ toasts: [], addToast: vi.fn(), removeToast: vi.fn() }),
+  useToastStore: () => ({ toasts: [], addToast, removeToast: vi.fn() }),
 }))
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: () => ({
@@ -83,6 +85,7 @@ beforeEach(() => {
     auth.isInitialized = true
   })
   post.mockReset()
+  addToast.mockReset()
 })
 
 afterEach(() => {
@@ -96,7 +99,8 @@ afterEach(() => {
 
 async function mountCommunity(
   listItem: typeof item & { referenced_post?: typeof reference } = item,
-  loadDetail: () => unknown = () => listItem
+  loadDetail: () => unknown = () => listItem,
+  beforeMount?: (router: ReturnType<typeof createRouter>) => void
 ) {
   get.mockReset().mockImplementation(async (url) => {
     const path = url.split('?')[0]
@@ -109,6 +113,7 @@ async function mountCommunity(
     history: createMemoryHistory(),
     routes: [
       { path: '/community', name: 'community', component: JournalPage },
+      { path: '/search', name: 'search', component: { template: '<div />' } },
       { path: '/login', name: 'login', component: { template: '<div />' } },
       { path: '/post/:id', name: 'post-detail', component: { template: '<div />' } },
       {
@@ -118,7 +123,9 @@ async function mountCommunity(
       },
     ],
   })
+  registerDialogNavigation(router)
   await router.push(source)
+  beforeMount?.(router)
   const i18n = createJournalTestI18n('en')
   // The shell needs its own connected dialog during both navigation and teardown.
   app = createApp({ render: () => h(JournalShell, null, { default: () => h(RouterView) }) })
@@ -230,6 +237,199 @@ it('restores the saved discussion draft after using the search shortcut and Back
   await wrapper.get('#app-dialog [data-dialog-back]').trigger('click')
   await flushPromises()
   expect(wrapper.get<HTMLTextAreaElement>('#discussion-form textarea').element.value).toBe(content)
+})
+
+it('opens discovery from the header, including from results or when already there', async () => {
+  const { wrapper, router, dialog } = await mountCommunity()
+  const open = async () => {
+    await wrapper.get('.header-actions [data-action="search"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-search-home]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/search')
+    expect(dialog.open).toBe(false)
+  }
+  await open()
+  await router.push('/search?q=summer&tab=authors')
+  await open()
+  await open()
+})
+
+async function pendingDiscovery(start = source, early = false) {
+  const wait = Promise.withResolvers<void>()
+  const guard = vi.fn().mockReturnValueOnce(wait.promise)
+  const page = await mountCommunity(
+    undefined,
+    undefined,
+    early ? (router) => router.beforeEach(guard) : undefined
+  )
+  if (start !== source) {
+    await page.router.push(start)
+    await flushPromises()
+  }
+  const open = async () => {
+    await page.wrapper.get('.header-actions [data-action="search"]').trigger('click')
+    await flushPromises()
+  }
+  await open()
+  if (!early) page.router.beforeEach(guard)
+  await page.wrapper.get('[data-search-home]').trigger('click')
+  await flushPromises()
+  expect(guard).toHaveBeenCalledOnce()
+  return {
+    ...page,
+    open,
+    finish: async () => {
+      wait.resolve()
+      await flushPromises()
+    },
+  }
+}
+
+it('does not navigate after closing quick search while discovery is loading', async () => {
+  const { wrapper, dialog, router, finish } = await pendingDiscovery()
+  await wrapper.get('#app-dialog [data-close]').trigger('click')
+  await finish()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(dialog.open).toBe(false)
+  expect(addToast).not.toHaveBeenCalled()
+})
+
+it('cancels pending discovery at the start of the dialog closing animation', async () => {
+  const { wrapper, dialog, router, finish } = await pendingDiscovery()
+  // Full motion keeps the dialog open and its input connected until the fade completes.
+  vi.spyOn(dialog, 'close').mockImplementationOnce(() => {})
+  await wrapper.get('#app-dialog [data-close]').trigger('click')
+  expect(dialog.open).toBe(true)
+  expect(wrapper.get('#global-search').element.isConnected).toBe(true)
+  await finish()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(addToast).not.toHaveBeenCalled()
+  dialog.close()
+})
+
+it.each([source, '/search?q=first&tab=authors'])(
+  'does not dismiss a replacement quick search when discovery resolves from %s',
+  async (start) => {
+    const { wrapper, router, open, finish } = await pendingDiscovery(start)
+    await wrapper.get('#app-dialog [data-close]').trigger('click')
+    await open()
+    await wrapper.get('#global-search').setValue('New query')
+    await finish()
+    expect(router.currentRoute.value.fullPath).toBe(start)
+    expect(wrapper.get<HTMLInputElement>('#app-dialog[open] #global-search').element.value).toBe(
+      'New query'
+    )
+    expect(addToast).not.toHaveBeenCalled()
+  }
+)
+
+it('does not submit an outdated query after editing it on the results page', async () => {
+  const start = '/search?q=first'
+  const { wrapper, router, finish } = await pendingDiscovery(start)
+  await wrapper.get('#global-search').setValue('Ocean')
+  await finish()
+  expect(router.currentRoute.value.fullPath).toBe(start)
+  expect(addToast).not.toHaveBeenCalled()
+  await wrapper.get('[data-search-all]').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+})
+
+it('leaves unfinished IME input alone when a previous discovery navigation resolves', async () => {
+  const { wrapper, router, finish } = await pendingDiscovery()
+  const field = wrapper.get<HTMLInputElement>('#global-search')
+  await field.trigger('compositionstart')
+  await finish()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(field.element.isConnected).toBe(true)
+  expect(addToast).not.toHaveBeenCalled()
+  field.element.value = '作者'
+  await field.trigger('compositionend')
+  await field.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(router.currentRoute.value.query).toEqual({ q: '作者' })
+})
+
+it('can submit a new query before a previous search navigation resolves', async () => {
+  const { wrapper, router, finish } = await pendingDiscovery()
+  const field = wrapper.get<HTMLInputElement>('#global-search')
+  await field.setValue('Ocean')
+  await field.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  try {
+    expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+  } finally {
+    await finish()
+  }
+  expect(router.currentRoute.value.fullPath).toBe('/search?q=Ocean')
+  expect(addToast).not.toHaveBeenCalled()
+})
+
+it.each(['before', 'after'])(
+  'allows a separate visit to the same URL when a guard registered %s the shell is waiting',
+  async (timing) => {
+    const { wrapper, router, finish } = await pendingDiscovery(source, timing === 'before')
+    await wrapper.get('#app-dialog [data-close]').trigger('click')
+    try {
+      await router.push('/search')
+      expect(router.currentRoute.value.fullPath).toBe('/search')
+    } finally {
+      await finish()
+    }
+    expect(router.currentRoute.value.fullPath).toBe('/search')
+  }
+)
+
+it('allows a separate navigation that immediately supersedes a dismissed search', async () => {
+  const { router, wrapper } = await mountCommunity()
+  await wrapper.get('.header-actions [data-action="search"]').trigger('click')
+  await flushPromises()
+  wrapper.get<HTMLButtonElement>('[data-search-home]').element.click()
+  wrapper.get<HTMLButtonElement>('#app-dialog [data-close]').element.click()
+  await router.push('/search')
+  await flushPromises()
+  expect(router.currentRoute.value.fullPath).toBe('/search')
+})
+
+it('does not prompt for a new reply after returning from pending search', async () => {
+  const { wrapper, router } = await openDiscussion()
+  const pending = Promise.withResolvers<void>()
+  router.beforeEach(() => pending.promise)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  await wrapper.get('#comment-form input').trigger('keydown', { key: 'k', ctrlKey: true })
+  await flushPromises()
+  await wrapper.get('#global-search').setValue('Ocean')
+  await wrapper.get('[data-search-all]').trigger('click')
+  await flushPromises()
+  await wrapper.get('[data-dialog-back]').trigger('click')
+  await flushPromises()
+  await wrapper.get('#comment-form input').setValue('New reply')
+  pending.resolve()
+  await flushPromises()
+  expect(confirm).not.toHaveBeenCalled()
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(wrapper.get<HTMLInputElement>('#comment-form input').element.value).toBe('New reply')
+})
+
+it('keeps the reply and search dialog when leaving for discovery is declined', async () => {
+  const { wrapper, router, dialog } = await openDiscussion()
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const reply = wrapper.get<HTMLInputElement>('#comment-form input')
+  await reply.setValue('A reply in progress')
+  await reply.trigger('keydown', { key: 'k', ctrlKey: true })
+  await flushPromises()
+  await wrapper.get('[data-search-home]').trigger('click')
+  await flushPromises()
+  expect(confirm).toHaveBeenCalledTimes(1)
+  expect(router.currentRoute.value.fullPath).toBe(source)
+  expect(dialog.open).toBe(true)
+  expect(addToast).not.toHaveBeenCalled()
+  await wrapper.get('[data-dialog-back]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('#comment-form input').element.value).toBe(
+    'A reply in progress'
+  )
 })
 
 it('keeps a reply on the search shortcut without asking to discard it', async () => {
