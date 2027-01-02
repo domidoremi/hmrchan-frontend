@@ -14,6 +14,12 @@ export function canFollowDialogLink(to: RouteLocationNormalized) {
   return dialogLinks.get(to)?.canLeave() ?? true
 }
 
+export function canCloseDialog(dialog: HTMLDialogElement | null) {
+  return (
+    !dialog?.open || dialog.dispatchEvent(new Event('journalbeforeclose', { cancelable: true }))
+  )
+}
+
 export function useDialogLink(router: Router) {
   const pending = new Set<Link>()
   // Capture the exact navigation before asynchronous global guards and lazy view imports.

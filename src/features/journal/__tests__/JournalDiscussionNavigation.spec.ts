@@ -35,7 +35,7 @@ vi.mock('@/utils/modernAPIs', async (importOriginal) => ({
   createVisibilityObserver: () => ({ observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() }),
 }))
 vi.mock('../runtime/viewport-motion.js', () => ({
-  installViewportMotion: () => ({ refresh: vi.fn(), dispose: vi.fn() }),
+  installViewportMotion: () => ({ refresh: vi.fn(), suspend: vi.fn(), dispose: vi.fn() }),
 }))
 vi.mock('../runtime/motion.js', () => ({
   createMotionPreference: ({ changed }: { changed(value: string): void }) => {
@@ -45,7 +45,12 @@ vi.mock('../runtime/motion.js', () => ({
   motionTiming: {},
 }))
 
-const auth = reactive({ isAuthenticated: false, isInitialized: false })
+const auth = reactive({
+  isAuthenticated: false,
+  isInitialized: false,
+  user: undefined as { id: string } | undefined,
+})
+const draftKey = 'momichan:discussion-draft:v1:reader'
 const id = '019ab001-0000-7000-8000-000000000001'
 const detail = '/community/discussions/' + id
 const source = '/community?q=summer#threads'
@@ -73,6 +78,7 @@ beforeEach(() => {
   }))
   auth.isAuthenticated = false
   auth.isInitialized = false
+  auth.user = undefined
   ensureAccount.mockReset().mockImplementation(async () => {
     auth.isInitialized = true
   })
@@ -84,10 +90,11 @@ afterEach(() => {
   app = undefined
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  localStorage.removeItem(draftKey)
   document.body.innerHTML = ''
 })
 
-async function openDiscussion(
+async function mountCommunity(
   listItem: typeof item & { referenced_post?: typeof reference } = item,
   loadDetail: () => unknown = () => listItem
 ) {
@@ -120,12 +127,126 @@ async function openDiscussion(
   const { dialog } = installDialogMethods(page.get<HTMLDialogElement>('#app-dialog').element)
   await vi.dynamicImportSettled()
   await flushPromises()
+  return { router, i18n, dialog, wrapper: page }
+}
+
+async function openDiscussion(...options: Parameters<typeof mountCommunity>) {
+  const community = await mountCommunity(...options)
+  const { wrapper: page, dialog } = community
   await page.get('.idol-thread-open').trigger('click')
   await flushPromises()
   expect(dialog.open).toBe(true)
   expect(page.get('#dialog-title').text()).toBe(item.title)
-  return { router, i18n, dialog, wrapper: page }
+  return community
 }
+
+async function compose() {
+  auth.user = { id: 'reader' }
+  auth.isAuthenticated = true
+  auth.isInitialized = true
+  const community = await mountCommunity()
+  await community.wrapper.get('.archive-community header button').trigger('click')
+  await vi.dynamicImportSettled()
+  await flushPromises()
+  const body = community.wrapper.get<HTMLTextAreaElement>('#discussion-form textarea')
+  await body.setValue('Unfinished reply to the concert news')
+  body.element.focus()
+  body.element.setSelectionRange(4, 8)
+  return { ...community, body }
+}
+
+it.each(['conflict', 'replacement after save', 'storage failure'])(
+  'keeps the editor and selection on the search shortcut after a draft %s',
+  async (problem) => {
+    const { body, wrapper, i18n, dialog } = await compose()
+    const other = JSON.stringify({
+      title: 'Other',
+      content: 'Other draft',
+      version: 1,
+      savedAt: Date.now(),
+    })
+    const saved = problem === 'replacement after save'
+    if (saved) {
+      window.dispatchEvent(new Event('pagehide'))
+      window.dispatchEvent(new Event('pageshow'))
+    }
+    const previous = JSON.parse(localStorage.getItem(draftKey) ?? 'null')
+    expect(previous?.content).toBe(saved ? body.element.value : undefined)
+    if (problem !== 'storage failure') localStorage.setItem(draftKey, other)
+    else
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('Full', 'QuotaExceededError')
+      })
+    await body.trigger('keydown', { key: 'k', ctrlKey: true })
+    await flushPromises()
+    expect(wrapper.find('#global-search').exists()).toBe(false)
+    expect(dialog.querySelector('textarea')).toBe(body.element)
+    expect(document.activeElement).toBe(body.element)
+    expect([body.element.selectionStart, body.element.selectionEnd]).toEqual([4, 8])
+    expect(body.element.value).toBe('Unfinished reply to the concert news')
+    expect(wrapper.get('.draft-status').text()).toBe(i18n.global.t('spatial.draftFailed'))
+    expect(localStorage.getItem(draftKey)).toBe(problem === 'storage failure' ? null : other)
+  }
+)
+
+it('retries saving on the search shortcut after storage recovers', async () => {
+  const { wrapper, body } = await compose()
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+    throw new DOMException('Full', 'QuotaExceededError')
+  })
+  await body.trigger('keydown', { key: 'k', metaKey: true })
+  await flushPromises()
+  expect(wrapper.find('#global-search').exists()).toBe(false)
+  await body.trigger('keydown', { key: 'k', metaKey: true })
+  await flushPromises()
+  expect(wrapper.find('#global-search').exists()).toBe(true)
+  expect(JSON.parse(localStorage.getItem(draftKey)!)).toMatchObject({ content: body.element.value })
+})
+
+it('waits for composition to finish before accepting the search shortcut', async () => {
+  const { wrapper, body, dialog } = await compose()
+  await body.trigger('compositionstart')
+  body.element.value = 'まだ入力中'
+  await body.trigger('input', { isComposing: true })
+  await body.trigger('keydown', { key: 'k', ctrlKey: true, isComposing: false })
+  await flushPromises()
+  expect(dialog.querySelector('textarea')).toBe(body.element)
+  expect(document.activeElement).toBe(body.element)
+  expect(body.element.value).toBe('まだ入力中')
+  await body.trigger('compositionend')
+  await body.trigger('keydown', { key: 'k', ctrlKey: true })
+  await flushPromises()
+  expect(wrapper.find('#global-search').exists()).toBe(true)
+  expect(JSON.parse(localStorage.getItem(draftKey)!)).toMatchObject({ content: 'まだ入力中' })
+})
+
+it('restores the saved discussion draft after using the search shortcut and Back', async () => {
+  const { wrapper, body } = await compose()
+  const content = body.element.value
+  await body.trigger('keydown', { key: 'k', metaKey: true })
+  await flushPromises()
+  expect(wrapper.find('#global-search').exists()).toBe(true)
+  expect(JSON.parse(localStorage.getItem(draftKey)!)).toMatchObject({ content })
+  await wrapper.get('#app-dialog [data-dialog-back]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get<HTMLTextAreaElement>('#discussion-form textarea').element.value).toBe(content)
+})
+
+it('keeps a reply on the search shortcut without asking to discard it', async () => {
+  const { wrapper } = await openDiscussion()
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const reply = wrapper.get<HTMLInputElement>('#comment-form input')
+  await reply.setValue('A reply in progress')
+  await reply.trigger('keydown', { key: 'k', ctrlKey: true })
+  await flushPromises()
+  expect(wrapper.find('#global-search').exists()).toBe(true)
+  expect(confirm).not.toHaveBeenCalled()
+  await wrapper.get('#app-dialog [data-dialog-back]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('#comment-form input').element.value).toBe(
+    'A reply in progress'
+  )
+})
 
 it.each([
   ['#discussion-details', detail],
